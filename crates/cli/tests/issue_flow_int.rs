@@ -3600,6 +3600,70 @@ fn each_comment_of_a_checked_batch_is_answered_once_with_the_commit_after_its_ga
     );
 }
 
+// AC: GH-58 PR review: result storage and owed replies are gated on the daemon accepting the
+//     output; a rejected judgment leaves the previous accepted output and the owed replies as
+//     they were.
+// Behavior: shared scenario, but the later batch's `review-response` completes with a
+//     disposition for only one of its comments -> the output is not accepted and the lead gets
+//     the stopped step -> the issue record's `review-response` output is still the first
+//     batch's accepted judgment, and its owed replies are unchanged.
+// @lane: integration
+// @dependency: daemon, flow, handoff, issue record, fake agent, FakeGitHub
+#[test]
+fn a_rejected_batch_judgment_leaves_the_accepted_output_and_owed_replies_unchanged() {
+    let env = Env::new();
+    let mut script = checked_batch_script();
+    script.insert(
+        "review-response@ACME-160".into(),
+        json!([
+            {"output": {"status": "completed", "taskName": "comments", "changeSummary": "Nothing applied",
+                        "requiresTestReview": false, "dispositions": [
+                            {"id": "$COMMENT_1", "disposition": "decline", "reason": "the issue keeps both writes"}]}},
+            {"change": {"path": "src/ACME-160.ts", "content": "refunds and pairs\n"},
+             "output": {"status": "completed", "taskName": "comments", "changeSummary": "Keep the pair consistent",
+                        "requiresTestReview": false, "dispositions": [
+                            {"id": "$COMMENT_1", "disposition": "apply", "reason": "r1: the save writes both or neither"}]}}
+        ]),
+    );
+    script.insert("exception@ACME-160".into(), json!([{"hang": true}]));
+    let mut before = None;
+    run_checked_batch_until(
+        &env,
+        script,
+        |d, _| {
+            let judging_later_batch = env
+                .events()
+                .iter()
+                .filter(|e| e["event"] == "comments-accepted")
+                .count()
+                == 2;
+            if judging_later_batch && stage(d, "ACME-160") == Stage::running(Step::ReviewResponse) {
+                let r = d.issue("ACME-160").unwrap().unwrap();
+                before = Some((r.outputs.get("review-response").cloned(), r.replies));
+            }
+        },
+        |_, d| matches!(stage(d, "ACME-160"), Stage::Exception { .. }),
+    );
+
+    let (accepted_output, owed) = before.expect("the later batch's judgment ran");
+    let first_output = accepted_output.expect("the first batch's judgment was accepted");
+    let first: Value =
+        serde_json::from_str(&std::fs::read_to_string(&first_output).unwrap()).unwrap();
+    assert_eq!(first["changeSummary"], "Nothing applied");
+    assert!(
+        env.events()
+            .iter()
+            .any(|e| e["event"] == "unreadable-output" && e["step"] == "review-response"),
+        "the later judgment was rejected"
+    );
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    let r = ovenspring_daemon::records::issue(&store, "ACME-160")
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.outputs.get("review-response"), Some(&first_output));
+    assert_eq!(r.replies, owed);
+}
+
 // AC: GH-58 design AC8: what the owner sees while the batch is judged and while it is checked.
 // Behavior: shared scenario with ACME-160 in the running sprint, read through its row of
 //     `GET /api/v1/overview` ->

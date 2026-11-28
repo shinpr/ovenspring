@@ -79,7 +79,7 @@ On #54 the reviewer asked that a failed settings save leave the destination and 
 
 #### Functional Requirements
 
-- FR1: When the executor's judgment of a comment batch applies at least one finding from a human change request, `code-review` checks the correction before `quality`. It receives each applied change-request finding (the comment's text and link, and which review it belongs to), the original text of that review even when its body was judged in an earlier batch, the executor's reason for it, and the correction's diff. It judges each finding separately. A finding is resolved only when the correction addresses every part of it that the executor applied.
+- FR1: When the executor's judgment of a comment batch applies at least one finding from a human change request, `code-review` checks the correction before `quality`. It receives each applied change-request finding (the comment's text and link, and which review it belongs to), the original text of that review even when its body was judged in an earlier batch, the executor's reason for it, and the correction's diff. It judges each finding separately, resolved or maintained against the failure the finding describes, as `factory/steps/code-review.md` defines them.
 - FR2: If the check leaves no applied finding maintained, the correction goes `quality → commit → push`.
 - FR3: If the check maintains an applied finding, the executor receives only the maintained findings, with what remains of each. After its judgment the work goes `quality → commit → push`, whatever it applies.
 - FR4: One check per comment batch. The executor's gap correction, a retry of the check after a failed launch, and the quality run never file another check for the same batch.
@@ -344,7 +344,7 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
    - `take_finished` calls `owe_replies` for a comment `review-response` only when its output is kept under `review-response`. That is the batch judgment, which completes under `Owed`/`None`, before the flow applies the fact. The gap judgment is kept under `comments-check-judgment` and leaves the owed replies as they are.
    - The comments source file is added to the references of `code-review` under `Corrected::PrComments`, as it is for `review-response`.
    - `request_text`:
-     - `code-review` under `PrComments`: "Check whether the correction of {key}'s pull request comments addresses each change a reviewer requested that the executor applied, as `prior_feedback` gives them. The comments source gives the text of the review each one belongs to. A finding is resolved only when the correction addresses every part of it the executor applied."
+     - `code-review` under `PrComments`: "Check whether the correction of {key}'s pull request comments addresses each change a reviewer requested that the executor applied, as `prior_feedback` gives them. The comments source gives the text of the review each one belongs to."
      - `review-response` under `PrComments` with a filed check: "Complete the correction of {key}'s pull request comments where the review of the correction found it incomplete; each finding names what remains."
      - The batch judgment's text is unchanged.
 

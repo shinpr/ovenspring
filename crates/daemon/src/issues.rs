@@ -874,12 +874,12 @@ impl Daemon {
         let step = item.front.step;
         self.update_issue(&key, |r| {
             r.last_item = Some(archived.display().to_string());
-            // The archive retains failed attempts. Only a usable result replaces the
-            // review evidence a retry will receive.
-            let failed_check = step.is_check()
-                && !matches!(&fact, Fact::Done {output, ..}
-                if output.check_result() != Some(ovenspring_core::output::CheckResult::Blocked));
-            if item.front.status == Status::Done && !failed_check {
+            // The archive retains failed attempts. Only an output the factory accepted, and for
+            // a check a usable result, replaces the evidence a retry receives or owes replies.
+            let accepted = matches!(&fact, Fact::Done {output, ..}
+                if !step.is_check()
+                    || output.check_result() != Some(ovenspring_core::output::CheckResult::Blocked));
+            if accepted {
                 let key = crate::handoff::kept_under(&r.flow, step, unit);
                 let found = fs::read_to_string(&item.front.out)
                     .ok()
@@ -1557,7 +1557,7 @@ fn comment_correction_request(record: &IssueRecord, step: Step) -> Option<String
         record.flow.change_request_check == Some(ovenspring_core::flow::ChangeRequestCheck::Filed);
     if step == Step::CodeReview {
         return Some(format!(
-            "Check whether the correction of {key}'s pull request comments addresses each change a reviewer requested that the executor applied, as `prior_feedback` gives them. The comments source gives the text of the review each one belongs to. A finding is resolved only when the correction addresses every part of it the executor applied."
+            "Check whether the correction of {key}'s pull request comments addresses each change a reviewer requested that the executor applied, as `prior_feedback` gives them. The comments source gives the text of the review each one belongs to."
         ));
     }
     if step != Step::ReviewResponse {
