@@ -29,7 +29,7 @@ The product goal says where the product is heading, and the sprint purpose says 
 
 ## Review scope
 
-On the first review, report together the concrete defects that prevent the next step from delivering the required outcome. For each, say what observable result will close it.
+On the first review, report together the concrete defects that prevent the next step from delivering the required outcome.
 
 On a return, judge each finding's latest remaining question against the agreed outcome and existing guarantees. Keep it open only when evidence shows how a supported use can still violate one of them. If only the proposed fix requires the disputed condition, withdraw that demand. Close a satisfied finding. State only the remaining failure in reconciliation evidence for an open finding. Revisit a settled judgment only where the correction directly invalidates its evidence, whoever made the correction.
 
