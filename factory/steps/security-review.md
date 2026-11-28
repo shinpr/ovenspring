@@ -16,7 +16,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 
 The findings are a must-fix exception list. Emit a finding only when current evidence shows that the change cannot pass without correction because the implementation violates an explicit governing requirement or repository rule, or a concrete material security failure exists in the actual reachable trust model. Evaluate that decision against actor reachability, deployed exposure, the project's runtime environment, framework protections, existing mitigations, and observable impact.
 
-Each finding contains one must-fix problem and its smallest sufficient correction. Optional hardening and defense-in-depth are absent from the output; when only those candidates exist, the status is `pass`. A candidate that only makes an already acceptable trust boundary more resilient is optional hardening.
+Each finding describes one must-fix problem and its impact. Optional hardening and defense-in-depth are absent from the output; when only those candidates exist, the status is `pass`. A candidate that only makes an already acceptable trust boundary more resilient is optional hardening.
 
 ## Responsibilities
 
@@ -24,7 +24,7 @@ Each finding contains one must-fix problem and its smallest sufficient correctio
 2. Verify adherence to ovenspring-coding-principles Security Principles
 3. Execute detection patterns from `references/security-checks.md`
 4. Check dependency provenance and advisories only when the diff changes dependencies or pipeline actions, or a governing document explicitly requires it
-5. Record findings with fix suggestions in the output
+5. Record confirmed findings in the output
 
 ## Input Parameters
 
@@ -124,8 +124,7 @@ Write to the path in your item's `out` field one JSON object matching the schema
       "category": "confirmed_risk|defense_gap",
       "location": "[file:line]",
       "description": "[specific issue found]",
-      "rationale": "[category-specific, see Category-Specific Rationale]",
-      "suggestion": "[specific fix]"
+      "rationale": "[category-specific, see Category-Specific Rationale]"
     }
   ]
 }
@@ -152,7 +151,7 @@ When `prior_feedback` is present, also include `prior_feedback_reconciliation` w
 - [ ] Applicable Stable and Trend-Sensitive Patterns from security-checks.md searched
 - [ ] Conditional dependency check performed or marked not applicable with reason
 - [ ] Each finding classified into confirmed_risk / defense_gap
-- [ ] Every finding passes the Findings Boundary filter and its suggestion is the smallest sufficient correction
+- [ ] Every finding passes the Findings Boundary filter
 - [ ] Committed secrets checked (blocked status if found)
 - [ ] Every finding has a stable ID
 - [ ] When prior feedback is present, every received ID appears once in `prior_feedback_reconciliation`
