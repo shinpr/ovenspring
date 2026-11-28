@@ -1080,6 +1080,31 @@ fn start_runs_one_daemon_and_opens_its_dashboard_and_stop_ends_it() {
     assert!(stopped_again.status.success(), "{stopped_again:?}");
 }
 
+// Behavior: a log holding an earlier daemon's line -> `ovenspring start` with a state directory
+//     the daemon cannot open (a file where its board directory goes) -> `start` fails and its
+//     error carries what this daemon wrote before it ended, not the earlier line, so the reason
+//     reaches whoever ran `start` without the log file.
+// @lane: integration
+// @dependency: the executable's start and daemon commands
+#[test]
+fn start_reports_what_the_daemon_wrote_when_it_ends_before_serving() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.state()).unwrap();
+    std::fs::write(env.state().join("daemon.log"), "an earlier daemon's line\n").unwrap();
+    std::fs::write(env.state().join("board"), "").unwrap();
+
+    let start = env.run(&["start"]);
+
+    assert!(!start.status.success(), "{start:?}");
+    let error = String::from_utf8_lossy(&start.stderr);
+    assert!(error.contains("Oven Spring did not start"), "{error}");
+    assert!(
+        error.contains(&env.state().join("board/active").display().to_string()),
+        "{error}"
+    );
+    assert!(!error.contains("an earlier daemon's line"), "{error}");
+}
+
 /// A medium issue whose design review finds one thing its author applies, stopped at its Work
 /// Plan.
 fn recorded_issue_script() -> Value {
