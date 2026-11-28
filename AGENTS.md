@@ -1,6 +1,6 @@
 # Project Rules
 
-This file defines the decision principles and authority boundaries that apply to every task. Use applicable skills and explicitly invoked recipes for detailed methods.
+This file defines the decision principles and authority boundaries that apply to every task. Use applicable skills for detailed methods.
 
 ## Outcome and Authority
 
@@ -18,16 +18,13 @@ This file defines the decision principles and authority boundaries that apply to
 Resolve conflicts in this order:
 
 1. The user's explicit outcome, constraints, and exclusions
-2. Approved PRDs, ADRs, UI Specs, Design Docs, and Work Plans
+2. PRDs, ADRs, UI Specs, Design Docs, and Work Plans
 3. Executable code, configuration, tests, and public contracts
-4. Explicitly invoked recipes, applicable skills, and representative repository patterns
+4. Applicable skills and representative repository patterns
 5. Evidence-backed implementation judgment
-
-Resolve technical design, contract, architecture, dependency, persistence, and implementation conflicts through the owning workflow when those value boundaries remain true.
 
 - Use available skills when their descriptions match the current task, and read their instructions before acting
 - Treat a SKILL.md as a table of contents: read the references the task needs before acting, not SKILL.md alone, because models tend to take its summary and their own knowledge as enough
-- Treat only recipes explicitly invoked by the user as governing workflows
 
 ## Evidence and Uncertainty
 
@@ -58,21 +55,20 @@ Resolve technical design, contract, architecture, dependency, persistence, and i
 - Preserve unrelated user changes and keep the change boundary tied to the requested outcome and its causal dependencies
 - Treat no change, reuse, and evidence-backed rejection as valid outcomes
 
-## Skills, Recipes, and Delegation
+## Skills and Delegation
 
-- Follow the completion criteria of each applicable skill and explicitly invoked recipe
-- The user explicitly authorizes every subagent call named in an invoked recipe when its stated prerequisites are met and the call remains within the recipe's scope
+- Follow the completion criteria of each applicable skill
 - For each handoff, pass only the information the receiving agent uses to decide, act, or verify, and resolve decisions already determined by the governing sources
 - Use exact schemas at machine-consumed boundaries. Accept semantically equivalent evidence at human-reviewed boundaries
-- Keep governing artifacts unchanged unless the current request or invoked workflow assigns their update
+- Keep governing artifacts unchanged unless the current request assigns their update
 
 ## Review and Verification
 
 - Compare the result directly with the user request and governing sources before considering secondary improvements
-- Classify review findings as apply or decline. Apply findings that identify a requirement, correctness, compatibility, security, or verification failure. Leave Review Resolution for the parent value-boundary or irreversible-action gate only when its condition is met
+- Classify review findings as apply or decline. Apply findings that identify a requirement, correctness, compatibility, security, or verification failure
 - Use a verification boundary that directly and sufficiently observes the changed behavior or contract
 - Run applicable tests and static checks for the changed paths. Fix change-caused failures; distinguish unavailable checks and pre-existing failures in the report
-- Complete the task when the requested outcome is observable and the applicable workflow criteria are satisfied
+- Complete the task when the requested outcome is observable
 - For implementation work, report the outcome, changed paths, verification results, and material limitations or assumptions
 
 ## Communication and Working State
