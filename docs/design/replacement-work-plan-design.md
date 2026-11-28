@@ -86,7 +86,7 @@ During GH-9, the replacement Work Plan marked P1-T1..T3 complete (`state/plans/G
 - [ ] **AC-2** **When** decompose of a Work Plan written after implementation started completes with `"paths": []`, the system shall file `quality` next, with no `implement` before it. After quality passes, it shall commit and start the review round as for any finished build. (FR3)
 - [ ] **AC-3** **If** decompose completes with `"paths": []` and the issue has no `implement` run, **then** the system shall file `exception` for `decompose`, as today. **If** a decompose output is blocked, **then** the system shall file `exception` for `decompose`. **If** a completed decompose output has no `paths` field, **then** the system shall treat it as an invalid output. (Compatibility)
 - [ ] **AC-4** **When** `work-plan` is filed for an issue that has an `implement` run, its input shall carry `priorExecution`, listing every earlier `implement`, `test-review`, `quality`, `review-response`, `code-review` and `security-review` item of the issue, done or not, with its status, archived item path and output path. **If** the issue has no `implement` run, **then** the input shall carry no `priorExecution`. (FR1)
-- [ ] **AC-5** **While** a large change's plan was written after implementation started, the system shall file one `code-review` whose `implementationFiles` is "the change from origin/<base>". The committed branch shall then hold the files changed before and after the replacement. (FR4)
+- [ ] **AC-5** **While** a large change's plan was written after implementation started, the system shall file one `code-review` whose `implementationFiles` is "the change from origin/<base>", as an initial review: neither it nor the round's `security-review` receives `prior_feedback`, `previous_review` or `change_to_review` from an earlier round's output. The committed branch shall then hold the files changed before and after the replacement. (FR4)
 - [ ] **AC-6** **When** an `implement` or `quality` item filed with an empty task list runs after a Design Doc is recorded, its `governing_sources` shall name the issue's recorded PRD, Design Doc and Work Plan. (FR3)
 - [ ] **AC-7** **When** an issue's runs are listed, the system shall show a decompose run's task count only for the decompose item that installed the current task list. It shall show an implement run's task reference only for a launch that started after that installation, and the task's name only while no later decompose has launched. An issue with no recorded `Planned` fact lists as today. (FR5)
 - [ ] **AC-8** The `work-plan`, `plan-review` and `decompose` step definitions and the plan template shall state the replacement-plan rules in Selected Design § Step definitions. (FR1)
@@ -121,7 +121,7 @@ Line references are to `origin/main` at e201c3d (GH-52 merged), to which the iss
 
 | File/Function | Relevance |
 |---------------|-----------|
-| `crates/core/src/flow.rs:after_exception` | `Redesign` keeps `tasks/task/redo/redoing`. `Replan` clears them. Both reach `WorkPlan → PlanReview → Decompose → Planned` |
+| `crates/core/src/flow.rs:after_exception` | `Redesign` keeps `tasks/task/redo/redoing`. `Replan` clears them (removed by this design). Both reach `WorkPlan → PlanReview → Decompose → Planned` |
 | `crates/core/src/flow.rs:task_route`, `next_task_or_redo` | Advance from a finished task; route to `Quality` when none is left |
 | `crates/core/src/flow.rs:document_done` | Blocked document → `step_failed`; question → `ask` |
 | `crates/daemon/src/issues.rs:take_finished` | Archives every ended item; records `outputs` only for done ones |
@@ -140,7 +140,7 @@ Line references are to `origin/main` at e201c3d (GH-52 merged), to which the iss
 | factory/steps/work-plan.md:Update Mode | Work Plan after execution | transform | The step defines the replacement plan: plan from the worktree and the earlier runs `priorExecution` lists, only remaining tasks, an `Already Satisfied` record, no carried `[x]` tasks (AC-4, AC-8). | factory/steps/work-plan.md:91, :109; crates/daemon/src/handoff.rs:373-379 |
 | factory/steps/decompose.md:§2 | Every plan task becomes an executor run | preserve | Decompose stays a 1:1 transform. Because the replacement plan lists only remaining work, 1:1 runs only remaining work. It only gains the zero-task output (AC-8). | factory/steps/decompose.md:40, :82; crates/core/src/plan.rs:read_task; state/events.jsonl GH-9 2026-11-27T06:10:22Z Planned → implement items 06:10–06:13Z |
 | crates/daemon/src/issues.rs:planned | Per-task trees reset at every Planned | transform | Trees are still reset. A plan written after implementation started gets no review units, so its review is the whole change from `origin/<base>`, which includes pre-replacement work (AC-5). | crates/daemon/src/issues.rs:1061; handoff.rs:538-546 |
-| crates/core/src/flow.rs:after_exception Redesign | Redesign leaves old task state | transform | `Fact::Planned` resets `redo` and `redoing` with `task`, so both routes start the replacement at its first task (AC-1). `after_exception` is unchanged. | crates/core/src/flow.rs:1667-1670 vs 1659-1665 |
+| crates/core/src/flow.rs:after_exception Redesign, Replan | Redesign leaves old task state; Replan clears it | transform | `Fact::Planned` resets `redo` and `redoing` with `task`, so both routes start the replacement at its first task (AC-1). `Replan`'s own clearing of `tasks`, `redo`, `redoing` and `task` is removed: `Planned` does it, and the installed list stays in `flow.tasks` until the next `Planned` on both routes, which history reads (AC-7). | crates/core/src/flow.rs:1667-1670 vs 1659-1665; crates/daemon/src/history.rs:781 |
 | crates/daemon/src/history.rs:781-797 | Execution history of the previous plan | transform | Per the owner's "run record only": no plan versioning. Task metadata is shown only on runs of the decompose that installed the current list, found from the `Planned` fact. A task name read from a file that a later decompose may have rewritten is omitted (AC-7). | crates/daemon/src/history.rs:781-797, :800 heading_of; crates/daemon/src/records.rs fact_events |
 | crates/core/src/flow.rs:IssueState | Persisted issue state | preserve | No field is added. The signal is derived from the board archive. | crates/core/src/flow.rs:303-330, SavedIssueState 334-405 |
 | docs/design/factory-core-design.md:103 (AC-020) | Documented flow contract | transform | Updated with this design (Conflict-003, Conflict-004): AC-020, the step table's `decompose` and `quality` rows, § The review round, § Commits and § Issue states carry the replacement-plan cases. | docs/design/factory-core-design.md:103, :403, :406, :417, :423, :448-450 |
@@ -153,10 +153,10 @@ Line references are to `origin/main` at e201c3d (GH-52 merged), to which the iss
 ```yaml
 Change Target: planning and running work after implementation has started
 Direct Impact:
-  - crates/core/src/flow.rs: Fact::Planned arm (reset task/redo/redoing; empty list → Quality, else Implement on task 0)
+  - crates/core/src/flow.rs: Fact::Planned arm (reset task/redo/redoing; empty list → Quality, else Implement on task 0); Replan no longer clears the task state
   - crates/core/src/output.rs: a completed decompose names `paths` explicitly and may list none
   - crates/daemon/src/issues.rs: Daemon::prior_runs(); after_done routes only completed decompose to planned(); planned() first-plan guard and unit choice; commit() stages and commits only the Design Doc directory at DesignSync; file_step passes prior runs to Ctx
-  - crates/daemon/src/handoff.rs: Ctx.prior_runs; work-plan input priorExecution; executor_scope with empty tasks and recorded documents
+  - crates/daemon/src/handoff.rs: Ctx.prior_runs; work-plan input priorExecution; executor_scope with empty tasks and recorded documents; review_scope treats a round's first reviews as initial reviews
   - crates/daemon/src/history.rs: task metadata only for runs of the current plan's installation
   - factory/steps/work-plan.md, plan-review.md, decompose.md; plan-template.md
   - docs/design/factory-core-design.md
@@ -195,13 +195,14 @@ No Ripple Effect:
     - Write no completed (`[x]`) task: every task in a replacement plan is work to run. A plan whose obligations are all satisfied has zero tasks.
   - Update Mode: "Update only pre-execution plans" becomes: update mode rewrites a plan under review (preserve unaffected state). After execution began, follow *Replacement plan*.
   - Self-validation: "Together the tasks cover the complete implementation scope" becomes "the tasks and the `Already Satisfied` entries together cover…".
-- `plan-template.md`: an `## Already Satisfied` section, used only in a replacement plan, with rows of `Design Doc section/AC → evidence (files; run output path or command and result)`.
-- `factory/steps/plan-review.md` § Work Plan checks:
+  - § 5 Compose and write the plan: the sentence "Preserve completed task state during an update unless the requested change invalidates it" is removed; Update Mode carries the rule for a plan under review, and *Replacement plan* the rule after execution began.
+- `plan-template.md`: an `## Already Satisfied` section, used only in a replacement plan, with rows of `Design Doc section/AC → evidence (files; run output path or command and result)`. The Completion Criteria line "Every Design Doc obligation that is repository work is covered by at least one task" becomes "… is covered by a task, or in a replacement plan by an `Already Satisfied` entry", so a replacement plan with zero tasks can meet every criterion.
+- `factory/steps/plan-review.md` § Work Plan checks (input `priorExecution`, as the author received it):
   - An obligation counts as covered by a task or by an `Already Satisfied` entry whose evidence holds in the worktree.
   - Raise an issue for an entry whose evidence does not hold, for a task whose outcome the worktree and an applicable earlier result already prove, and for a task that redoes a completed task's unaffected work.
 - `factory/steps/decompose.md`: a Work Plan with no tasks yields no task file, and its output is `{"status": "completed", "paths": []}`. `Already Satisfied` entries are not tasks.
 
-**Flow.** In `item_ended` `Fact::Planned`, set `tasks`, `units`, `task = 0`, `redo.clear()` and `redoing = false`. Then `run(s, Step::Quality)` when `tasks` is empty, else `run(s, Step::Implement)`. The new list is dispatched directly, not through `next_task_or_redo`, which advances from a finished task. The `step_failed(Decompose)` branch for an empty list is removed from the flow.
+**Flow.** In `item_ended` `Fact::Planned`, set `tasks`, `units`, `task = 0`, `redo.clear()` and `redoing = false`. Then `run(s, Step::Quality)` when `tasks` is empty, else `run(s, Step::Implement)`. The new list is dispatched directly, not through `next_task_or_redo`, which advances from a finished task. The `step_failed(Decompose)` branch for an empty list is removed from the flow. In `after_exception`, `Replan` no longer clears `tasks`, `redo`, `redoing` and `task` (it still redirects the author and runs `WorkPlan`); `Fact::Planned` resets them, as after a `Redesign`. Until then nothing reads them: the issue is in planning, not in `Implement` or `Quality`.
 
 **Daemon.**
 
@@ -224,11 +225,13 @@ No Ripple Effect:
 - `handoff.rs`:
   - `Ctx` gains `prior_runs: &[PriorRun]`.
   - `Document::WorkPlan` entries gain `("priorExecution", …)` when one prior run is an `implement`. The text opens with "Implementation of this issue began under an earlier Work Plan; the worktree holds its work, committed or not. Earlier runs, oldest first:". One line per run follows: `<step> <status>: item <archived item path>, output <out path>`.
+  - The `plan-review` (WorkPlan) entries carry the same `priorExecution`, so the reviewer can check `Already Satisfied` evidence and redundant tasks against the earlier runs; `file_step` reads `prior_runs(key)` for `plan-review` filings too.
   - `executor_scope` with empty tasks: when a Design Doc is recorded, return `governing_sources = governing_documents(record, issue)`. Otherwise keep the small-scale `direct_scope` and issue entries.
+  - `review_scope`: a `code-review` or `security-review` filed in round 1 (`start_round` opens every round at 1; rechecks are 2 and later) is an initial review, as a test review's first run already is: no `prior_feedback`, `previous_review` or `change_to_review`. Its key (`code-review/1`, `security-review`) can still hold an earlier round's output and the receiver's dispositions, for example when the lead redesigned after a blocked `quality` during that round's correction; those stay in `outputs` and the run record. Rechecks of the new round read the new round's own outputs (AC-5).
 - `history.rs`:
   - From `records::fact_events`, take the time `T` of the issue's latest `Planned` fact.
   - The *installing decompose* is the issue's last decompose item whose launch started before `T`.
-  - In `detail`, `d.tasks` (decompose) is set only for that item's rows. `d.task` (implement) is set only for a launch that started after `T`. Its number and count come from the installed list (`flow.tasks`), which does not change until the next `Planned`.
+  - In `detail`, `d.tasks` (decompose) is set only for that item's rows. `d.task` (implement) is set only for a launch that started after `T`. Its number and count come from the installed list (`flow.tasks`), which does not change until the next `Planned` (neither `Redesign` nor `Replan` clears it).
   - `d.task.name` (`heading_of`, read from the live file) is set only while no decompose item of the issue has a launch that started after the installing decompose's launch. A later decompose, pending or refused, may have rewritten the ordinal file at that path, so the name can no longer be established from it and is omitted rather than shown wrong. Number and count stay.
   - With no `Planned` fact for the issue, rows are shown as today.
 
@@ -274,7 +277,7 @@ Output:
 #### work-plan input `priorExecution`
 
 ```yaml
-Contract: work-plan item input entry
+Contract: work-plan and plan-review item input entry
 Input: Daemon::prior_runs(key) (board archive)
 Output:
   Type: text; present only when an implement item of the issue has ended
@@ -332,7 +335,7 @@ System Invariants:
 1. **Flow and daemon route (AC-1, AC-2, AC-3, AC-6, AC-9, AC-10)**: `prior_runs()`, `output.rs` decompose rule, `after_done` status gate, `planned()` guard, `Fact::Planned` arm, `executor_scope`, `commit()` DesignSync staging.
    - Technical Reason: this is the riskiest premise, that a redesign after a blocked attempt reaches quality and then the round with no implement, and with the implementation still uncommitted at the design commit. Everything else assumes it.
    - Prerequisites: none. The issue branch was fast-forwarded to `origin/main` e201c3d in this design step.
-2. **Review scope (AC-5)**: unit choice in `planned()`. Depends on 1.
+2. **Review scope (AC-5)**: unit choice in `planned()`; `review_scope`'s initial review for a round's first reviews. Depends on 1.
 3. **Work-plan input and step definitions (AC-4, AC-8)**: `Ctx.prior_runs`, `priorExecution`, `work-plan.md`, `plan-review.md`, `decompose.md`, `plan-template.md`. Depends on 1 (`prior_runs`).
 4. **History (AC-7)**: `history.rs`. Independent of 2–3. `docs/design/factory-core-design.md` was updated with this design (AC-020, the `decompose` and `quality` rows, § The review round, § Commits, § Issue states); the implementation keeps the code in agreement with it.
 
@@ -387,6 +390,8 @@ N/A. No database. The persisted state format is unchanged.
   - Flow unit tests in `flow.rs`:
     - `Planned` with one task → `Implement`, `task == 0`. With three tasks → `Implement`, `task == 0`. With zero tasks → `Quality`.
     - `Planned` after a state with `redo=[2], redoing=true` → implement task 0, with `redo` empty and `redoing == false`.
+    - `replan` from an exception with an installed list of two tasks → `work-plan`, with `tasks` still that list; the following `Planned` replaces it.
+  - `handoff.rs` unit test (AC-5): a record whose `code-review/1` output has findings and whose `review-response` output disposes them. A `code-review` unit 1 filed in round 1 gets no `prior_feedback`, `previous_review` or `change_to_review`; the same filing in round 2 gets `prior_feedback` with those dispositions.
   - `output.rs` unit tests: `{"status":"completed","paths":[]}` is accepted for `decompose`; `{"status":"completed"}` is refused for `decompose`; an empty-paths completed output is refused for `work-plan`.
   - History unit tests (`launch_rows_of` pattern), with fact events:
     - Plan installed at T, an implement launched before T and one after T: only the later one has its task.
@@ -424,7 +429,7 @@ N/A. No database. The persisted state format is unchanged.
 |------|--------|-------------|------------|
 | A broken replacement decompose returns `paths: []` for a plan that has tasks, and the remaining work is skipped | Medium | Low | Quality and the review round check the change against the Design Doc and Work Plan; code-review's findings send the work back |
 | The lead's `Already Satisfied` evidence is wrong or cites a stale result | Medium | Low | plan-review verifies each entry in the worktree; the review round covers the whole change |
-| An executor's pending edit to a file under the Design Doc directory is committed at DesignSync | Low | Low | Only documentation is affected. Quality still runs before push, and the review covers the whole change |
+| An executor's pending edit to a file under the Design Doc directory is committed at DesignSync | Low | Low | Only documentation is affected, and it is committed as the design author's own documents are: at DesignSync, after the design checks that read the directory as the worktree holds it, under the repository's commit hooks. The lead still sees it in `git diff origin/<base>`; quality runs before push, and the review covers the whole change |
 
 ## References
 
@@ -432,7 +437,7 @@ N/A. No database. The persisted state format is unchanged.
 - Owner's answer: `state/sources/answers/GH-41-spec-29.md`
 - Requirements: `state/outputs/20261128-203930-requirements-GH-41.json`
 - Codebase analysis: `state/outputs/20261128-204048-codebase-analysis-GH-41.json`
-- Review findings judged: `state/sources/handoffs/20261128-210005-design-GH-41-correction_findings.json` (I001–I007, all applied); `state/sources/handoffs/20261128-210759-design-GH-41-correction_findings.json` (I004, I007 returns, applied); `state/sources/handoffs/20261128-211252-design-GH-41-correction_findings.json` (Conflict-001–004, all applied)
+- Review findings judged: `state/sources/handoffs/20261128-210005-design-GH-41-correction_findings.json` (I001–I007, all applied); `state/sources/handoffs/20261128-210759-design-GH-41-correction_findings.json` (I004, I007 returns, applied); `state/sources/handoffs/20261128-211252-design-GH-41-correction_findings.json` (Conflict-001–004, all applied); work-plan review `state/sources/handoffs/20261128-212257-work-plan-GH-41-correction_findings.json` (I001, I002, I005 applied here; I003 declined; I004 in the test skeleton)
 - `docs/design/correction-under-way-design.md` (AC4, State Transitions)
 - `git-commit(1)` § `--only`, § `<pathspec>`
 - `docs/prd/oven-spring-prd.md` (AC-020); `docs/design/factory-core-design.md` (AC-020, AC-021, § The review round)

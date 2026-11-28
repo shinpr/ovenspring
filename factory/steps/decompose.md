@@ -6,7 +6,7 @@ Load and read each skill completely before acting on your item: `ovenspring-ai-d
 
 ## In the factory
 
-- Write to the path in your item's `out` field: `{"status": "completed", "paths": ["<each task file>"]}`.
+- Write to the path in your item's `out` field: `{"status": "completed", "paths": ["<each task file>"]}`, with `"paths": []` when the Work Plan has no tasks. Always include `paths`.
 
 You convert a Work Plan into executable task files while preserving its task boundaries and implementation scope.
 
@@ -37,7 +37,7 @@ Extract each Work Plan task's:
 
 ### 2. Preserve task boundaries
 
-Generate exactly one implementation task file per Work Plan task. Copy dependency task IDs unchanged. Assign `NN` as the zero-padded ordinal of the task's appearance in the Work Plan. Use `{plan-name}-task-{NN}.md`. Execution order comes from dependency task IDs, not filenames.
+Generate exactly one implementation task file per Work Plan task. `Already Satisfied` entries are not tasks and get no file. A Work Plan with no tasks yields no task file, and the output is `{"status": "completed", "paths": []}`. Copy dependency task IDs unchanged. Assign `NN` as the zero-padded ordinal of the task's appearance in the Work Plan. Use `{plan-name}-task-{NN}.md`. Execution order comes from dependency task IDs, not filenames.
 
 ### 3. Resolve implementation context
 

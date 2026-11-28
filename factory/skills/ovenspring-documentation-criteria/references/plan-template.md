@@ -23,6 +23,8 @@ Use the implementation approach and dependency order from the Design Doc.
 
 Whole-repository quality assurance stays outside the plan as a separate execution responsibility.
 
+A replacement plan whose obligations are all under `Already Satisfied` has no phase and no task.
+
 ### Phase 1: [First implementation outcome]
 
 #### Tasks
@@ -47,9 +49,17 @@ Whole-repository quality assurance stays outside the plan as a separate executio
   - **Primary failure**: [optional]
   - **Observable check**: [optional]
 
+## Already Satisfied
+
+Replacement plans only (written after implementation began); omit this section otherwise. One row per obligation an earlier run or a check already proves in the current worktree. These are not tasks.
+
+| Design Doc section/AC | Evidence (files; run output path, or command and result) |
+|---|---|
+| [docs/design/XXX.md § Section / AC-N] | [files]; [output path from priorExecution, or command and its result] |
+
 ## Completion Criteria
 
-- [ ] Every Design Doc obligation that is repository work is covered by at least one task
+- [ ] Every Design Doc obligation that is repository work is covered by a task, or in a replacement plan by an `Already Satisfied` entry
 - [ ] Every task cites each directly constraining governing section and applicable AC
 - [ ] Every task produces a repository implementation outcome required by its source
 - [ ] Dependencies permit execution in the listed order

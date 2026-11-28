@@ -941,11 +941,15 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
             done(s, *step, output, limits)
         }
         Fact::Planned { tasks, units } if s.stage == Stage::running(Step::Decompose) => {
+            // A new list starts at its first task; nothing of the previous list is redone. An
+            // empty list is a plan whose work the worktree already holds: its checks follow.
             s.tasks.clone_from(tasks);
             s.units = units.len().max(1);
             s.task = 0;
+            s.redo.clear();
+            s.redoing = false;
             if s.tasks.is_empty() {
-                step_failed(s, Step::Decompose)
+                run(s, Step::Quality)
             } else {
                 run(s, Step::Implement)
             }
@@ -1658,10 +1662,6 @@ fn after_exception(s: &mut IssueState, action: ExceptionAction) -> Vec<Action> {
         ExceptionAction::Retry => retry(s, &failed),
         ExceptionAction::Replan => {
             redirect_author(s, Document::WorkPlan, &failed);
-            s.tasks.clear();
-            s.redo.clear();
-            s.redoing = false;
-            s.task = 0;
             run(s, Step::WorkPlan)
         }
         ExceptionAction::Redesign => {
@@ -2197,7 +2197,14 @@ mod tests {
                 ),
                 (document("work-plan"), vec!["plan-review"]),
                 (doc_pass("plan-review"), vec!["decompose"]),
-                (document("decompose"), vec![]),
+                (
+                    done(
+                        "decompose",
+                        json!({"status": "completed",
+                               "paths": ["tasks/plan-task-01.md", "tasks/plan-task-02.md"]}),
+                    ),
+                    vec![],
+                ),
                 (planned(2, 1), vec!["implement"]),
                 (implemented(false), vec!["implement"]),
                 (implemented(false), vec!["quality"]),
@@ -2761,6 +2768,115 @@ mod tests {
             Limits::default(),
         );
         assert_eq!(names(&actions), ["implement"]);
+    }
+
+    // AC: GH-41 (replacement-work-plan design AC-1, AC-2): a new task list starts at its first
+    //     task, whatever the previous list left to redo, and an empty one goes to quality.
+    #[test]
+    fn a_new_task_list_starts_at_its_first_task_or_goes_to_quality_when_empty() {
+        for (tasks, first) in [
+            (1, Step::Implement),
+            (3, Step::Implement),
+            (0, Step::Quality),
+        ] {
+            let (s, actions) = step(
+                &at(running("decompose")),
+                &planned(tasks, 1),
+                Limits::default(),
+            );
+            assert_eq!(
+                (names(&actions), s.task, s.tasks.len()),
+                (vec![first.to_string()], 0, tasks),
+                "{tasks} tasks"
+            );
+        }
+
+        let mid_redo = IssueState {
+            tasks: planned_tasks(3),
+            task: 1,
+            redo: vec![2],
+            redoing: true,
+            ..at(running("decompose"))
+        };
+        let (s, actions) = step(&mid_redo, &planned(2, 1), Limits::default());
+        assert_eq!(names(&actions), ["implement"]);
+        assert_eq!((s.task, s.redo.clone(), s.redoing), (0, vec![], false));
+        let filed = calls_for(&s);
+        assert_eq!(filed[0].task, Some(0));
+    }
+
+    #[test]
+    fn a_replan_keeps_the_installed_task_list_until_the_new_one_is_planned() {
+        let s = IssueState {
+            tasks: planned_tasks(2),
+            task: 1,
+            ..at(Stage::Exception {
+                cause: Cause::Step {
+                    step: Step::Implement,
+                },
+                resume: None,
+            })
+        };
+        let s = drive(
+            s,
+            vec![(
+                done("exception", json!({"action": "replan", "note": "n"})),
+                vec!["work-plan"],
+            )],
+            Limits::default(),
+        );
+        assert_eq!(s.tasks, planned_tasks(2));
+        let s = drive(
+            s,
+            vec![
+                (document("work-plan"), vec!["plan-review"]),
+                (doc_pass("plan-review"), vec!["decompose"]),
+                (planned(1, 1), vec!["implement"]),
+            ],
+            Limits::default(),
+        );
+        assert_eq!((s.tasks, s.task), (planned_tasks(1), 0));
+    }
+
+    // AC: GH-41 (replacement-work-plan design AC-10, round side): a round's Design Doc correction
+    //     whose design sync the lead sends back with `redesign` returns to the round's rechecks
+    //     after the design commit, not to a new plan.
+    #[test]
+    fn a_rounds_design_sync_redesigned_by_the_lead_returns_to_the_rechecks_without_a_new_plan() {
+        let state = IssueState {
+            correction: Some(Correction::Round),
+            check: Some(Check::DesignSync),
+            review_round: 1,
+            tasks: planned_tasks(2),
+            task: 1,
+            round: Round {
+                number: 1,
+                correcting: [Review::CodeReview { unit: 1 }].into(),
+                ..Round::default()
+            },
+            ..at(running("design-sync"))
+        };
+        drive(
+            state,
+            vec![
+                (
+                    Fact::Stuck {
+                        step: Step::DesignSync,
+                        unit: None,
+                    },
+                    vec!["exception"],
+                ),
+                (
+                    done("exception", json!({"action": "redesign", "note": "n"})),
+                    vec!["design"],
+                ),
+                (
+                    revised("design", &json!([apply("C001", None)])),
+                    vec!["commit after design-sync", "code-review/1"],
+                ),
+            ],
+            Limits::default(),
+        );
     }
 
     #[test]

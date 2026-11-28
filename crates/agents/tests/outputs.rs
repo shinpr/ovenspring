@@ -218,6 +218,11 @@ fn spec_samples() -> Samples {
 /// The Design Doc, its checks, and the planning that follows it.
 fn design_samples() -> Samples {
     let document_review = document_review();
+    let mut work_plan = document("WorkPlan");
+    // Only decompose may name no file it wrote.
+    work_plan
+        .1
+        .push(json!({"status": "completed", "documentType": "WorkPlan", "paths": []}));
     vec![
         (
             "design",
@@ -270,12 +275,21 @@ fn design_samples() -> Samples {
             ],
             vec![json!({"generatedFiles": {}})],
         ),
-        ("work-plan", document("WorkPlan").0, document("WorkPlan").1),
+        ("work-plan", work_plan.0, work_plan.1),
         ("plan-review", document_review.0, document_review.1),
         (
             "decompose",
-            vec![json!({"status": "completed", "paths": ["/s/plans/tasks/a-task-01.md"]})],
-            vec![json!({"status": "completed", "paths": []})],
+            // A plan with no task left writes no task file, and says so with `[]`.
+            vec![
+                json!({"status": "completed", "paths": ["/s/plans/tasks/a-task-01.md"]}),
+                json!({"status": "completed", "paths": []}),
+                json!({"status": "blocked", "reason": "the plan's tasks depend on each other"}),
+            ],
+            vec![
+                json!({"status": "completed"}),
+                json!({"status": "completed", "path": "/s/plans/a.md"}),
+                json!({"status": "completed", "paths": [""]}),
+            ],
         ),
     ]
 }

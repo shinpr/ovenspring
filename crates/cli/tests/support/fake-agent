@@ -9,7 +9,8 @@ Without a script it handles an `implement` item with a fixed change. With `agent
 next to its directory, it follows the script: for each step, a list of runs used in order per
 issue (a `step@issue` key overrides `step` for that issue), each
 `{"change": {"path", "content"}?, "files": [{"path", "content"}]?, "git": [[args]]?, "output": {...},
-"status"?}` (a change appends to a worktree file; `files` writes files anywhere), or
+"status"?}` (a change appends to a worktree file; `files` writes files anywhere; `git` runs after
+both, as an agent stages what it wrote), or
 `{"fail": "overloaded" | "fatal"}` to exit as the CLI does on those errors, or `{"crash": true}` to exit
 with an error and record nothing (as a CLI does when it cannot continue a session), recording the error
 in the session where the real CLI keeps it (under `home/` next to its directory), or `{"hang": true,
@@ -149,13 +150,13 @@ if prepare or os.path.exists(script_path):
             json.dump({"agent": os.getpid()}, f)
         while not os.path.exists(os.path.join(root, f"release-{issue}-{step}")):
             time.sleep(0.05)
-    for args in run.get("git", []):
-        subprocess.run(git + args, check=True)
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     if run.get("change"):
         change(run["change"]["path"], run["change"]["content"])
     for f in run.get("files", []):
         change(f["path"].replace("$STATE", state), f["content"])
+    for args in run.get("git", []):
+        subprocess.run(git + args, check=True)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     output = json.dumps(run.get("output")).replace("$SHA", sha).replace("$STATE", state)
     refs = re.search(r"^refs: (.*)$", text, re.M)
     sources = [r.strip() for r in (refs.group(1).split(",") if refs else []) if "/sources/comments/" in r]

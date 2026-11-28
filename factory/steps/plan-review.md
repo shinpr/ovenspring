@@ -18,6 +18,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **requirement_context**: Exact PRD path, or the orchestrator's unchanged convergence record only when there is no PRD
 - **codebase_analysis**: Compact codebase analysis JSON used by the author, when supplied
 - **ui_analysis**: UI analysis JSON used by the author, when supplied
+- **priorExecution**: present once implementation of the issue has begun, as the Work Plan author received it: the earlier runs, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the target is a replacement plan
 - **prior_feedback**: On a rerun, your findings with the author's judgment of each: applied or declined, with its reason
 
 Verify each target exists. Follow a cited source only when it can change an in-scope finding or the verdict.
@@ -41,7 +42,8 @@ Verify current external facts from authoritative sources only when an ADR select
 
 ### Work Plan
 
-- Every Design Doc obligation that is repository work is covered by a task, and every task produces a repository outcome required by a cited governing section or acceptance criterion.
+- Every Design Doc obligation that is repository work is covered by a task, or by an `Already Satisfied` entry whose evidence holds in the worktree, and every task produces a repository outcome required by a cited governing section or acceptance criterion.
+- When `priorExecution` is present, read the worktree (`git status`, `git diff origin/<base>`) and the runs it lists, and raise an issue for an `Already Satisfied` entry whose evidence does not hold in the worktree, for a task whose outcome the worktree and an applicable earlier result already prove, and for a task that redoes a completed task's unaffected work. An earlier result applies when the files it verified are unchanged since it ran and the revised Design Doc states the obligation and its check as before.
 - Task count and order follow real dependency and independently completable-outcome boundaries.
 - The first representative vertical proof occurs at the earliest point permitted by those dependencies; generated test skeletons are consumed at the first task where their boundary becomes executable.
 - Verification is executable from repository artifacts or the task's own changes, and design detail is referenced rather than re-selected or copied.

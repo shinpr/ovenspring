@@ -30,7 +30,8 @@ use support::fake_github::{FakeGitHub, Planned, PlannedReview, fails_first};
 use support::recording::RecordingTracker;
 use support::recording::{RecordingChannel, Sent};
 use support::scripts::{
-    always_passing, designed, filed_steps, quality_pass, requiring_test, stage, straight,
+    always_passing, designed, filed_steps, implement_run, quality_pass, requiring_test, stage,
+    straight,
 };
 use support::{Env, QUICK, daemon, daemon_timed, git, push_as_person, run_until, services};
 
@@ -2908,4 +2909,704 @@ fn the_reply_names_the_branch_head_when_the_correction_commits_nothing() {
         .unwrap();
     assert_ne!(head, factory, "the base's merge moved the branch head");
     assert_answered_after_the_push_of(&env, &gh, head);
+}
+
+/// A medium issue whose first plan has `first` tasks: the first task passes its test review, the
+/// second ends blocked, and the lead sends the issue back to design. The design is revised, and the
+/// replacement plan is decomposed by the script's second `decompose` run.
+fn redesigned_after_a_blocked_task(
+    key: &str,
+    first: &[(&str, &str)],
+) -> serde_json::Map<String, Value> {
+    let mut script = designed(key, &[], first);
+    let doc = format!("docs/design/{key}.md");
+    script.insert(
+        format!("design@{key}"),
+        json!([
+            {"change": {"path": doc, "content": format!("# {key}\n")},
+             "output": {"status": "completed", "documentType": "DesignDoc", "path": doc}},
+            {"change": {"path": doc, "content": "Revised after the blocked task.\n"},
+             "output": {"status": "completed", "documentType": "DesignDoc", "path": doc}}
+        ]),
+    );
+    script.insert(
+        format!("exception@{key}"),
+        json!([{"output": {"action": "redesign", "note": "The task needs a revised design."}}]),
+    );
+    script
+}
+
+/// A decompose run that writes one task file per `(id, dependencies)` and reports them.
+fn decompose_run(key: &str, tasks: &[(&str, &str)]) -> Value {
+    let path = |id: &str| format!("$STATE/plans/tasks/{key}-task-{id}.md");
+    let files: Vec<Value> = tasks
+        .iter()
+        .map(|(id, deps)| json!({"path": path(id), "content": support::scripts::task_file(id, deps)}))
+        .collect();
+    let paths: Vec<String> = tasks.iter().map(|(id, _)| path(id)).collect();
+    json!({"files": files, "output": {"status": "completed", "paths": paths}})
+}
+
+/// An executor's run that changes `path` and asks for a test review of it.
+fn tested_run(path: &str) -> Value {
+    let mut run = implement_run(path);
+    run["output"]["requiresTestReview"] = json!(true);
+    run
+}
+
+/// Approves the PRD of the large issue in the channel once its approval is asked for.
+fn approve_prd(d: &mut ovenspring_daemon::Daemon, channel: &RecordingChannel) {
+    let prd = |d: &ovenspring_daemon::Daemon| {
+        d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == DecisionKind::Prd)
+    };
+    run_until(d, 60, |_| {}, |d| prd(d).is_some());
+    channel.push_event(ChannelEvent::Action {
+        decision: prd(d).unwrap().id,
+        button: Button::Approve,
+        user: OWNER.into(),
+    });
+}
+
+/// The commits the factory made for the issue at `after`, oldest first.
+fn commits(env: &Env, issue: &str, after: &str) -> Vec<String> {
+    env.events()
+        .iter()
+        .filter(|e| e["event"] == "committed" && e["issue"] == issue && e["after"] == after)
+        .map(|e| e["sha"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The issue's filed steps and the factory's commits (`commit at <after>`), in the order the
+/// event log holds them.
+fn filed_and_committed(env: &Env, issue: &str) -> Vec<String> {
+    env.events()
+        .iter()
+        .filter(|e| e["issue"] == issue)
+        .filter_map(|e| match e["event"].as_str() {
+            Some("filed") if e["turn"] != "prepare" => Some(e["step"].as_str()?.to_owned()),
+            Some("committed") => Some(format!("commit at {}", e["after"].as_str()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The archived paths of the items filed for the issue's `step`, in the order they were filed.
+fn archived_paths(env: &Env, issue: &str, step: &str) -> Vec<std::path::PathBuf> {
+    env.events()
+        .iter()
+        .filter(|e| e["event"] == "filed" && e["issue"] == issue && e["step"] == step)
+        .filter(|e| e["turn"] != "prepare")
+        .map(|e| {
+            env.state()
+                .join(format!("board/archive/{}.md", e["item"].as_str().unwrap()))
+        })
+        .collect()
+}
+
+/// The items filed for the issue's `step`, as the archive holds them, in the order they were
+/// filed.
+fn filed_items(env: &Env, issue: &str, step: &str) -> Vec<String> {
+    env.events()
+        .iter()
+        .filter(|e| e["event"] == "filed" && e["issue"] == issue && e["step"] == step)
+        .filter(|e| e["turn"] != "prepare")
+        .map(|e| {
+            let name = e["item"].as_str().unwrap();
+            let archived = env.state().join(format!("board/archive/{name}.md"));
+            let active = env.state().join(format!("board/active/{name}.md"));
+            std::fs::read_to_string(archived)
+                .or_else(|_| std::fs::read_to_string(active))
+                .unwrap()
+        })
+        .collect()
+}
+
+/// The value of the input entry `field` in an item.
+fn field_of(item: &str, field: &str) -> Option<String> {
+    item.lines()
+        .find_map(|l| l.strip_prefix(&format!("{field}: ")))
+        .map(str::to_owned)
+}
+
+/// The runs a work-plan item's `priorExecution` lists: `<step> <status>`, the item and the output.
+fn prior_execution(item: &str) -> Vec<(String, String, String)> {
+    item.lines()
+        .skip_while(|l| !l.starts_with("priorExecution: "))
+        .skip(1)
+        .map_while(|l| {
+            let (run, rest) = l.split_once(": item ")?;
+            let (item, out) = rest.split_once(", output ")?;
+            Some((run.to_owned(), item.to_owned(), out.to_owned()))
+        })
+        .collect()
+}
+
+/// A medium issue whose only task's executor edits its file and ends blocked; the lead's
+/// `exception` runs follow `exceptions`, and the replacement plan's decompose reports `replanned`.
+fn blocked_then_replanned(
+    key: &str,
+    replanned: &Value,
+    exceptions: Value,
+) -> serde_json::Map<String, Value> {
+    let mut script = redesigned_after_a_blocked_task(key, &[("T1", "none")]);
+    script.insert(
+        format!("implement@{key}"),
+        json!([{"change": {"path": format!("src/{key}-T1.ts"), "content": "export\n"},
+                "status": "blocked"}]),
+    );
+    script.insert(
+        format!("decompose@{key}"),
+        json!([decompose_run(key, &[("T1", "none")]), {"output": replanned}]),
+    );
+    script.insert(format!("exception@{key}"), exceptions);
+    script
+}
+
+/// The daemon of a medium issue, whose checks pass.
+fn issue_daemon(env: &Env) -> ovenspring_daemon::Daemon {
+    daemon(
+        env,
+        services(
+            Arc::new(always_passing(env, requiring_test())),
+            Arc::new(RecordingChannel::default()),
+            Arc::new(RecordingTracker::default()),
+        ),
+    )
+}
+
+// GH-41: planning after implementation started.
+// Governing source: `docs/design/replacement-work-plan-design.md` (cited as "Design"), § Acceptance
+// Criteria, § Selected Design, § Test Boundaries, § Verification Strategy > Correctness Proof Method.
+// Proof contract shared by these tests (Design § Test Boundaries > Mock Boundary Decisions):
+// - Real: the daemon (`support::daemon`, driven by `run_until`), the flow, the board archive,
+//   `events.jsonl`, `handoff.rs` item inputs, and git in the `Env` worktree with its bare `origin`.
+//   The DesignSync and Quality commits must be the daemon's own `commit()`, never a test-made commit.
+// - Substituted outside the claim: agent CLIs (`Env::script_agents`; a scripted item `status`,
+//   worktree `change`/`files`, and exception actions), GitHub (`FakeGitHub`), channel and tracker
+//   (`RecordingChannel`, `RecordingTracker`).
+// - Oracles are literals from the script (file paths, task file names, steps); never read back from
+//   the daemon's own `prior_runs()` or `flow.tasks`.
+// Owned elsewhere (Design § Verification Strategy): `Fact::Planned` resetting `redo`/`redoing` and
+// a round's Design Doc correction after a `Redesign` resuming its rechecks (flow unit tests);
+// a completed decompose without `paths` and `[]` refused for other document steps (`output.rs`
+// unit tests); task metadata on runs (`history.rs` unit tests over a real `Store`, the
+// `launch_rows_of` pattern, which call the production `launch_rows`).
+
+// AC: GH-41 (Design AC-1): "When decompose of a Work Plan written after implementation started
+//     yields task files, the system shall file `implement` first for the first task file in
+//     dependency order, then each following task file. It shall file no `implement` for any task of
+//     the previous plan." AC-4: work-plan input carries `priorExecution` listing every earlier
+//     `implement`, `test-review`, ... item "done or not, with its status, archived item path and
+//     output path", and none when the issue has no `implement` run. AC-5: a large replacement plan
+//     gets one `code-review` of "the change from origin/<base>" whose branch holds the files changed
+//     before and after the replacement. AC-9: the DesignSync commit holds only the Design Doc
+//     directory; implementation edits, unstaged or already staged, wait for the Quality commit.
+//     AC-10 (build side): after a lead `Redesign` of a blocked `implement`, the DesignSync commit is
+//     followed by `test-design` and `work-plan`.
+// Behavior: a large issue (`large_script` pattern) whose first plan has two independent task files
+//     (two review units) -> task 1's `implement` edits `src/before_a`, is done, and its
+//     `test-review` passes -> task 2's `implement` edits `src/before_b`, creates `src/staged_e` and
+//     stages it with `git add`, and ends its item `blocked` -> `exception` answers
+//     `{"action":"redesign"}` -> design, its checks, DesignSync commit -> `test-design` ->
+//     `work-plan` -> `plan-review` -> `decompose` writes three new task files (ids distinct from
+//     the first plan's; the first plan's files stay on disk) and reports them as D, C, F, where D
+//     depends on C and F is independent (two review units if the replacement were split), each
+//     editing one new file (`src/after_c`, `src/after_d`, `src/after_f`) -> quality -> commit ->
+//     review.
+// Observable result:
+//     (1) the commit made at DesignSync after the redesign (`git show --name-only`) names only paths
+//         under `docs/design/`; at that commit `git status --porcelain` still shows `src/before_a`
+//         and `src/before_b` uncommitted and `src/staged_e` staged (`A `) and uncommitted;
+//     (2) in the event log, the successful DesignSync commit comes before the `test-design` then
+//         `work-plan` filed after the redesign;
+//     (3) the replacement `work-plan` item's `priorExecution` lists task 1's `implement` (done), its
+//         `test-review` (done) and task 2's `implement` (blocked), oldest first, each row with that
+//         run's own archived item path and the `out` its item names; the first plan's
+//         `work-plan` item has no `priorExecution`;
+//     (4) the `implement` items filed after the replacement decompose name exactly the three new
+//         task files in dependency order (C before D, its dependent), and none names a first-plan
+//         task file;
+//     (5) exactly one `code-review` item is filed for the round (the whole-change review keeps
+//         its existing `unit: 1` front matter), with `implementationFiles` "the change from
+//         origin/<base>", and the Quality commit comes before it in the event log;
+//         `git diff origin/<base>..HEAD --name-only` at that review lists `src/before_a`,
+//         `src/before_b`, `src/staged_e`, `src/after_c`, `src/after_d` and `src/after_f`, and the
+//         Quality commit holds those `src/` files.
+// Early verification (Design § Early Verification Point): (1), (3) and (4) are the first proof; if
+//     (1) or the archived blocked item fails, return to Design § Selected Design > Daemon.
+// @lane: integration
+// @dependency: daemon, flow, plan, handoff, board archive, real git (worktree index and bare
+//     `origin`), fake agent, FakeGitHub
+// Test: a_redesign_after_a_blocked_task_runs_only_the_replacement_plan_and_reviews_the_whole_change
+#[test]
+fn a_redesign_after_a_blocked_task_runs_only_the_replacement_plan_and_reviews_the_whole_change() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&large_redesign_script());
+    let channel = Arc::new(RecordingChannel::default());
+    let gh = Arc::new(always_passing(&env, requiring_test()));
+    let mut d = daemon(
+        &env,
+        services(gh, channel.clone(), Arc::new(RecordingTracker::default())),
+    );
+    d.begin_issue(LARGE_REDESIGN, "Order archive", vec![])
+        .unwrap();
+    approve_prd(&mut d, &channel);
+    let worktree = env.state().join("worktrees").join(LARGE_REDESIGN);
+    let mut at_design_commit = None;
+    run_until(
+        &mut d,
+        120,
+        |_| {
+            // What the worktree holds once the design commit after the redesign is made, before
+            // the replacement plan's first executor: the planning steps between write no file
+            // in the worktree.
+            if at_design_commit.is_none()
+                && commits(&env, LARGE_REDESIGN, "design-sync").len() == 2
+                && filed_items(&env, LARGE_REDESIGN, "implement").len() == 2
+            {
+                at_design_commit = Some(git(&worktree, &["status", "--porcelain"]));
+            }
+        },
+        |_| filed_steps(&env, LARGE_REDESIGN).contains(&"security-review".to_owned()),
+    );
+
+    assert_the_design_commit_waits_for_quality(
+        &env,
+        &at_design_commit.expect("the worktree was read at the design commit"),
+    );
+    assert_only_the_replacement_plan_runs(&env);
+    assert_the_replacement_plan_is_written_from_the_earlier_runs(&env);
+    assert_one_review_holds_the_work_before_and_after_the_redesign(&env);
+}
+
+const LARGE_REDESIGN: &str = "ACME-170";
+
+/// A large issue with two independent tasks: the first passes its test review, the second edits
+/// one file, creates and stages another, and ends blocked. The replacement plan has three new
+/// tasks, reported with D (which depends on C) before C, and F independent; each edits one new
+/// file.
+fn large_redesign_script() -> Value {
+    const KEY: &str = LARGE_REDESIGN;
+    let mut script = redesigned_after_a_blocked_task(KEY, &[("T1", "none"), ("T2", "none")]);
+    let runs = [
+        (
+            "requirements",
+            json!([support::scripts::requirements(KEY, "large")]),
+        ),
+        (
+            "scope-check",
+            json!([{"output": {"decision": "proceed", "structuralScale": "large", "uiSpec": false, "adrDecisionPoints": []}}]),
+        ),
+        (
+            "prd",
+            json!([support::scripts::document_run(
+                &format!("docs/prd/{KEY}-prd.md"),
+                "PRD"
+            )]),
+        ),
+        ("prd-review", json!([support::scripts::document_pass()])),
+        (
+            "implement",
+            json!([
+                tested_run("src/before_a"),
+                {"change": {"path": "src/before_b", "content": "export\n"},
+                 "files": [{"path": "src/staged_e", "content": "export\n"}],
+                 "git": [["add", "src/staged_e"]],
+                 "status": "blocked"},
+                implement_run("src/after_c"),
+                implement_run("src/after_d"),
+                implement_run("src/after_f")
+            ]),
+        ),
+        (
+            "test-review",
+            json!([{"output": {"status": "pass", "testFiles": ["src/before_a"], "reviewBasis": "task-verification"}}]),
+        ),
+        (
+            "decompose",
+            json!([
+                decompose_run(KEY, &[("T1", "none"), ("T2", "none")]),
+                decompose_run(KEY, &[("D", "C"), ("C", "none"), ("F", "none")])
+            ]),
+        ),
+    ];
+    for (step, run) in runs {
+        script.insert(format!("{step}@{KEY}"), run);
+    }
+    Value::Object(script)
+}
+
+/// (1) The design commit after the redesign holds the Design Doc alone; the implementation,
+/// staged or not, is still uncommitted in the worktree.
+fn assert_the_design_commit_waits_for_quality(env: &Env, status: &str) {
+    let worktree = env.state().join("worktrees").join(LARGE_REDESIGN);
+    let design_commit = commits(env, LARGE_REDESIGN, "design-sync")[1].clone();
+    assert_eq!(
+        git(
+            &worktree,
+            &["show", "--name-only", "--format=", &design_commit]
+        ),
+        "docs/design/ACME-170.md"
+    );
+    for entry in ["?? src/before_a", "?? src/before_b", "A  src/staged_e"] {
+        assert!(
+            status.lines().any(|l| l == entry),
+            "{entry} at the design commit:\n{status}"
+        );
+    }
+}
+
+/// (2), (4), (5) After the redesign: its checks, the design commit, `test-design` and the plan,
+/// whose three task files alone are implemented in dependency order, then quality, its commit and
+/// the review round.
+fn assert_only_the_replacement_plan_runs(env: &Env) {
+    let steps = filed_and_committed(env, LARGE_REDESIGN);
+    let after_exception: Vec<&str> = steps
+        .iter()
+        .skip_while(|s| *s != "exception")
+        .skip(1)
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        after_exception,
+        [
+            "design",
+            "design-review",
+            "design-sync",
+            "commit at design-sync",
+            "test-design",
+            "work-plan",
+            "plan-review",
+            "decompose",
+            "implement",
+            "implement",
+            "implement",
+            "quality",
+            "commit at quality",
+            "code-review",
+            "security-review"
+        ]
+    );
+    let tasks: Vec<String> = filed_items(env, LARGE_REDESIGN, "implement")
+        .iter()
+        .map(|item| field_of(item, "task_file").unwrap_or_default())
+        .collect();
+    assert_eq!(
+        tasks
+            .iter()
+            .map(|t| t.rsplit('/').next().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "ACME-170-task-T1.md",
+            "ACME-170-task-T2.md",
+            "ACME-170-task-C.md",
+            "ACME-170-task-D.md",
+            "ACME-170-task-F.md"
+        ]
+    );
+}
+
+/// (3) The replacement plan's input lists the earlier runs, oldest first, each with its own
+/// archived item and the output that item names; the first plan's has none. The replacement
+/// plan's review reads the same runs.
+fn assert_the_replacement_plan_is_written_from_the_earlier_runs(env: &Env) {
+    let plans = filed_items(env, LARGE_REDESIGN, "work-plan");
+    let reviews = filed_items(env, LARGE_REDESIGN, "plan-review");
+    assert!(!plans[0].contains("priorExecution"));
+    assert!(!reviews[0].contains("priorExecution"));
+    assert_eq!(
+        prior_execution(&reviews[reviews.len() - 1]),
+        prior_execution(&plans[1])
+    );
+    let implements = archived_paths(env, LARGE_REDESIGN, "implement");
+    let test_reviews = archived_paths(env, LARGE_REDESIGN, "test-review");
+    let row = |run: &str, item: &std::path::Path| {
+        let out = field_of(&std::fs::read_to_string(item).unwrap(), "out").unwrap();
+        (run.to_owned(), item.display().to_string(), out)
+    };
+    assert_eq!(
+        prior_execution(&plans[1]),
+        [
+            row("implement done", &implements[0]),
+            row("test-review done", &test_reviews[0]),
+            row("implement blocked", &implements[1]),
+        ]
+    );
+}
+
+/// (5) One review of the change from origin/develop, holding the work before and after the
+/// redesign, which the quality commit took.
+fn assert_one_review_holds_the_work_before_and_after_the_redesign(env: &Env) {
+    let worktree = env.state().join("worktrees").join(LARGE_REDESIGN);
+    let reviews = filed_items(env, LARGE_REDESIGN, "code-review");
+    assert_eq!(reviews.len(), 1);
+    assert!(reviews[0].contains("unit: 1\n"));
+    assert_eq!(
+        field_of(&reviews[0], "implementationFiles").as_deref(),
+        Some("the change from origin/develop")
+    );
+    let built = [
+        "src/after_c",
+        "src/after_d",
+        "src/after_f",
+        "src/before_a",
+        "src/before_b",
+        "src/staged_e",
+    ];
+    let reviewed = git(
+        &worktree,
+        &["diff", "--name-only", "origin/develop..HEAD", "--", "src"],
+    );
+    assert_eq!(reviewed.lines().collect::<Vec<_>>(), built);
+    let quality_commit = commits(env, LARGE_REDESIGN, "quality")[0].clone();
+    let committed = git(
+        &worktree,
+        &[
+            "show",
+            "--name-only",
+            "--format=",
+            &quality_commit,
+            "--",
+            "src",
+        ],
+    );
+    assert_eq!(committed.lines().collect::<Vec<_>>(), built);
+}
+
+// AC: GH-41 (Design AC-2): "When decompose of a Work Plan written after implementation started
+//     completes with `\"paths\": []`, the system shall file `quality` next, with no `implement`
+//     before it. After quality passes, it shall commit and start the review round as for any
+//     finished build." AC-4 (presence after a blocked first attempt). AC-6: "When an `implement` or
+//     `quality` item filed with an empty task list runs after a Design Doc is recorded, its
+//     `governing_sources` shall name the issue's recorded PRD, Design Doc and Work Plan."
+// Behavior: a medium issue (`designed` with one task) whose only `implement` edits a file and ends
+//     its item `blocked` -> `exception` answers `{"action":"redesign"}` -> design ... `work-plan`
+//     -> `plan-review` -> `decompose` outputs `{"status":"completed","paths":[]}` -> quality passes
+//     -> commit -> review round.
+// Observable result: the replacement `work-plan` item carries `priorExecution` naming the blocked
+//     `implement`; the first step filed after that decompose is `quality`, and no `implement` item
+//     is filed after it; that `quality` item's `governing_sources` names `docs/design/<key>.md` and
+//     the Work Plan path; the Quality commit holds the blocked attempt's file, and `code-review` is
+//     filed after that commit in the event log.
+// @lane: integration
+// @dependency: daemon, flow, handoff, board archive, real git, fake agent, FakeGitHub
+// Test: an_empty_replacement_plan_goes_to_quality_and_review_without_an_implement
+#[test]
+fn an_empty_replacement_plan_goes_to_quality_and_review_without_an_implement() {
+    const KEY: &str = "ACME-171";
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let script = blocked_then_replanned(
+        KEY,
+        &json!({"status": "completed", "paths": []}),
+        json!([{"output": {"action": "redesign", "note": "The worktree holds the work."}}]),
+    );
+    env.script_agents(&Value::Object(script));
+    let mut d = issue_daemon(&env);
+    d.begin_issue(KEY, "Order archive", vec![]).unwrap();
+    run_until(
+        &mut d,
+        90,
+        |_| {},
+        |_| filed_steps(&env, KEY).contains(&"code-review".to_owned()),
+    );
+
+    let plans = filed_items(&env, KEY, "work-plan");
+    let runs = prior_execution(&plans[1]);
+    assert_eq!(
+        runs.iter()
+            .map(|(run, _, _)| run.as_str())
+            .collect::<Vec<_>>(),
+        ["implement blocked"]
+    );
+    let steps = filed_and_committed(&env, KEY);
+    let after_decompose: Vec<&str> = steps
+        .iter()
+        .rev()
+        .take_while(|s| *s != "decompose")
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    assert_eq!(
+        after_decompose,
+        [
+            "quality",
+            "commit at quality",
+            "code-review",
+            "security-review"
+        ]
+    );
+    let quality = filed_items(&env, KEY, "quality");
+    assert_eq!(
+        field_of(&quality[0], "governing_sources"),
+        Some(format!(
+            "docs/design/{KEY}.md, {}",
+            env.state().join(format!("plans/{KEY}.md")).display()
+        ))
+    );
+    let worktree = env.state().join("worktrees").join(KEY);
+    let quality_commit = commits(&env, KEY, "quality")[0].clone();
+    assert_eq!(
+        git(
+            &worktree,
+            &[
+                "show",
+                "--name-only",
+                "--format=",
+                &quality_commit,
+                "--",
+                "src"
+            ]
+        ),
+        format!("src/{KEY}-T1.ts")
+    );
+}
+
+// AC: GH-41 (Design AC-3): "If decompose completes with `\"paths\": []` and the issue has no
+//     `implement` run, then the system shall file `exception` for `decompose`, as today. If a
+//     decompose output is blocked, then the system shall file `exception` for `decompose`."
+// Behavior, two cases each from a fresh `Env`:
+//     (first plan) a medium issue whose first `decompose` outputs
+//         `{"status":"completed","paths":[]}`;
+//     (replacement) the issue of the test above, whose replacement `decompose` outputs
+//         `{"status":"blocked", ...}` after the blocked `implement` and its `redesign`.
+// Observable result: in each case the next item filed is `exception` for `decompose`; no
+//     `quality` and no `implement` item is filed after that decompose. In the first-plan case
+//     `events.jsonl` holds a `task-files-unreadable` event for the issue.
+// @lane: integration
+// @dependency: daemon, flow, board archive, real git, fake agent, FakeGitHub
+// Test: an_empty_first_plan_or_a_blocked_replacement_decompose_goes_to_the_lead
+#[test]
+fn an_empty_first_plan_or_a_blocked_replacement_decompose_goes_to_the_lead() {
+    let first_plan = {
+        let mut script = designed("ACME-172", &[], &[("T1", "none")]);
+        script.insert(
+            "decompose@ACME-172".into(),
+            json!([{"output": {"status": "completed", "paths": []}}]),
+        );
+        script.insert("exception@ACME-172".into(), json!([{"hang": true}]));
+        ("ACME-172", script)
+    };
+    let replacement = (
+        "ACME-173",
+        blocked_then_replanned(
+            "ACME-173",
+            &json!({"status": "blocked", "reason": "The plan's tasks wait on each other."}),
+            json!([{"output": {"action": "redesign", "note": "The task needs a revised design."}},
+                   {"hang": true}]),
+        ),
+    );
+    for (key, script) in [first_plan, replacement] {
+        let env = Env::new();
+        env.configure(CONFIG);
+        env.add_branch("develop");
+        env.script_agents(&Value::Object(script));
+        let mut d = issue_daemon(&env);
+        d.begin_issue(key, "Order archive", vec![]).unwrap();
+        let decomposes = if key == "ACME-172" { 1 } else { 2 };
+        run_until(
+            &mut d,
+            90,
+            |_| {},
+            |_| {
+                // Whatever is filed after the last decompose.
+                let steps = filed_steps(&env, key);
+                steps.iter().filter(|s| *s == "decompose").count() == decomposes
+                    && steps.last().map(String::as_str) != Some("decompose")
+            },
+        );
+        let steps = filed_steps(&env, key);
+        let last_decompose = steps.iter().rposition(|s| s == "decompose").unwrap();
+        assert_eq!(
+            steps.get(last_decompose + 1..).unwrap(),
+            ["exception"],
+            "{key}"
+        );
+        assert_eq!(
+            stage(&d, key),
+            Stage::Exception {
+                cause: Cause::Step {
+                    step: Step::Decompose
+                },
+                resume: None
+            },
+            "{key}"
+        );
+        let unreadable = env
+            .events()
+            .iter()
+            .any(|e| e["event"] == "task-files-unreadable" && e["issue"] == key);
+        assert_eq!(unreadable, key == "ACME-172", "{key}");
+    }
+}
+
+// AC: GH-41 (Design AC-9): "If the repository refused that commit and the `quality` run that
+//     follows passes, then the retried commit shall commit the whole worktree, the quality run's
+//     corrections outside the Design Doc directory included, before the rechecks of a pending round
+//     or the next build step."
+// Behavior: a medium issue with `refusing_hook(&env, "pre-commit")`; its first commit is the
+//     DesignSync commit, which the hook refuses -> `quality` writes `lint-fixed` at the repository
+//     root and passes -> the commit is retried.
+// Observable result: the `quality` item's `correction_findings` contains
+//     "knip: unused export ping"; the commit made after it (`git show --name-only HEAD` at that
+//     point) holds both `docs/design/<key>.md` and `lint-fixed`; in the event log that commit comes
+//     after the `quality` item and before `test-design`.
+// @lane: integration
+// @dependency: daemon, flow, real git with a repository hook, fake agent, FakeGitHub
+// Test: a_refused_design_commit_is_retried_with_the_quality_fix_outside_the_design_directory
+#[test]
+fn a_refused_design_commit_is_retried_with_the_quality_fix_outside_the_design_directory() {
+    const KEY: &str = "ACME-174";
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    refusing_hook(&env, "pre-commit");
+    let mut script = designed(KEY, &[], &[("T1", "none")]);
+    script.insert(
+        format!("quality@{KEY}"),
+        json!([{"change": {"path": "lint-fixed", "content": "x"}, "output": quality_pass()["output"]},
+               quality_pass()]),
+    );
+    env.script_agents(&Value::Object(script));
+    let mut d = issue_daemon(&env);
+    d.begin_issue(KEY, "Order archive", vec![]).unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| filed_steps(&env, KEY).contains(&"test-design".to_owned()),
+    );
+
+    assert!(
+        handoffs(&env, "quality", None, "correction_findings")
+            .iter()
+            .any(|c| c.to_string().contains("knip: unused export ping")),
+        "the quality run receives what the hook said"
+    );
+    let design_commit = commits(&env, KEY, "design-sync")[0].clone();
+    let worktree = env.state().join("worktrees").join(KEY);
+    assert_eq!(
+        git(
+            &worktree,
+            &["show", "--name-only", "--format=", &design_commit]
+        ),
+        format!("docs/design/{KEY}.md\nlint-fixed")
+    );
+    let steps = filed_and_committed(&env, KEY);
+    let after_quality: Vec<&str> = steps
+        .iter()
+        .skip_while(|s| *s != "quality")
+        .skip(1)
+        .take(2)
+        .map(String::as_str)
+        .collect();
+    assert_eq!(after_quality, ["commit at design-sync", "test-design"]);
 }
