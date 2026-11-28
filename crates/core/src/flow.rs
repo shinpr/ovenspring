@@ -592,6 +592,9 @@ pub enum Fact {
     CommitFailed {
         after: CommitPoint,
     },
+    /// The `DesignSync` commit found no Design Doc path to scope it to: the design output it
+    /// rereads is unreadable, or names no path inside the repository. Nothing was staged.
+    DesignUnscoped,
     /// The push reached `origin` and was refused (a hook, or the remote).
     PushRefused,
     /// Bringing the branch's current head or the base into the worktree before a push conflicted.
@@ -883,11 +886,8 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
         Fact::Done { .. } | Fact::Planned { .. } | Fact::Stubs { .. } | Fact::Stuck { .. } => {
             item_ended(&mut s, fact, limits)
         }
-        Fact::Committed { after } if s.stage == (Stage::Committing { after: *after }) => {
-            after_commit(&mut s, *after, limits)
-        }
-        Fact::CommitFailed { after } if s.stage == (Stage::Committing { after: *after }) => {
-            refused(&mut s, *after)
+        Fact::Committed { .. } | Fact::CommitFailed { .. } | Fact::DesignUnscoped => {
+            commit_ended(&mut s, fact, limits)
         }
         Fact::PushRefused if s.stage == Stage::Pushing => refused(&mut s, CommitPoint::Push),
         Fact::PushConflict if s.stage == Stage::Pushing => run(&mut s, Step::MergeBase),
@@ -938,8 +938,6 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
         | Fact::CommentsArrived(_)
         | Fact::Gate(_)
         | Fact::MergedOnGitHub
-        | Fact::Committed { .. }
-        | Fact::CommitFailed { .. }
         | Fact::PushRefused
         | Fact::PushConflict
         | Fact::PullClosed
@@ -965,11 +963,15 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
             done(s, *step, output, limits)
         }
         Fact::Planned { tasks, units } if s.stage == Stage::running(Step::Decompose) => {
+            // A new list starts at its first task; nothing of the previous list is redone. An
+            // empty list is a plan whose work the worktree already holds: its checks follow.
             s.tasks.clone_from(tasks);
             s.units = units.len().max(1);
             s.task = 0;
+            s.redo.clear();
+            s.redoing = false;
             if s.tasks.is_empty() {
-                step_failed(s, Step::Decompose)
+                run(s, Step::Quality)
             } else {
                 run(s, Step::Implement)
             }
@@ -1016,6 +1018,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
         | Fact::MergedOnGitHub
         | Fact::Committed { .. }
         | Fact::CommitFailed { .. }
+        | Fact::DesignUnscoped
         | Fact::PushRefused
         | Fact::PushConflict
         | Fact::PullClosed
@@ -1248,6 +1251,49 @@ fn refused(s: &mut IssueState, after: CommitPoint) -> Vec<Action> {
     }
     s.refused = Some((after, runs));
     run(s, Step::Quality)
+}
+
+/// The commit the issue waits on ended: committed, refused by the repository, or not made for
+/// want of the Design Doc path the design commit is scoped to.
+fn commit_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
+    let Stage::Committing { after } = s.stage else {
+        return vec![];
+    };
+    match fact {
+        Fact::Committed { after: made } if *made == after => after_commit(s, after, limits),
+        Fact::CommitFailed { after: failed } if *failed == after => refused(s, after),
+        // Committing unscoped would take implementation into the design commit before its quality
+        // run: the design step writes the output that names the Design Doc again.
+        Fact::DesignUnscoped if after == CommitPoint::DesignSync => run(s, Step::Design),
+        Fact::Committed { .. }
+        | Fact::CommitFailed { .. }
+        | Fact::DesignUnscoped
+        | Fact::DependenciesMerged
+        | Fact::DependencyLost { .. }
+        | Fact::Done { .. }
+        | Fact::Planned { .. }
+        | Fact::Stubs { .. }
+        | Fact::Prepared { .. }
+        | Fact::Stuck { .. }
+        | Fact::OwnerAnswered
+        | Fact::OwnerReplied
+        | Fact::OwnerHeld
+        | Fact::TakenUp
+        | Fact::Pushed
+        | Fact::ChecksPassed
+        | Fact::ChecksFailed
+        | Fact::BotWaitEnded { .. }
+        | Fact::CommentsArrived(_)
+        | Fact::Gate(_)
+        | Fact::MergedOnGitHub
+        | Fact::PushRefused
+        | Fact::PushConflict
+        | Fact::PullClosed
+        | Fact::Stopped { .. }
+        | Fact::Resume
+        | Fact::RecoveryFailed
+        | Fact::Canceled => vec![],
+    }
 }
 
 /// What follows the commit of the work that passed `after`.
@@ -1732,14 +1778,15 @@ fn after_exception(s: &mut IssueState, action: ExceptionAction) -> Vec<Action> {
         // The stopped daemon operation runs again from the state it stopped in.
         return return_to(s, *stage);
     }
+    // Sending the work back to its plan or design abandons the refused commit's correction: its
+    // quality run never passed, so no later commit is that commit's retry.
+    if matches!(action, ExceptionAction::Replan | ExceptionAction::Redesign) {
+        s.refused = None;
+    }
     match action {
         ExceptionAction::Retry => retry(s, &failed),
         ExceptionAction::Replan => {
             redirect_author(s, Document::WorkPlan, &failed);
-            s.tasks.clear();
-            s.redo.clear();
-            s.redoing = false;
-            s.task = 0;
             run(s, Step::WorkPlan)
         }
         ExceptionAction::Redesign => {
@@ -1914,6 +1961,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::MergedOnGitHub
         | Fact::Committed { .. }
         | Fact::CommitFailed { .. }
+        | Fact::DesignUnscoped
         | Fact::PushRefused
         | Fact::PushConflict
         | Fact::PullClosed
@@ -2285,7 +2333,14 @@ mod tests {
                 ),
                 (document("work-plan"), vec!["plan-review"]),
                 (doc_pass("plan-review"), vec!["decompose"]),
-                (document("decompose"), vec![]),
+                (
+                    done(
+                        "decompose",
+                        json!({"status": "completed",
+                               "paths": ["tasks/plan-task-01.md", "tasks/plan-task-02.md"]}),
+                    ),
+                    vec![],
+                ),
                 (planned(2, 1), vec!["implement"]),
                 (implemented(false), vec!["implement"]),
                 (implemented(false), vec!["quality"]),
@@ -2852,6 +2907,115 @@ mod tests {
             Limits::default(),
         );
         assert_eq!(names(&actions), ["implement"]);
+    }
+
+    // AC: GH-41 (replacement-work-plan design AC-1, AC-2): a new task list starts at its first
+    //     task, whatever the previous list left to redo, and an empty one goes to quality.
+    #[test]
+    fn a_new_task_list_starts_at_its_first_task_or_goes_to_quality_when_empty() {
+        for (tasks, first) in [
+            (1, Step::Implement),
+            (3, Step::Implement),
+            (0, Step::Quality),
+        ] {
+            let (s, actions) = step(
+                &at(running("decompose")),
+                &planned(tasks, 1),
+                Limits::default(),
+            );
+            assert_eq!(
+                (names(&actions), s.task, s.tasks.len()),
+                (vec![first.to_string()], 0, tasks),
+                "{tasks} tasks"
+            );
+        }
+
+        let mid_redo = IssueState {
+            tasks: planned_tasks(3),
+            task: 1,
+            redo: vec![2],
+            redoing: true,
+            ..at(running("decompose"))
+        };
+        let (s, actions) = step(&mid_redo, &planned(2, 1), Limits::default());
+        assert_eq!(names(&actions), ["implement"]);
+        assert_eq!((s.task, s.redo.clone(), s.redoing), (0, vec![], false));
+        let filed = calls_for(&s);
+        assert_eq!(filed[0].task, Some(0));
+    }
+
+    #[test]
+    fn a_replan_keeps_the_installed_task_list_until_the_new_one_is_planned() {
+        let s = IssueState {
+            tasks: planned_tasks(2),
+            task: 1,
+            ..at(Stage::Exception {
+                cause: Cause::Step {
+                    step: Step::Implement,
+                },
+                resume: None,
+            })
+        };
+        let s = drive(
+            s,
+            vec![(
+                done("exception", json!({"action": "replan", "note": "n"})),
+                vec!["work-plan"],
+            )],
+            Limits::default(),
+        );
+        assert_eq!(s.tasks, planned_tasks(2));
+        let s = drive(
+            s,
+            vec![
+                (document("work-plan"), vec!["plan-review"]),
+                (doc_pass("plan-review"), vec!["decompose"]),
+                (planned(1, 1), vec!["implement"]),
+            ],
+            Limits::default(),
+        );
+        assert_eq!((s.tasks, s.task), (planned_tasks(1), 0));
+    }
+
+    // AC: GH-41 (replacement-work-plan design AC-10, round side): a round's Design Doc correction
+    //     whose design sync the lead sends back with `redesign` returns to the round's rechecks
+    //     after the design commit, not to a new plan.
+    #[test]
+    fn a_rounds_design_sync_redesigned_by_the_lead_returns_to_the_rechecks_without_a_new_plan() {
+        let state = IssueState {
+            correction: Some(Correction::Round),
+            check: Some(Check::DesignSync),
+            review_round: 1,
+            tasks: planned_tasks(2),
+            task: 1,
+            round: Round {
+                number: 1,
+                correcting: [Review::CodeReview { unit: 1 }].into(),
+                ..Round::default()
+            },
+            ..at(running("design-sync"))
+        };
+        drive(
+            state,
+            vec![
+                (
+                    Fact::Stuck {
+                        step: Step::DesignSync,
+                        unit: None,
+                    },
+                    vec!["exception"],
+                ),
+                (
+                    done("exception", json!({"action": "redesign", "note": "n"})),
+                    vec!["design"],
+                ),
+                (
+                    revised("design", &json!([apply("C001", None)])),
+                    vec!["commit after design-sync", "code-review/1"],
+                ),
+            ],
+            Limits::default(),
+        );
     }
 
     #[test]
@@ -4145,6 +4309,47 @@ mod tests {
                 },
                 resume: None,
             }
+        );
+    }
+
+    #[test]
+    fn a_redesign_after_a_refusal_quality_could_not_clear_drops_the_refusal_and_a_retry_keeps_it() {
+        let refused_then_blocked = |point: CommitPoint| {
+            let (s, actions) = next(
+                &at(Stage::Committing { after: point }),
+                &Fact::CommitFailed { after: point },
+                Limits::default(),
+            );
+            assert_eq!(names(&actions), ["quality"]);
+            let (s, actions) = next(&s, &quality("blocked"), Limits::default());
+            assert_eq!(names(&actions), ["exception"]);
+            s
+        };
+        for point in [CommitPoint::Quality, CommitPoint::DesignSync] {
+            let s = refused_then_blocked(point);
+            let (s, actions) = next(
+                &s,
+                &done("exception", json!({"action": "redesign", "note": "n"})),
+                Limits::default(),
+            );
+            assert_eq!(names(&actions), ["design"], "{point}");
+            assert_eq!(s.refused, None, "{point}");
+        }
+
+        let s = refused_then_blocked(CommitPoint::DesignSync);
+        drive(
+            s,
+            vec![
+                (
+                    done("exception", json!({"action": "retry", "note": "n"})),
+                    vec!["quality"],
+                ),
+                (
+                    quality("pass"),
+                    vec!["commit after design-sync", "test-design"],
+                ),
+            ],
+            Limits::default(),
         );
     }
 

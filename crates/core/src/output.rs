@@ -862,7 +862,7 @@ impl StepOutput {
     pub fn parse(step: Step, value: serde_json::Value) -> Result<StepOutput, String> {
         let output = Self::shape(step, value)?;
         output
-            .check()
+            .check(step)
             .map_err(|problem| format!("{step} output: {problem}"))?;
         Ok(output)
     }
@@ -874,12 +874,21 @@ impl StepOutput {
         Ok(match step {
             Step::Requirements => StepOutput::Requirements(read(step, value)?),
             Step::ScopeCheck => StepOutput::ScopeCheck(read(step, value)?),
-            Step::Prd
-            | Step::UiSpec
-            | Step::Adr
-            | Step::Design
-            | Step::WorkPlan
-            | Step::Decompose => StepOutput::Document(read(step, value)?),
+            Step::Prd | Step::UiSpec | Step::Adr | Step::Design | Step::WorkPlan => {
+                StepOutput::Document(read(step, value)?)
+            }
+            Step::Decompose => {
+                // `paths` reads as `[]` when absent, and `[]` is a plan with no task left, so a
+                // completed decompose must give the field itself.
+                let completed = value.get("status").and_then(Value::as_str) == Some("completed")
+                    && value.get("question").is_none_or(Value::is_null);
+                if completed && !value.get("paths").is_some_and(Value::is_array) {
+                    return Err(format!(
+                        "{step} output: paths: a completed decompose lists its task files, [] for a plan with no task"
+                    ));
+                }
+                StepOutput::Document(read(step, value)?)
+            }
             Step::Prototype => StepOutput::Prototype(read(step, value)?),
             Step::CodebaseAnalysis | Step::UiAnalysis => StepOutput::Analysis(read(step, value)?),
             Step::PrdReview
@@ -908,7 +917,7 @@ impl StepOutput {
         })
     }
 
-    fn check(&self) -> Result<(), String> {
+    fn check(&self, step: Step) -> Result<(), String> {
         match self {
             StepOutput::Requirements(r) => {
                 filled("convergence.outcome", &r.convergence.outcome)?;
@@ -931,7 +940,7 @@ impl StepOutput {
                     Decision::Proceed => Ok(()),
                 }
             }
-            StepOutput::Document(d) => check_document(d),
+            StepOutput::Document(d) => check_document(step, d),
             StepOutput::Executor(e) => judged(&e.dispositions),
             StepOutput::CodeReview(r) => declared(&r.approvals),
             StepOutput::Prototype(p) => {
@@ -1064,20 +1073,42 @@ fn check_run_commands(r: &RunCommandsOutput) -> Result<(), String> {
     }
 }
 
-fn check_document(d: &DocumentOutput) -> Result<(), String> {
+fn check_document(step: Step, d: &DocumentOutput) -> Result<(), String> {
     optional("question", d.question.as_deref())?;
     match d.status {
         DocumentStatus::Blocked => needed("reason", d.reason.as_deref(), "blocked")?,
         DocumentStatus::Completed if d.question.is_none() => {
-            if d.path.as_deref().is_none_or(|p| p.trim().is_empty()) && d.paths.is_empty() {
+            // A decompose of a plan with no task writes nothing; `shape` holds it to name that.
+            let names_nothing =
+                d.path.as_deref().is_none_or(|p| p.trim().is_empty()) && d.paths.is_empty();
+            if names_nothing && step != Step::Decompose {
                 return Err("path or paths: a completed document names what it wrote".into());
             }
             every("paths", &d.paths)?;
+            if step == Step::Design {
+                design_scope(d.path.as_deref())?;
+            }
         }
         DocumentStatus::Completed => {}
     }
     declared(&d.approvals)?;
     judged(&d.dispositions)
+}
+
+/// The design commit takes only the Design Doc's directory, so the Design Doc is named by `path`,
+/// relative to the repository root and inside it: `./x.md`, `../x.md` or an absolute path would
+/// widen that commit to the worktree or leave it unscoped.
+fn design_scope(path: Option<&str>) -> Result<(), String> {
+    use std::path::{Component, Path};
+    let inside = path.is_some_and(|p| {
+        let mut components = Path::new(p).components().peekable();
+        components.peek().is_some() && components.all(|c| matches!(c, Component::Normal(_)))
+    });
+    if inside {
+        Ok(())
+    } else {
+        Err("path: the Design Doc's path, relative to the repository root".into())
+    }
 }
 
 /// Each judgment names its finding and why.

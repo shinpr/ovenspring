@@ -3,6 +3,7 @@
 //! `prior_feedback` for a check that rechecks, `correction_findings` for the author or executor
 //! that judges and corrects.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use ovenspring_core::flow::{ChangeRequestCheck, Corrected, Filing, IssueState};
@@ -13,7 +14,7 @@ use ovenspring_core::output::{
 use ovenspring_core::step::{Check, Document, Step};
 use serde_json::{Value, json};
 
-use crate::issues::{Change, IssueRecord};
+use crate::issues::{Change, IssueRecord, PriorRun, implementation_started};
 
 /// An input entry: a value written in place, or a JSON handoff written to a file the entry names.
 pub(crate) enum Entry {
@@ -380,6 +381,10 @@ fn executor_scope(
     if let Some(task) = filing.task.and_then(|t| record.flow.tasks.get(t)) {
         return vec![("task_file", text(task.path.clone()))];
     }
+    // A plan with no task left: its work is in the worktree, governed by the recorded documents.
+    if record.flow.tasks.is_empty() && document(record, Step::Design).is_some() {
+        return vec![("governing_sources", governing_documents(record, issue))];
+    }
     if record.flow.tasks.is_empty() {
         let mut v = vec![];
         if let Some(r) = output(record, Step::Requirements) {
@@ -391,6 +396,29 @@ fn executor_scope(
     let mut sources: Vec<String> = document(record, Step::WorkPlan).into_iter().collect();
     sources.extend(record.flow.tasks.iter().map(|t| t.path.clone()));
     vec![("governing_sources", text(sources.join(", ")))]
+}
+
+/// `priorExecution`: the earlier runs a replacement plan is written from, once implementation
+/// has started.
+fn prior_execution(runs: &[PriorRun]) -> Option<Entry> {
+    if !implementation_started(runs) {
+        return None;
+    }
+    let mut t = String::from(
+        "Implementation of this issue began under an earlier Work Plan; the worktree holds its \
+         work, committed or not. Earlier runs, oldest first:",
+    );
+    for run in runs {
+        let _ = write!(
+            t,
+            "\n{} {}: item {}, output {}",
+            run.step,
+            run.status.as_str(),
+            run.item.display(),
+            run.out
+        );
+    }
+    Some(text(t))
 }
 
 /// The documents an implementation is reviewed against.
@@ -415,6 +443,8 @@ pub(crate) struct Ctx<'a> {
     pub issue: &'a str,
     pub base: &'a str,
     pub worktree: &'a Path,
+    /// The issue's ended build and review runs, oldest first (given to `work-plan`).
+    pub prior_runs: &'a [PriorRun],
 }
 
 type Entries = Vec<(&'static str, Option<Entry>)>;
@@ -449,6 +479,9 @@ impl Ctx<'_> {
             ("requirement_context", requirement_context(r)),
             ("codebase_analysis", output(r, Step::CodebaseAnalysis)),
             ("ui_analysis", output(r, Step::UiAnalysis)),
+            // A replacement plan's review checks its `Already Satisfied` evidence and its tasks
+            // against the same earlier runs the plan was written from.
+            ("priorExecution", prior_execution(self.prior_runs)),
         ]
     }
 
@@ -521,6 +554,7 @@ impl Ctx<'_> {
                 ("prd", document(r, Step::Prd).map(text)),
                 ("adr", document(r, Step::Adr).map(text)),
                 ("testSkeletons", output(r, Step::TestDesign)),
+                ("priorExecution", prior_execution(self.prior_runs)),
                 ("correction_findings", self.author_findings()),
             ],
         }
@@ -651,8 +685,15 @@ impl Ctx<'_> {
     fn review_scope(&self, v: &mut Entries) {
         let step = self.filing.step;
         let r = self.record;
-        if step == Step::TestReview && self.filing.round <= Some(1) {
-            return; // A test review's first run has a new subject: a task or a correction.
+        // A test review's first run has a new subject: a task or a correction. A review round's
+        // first reviews review the change as built; an earlier round's output kept under the same
+        // key judged an earlier change.
+        let initial = matches!(
+            step,
+            Step::TestReview | Step::CodeReview | Step::SecurityReview
+        ) && self.filing.round <= Some(1);
+        if initial {
+            return;
         }
         if step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments) {
             return; // The comment correction's check is given its feedback by `code_review`.
@@ -826,7 +867,11 @@ mod tests {
     use ovenspring_core::output::Review;
     use serde_json::json;
 
-    use super::{handed, recorded_change};
+    use ovenspring_core::config::Role;
+    use ovenspring_core::flow::Filing;
+    use ovenspring_core::step::Step;
+
+    use super::{Ctx, Entry, handed, recorded_change};
     use crate::issues::{Change, IssueRecord};
 
     /// A round's findings as `review-response` receives them: one entry per finding of each
@@ -912,5 +957,67 @@ mod tests {
             recorded_change(&record, "base"),
             Some(("t1".to_owned(), "t2".to_owned()))
         );
+    }
+
+    // AC: GH-41 (replacement-work-plan design AC-5): a round's first code review reviews the
+    //     change as built, even when its output key holds an earlier round's findings and their
+    //     dispositions; a recheck of that round still receives them.
+    #[test]
+    fn a_rounds_first_code_review_is_initial_and_its_recheck_gets_the_dispositions() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, value: serde_json::Value| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, value.to_string()).unwrap();
+            path.display().to_string()
+        };
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![]);
+        let review = write(
+            "code-review.json",
+            json!({"verdict": "needs-improvement",
+                   "findings": [{"id": "F001", "location": "a.ts:1"}]}),
+        );
+        let response = write(
+            "review-response.json",
+            json!({"status": "completed", "taskName": "t", "changeSummary": "Escape commas",
+                   "requiresTestReview": false,
+                   "dispositions": [{"id": "F001", "disposition": "apply", "reason": "a.ts:1 breaks AC-1",
+                                     "review": "code-review/1"}]}),
+        );
+        record.outputs.insert("code-review/1".into(), review);
+        record.outputs.insert("review-response".into(), response);
+        record
+            .findings
+            .insert("code-review/1".into(), vec![json!({"id": "F001"})]);
+        let inputs = |round: u32| {
+            let filing = Filing {
+                step: Step::CodeReview,
+                role: Role::Reviewer,
+                round: Some(round),
+                unit: Some(1),
+                task: None,
+            };
+            Ctx {
+                record: &record,
+                filing: &filing,
+                issue: "issues/ACME-1.md",
+                base: "main",
+                worktree: dir.path(),
+                prior_runs: &[],
+            }
+            .inputs()
+        };
+
+        let first: Vec<&str> = inputs(1).into_iter().map(|(field, _)| field).collect();
+        assert_eq!(first, ["governingDocuments", "implementationFiles"]);
+
+        let feedback = inputs(2)
+            .into_iter()
+            .find_map(|(field, entry)| match (field, entry) {
+                ("prior_feedback", Entry::Json(v)) => Some(v),
+                _ => None,
+            })
+            .expect("a recheck receives prior_feedback");
+        assert_eq!(feedback[0]["id"], "F001");
+        assert_eq!(feedback[0]["disposition"], "apply");
     }
 }

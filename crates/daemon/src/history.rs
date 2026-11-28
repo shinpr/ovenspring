@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use ovenspring_core::config::{Cli, Role};
-use ovenspring_core::flow::Stage;
+use ovenspring_core::flow::{Fact, Stage};
 use ovenspring_core::item::{Item, Status};
 use ovenspring_core::output::{
     CheckResult, Decision, Disposition, DocumentOutput, ExecutorOutput, KeyResult, Reconciliation,
@@ -166,28 +167,57 @@ fn items_of(
     key: &str,
     launches: &[Launch],
 ) -> Result<Vec<(String, Item)>, DaemonError> {
-    let mut out = Vec::new();
-    for path in store
+    let paths = store
         .archived_items()?
         .into_iter()
-        .chain(store.active_items()?)
-    {
+        .chain(store.active_items()?);
+    let names: Vec<&str> = launches.iter().map(|l| l.item.as_str()).collect();
+    Ok(in_launch_order(store, key, paths, &names)?
+        .into_iter()
+        .map(|(path, item)| (ovenspring_store::item_name(&path), item))
+        .collect())
+}
+
+/// The issue's ended items, at their archived paths, in the order they first launched.
+pub(crate) fn ended_items_of(
+    store: &Store,
+    key: &str,
+) -> Result<Vec<(PathBuf, Item)>, DaemonError> {
+    let lines = records::launch_lines(store)?;
+    let names: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| match line {
+            LaunchLine::Start(start) => Some(start.item.as_str()),
+            LaunchLine::End(_) => None,
+        })
+        .collect();
+    in_launch_order(store, key, store.archived_items()?, &names)
+}
+
+/// The items at `paths` that belong to the issue, ordered by their first launch in `launched`.
+fn in_launch_order(
+    store: &Store,
+    key: &str,
+    paths: impl IntoIterator<Item = PathBuf>,
+    launched: &[&str],
+) -> Result<Vec<(PathBuf, Item)>, DaemonError> {
+    let mut out = Vec::new();
+    for path in paths {
         let name = ovenspring_store::item_name(&path);
         if !name.contains(key) {
             continue;
         }
         let item = store.read_item(&path)?;
         if item.front.issue.as_deref() == Some(key) {
-            out.push((name, item));
+            out.push((path, item));
         }
     }
-    let first = |name: &str| {
-        launches
-            .iter()
-            .position(|l| l.item == name)
-            .unwrap_or(usize::MAX)
+    let first = |path: &Path| {
+        let name = ovenspring_store::item_name(path);
+        let position = launched.iter().position(|l| *l == name);
+        (position.unwrap_or(usize::MAX), name)
     };
-    out.sort_by_key(|(name, _)| (first(name), name.clone()));
+    out.sort_by_key(|(path, _)| first(path));
     Ok(out)
 }
 
@@ -727,7 +757,100 @@ fn left_open(raised: usize, recheck: &[Reconciliation]) -> usize {
     raised + recheck.iter().filter(|r| r.maintains_applied()).count()
 }
 
-fn detail(item: Option<&Item>, record: Option<&IssueRecord>) -> RunDetail {
+/// The decompose that installed an issue's current task list, read from its latest `Planned` fact.
+struct Installation {
+    at: jiff::Timestamp,
+    /// The start of the launch of the issue's last decompose before `at`, when one is recorded.
+    decompose: Option<(String, jiff::Timestamp)>,
+}
+
+/// Where a run stands to its issue's installed task list.
+#[derive(Debug, Clone, Copy)]
+struct TaskView {
+    /// It is the decompose that installed the list: its count is the list's.
+    installed: bool,
+    /// It launched after the installation: its task's number and count are the list's.
+    after: bool,
+    /// Its task's file still holds what the installation wrote, so its heading is the task's name.
+    named: bool,
+}
+
+impl TaskView {
+    /// With no installation recorded, every run reads the current list.
+    const UNRECORDED: TaskView = TaskView {
+        installed: true,
+        after: true,
+        named: true,
+    };
+}
+
+fn started(l: &Launch) -> Option<jiff::Timestamp> {
+    l.started_at.parse().ok()
+}
+
+/// Each issue's latest installation, by issue key; an issue with no recorded `Planned` fact has
+/// none.
+fn installations(
+    store: &Store,
+    all: &[Launch],
+) -> Result<BTreeMap<String, Installation>, DaemonError> {
+    let planned = records::fact_name(&Fact::Planned {
+        tasks: vec![],
+        units: vec![],
+    });
+    let mut latest = BTreeMap::new();
+    for e in records::fact_events(store)? {
+        if e.fact == planned
+            && let Ok(at) = e.at.parse::<jiff::Timestamp>()
+        {
+            latest.insert(e.issue, at);
+        }
+    }
+    Ok(latest
+        .into_iter()
+        .map(|(key, at)| {
+            let decompose = all
+                .iter()
+                .rev()
+                .filter(|l| l.step == Step::Decompose && l.issue.as_deref() == Some(&key))
+                .filter_map(|l| Some((l.item.clone(), started(l)?)))
+                .find(|(_, start)| *start < at);
+            (key, Installation { at, decompose })
+        })
+        .collect())
+}
+
+impl Installation {
+    /// A task's name is read from its file now, which any decompose launched after the
+    /// installing one may have rewritten, whether or not it installed anything; from then on the
+    /// name is omitted rather than shown wrong.
+    fn view(&self, l: &Launch, all: &[Launch]) -> TaskView {
+        let after = started(l).is_some_and(|start| start > self.at);
+        let since = self.decompose.as_ref().map_or(self.at, |(_, start)| *start);
+        let rewritten = all.iter().any(|o| {
+            o.step == Step::Decompose
+                && o.issue == l.issue
+                && started(o).is_some_and(|start| start > since)
+        });
+        TaskView {
+            installed: self
+                .decompose
+                .as_ref()
+                .is_some_and(|(item, _)| *item == l.item),
+            after,
+            named: after && !rewritten,
+        }
+    }
+}
+
+/// What a run's row reads of its issue.
+#[derive(Clone, Copy, Default)]
+struct IssueContext<'a> {
+    record: Option<&'a IssueRecord>,
+    installation: Option<&'a Installation>,
+}
+
+fn detail(item: Option<&Item>, record: Option<&IssueRecord>, view: TaskView) -> RunDetail {
     let Some(item) = item else {
         return RunDetail::default();
     };
@@ -785,10 +908,10 @@ fn detail(item: Option<&Item>, record: Option<&IssueRecord>) -> RunDetail {
         d.judging = record.and_then(judging);
     }
     let tasks = record.map_or(&[][..], |r| r.flow.tasks.as_slice());
-    if item.front.step == Step::Decompose && !tasks.is_empty() {
+    if item.front.step == Step::Decompose && view.installed && !tasks.is_empty() {
         d.tasks = Some(tasks.len());
     }
-    if item.front.step == Step::Implement {
+    if item.front.step == Step::Implement && view.after {
         d.task = tasks
             .iter()
             .enumerate()
@@ -796,7 +919,7 @@ fn detail(item: Option<&Item>, record: Option<&IssueRecord>) -> RunDetail {
             .map(|(i, t)| TaskRef {
                 number: i + 1,
                 of: tasks.len(),
-                name: heading_of(&t.path),
+                name: view.named.then(|| heading_of(&t.path)).flatten(),
             });
     }
     d
@@ -813,8 +936,11 @@ fn heading_of(path: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
-fn row(store: &Store, l: &Launch, all: &[Launch], record: Option<&IssueRecord>) -> LaunchRow {
+fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> LaunchRow {
     let item = item_named(store, &l.item);
+    let view = issue
+        .installation
+        .map_or(TaskView::UNRECORDED, |i| i.view(l, all));
     let result = result_of(l, all, item.as_ref());
     LaunchRow {
         id: id_of(l),
@@ -828,7 +954,7 @@ fn row(store: &Store, l: &Launch, all: &[Launch], record: Option<&IssueRecord>) 
         result,
         cost_usd: l.cost_usd,
         preparation: preparation(l, result, item.as_ref()),
-        detail: detail(item.as_ref(), record),
+        detail: detail(item.as_ref(), issue.record, view),
     }
 }
 
@@ -843,6 +969,7 @@ pub fn launch_rows(
         .into_iter()
         .map(|r| (r.key().to_owned(), r))
         .collect();
+    let installations = installations(store, &all)?;
     let sprint_of: BTreeMap<&str, &str> = records
         .iter()
         .filter_map(|(k, r)| Some((k.as_str(), r.sprint.as_deref()?)))
@@ -860,12 +987,12 @@ pub fn launch_rows(
         .filter(|l| sprint.is_none_or(|id| in_sprint(l, id)))
         .filter(|l| issue.is_none_or(|k| l.issue.as_deref() == Some(k)))
         .map(|l| {
-            row(
-                store,
-                l,
-                &all,
-                l.issue.as_ref().and_then(|k| records.get(k)),
-            )
+            let key = l.issue.as_deref();
+            let issue = IssueContext {
+                record: key.and_then(|k| records.get(k)),
+                installation: key.and_then(|k| installations.get(k)),
+            };
+            row(store, l, &all, issue)
         })
         .collect();
     // Newest first by when each run ended, the time Activity shows; a running one is newest.
@@ -919,8 +1046,20 @@ pub fn launch_detail(store: &Store, id: &str) -> Result<Option<LaunchDetail>, Da
         Some(key) => records::issue(store, key)?,
         None => None,
     };
+    let installation = match &l.issue {
+        Some(key) => installations(store, &all)?.remove(key),
+        None => None,
+    };
     Ok(Some(LaunchDetail {
-        row: row(store, l, &all, record.as_ref()),
+        row: row(
+            store,
+            l,
+            &all,
+            IssueContext {
+                record: record.as_ref(),
+                installation: installation.as_ref(),
+            },
+        ),
         model: l.model.clone(),
         effort: l.effort.clone(),
         failure: l.failure.clone(),
@@ -1336,7 +1475,7 @@ mod tests {
             },
             body: String::new(),
         };
-        detail(Some(&item), None).found
+        detail(Some(&item), None, TaskView::UNRECORDED).found
     }
 
     #[test]
@@ -1387,5 +1526,254 @@ mod tests {
             ],
         });
         assert_eq!(rerun_count(Step::PrdReview, &prd), Some(0));
+    }
+
+    /// An issue with two task files and its runs, read back through `launch_rows`.
+    struct Plan {
+        _dir: tempfile::TempDir,
+        store: Store,
+        tasks: Vec<String>,
+    }
+
+    impl Plan {
+        /// Task files headed "Task 1: First" and "Task 2: Second", installed in the issue's flow.
+        fn new() -> Plan {
+            use ovenspring_core::flow::PlannedTask;
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path().join("state")).unwrap();
+            let tasks: Vec<String> = [(1, "First"), (2, "Second")]
+                .into_iter()
+                .map(|(n, heading)| {
+                    let path = dir.path().join(format!("ACME-1-task-0{n}.md"));
+                    fs::write(&path, format!("# Task {n}: {heading}\n")).unwrap();
+                    path.display().to_string()
+                })
+                .collect();
+            let mut record = IssueRecord::new("ACME-1", "Title", vec![]);
+            record.flow.tasks = tasks
+                .iter()
+                .map(|path| PlannedTask { path: path.clone() })
+                .collect();
+            store
+                .write_record(&crate::issues::record_path("ACME-1"), &record)
+                .unwrap();
+            Plan {
+                _dir: dir,
+                store,
+                tasks,
+            }
+        }
+
+        fn planned(&self, at: &str) {
+            self.store
+                .append_event(&serde_json::json!({
+                    "event": "fact", "issue": "ACME-1", "fact": "Planned",
+                    "from": Stage::Running { step: Step::Decompose },
+                    "to": Stage::Running { step: Step::Implement },
+                    "at": at,
+                }))
+                .unwrap();
+        }
+
+        /// Launches the decompose `name` at `at`; one not `ended` is still running.
+        fn decompose(&self, name: &str, at: &str, ended: bool) {
+            self.launch(
+                name,
+                at,
+                &Plan::item(
+                    Step::Decompose,
+                    String::new(),
+                    ended,
+                    &self.store.output_path(name),
+                ),
+            );
+        }
+
+        /// Launches the implement `name` of task number `task` at `at`, and ends it.
+        fn implement(&self, name: &str, at: &str, task: usize) {
+            let body = format!("task_file: {}\n", self.tasks[task - 1]);
+            self.launch(
+                name,
+                at,
+                &Plan::item(Step::Implement, body, true, &self.store.output_path(name)),
+            );
+        }
+
+        fn item(step: Step, body: String, ended: bool, out: &Path) -> Item {
+            use ovenspring_core::item::Front;
+            Item {
+                front: Front {
+                    step,
+                    to: step.role(),
+                    status: if ended { Status::Done } else { Status::Doing },
+                    issue: Some("ACME-1".to_owned()),
+                    sprint: None,
+                    round: None,
+                    unit: None,
+                    refs: vec![],
+                    out: out.display().to_string(),
+                    prepare: false,
+                    resume: None,
+                },
+                body,
+            }
+        }
+
+        /// Files `item` as `name` and records its launch at `at`, with its end once it is done.
+        fn launch(&self, name: &str, at: &str, item: &Item) {
+            use crate::records::{LaunchEnd, LaunchStart, Usage};
+            use ovenspring_core::config::Permissions;
+            let step = item.front.step;
+            let ended = item.front.status == Status::Done;
+            self.store.file_item(name, item).unwrap();
+            records::append_launch(
+                &self.store,
+                &LaunchLine::Start(LaunchStart {
+                    at: at.to_owned(),
+                    role: step.role(),
+                    item: name.to_owned(),
+                    step,
+                    phase: None,
+                    issue: Some("ACME-1".to_owned()),
+                    sprint: None,
+                    cli: Cli::Claude,
+                    model: None,
+                    effort: None,
+                    permissions: Permissions::Auto,
+                    attempt: 1,
+                    pid: 1,
+                    log: format!("launches/{name}.1.log"),
+                    prepare: false,
+                }),
+            )
+            .unwrap();
+            if !ended {
+                return;
+            }
+            records::append_launch(
+                &self.store,
+                &LaunchLine::End(LaunchEnd {
+                    at: at.to_owned(),
+                    item: name.to_owned(),
+                    ended: true,
+                    code: Some(0),
+                    attempt: 1,
+                    failure: None,
+                    error_kind: None,
+                    session: None,
+                    usage: Usage {
+                        input: 0,
+                        output: 0,
+                        cache_read: 0,
+                        cache_write: 0,
+                    },
+                    model: None,
+                    cost_usd: None,
+                }),
+            )
+            .unwrap();
+        }
+
+        /// A later decompose rewrites task 1's file.
+        fn rewrite_first_task(&self) {
+            fs::write(&self.tasks[0], "# Task 1: Rewritten\n").unwrap();
+        }
+
+        /// Each run's task count and task reference, by item.
+        fn rows(&self) -> BTreeMap<String, (Option<usize>, Option<TaskRef>)> {
+            launch_rows(&self.store, None, Some("ACME-1"))
+                .unwrap()
+                .into_iter()
+                .map(|r| {
+                    let item = r.id.trim_end_matches(".1").to_owned();
+                    (item, (r.detail.tasks, r.detail.task))
+                })
+                .collect()
+        }
+    }
+
+    fn task(number: usize, name: Option<&str>) -> TaskRef {
+        TaskRef {
+            number,
+            of: 2,
+            name: name.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn after_a_replacement_only_its_decompose_and_implement_show_the_current_list() {
+        let plan = Plan::new();
+        plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.planned("2026-11-27T09:00:30Z");
+        plan.implement("implement-1", "2026-11-27T09:01:00Z", 1);
+        plan.decompose("decompose-2", "2026-11-27T09:02:00Z", true);
+        plan.planned("2026-11-27T09:02:00.5Z");
+        plan.implement("implement-2", "2026-11-27T09:03:00Z", 1);
+
+        let rows = plan.rows();
+
+        assert_eq!(rows["decompose-1"], (None, None));
+        assert_eq!(rows["implement-1"], (None, None));
+        assert_eq!(rows["decompose-2"], (Some(2), None));
+        assert_eq!(rows["implement-2"], (None, Some(task(1, Some("First")))));
+    }
+
+    #[test]
+    fn a_later_decompose_that_installed_nothing_shows_no_count_and_keeps_the_installed_numbers() {
+        let plan = Plan::new();
+        plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.planned("2026-11-27T09:00:30Z");
+        plan.implement("implement-1", "2026-11-27T09:01:00Z", 2);
+        plan.decompose("decompose-2", "2026-11-27T09:02:00Z", true);
+        plan.decompose("decompose-3", "2026-11-27T09:03:00Z", false);
+
+        let rows = plan.rows();
+
+        assert_eq!(rows["decompose-1"], (Some(2), None));
+        assert_eq!(rows["decompose-2"], (None, None));
+        assert_eq!(rows["decompose-3"], (None, None));
+        assert_eq!(rows["implement-1"], (None, Some(task(2, None))));
+    }
+
+    #[test]
+    fn an_implement_shows_no_name_once_a_later_decompose_may_have_rewritten_its_task_file() {
+        for ended in [true, false] {
+            let plan = Plan::new();
+            plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+            plan.planned("2026-11-27T09:00:30Z");
+            plan.implement("implement-1", "2026-11-27T09:01:00Z", 1);
+            plan.decompose("decompose-2", "2026-11-27T09:02:00Z", ended);
+            plan.rewrite_first_task();
+
+            let rows = plan.rows();
+
+            assert_eq!(
+                rows["implement-1"],
+                (None, Some(task(1, None))),
+                "ended: {ended}"
+            );
+        }
+
+        let plan = Plan::new();
+        plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.planned("2026-11-27T09:00:30Z");
+        plan.implement("implement-1", "2026-11-27T09:01:00Z", 1);
+
+        assert_eq!(
+            plan.rows()["implement-1"],
+            (None, Some(task(1, Some("First"))))
+        );
+    }
+
+    #[test]
+    fn with_no_installation_recorded_every_run_reads_the_current_list() {
+        let plan = Plan::new();
+        plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.implement("implement-1", "2026-11-27T09:01:00Z", 2);
+
+        let rows = plan.rows();
+
+        assert_eq!(rows["decompose-1"], (Some(2), None));
+        assert_eq!(rows["implement-1"], (None, Some(task(2, Some("Second")))));
     }
 }
