@@ -565,7 +565,11 @@ impl Daemon {
         if accepted.is_empty() {
             return Ok(None);
         }
-        let context = change_request_context(&accepted, &record.change_requests);
+        let recorded = recorded_change_requests(
+            &record.change_requests,
+            record.findings.get(crate::handoff::COMMENTS),
+        );
+        let context = change_request_context(&accepted, &recorded);
         let n = record.comments_seen.len() + 1;
         let text = comments::render(
             record.key(),
@@ -588,6 +592,7 @@ impl Daemon {
             .collect();
         self.update_issue(record.key(), |r| {
             r.comments_seen.extend(keys.iter().cloned());
+            r.change_requests = recorded;
             r.change_requests
                 .extend(reviews.iter().map(|c| (c.id, c.clone())));
             r.comments_source = Some(source.clone());
@@ -831,6 +836,54 @@ impl Daemon {
             }
         }
     }
+}
+
+/// The reviews an earlier batch accepted, as they read when accepted: those the record keeps, and
+/// each review in the batch an earlier release accepted (`findings`, written before findings named
+/// their change request and before the record kept reviews). A line comment GitHub listed only
+/// after its review's batch was accepted can reach a later batch, and its review's text is then
+/// in that earlier batch's findings alone. Which of those reviews requested changes is decided by
+/// the line comments that name them, as for the reviews the record keeps.
+fn recorded_change_requests(
+    kept: &BTreeMap<u64, Comment>,
+    findings: Option<&Vec<serde_json::Value>>,
+) -> BTreeMap<u64, Comment> {
+    let field = |f: &serde_json::Value, name: &str| {
+        f.get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let review = format!("{}-", CommentKind::Review.as_str());
+    let earlier = findings
+        .into_iter()
+        .flatten()
+        .filter(|f| f.get("change_request").is_none())
+        .filter_map(|f| {
+            let id = f
+                .get("id")?
+                .as_str()?
+                .strip_prefix(review.as_str())?
+                .parse()
+                .ok()?;
+            Some(Comment {
+                kind: CommentKind::Review,
+                id,
+                author: field(f, "author"),
+                author_is_bot: f
+                    .get("bot")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or_default(),
+                body: field(f, "description"),
+                path: None,
+                line: None,
+                url: field(f, "link"),
+                change_request: Some(id),
+            })
+        });
+    let mut recorded: BTreeMap<u64, Comment> = earlier.map(|c| (c.id, c)).collect();
+    recorded.extend(kept.iter().map(|(id, c)| (*id, c.clone())));
+    recorded
 }
 
 /// The Request changes reviews that accepted comments belong to and that an earlier batch accepted
@@ -1180,6 +1233,46 @@ mod tests {
         let context = change_request_context(&[line(1), line(2)], &recorded);
 
         assert_eq!(context, [body(1)]);
+    }
+
+    // Behavior: a review an earlier release accepted is known by the findings it left, the review
+    //     the record keeps wins, and a line comment or a finding naming its change request is not
+    //     taken as a review.
+    #[test]
+    fn a_review_accepted_before_the_record_kept_reviews_is_read_from_its_findings() {
+        let kept = Comment {
+            id: 2,
+            author: "lee".into(),
+            author_is_bot: false,
+            change_request: Some(2),
+            ..comment(CommentKind::Review, "As accepted.")
+        };
+        let findings = vec![
+            json!({"id": "review-1", "location": "the pull request", "author": "lee", "bot": false,
+                   "description": "A failed save leaves both as they were.", "link": "https://x/r1"}),
+            json!({"id": "review-comment-11", "location": "a.rs:3", "author": "lee", "bot": false,
+                   "description": "Reverse the write order.", "link": "https://x/c11"}),
+            json!({"id": "review-2", "author": "lee", "bot": false, "description": "Edited since.",
+                   "link": ""}),
+            json!({"id": "review-3", "author": "lee", "bot": false, "description": "Newer shape.",
+                   "link": "", "change_request": null}),
+        ];
+
+        let recorded =
+            recorded_change_requests(&BTreeMap::from([(2, kept.clone())]), Some(&findings));
+
+        let earlier = Comment {
+            kind: CommentKind::Review,
+            id: 1,
+            author: "lee".into(),
+            author_is_bot: false,
+            body: "A failed save leaves both as they were.".into(),
+            path: None,
+            line: None,
+            url: "https://x/r1".into(),
+            change_request: Some(1),
+        };
+        assert_eq!(recorded, BTreeMap::from([(1, earlier), (2, kept)]));
     }
 
     #[test]

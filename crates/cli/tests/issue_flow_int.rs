@@ -3331,6 +3331,49 @@ fn an_accepted_change_request_body_emptied_since_is_given_as_context_as_accepted
     assert!(context_holds_accepted_body(&later), "{later}");
 }
 
+// AC: GH-58 design AC1, AC10: the check receives the review text an earlier release accepted.
+// Behavior: the first batch (`review-300`'s body) is accepted, then the record is rewritten to
+//     what an earlier release kept (no recorded reviews, findings without `change_request`)
+//     before the later batch arrives -> the later batch's comments source holds `review-300`'s
+//     body under `## Context: review-300`.
+// @lane: integration
+// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
+#[test]
+fn a_change_request_body_an_earlier_release_accepted_is_given_as_context() {
+    let env = Env::new();
+    let record = env.state().join("issues/ACME-160.json");
+    let mut rewritten = false;
+    let downgrade = |d: &ovenspring_daemon::Daemon, gh: &FakeGitHub| {
+        let Some(r) = d.issue("ACME-160").unwrap() else {
+            return;
+        };
+        let Some(pr) = r.flow.pr else {
+            return;
+        };
+        let later_posted = gh
+            .comments(pr)
+            .unwrap()
+            .iter()
+            .any(|c| c.author == SECOND_REQUESTER);
+        if rewritten || !later_posted || r.comments_seen.len() != 1 {
+            return;
+        }
+        rewritten = true;
+        let mut saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+        let fields = saved.as_object_mut().unwrap();
+        fields.remove("change_requests");
+        for finding in fields["findings"]["comments"].as_array_mut().unwrap() {
+            finding.as_object_mut().unwrap().remove("change_request");
+        }
+        std::fs::write(&record, saved.to_string()).unwrap();
+    };
+
+    let (later, _) = later_batch_sources_after(&env, downgrade);
+
+    assert!(context_holds_accepted_body(&later), "{later}");
+}
+
 /// Runs the checked-batch scenario, replacing the first change request's body with `edited` once
 /// the later batch is left. Returns the later batch's comments source and every comments source.
 fn later_batch_sources_after_editing_first_review(
@@ -3350,7 +3393,16 @@ fn later_batch_sources_after_editing_first_review(
             gh.edit_comment(pr, &first.key(), edited);
         }
     };
-    run_checked_batch_until(env, checked_batch_script(), edit, later_batch_pushed);
+    later_batch_sources_after(env, edit)
+}
+
+/// Runs the checked-batch scenario until the later batch is pushed, calling `observe` on each
+/// pass. Returns the later batch's comments source and every comments source.
+fn later_batch_sources_after(
+    env: &Env,
+    observe: impl FnMut(&ovenspring_daemon::Daemon, &FakeGitHub),
+) -> (String, Vec<String>) {
+    run_checked_batch_until(env, checked_batch_script(), observe, later_batch_pushed);
 
     let batch = later_batch(env);
     let mut sources = Vec::new();
