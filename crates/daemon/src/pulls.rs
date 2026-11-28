@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use ovenspring_core::flow::{Fact, Stage};
+use ovenspring_core::flow::{Fact, NewComments, Stage};
 use ovenspring_core::gate::{self, Return, Reviews, Verdict, View, Wait};
 use ovenspring_core::output::{Approval, Disposition, StepOutput};
 use ovenspring_core::step::Step;
@@ -390,8 +390,8 @@ impl Daemon {
             Stage::Ci => self.poll_checks(&record)?,
             Stage::WaitingBots => self.poll_bots(&record)?,
             Stage::WaitingReview | Stage::Gate | Stage::HeldForOwner | Stage::BlockedOnGitHub => {
-                if self.new_comments(&record)? {
-                    Some(Fact::CommentsArrived)
+                if let Some(comments) = self.new_comments(&record)? {
+                    Some(Fact::CommentsArrived(comments))
                 } else {
                     self.run_gate(&key)?
                 }
@@ -549,33 +549,41 @@ impl Daemon {
     }
 
     /// Takes in comments not yet seen from trusted authors, writing them to a source file and
-    /// keeping each as a finding for the executor to judge. Returns whether any arrived.
-    fn new_comments(&mut self, record: &IssueRecord) -> Result<bool, DaemonError> {
+    /// keeping each as a finding for the executor to judge. Returns the batch, naming its comments
+    /// that belong to a person's Request changes review, or `None` when nothing arrived.
+    fn new_comments(&mut self, record: &IssueRecord) -> Result<Option<NewComments>, DaemonError> {
         let Some(pr) = record.flow.pr else {
-            return Ok(false);
+            return Ok(None);
         };
         let gh = self.github()?;
         let all = gh.comments(pr)?;
         let seen = &record.comments_seen;
         let accepted = comments::accept(
             gh,
-            all,
+            all.clone(),
             &Trust {
                 bots: &self.config.review.bots,
             },
             &|k| seen.contains(k),
         )?;
         if accepted.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
+        let context = change_request_context(&all, &accepted);
         let n = record.comments_seen.len() + 1;
         let text = comments::render(
             record.key(),
             record.pr_url.as_deref().unwrap_or_default(),
             &accepted,
+            &context,
         );
         let source = self.write_source(&format!("comments/{}-{n}.md", record.key()), &text)?;
         let keys: Vec<String> = accepted.iter().map(Comment::key).collect();
+        let change_requests = accepted
+            .iter()
+            .filter(|c| c.change_request.is_some())
+            .map(Comment::key)
+            .collect();
         let findings = comments::as_findings(&accepted);
         self.update_issue(record.key(), |r| {
             r.comments_seen.extend(keys.iter().cloned());
@@ -586,7 +594,7 @@ impl Daemon {
         self.event(
             &json!({"event": "comments-accepted", "issue": record.key(), "comments": keys}),
         )?;
-        Ok(true)
+        Ok(Some(NewComments { change_requests }))
     }
 
     /// Replies in each judged comment's thread: the commit that applied it, or the reason it was
@@ -820,6 +828,18 @@ impl Daemon {
             }
         }
     }
+}
+
+/// The bodies of the Request changes reviews that accepted comments belong to but that are not in
+/// the batch themselves, such as a body accepted in an earlier poll: the text the batch's line
+/// comments rely on.
+fn change_request_context(all: &[Comment], accepted: &[Comment]) -> Vec<Comment> {
+    let named: BTreeSet<u64> = accepted.iter().filter_map(|c| c.change_request).collect();
+    all.iter()
+        .filter(|c| c.kind == CommentKind::Review && named.contains(&c.id))
+        .filter(|c| !accepted.iter().any(|a| a.key() == c.key()))
+        .cloned()
+        .collect()
 }
 
 /// The checks that failed, each with the link to its run.
@@ -1125,6 +1145,7 @@ mod tests {
             path: None,
             line: None,
             url: String::new(),
+            change_request: None,
         }
     }
 

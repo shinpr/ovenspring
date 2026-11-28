@@ -157,6 +157,10 @@ impl CommentKind {
             CommentKind::Review => "review",
         }
     }
+    /// The id agents name a comment of this kind by, unique across kinds.
+    pub fn key(self, id: u64) -> String {
+        format!("{}-{id}", self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,12 +173,15 @@ pub struct Comment {
     pub path: Option<String>,
     pub line: Option<u64>,
     pub url: String,
+    /// The id of the person's Request changes review this comment belongs to: that review's own
+    /// body, or a line comment submitted with it. `None` for every other comment.
+    pub change_request: Option<u64>,
 }
 
 impl Comment {
     /// The id agents name the comment by, unique across kinds.
     pub fn key(&self) -> String {
-        format!("{}-{}", self.kind.as_str(), self.id)
+        self.kind.key(self.id)
     }
 }
 
@@ -499,16 +506,28 @@ impl<T: Transport> GitHub for GitHubApi<T> {
             self.get_all(&self.repo_url(&format!("/pulls/{number}/comments")))?;
         let conversation: Vec<RawComment> =
             self.get_all(&self.repo_url(&format!("/issues/{number}/comments")))?;
+        // Read last: a review is submitted together with its line comments, so this response holds
+        // the review of every line comment listed above.
         let reviews: Vec<RawReview> =
             self.get_all(&self.repo_url(&format!("/pulls/{number}/reviews")))?;
+        let change_requests: BTreeSet<u64> = reviews
+            .iter()
+            .filter(|r| r.is_change_request())
+            .map(|r| r.id)
+            .collect();
         let mut out: Vec<Comment> = line
             .into_iter()
-            .map(|c| c.into_comment(CommentKind::ReviewComment))
+            .map(|c| {
+                let change_request = c
+                    .pull_request_review_id
+                    .filter(|id| change_requests.contains(id));
+                c.into_comment(CommentKind::ReviewComment, change_request)
+            })
             .collect();
         out.extend(
             conversation
                 .into_iter()
-                .map(|c| c.into_comment(CommentKind::IssueComment)),
+                .map(|c| c.into_comment(CommentKind::IssueComment, None)),
         );
         out.extend(reviews.into_iter().filter_map(RawReview::into_comment));
         Ok(out)
@@ -844,7 +863,13 @@ impl RawReview {
         }
     }
 
+    /// A person's Request changes review; a bot's is never one.
+    fn is_change_request(&self) -> bool {
+        self.state == "CHANGES_REQUESTED" && self.user.as_ref().is_none_or(|u| u.kind != "Bot")
+    }
+
     fn into_comment(self) -> Option<Comment> {
+        let change_request = self.is_change_request().then_some(self.id);
         let body = self.body.unwrap_or_default();
         if body.trim().is_empty() || self.state == "PENDING" {
             return None;
@@ -861,6 +886,7 @@ impl RawReview {
             path: None,
             line: None,
             url: self.html_url,
+            change_request,
         })
     }
 }
@@ -876,10 +902,13 @@ struct RawComment {
     #[serde(default)]
     line: Option<u64>,
     html_url: String,
+    /// The review a line comment was submitted with; conversation comments have none.
+    #[serde(default)]
+    pull_request_review_id: Option<u64>,
 }
 
 impl RawComment {
-    fn into_comment(self, kind: CommentKind) -> Comment {
+    fn into_comment(self, kind: CommentKind, change_request: Option<u64>) -> Comment {
         let (author, author_is_bot) = self
             .user
             .map_or((String::new(), false), |u| (u.login, u.kind == "Bot"));
@@ -892,6 +921,7 @@ impl RawComment {
             path: self.path,
             line: self.line,
             url: self.html_url,
+            change_request,
         }
     }
 }

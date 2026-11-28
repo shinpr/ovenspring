@@ -27,6 +27,13 @@ pub struct Planned {
     pub branch: Option<String>,
 }
 
+/// A person's Request changes review: its body (empty for none) and its line comments.
+pub struct ChangeRequest<'a> {
+    pub author: &'a str,
+    pub body: &'a str,
+    pub lines: &'a [&'a str],
+}
+
 /// A review given on a pull request's first head when it opens.
 #[derive(Clone)]
 pub struct PlannedReview {
@@ -263,7 +270,74 @@ impl FakeGitHub {
             path: Some("src/orders.ts".into()),
             line: Some(1),
             url: format!("https://github.test/acme/storefront/pull/{number}#c{id}"),
+            change_request: None,
         });
+    }
+
+    /// Adds `comment` to the pull request, marked as part of the Request changes review
+    /// `change_request` when it names one, as the GitHub client marks it. Returns its id.
+    pub fn add_comment(&self, number: u64, comment: &Planned, change_request: Option<u64>) -> u64 {
+        let mut st = self.state.lock().unwrap();
+        let id = st.next_id;
+        st.next_id += 1;
+        let on_line = comment.kind == CommentKind::ReviewComment;
+        st.comments.entry(number).or_default().push(Comment {
+            kind: comment.kind,
+            id,
+            author: comment.author.clone(),
+            author_is_bot: comment.bot,
+            body: comment.body.clone(),
+            path: on_line.then(|| "src/orders.ts".into()),
+            line: on_line.then_some(1),
+            url: format!("https://github.test/acme/storefront/pull/{number}#c{id}"),
+            change_request,
+        });
+        id
+    }
+
+    /// A person requests changes on the pull request's current head: a line comment for each of
+    /// the request's `lines`, then the review's body unless it is empty, each part of the review.
+    /// Returns the review's id.
+    pub fn request_changes(&self, number: u64, request: &ChangeRequest<'_>) -> u64 {
+        let head = self.pull_of(number).map(|p| p.head_sha).ok();
+        let review = {
+            let mut st = self.state.lock().unwrap();
+            let id = st.next_id;
+            st.next_id += 1;
+            st.reviews.entry(number).or_default().push(Review {
+                id,
+                author: request.author.into(),
+                state: ReviewState::ChangesRequested,
+                commit_id: head,
+                body: request.body.into(),
+            });
+            id
+        };
+        for line in request.lines {
+            let comment = Planned {
+                kind: CommentKind::ReviewComment,
+                author: request.author.into(),
+                bot: false,
+                body: (*line).into(),
+                branch: None,
+            };
+            self.add_comment(number, &comment, Some(review));
+        }
+        if !request.body.is_empty() {
+            let mut st = self.state.lock().unwrap();
+            st.comments.entry(number).or_default().push(Comment {
+                kind: CommentKind::Review,
+                id: review,
+                author: request.author.into(),
+                author_is_bot: false,
+                body: request.body.into(),
+                path: None,
+                line: None,
+                url: format!("https://github.test/acme/storefront/pull/{number}#r{review}"),
+                change_request: Some(review),
+            });
+        }
+        review
     }
 
     /// Adds a review as `author` on the pull request's current head.
@@ -389,6 +463,7 @@ impl GitHub for FakeGitHub {
                     path: Some("src/orders.ts".into()),
                     line: Some(1),
                     url: format!("https://github.test/acme/storefront/pull/{number}#c{id}"),
+                    change_request: None,
                 });
             }
             number

@@ -624,7 +624,7 @@ impl Daemon {
             refs.extend(record.outputs.values().cloned());
         }
         if record.flow.corrected() == Some(ovenspring_core::flow::Corrected::PrComments)
-            && step == Step::ReviewResponse
+            && matches!(step, Step::ReviewResponse | Step::CodeReview)
         {
             refs.extend(record.comments_source.iter().cloned());
         }
@@ -713,6 +713,9 @@ impl Daemon {
                 "Judge the findings on the {document} of {key}, and update it (update mode) for those you apply."
             ));
         }
+        if let Some(request) = comment_correction_request(record, filing.step) {
+            return Ok(request);
+        }
         Ok(match filing.step {
             Step::Requirements => format!("Settle the requirements of {key}: {}.", record.title),
             Step::Prd => match record.output(Step::Requirements) {
@@ -763,15 +766,6 @@ impl Daemon {
             Step::RerunCheck => format!(
                 "Judge whether {key}'s correction changed the evidence the reviews that passed relied on."
             ),
-            Step::ReviewResponse
-                if record.flow.corrected()
-                    == Some(ovenspring_core::flow::Corrected::PrComments) =>
-            {
-                format!(
-                    "Judge the new comments on {key}'s pull request {}, each as a finding, and correct the implementation for those you apply.",
-                    record.pr_url.as_deref().unwrap_or_default()
-                )
-            }
             Step::ReviewResponse => {
                 format!("Judge the findings on {key} and complete each correction you apply.")
             }
@@ -874,7 +868,7 @@ impl Daemon {
                 && !matches!(&fact, Fact::Done {output, ..}
                 if output.check_result() != Some(ovenspring_core::output::CheckResult::Blocked));
             if item.front.status == Status::Done && !failed_check {
-                let key = crate::handoff::kept_under(r.flow.corrected(), step, unit);
+                let key = crate::handoff::kept_under(&r.flow, step, unit);
                 let found = fs::read_to_string(&item.front.out)
                     .ok()
                     .and_then(|t| serde_json::from_str(&t).ok())
@@ -882,10 +876,13 @@ impl Daemon {
                 if let Some(found) = found {
                     r.findings.insert(key.clone(), found);
                 }
-                r.outputs.insert(key, item.front.out.clone());
-                if step == Step::ReviewResponse
+                // Replies are owed from the batch's judgment only; the judgment of what the
+                // correction's check maintained is kept under its own key.
+                let batch_judgment = step == Step::ReviewResponse
                     && r.flow.corrected() == Some(ovenspring_core::flow::Corrected::PrComments)
-                {
+                    && key == Step::ReviewResponse.as_str();
+                r.outputs.insert(key, item.front.out.clone());
+                if batch_judgment {
                     r.owe_replies();
                 }
                 if dialogue {
@@ -1255,36 +1252,7 @@ impl Daemon {
         let Some(entries) = expected.as_array() else {
             return Ok(());
         };
-        let mut expected: Vec<_> = entries
-            .iter()
-            .map(|e| (&e["id"], &e["disposition"]))
-            .collect();
-        let answers = raw["prior_feedback_reconciliation"]
-            .as_array()
-            .ok_or("missing reconciliation for prior feedback")?;
-        for answer in answers {
-            let pair = (&answer["id"], &answer["prior_disposition"]);
-            let index = expected
-                .iter()
-                .position(|entry| *entry == pair)
-                .ok_or("unexpected or repeated reconciliation entry")?;
-            expected.swap_remove(index);
-            if answer["status"] == "maintained"
-                && answer["evidence"]
-                    .as_str()
-                    .is_none_or(|e| e.trim().is_empty())
-            {
-                return Err("maintained finding has no remaining condition".into());
-            }
-        }
-        if !expected.is_empty()
-            || crate::handoff::FINDING_KEYS
-                .iter()
-                .any(|k| raw[*k].as_array().is_some_and(|a| !a.is_empty()))
-        {
-            return Err("a recheck must answer only and all of its filed findings".into());
-        }
-        Ok(())
+        answers_each_filed_finding(item.front.step, entries, raw)
     }
 
     /// Repairs any issue missing an item its state calls for (after a restart, a failed write, or
@@ -1555,11 +1523,129 @@ impl TreeIndex {
     }
 }
 
+/// The request of a step in the correction of the pull request's comments: the batch's judgment,
+/// the once-only check of what it applied from a reviewer's change request, and the completion of
+/// what that check found incomplete. `None` for any other step or correction.
+fn comment_correction_request(record: &IssueRecord, step: Step) -> Option<String> {
+    if record.flow.corrected() != Some(ovenspring_core::flow::Corrected::PrComments) {
+        return None;
+    }
+    let key = record.key();
+    let checked =
+        record.flow.change_request_check == Some(ovenspring_core::flow::ChangeRequestCheck::Filed);
+    if step == Step::CodeReview {
+        return Some(format!(
+            "Check whether the correction of {key}'s pull request comments addresses each change a reviewer requested that the executor applied, as `prior_feedback` gives them. The comments source gives the text of the review each one belongs to. A finding is resolved only when the correction addresses every part of it the executor applied."
+        ));
+    }
+    if step != Step::ReviewResponse {
+        return None;
+    }
+    Some(if checked {
+        format!(
+            "Complete the correction of {key}'s pull request comments where the review of the correction found it incomplete; each finding names what remains."
+        )
+    } else {
+        format!(
+            "Judge the new comments on {key}'s pull request {}, each as a finding, and correct the implementation for those you apply.",
+            record.pr_url.as_deref().unwrap_or_default()
+        )
+    })
+}
+
+/// Whether a recheck's output answers each of its filed `prior_feedback` entries once, and
+/// nothing else: each maintained entry with its remaining condition, and, from `code-review`, each
+/// applied one resolved or maintained.
+fn answers_each_filed_finding(
+    step: Step,
+    entries: &[serde_json::Value],
+    raw: &serde_json::Value,
+) -> Result<(), String> {
+    let mut expected: Vec<_> = entries
+        .iter()
+        .map(|e| (&e["id"], &e["disposition"]))
+        .collect();
+    let answers = raw["prior_feedback_reconciliation"]
+        .as_array()
+        .ok_or("missing reconciliation for prior feedback")?;
+    for answer in answers {
+        let pair = (&answer["id"], &answer["prior_disposition"]);
+        let index = expected
+            .iter()
+            .position(|entry| *entry == pair)
+            .ok_or("unexpected or repeated reconciliation entry")?;
+        expected.swap_remove(index);
+        // code-review reserves `withdrawn` for a declined finding; an applied one is resolved
+        // or maintained, or `quality` would start with it unjudged.
+        if step == Step::CodeReview
+            && answer["prior_disposition"] == "apply"
+            && answer["status"] == "withdrawn"
+        {
+            return Err("an applied finding must be resolved or maintained".into());
+        }
+        if answer["status"] == "maintained"
+            && answer["evidence"]
+                .as_str()
+                .is_none_or(|e| e.trim().is_empty())
+        {
+            return Err("maintained finding has no remaining condition".into());
+        }
+    }
+    if !expected.is_empty()
+        || crate::handoff::FINDING_KEYS
+            .iter()
+            .any(|k| raw[*k].as_array().is_some_and(|a| !a.is_empty()))
+    {
+        return Err("a recheck must answer only and all of its filed findings".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use super::TreeIndex;
+    use ovenspring_core::step::Step;
+    use serde_json::json;
+
+    use super::{TreeIndex, answers_each_filed_finding};
+
+    // Behavior: a recheck given two applied findings -> an output with no reconciliation, one
+    //     answering only one of them, or one withdrawing an applied finding from code-review is
+    //     refused; a document review may withdraw an applied finding.
+    #[test]
+    fn a_code_review_recheck_must_resolve_or_maintain_each_applied_finding() {
+        let filed = [
+            json!({"id": "review-301", "disposition": "apply"}),
+            json!({"id": "review-comment-100", "disposition": "apply"}),
+        ];
+        let answer = |id: &str, status: &str| json!({"id": id, "prior_disposition": "apply", "status": status, "evidence": "e"});
+        let output = |answers: Vec<serde_json::Value>| json!({"status": "pass", "findings": [], "prior_feedback_reconciliation": answers});
+        let withdrawn = output(vec![
+            answer("review-301", "withdrawn"),
+            answer("review-comment-100", "resolved"),
+        ]);
+
+        for refused in [
+            json!({"status": "pass", "findings": []}),
+            output(vec![answer("review-301", "resolved")]),
+            withdrawn.clone(),
+        ] {
+            assert!(answers_each_filed_finding(Step::CodeReview, &filed, &refused).is_err());
+        }
+        assert_eq!(
+            answers_each_filed_finding(Step::DesignReview, &filed, &withdrawn),
+            Ok(())
+        );
+        let judged = output(vec![
+            answer("review-301", "maintained"),
+            answer("review-comment-100", "resolved"),
+        ]);
+        assert_eq!(
+            answers_each_filed_finding(Step::CodeReview, &filed, &judged),
+            Ok(())
+        );
+    }
 
     // Behavior: a change open across a merge (a blocked attempt, then its retry) -> its moved
     //     start lists both attempts' edits, additions and deletions, and not the merged path.

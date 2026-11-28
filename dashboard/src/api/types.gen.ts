@@ -818,7 +818,7 @@ export type Unreachable = { service: Service, since: string, why: "no-connection
 /**
  * What follows the running step, as the owner reads it after "Next:".
  */
-export type Upcoming = "remaining-tasks" | "quality-checks" | "reviews" | "quality-then-rechecks" | "rechecks" | "design-then-rechecks" | "quality-then-push" | "push-and-replies" | "test-recheck" | "push" | "replies-and-gate" | "commit-again" | "push-again";
+export type Upcoming = "remaining-tasks" | "quality-checks" | "reviews" | "quality-then-rechecks" | "rechecks" | "design-then-rechecks" | "quality-then-push" | "correction-review" | "push-and-replies" | "test-recheck" | "push" | "replies-and-gate" | "commit-again" | "push-again";
 
 /**
  * The newer version the owner can move to, and what moving takes.

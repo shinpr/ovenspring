@@ -4,6 +4,7 @@ import {
   activityWords,
   errorName,
   eventSentence,
+  nextInPhase,
   plain,
   runSentence,
   statusRun,
@@ -428,5 +429,19 @@ describe('statusRun', () => {
     const now: Position = { ...inProgress, activity: 'reviewing-the-design' }
     expect(statusRun(now, [asked, review, reviewed])?.id).toBe('review.2')
     expect(statusRun(now, [asked, reviewed])?.id).toBe('exception.1')
+  })
+})
+
+describe('nextInPhase', () => {
+  it('names the review of the correction only for an applied change a reviewer requested', () => {
+    const judging: Position = {
+      ...inProgress,
+      phase: 'merge',
+      activity: 'applying-findings',
+      next: { follows: 'replies-and-gate', ifApplied: 'correction-review' },
+    }
+    expect(nextInPhase(judging)).toBe(
+      'a review of the correction when a change a reviewer requested is applied, then the quality checks, the push and the replies to the comments, if a correction is applied; otherwise the replies to the comments and the merge checks.'
+    )
   })
 })

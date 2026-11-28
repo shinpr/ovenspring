@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use ovenspring_core::flow::{Corrected, Filing};
+use ovenspring_core::flow::{ChangeRequestCheck, Corrected, Filing, IssueState};
 use ovenspring_core::output::{
     CheckResult, CorrectionOwner, Disposition, FindingDisposition, PrototypeOutput, Review,
     StepOutput, output_key,
@@ -30,11 +30,29 @@ pub(crate) const COMMENTS: &str = "comments";
 /// after the correction and the comment replies read the correction's judgment after it.
 pub(crate) const TEST_REVIEW_JUDGMENT: &str = "test-review-judgment";
 
-/// The output key a finished step's output is kept under, given whose findings it received.
-pub(crate) fn kept_under(corrected: Option<Corrected>, step: Step, unit: Option<usize>) -> String {
-    match (step, corrected) {
+/// The output key of the once-only check of a pull request comment correction that applied a
+/// change a reviewer requested. Kept apart from the review round's `code-review`.
+pub(crate) const COMMENTS_CHECK: &str = "comments-check";
+
+/// The output key of the executor's judgment of what that check maintained. Kept apart from the
+/// batch's judgment under `review-response`, which the comment replies, the quality run's scope
+/// and the check's `prior_feedback` read.
+pub(crate) const COMMENTS_CHECK_JUDGMENT: &str = "comments-check-judgment";
+
+/// Whether the once-only check of the comment correction has been filed.
+fn comments_checked(flow: &IssueState) -> bool {
+    flow.change_request_check == Some(ChangeRequestCheck::Filed)
+}
+
+/// The output key a finished step's output is kept under, given the flow it finished in.
+pub(crate) fn kept_under(flow: &IssueState, step: Step, unit: Option<usize>) -> String {
+    match (step, flow.corrected()) {
         (Step::ReviewResponse, Some(Corrected::Check(Check::TestReview))) => {
             TEST_REVIEW_JUDGMENT.to_owned()
+        }
+        (Step::CodeReview, Some(Corrected::PrComments)) => COMMENTS_CHECK.to_owned(),
+        (Step::ReviewResponse, Some(Corrected::PrComments)) if comments_checked(flow) => {
+            COMMENTS_CHECK_JUDGMENT.to_owned()
         }
         _ => output_key(step, unit),
     }
@@ -181,15 +199,7 @@ fn prior_feedback(record: &IssueRecord, key: &str) -> Value {
                     .clone(),
                 None => finding(record, key, &d.id),
             };
-            Some(json!({
-                "id": d.id,
-                "disposition": d.disposition.as_str(),
-                "reason": d.reason,
-                "evidence": {
-                    "finding": original,
-                    "correction": correction,
-                },
-            }))
+            Some(feedback_entry(d, &original, &correction))
         })
         .collect();
     if [Step::DesignVerify, Step::DesignSync]
@@ -204,6 +214,45 @@ fn prior_feedback(record: &IssueRecord, key: &str) -> Value {
         });
     }
     Value::Array(entries)
+}
+
+/// One `prior_feedback` entry: the receiver's judgment of a finding, with the finding and the
+/// correction to check it against.
+fn feedback_entry(d: &FindingDisposition, finding: &Value, correction: &str) -> Value {
+    json!({
+        "id": d.id,
+        "disposition": d.disposition.as_str(),
+        "reason": d.reason,
+        "evidence": {
+            "finding": finding,
+            "correction": correction,
+        },
+    })
+}
+
+/// `prior_feedback` for the once-only check of a comment correction: one entry per comment the
+/// batch's judgment applied that belongs to a person's Request changes review.
+fn change_request_feedback(record: &IssueRecord, correction: &str) -> Value {
+    let entries: Vec<Value> = dispositions_for(record, COMMENTS)
+        .iter()
+        .filter(|d| d.disposition == Disposition::Apply)
+        .filter_map(|d| {
+            let original = finding(record, COMMENTS, &d.id);
+            original
+                .get("change_request")
+                .and_then(Value::as_str)
+                .is_some()
+                .then(|| feedback_entry(d, &original, correction))
+        })
+        .collect();
+    Value::Array(entries)
+}
+
+/// The correction's diff, for a check that reviews only what the correction changed.
+fn change_diff((before, after): &(String, String)) -> String {
+    format!(
+        "the correction's change: git diff {before} {after}, between the worktree trees recorded when the executor started and ended it"
+    )
 }
 
 fn latest_exception(record: &IssueRecord) -> Option<&str> {
@@ -229,6 +278,7 @@ fn corrected_checks(record: &IssueRecord) -> Vec<String> {
             .union(&flow.round.maintained)
             .map(|r| String::from(*r))
             .collect(),
+        Some(Corrected::PrComments) if comments_checked(flow) => vec![COMMENTS_CHECK.to_owned()],
         Some(Corrected::PrComments) => vec![COMMENTS.to_owned()],
         Some(Corrected::Check(check)) => vec![check.step().to_string()],
         None => vec![],
@@ -523,6 +573,17 @@ impl Ctx<'_> {
             "governingDocuments",
             Some(governing_documents(r, self.issue)),
         )];
+        if self.filing.step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments)
+        {
+            // The once-only check of a comment correction reviews only the correction. Without
+            // its recorded trees the entry is left out and the reviewer reports it blocked: the
+            // worktree cannot tell the executor's changes from others.
+            let diff = self.correction_trees().map(|trees| change_diff(&trees));
+            let feedback = change_request_feedback(r, diff.as_deref().unwrap_or_default());
+            v.push(("implementationFiles", diff.map(text)));
+            v.push(("prior_feedback", Some(Entry::Json(feedback))));
+            return v;
+        }
         let unit = self
             .filing
             .unit
@@ -553,16 +614,12 @@ impl Ctx<'_> {
     /// integration-test-reviewer's entries.
     fn test_review(&self) -> Entries {
         let r = self.record;
-        let fallback = r
-            .last_commit
-            .clone()
-            .unwrap_or_else(|| format!("origin/{}", self.base));
-        let (base, head, changed) = match recorded_change(r, &fallback) {
+        let (base, head, changed) = match self.correction_trees() {
             Some((before, after)) => {
                 let changed = changed_between(self.worktree, &before, &after);
                 (before, Some(after), changed)
             }
-            None => (fallback, None, vec![]),
+            None => (self.fallback_base(), None, vec![]),
         };
         vec![
             (
@@ -582,12 +639,28 @@ impl Ctx<'_> {
         ]
     }
 
+    /// Where a change an earlier version launched is taken to start: the last commit, or the base.
+    fn fallback_base(&self) -> String {
+        self.record
+            .last_commit
+            .clone()
+            .unwrap_or_else(|| format!("origin/{}", self.base))
+    }
+
+    /// The trees the executor's latest change started and ended at (see `recorded_change`).
+    fn correction_trees(&self) -> Option<(String, String)> {
+        recorded_change(self.record, &self.fallback_base())
+    }
+
     /// Use the previous judgment of this subject even when routing the correction restarted a stage.
     fn review_scope(&self, v: &mut Entries) {
         let step = self.filing.step;
         let r = self.record;
         if step == Step::TestReview && self.filing.round <= Some(1) {
             return; // A test review's first run has a new subject: a task or a correction.
+        }
+        if step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments) {
+            return; // The comment correction's check is given its feedback by `code_review`.
         }
         let key = output_key(step, self.filing.unit);
         let Some(previous) = r.outputs.get(&key) else {
@@ -741,11 +814,15 @@ fn changed_between(worktree: &Path, before: &str, after: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use ovenspring_core::flow::Correction;
-    use ovenspring_core::output::Review;
+    use ovenspring_core::config::Role;
+    use ovenspring_core::flow::{ChangeRequestCheck, Correction, Filing};
+    use ovenspring_core::output::{CorrectionOwner, Review};
+    use ovenspring_core::step::Step;
     use serde_json::json;
 
-    use super::{handed, recorded_change};
+    use super::{
+        COMMENTS_CHECK_JUDGMENT, Ctx, Entry, executor_applied, handed, kept_under, recorded_change,
+    };
     use crate::issues::{Change, IssueRecord};
 
     /// A round's findings as `review-response` receives them: one entry per finding of each
@@ -830,6 +907,146 @@ mod tests {
         assert_eq!(
             recorded_change(&record, "base"),
             Some(("t1".to_owned(), "t2".to_owned()))
+        );
+    }
+
+    fn write(dir: &std::path::Path, name: &str, value: &serde_json::Value) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, value.to_string()).unwrap();
+        path.display().to_string()
+    }
+
+    /// A comment batch whose judgment applied two change-request comments and an ordinary one,
+    /// and declined a third change-request comment.
+    fn checked_batch(dir: &std::path::Path) -> IssueRecord {
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![]);
+        record.flow.correction = Some(Correction::PrComments);
+        record.flow.change_request_check = Some(ChangeRequestCheck::Filed);
+        let finding = |id: &str, change_request: Option<&str>| json!({"id": id, "description": format!("text of {id}"), "change_request": change_request});
+        record.findings.insert(
+            "comments".into(),
+            vec![
+                finding("review-comment-100", Some("review-300")),
+                finding("review-301", Some("review-301")),
+                finding("review-comment-102", Some("review-301")),
+                finding("issue-comment-7", None),
+            ],
+        );
+        let judgment = json!({"status": "completed", "dispositions": [
+            {"id": "review-comment-100", "disposition": "apply", "reason": "r100"},
+            {"id": "review-301", "disposition": "apply", "reason": "r301"},
+            {"id": "review-comment-102", "disposition": "decline", "reason": "r102"},
+            {"id": "issue-comment-7", "disposition": "apply", "reason": "r7"}
+        ]});
+        record.outputs.insert(
+            "review-response".into(),
+            write(dir, "batch.json", &judgment),
+        );
+        record
+    }
+
+    fn check_inputs(record: &IssueRecord) -> Vec<(&'static str, Entry)> {
+        let filing = Filing {
+            step: Step::CodeReview,
+            role: Role::Reviewer,
+            round: None,
+            unit: None,
+            task: None,
+        };
+        Ctx {
+            record,
+            filing: &filing,
+            issue: "issues/ACME-1.md",
+            base: "main",
+            worktree: std::path::Path::new("."),
+        }
+        .inputs()
+    }
+
+    // Behavior: the check of a comment correction receives one prior_feedback entry per applied
+    //     change-request comment, with the executor's reason and the finding naming its review, and
+    //     the correction's recorded trees as its diff; without recorded trees it gets no files.
+    #[test]
+    fn the_comment_check_receives_the_applied_change_request_findings_and_the_correction_diff() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = checked_batch(dir.path());
+        record.change = Some(Change::Ended {
+            trees: Some(("t1".into(), "t2".into())),
+        });
+
+        let inputs = check_inputs(&record);
+
+        let entry = |name: &str| inputs.iter().find(|(k, _)| *k == name).map(|(_, e)| e);
+        let Some(Entry::Text(files)) = entry("implementationFiles") else {
+            panic!("implementationFiles is given");
+        };
+        assert!(files.contains("git diff t1 t2"), "{files}");
+        let Some(Entry::Json(feedback)) = entry("prior_feedback") else {
+            panic!("prior_feedback is given");
+        };
+        let got: Vec<(&str, &str, &str, &str)> = feedback
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["id"].as_str().unwrap(),
+                    e["reason"].as_str().unwrap(),
+                    e["evidence"]["finding"]["change_request"].as_str().unwrap(),
+                    e["evidence"]["correction"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("review-comment-100", "r100", "review-300", files.as_str()),
+                ("review-301", "r301", "review-301", files.as_str()),
+            ]
+        );
+        assert!(!inputs.iter().any(|(k, _)| *k == "previous_review"));
+
+        record.change = Some(Change::Ended { trees: None });
+        let inputs = check_inputs(&record);
+        assert!(!inputs.iter().any(|(k, _)| *k == "implementationFiles"));
+    }
+
+    // Behavior: the judgment of what the check maintained is kept under its own key, so the
+    //     quality run's scope stays every finding the batch's judgment applied.
+    #[test]
+    fn the_gap_judgment_leaves_the_quality_scope_on_the_batch_judgment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = checked_batch(dir.path());
+        let key = kept_under(&record.flow, Step::ReviewResponse, None);
+        assert_eq!(key, COMMENTS_CHECK_JUDGMENT);
+        let gap = json!({"status": "completed", "dispositions": [
+            {"id": "review-301", "disposition": "decline", "reason": "already holds"}
+        ]});
+        record
+            .outputs
+            .insert(key, write(dir.path(), "gap.json", &gap));
+
+        let scope = executor_applied(&record, CorrectionOwner::Executor);
+
+        let got: Vec<(&str, &str, &str)> = scope
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                (
+                    f["id"].as_str().unwrap(),
+                    f["description"].as_str().unwrap(),
+                    f["executor"]["reason"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("review-comment-100", "text of review-comment-100", "r100"),
+                ("review-301", "text of review-301", "r301"),
+                ("issue-comment-7", "text of issue-comment-7", "r7"),
+            ]
         );
     }
 }
