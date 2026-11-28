@@ -568,6 +568,9 @@ pub enum Fact {
     CommitFailed {
         after: CommitPoint,
     },
+    /// The `DesignSync` commit found no Design Doc path to scope it to: the design output it
+    /// rereads is unreadable, or names no path inside the repository. Nothing was staged.
+    DesignUnscoped,
     /// The push reached `origin` and was refused (a hook, or the remote).
     PushRefused,
     /// Bringing the branch's current head or the base into the worktree before a push conflicted.
@@ -859,11 +862,8 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
         Fact::Done { .. } | Fact::Planned { .. } | Fact::Stubs { .. } | Fact::Stuck { .. } => {
             item_ended(&mut s, fact, limits)
         }
-        Fact::Committed { after } if s.stage == (Stage::Committing { after: *after }) => {
-            after_commit(&mut s, *after, limits)
-        }
-        Fact::CommitFailed { after } if s.stage == (Stage::Committing { after: *after }) => {
-            refused(&mut s, *after)
+        Fact::Committed { .. } | Fact::CommitFailed { .. } | Fact::DesignUnscoped => {
+            commit_ended(&mut s, fact, limits)
         }
         Fact::PushRefused if s.stage == Stage::Pushing => refused(&mut s, CommitPoint::Push),
         Fact::PushConflict if s.stage == Stage::Pushing => run(&mut s, Step::MergeBase),
@@ -914,8 +914,6 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
         | Fact::CommentsArrived
         | Fact::Gate(_)
         | Fact::MergedOnGitHub
-        | Fact::Committed { .. }
-        | Fact::CommitFailed { .. }
         | Fact::PushRefused
         | Fact::PushConflict
         | Fact::PullClosed
@@ -996,6 +994,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
         | Fact::MergedOnGitHub
         | Fact::Committed { .. }
         | Fact::CommitFailed { .. }
+        | Fact::DesignUnscoped
         | Fact::PushRefused
         | Fact::PushConflict
         | Fact::PullClosed
@@ -1228,6 +1227,49 @@ fn refused(s: &mut IssueState, after: CommitPoint) -> Vec<Action> {
     }
     s.refused = Some((after, runs));
     run(s, Step::Quality)
+}
+
+/// The commit the issue waits on ended: committed, refused by the repository, or not made for
+/// want of the Design Doc path the design commit is scoped to.
+fn commit_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
+    let Stage::Committing { after } = s.stage else {
+        return vec![];
+    };
+    match fact {
+        Fact::Committed { after: made } if *made == after => after_commit(s, after, limits),
+        Fact::CommitFailed { after: failed } if *failed == after => refused(s, after),
+        // Committing unscoped would take implementation into the design commit before its quality
+        // run: the design step writes the output that names the Design Doc again.
+        Fact::DesignUnscoped if after == CommitPoint::DesignSync => run(s, Step::Design),
+        Fact::Committed { .. }
+        | Fact::CommitFailed { .. }
+        | Fact::DesignUnscoped
+        | Fact::DependenciesMerged
+        | Fact::DependencyLost { .. }
+        | Fact::Done { .. }
+        | Fact::Planned { .. }
+        | Fact::Stubs { .. }
+        | Fact::Prepared { .. }
+        | Fact::Stuck { .. }
+        | Fact::OwnerAnswered
+        | Fact::OwnerReplied
+        | Fact::OwnerHeld
+        | Fact::TakenUp
+        | Fact::Pushed
+        | Fact::ChecksPassed
+        | Fact::ChecksFailed
+        | Fact::BotWaitEnded { .. }
+        | Fact::CommentsArrived
+        | Fact::Gate(_)
+        | Fact::MergedOnGitHub
+        | Fact::PushRefused
+        | Fact::PushConflict
+        | Fact::PullClosed
+        | Fact::Stopped { .. }
+        | Fact::Resume
+        | Fact::RecoveryFailed
+        | Fact::Canceled => vec![],
+    }
 }
 
 /// What follows the commit of the work that passed `after`.
@@ -1831,6 +1873,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::MergedOnGitHub
         | Fact::Committed { .. }
         | Fact::CommitFailed { .. }
+        | Fact::DesignUnscoped
         | Fact::PushRefused
         | Fact::PushConflict
         | Fact::PullClosed

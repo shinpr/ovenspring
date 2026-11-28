@@ -221,6 +221,7 @@ No Ripple Effect:
     - The nothing-to-commit check reads `git diff --cached --name-only -- <dir>`, so an entry staged elsewhere does not make an empty design commit.
     - Commit with `git commit -q -m <message> -- <dir>`. Entries already staged outside `<dir>` (an executor may have run `git add`) are left staged and uncommitted; the `Quality` commit point's `git add -A` and unscoped commit take them.
     - When `record.flow.refused` is `Some` (the commit is retried after the refusal's `quality` passed), the DesignSync commit is unscoped like every other point: `quality` has passed on the whole worktree, and its correction can lie outside `<dir>` (a hook that checks the whole repository). Scoping it would leave that correction out of HEAD while a pending round's rechecks and the push go on. A lead `redesign` or `replan` after the refusal's `quality` blocks clears `refused` in the flow (`after_exception`), so the refusal stands only while its own correction is under way.
+    - When `record.design_path()` gives no path (the design output is unreadable, or an output accepted before `path` was required names only `paths`), nothing is staged or committed: event `design-unscoped`, then `Fact::DesignUnscoped`, on which the flow files `design` again so it names the Design Doc's path.
     - Every other commit point keeps `git add -A` and the unscoped commit.
   - `file_step`: pass `prior_runs(key)` into `Ctx` for `work-plan` filings.
 - `handoff.rs`:

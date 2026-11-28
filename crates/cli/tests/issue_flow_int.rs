@@ -3610,3 +3610,95 @@ fn a_refused_design_commit_is_retried_with_the_quality_fix_outside_the_design_di
         .collect();
     assert_eq!(after_quality, ["commit at design-sync", "test-design"]);
 }
+
+// AC: GH-41 (Design AC-9): "When the `DesignSync` commit point is passed, the system shall commit
+//     only changes under the recorded Design Doc's directory. Implementation edits present in the
+//     worktree, unstaged or already staged, stay uncommitted until the `Quality` commit point."
+// Behavior: a medium issue; while `design-sync` runs, the design output it will reread is replaced
+//     by one naming only `paths` (an output accepted before the Design Doc's `path` was required),
+//     and `src/pending` is created and staged in the worktree -> the DesignSync commit point is
+//     reached with no Design Doc path to scope it to -> `design` is filed again and names the path
+//     -> its checks -> the DesignSync commit.
+// Observable result: when the second `design` is filed, HEAD is the one before the commit point,
+//     `git diff --cached --name-only` is still `src/pending`, a `design-unscoped` event is logged
+//     and no `committed` at `design-sync` is; the DesignSync commit made after the second design
+//     names only `docs/design/<key>.md`.
+// @lane: integration
+// @dependency: daemon, flow, real git, fake agent, FakeGitHub
+// Test: a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_design
+#[test]
+fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_design() {
+    const KEY: &str = "ACME-175";
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let mut script = designed(KEY, &[], &[("T1", "none")]);
+    let doc = format!("docs/design/{KEY}.md");
+    let design = json!({"change": {"path": doc, "content": format!("# {KEY}\n")},
+                        "output": {"status": "completed", "documentType": "DesignDoc", "path": doc}});
+    script.insert(format!("design@{KEY}"), json!([design, design]));
+    env.script_agents(&Value::Object(script));
+    let worktree = env.state().join("worktrees").join(KEY);
+    let mut d = issue_daemon(&env);
+    d.begin_issue(KEY, "Order archive", vec![]).unwrap();
+    let mut head_before = None;
+    run_until(
+        &mut d,
+        60,
+        |d| {
+            if head_before.is_some() || !filed_steps(&env, KEY).contains(&"design-sync".to_owned())
+            {
+                return;
+            }
+            let record = d.issue(KEY).unwrap().unwrap();
+            std::fs::write(
+                &record.outputs["design"],
+                json!({"status": "completed", "documentType": "DesignDoc", "paths": [doc]})
+                    .to_string(),
+            )
+            .unwrap();
+            std::fs::create_dir_all(worktree.join("src")).unwrap();
+            std::fs::write(worktree.join("src/pending"), "x").unwrap();
+            git(&worktree, &["add", "src/pending"]);
+            head_before = Some(git(&worktree, &["rev-parse", "HEAD"]));
+        },
+        |_| {
+            filed_steps(&env, KEY)
+                .iter()
+                .filter(|s| *s == "design")
+                .count()
+                == 2
+        },
+    );
+
+    assert_eq!(
+        Some(git(&worktree, &["rev-parse", "HEAD"])),
+        head_before,
+        "nothing is committed without the Design Doc's path"
+    );
+    assert_eq!(
+        git(&worktree, &["diff", "--cached", "--name-only"]),
+        "src/pending"
+    );
+    assert_eq!(commits(&env, KEY, "design-sync"), Vec::<String>::new());
+    assert!(
+        env.events()
+            .iter()
+            .any(|e| e["event"] == "design-unscoped" && e["issue"] == KEY)
+    );
+
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| filed_steps(&env, KEY).contains(&"test-design".to_owned()),
+    );
+    let design_commit = commits(&env, KEY, "design-sync")[0].clone();
+    assert_eq!(
+        git(
+            &worktree,
+            &["show", "--name-only", "--format=", &design_commit]
+        ),
+        doc
+    );
+}

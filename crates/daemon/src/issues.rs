@@ -1210,7 +1210,8 @@ impl Daemon {
     }
 
     /// Commits the worktree at one of the flow's fixed points, with a message composed from the
-    /// outputs that led to it: `Committed`, also when there is nothing to commit, or `CommitFailed`
+    /// outputs that led to it: `Committed`, also when there is nothing to commit, `DesignUnscoped`
+    /// when the design commit has no Design Doc path to scope it to, or `CommitFailed`
     /// with what the repository said kept for the quality run that corrects it.
     fn commit(&self, key: &str, after: CommitPoint) -> Result<Fact, DaemonError> {
         let committed = Fact::Committed { after };
@@ -1222,14 +1223,20 @@ impl Daemon {
         // staged or not, waits for a passing quality run. Once a refusal's quality run passed on
         // the whole worktree, the retried commit takes all of it, the run's corrections included.
         // A Design Doc at the repository's root is its own directory. The directory is matched
-        // literally, so a name holding pattern characters cannot widen it.
-        let design_dir = (after == CommitPoint::DesignSync && record.flow.refused.is_none())
-            .then(|| record.design_path())
-            .flatten()
-            .map(|p| match Path::new(&p).parent() {
+        // literally, so a name holding pattern characters cannot widen it. Without a Design Doc
+        // path to scope it to, nothing is staged: the design step names it again.
+        let design_dir = if after == CommitPoint::DesignSync && record.flow.refused.is_none() {
+            let Some(p) = record.design_path() else {
+                self.event(&json!({"event": "design-unscoped", "issue": key}))?;
+                return Ok(Fact::DesignUnscoped);
+            };
+            Some(match Path::new(&p).parent() {
                 Some(dir) if !dir.as_os_str().is_empty() => format!(":(literal){}", dir.display()),
                 _ => format!(":(literal){p}"),
-            });
+            })
+        } else {
+            None
+        };
         let scope: Vec<&str> = design_dir.iter().flat_map(|d| ["--", d.as_str()]).collect();
         let staged = git(&worktree, &[&["add", "-A"][..], &scope].concat()).and_then(|_| {
             git(
