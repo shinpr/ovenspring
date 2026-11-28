@@ -858,6 +858,13 @@ impl Daemon {
             },
             Status::Open | Status::Doing => return Ok(()),
         };
+        // An output the factory did not accept fails its item, so the run reads as failed.
+        if item.front.status == Status::Done && matches!(fact, Fact::Stuck { .. }) {
+            self.fail(
+                path,
+                "the factory did not accept the output; the unreadable-output event gives why",
+            )?;
+        }
         let archived = self.store.archive_item(path)?;
         let step = item.front.step;
         self.update_issue(&key, |r| {
@@ -948,6 +955,17 @@ impl Daemon {
         let Some(output) = self.read_output(item)? else {
             return Ok(Fact::Stuck { step, unit });
         };
+        let record = self.record_of(key)?;
+        // The change-request check judges the correction's recorded diff; without it, a judgment
+        // of the correction cannot be told from one of the worktree.
+        if step == Step::CodeReview
+            && record.flow.change_request_check == Some(flow::ChangeRequestCheck::Filed)
+            && crate::handoff::correction_trees(&record, &self.config.repo.base_branch).is_none()
+        {
+            let error = "the correction's diff was not recorded, so its check had nothing to judge";
+            self.event(&json!({"event": "unreadable-output", "step": step, "error": error}))?;
+            return Ok(Fact::Stuck { step, unit });
+        }
         // Only a finished judgment must name every finding: an escalation or a question is not one.
         let judged = if let StepOutput::Executor(e) = &output
             && step == Step::ReviewResponse
@@ -962,7 +980,6 @@ impl Daemon {
         } else {
             None
         };
-        let record = self.record_of(key)?;
         if let Some(dispositions) =
             judged.filter(|_| step == Step::ReviewResponse || record.flow.correcting())
         {

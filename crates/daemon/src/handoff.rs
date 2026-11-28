@@ -576,8 +576,8 @@ impl Ctx<'_> {
         if self.filing.step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments)
         {
             // The once-only check of a comment correction reviews only the correction. Without
-            // its recorded trees the entry is left out and the reviewer reports it blocked: the
-            // worktree cannot tell the executor's changes from others.
+            // its recorded trees the entry is left out and the daemon fails the check whatever it
+            // reports: the worktree cannot tell the executor's changes from others.
             let diff = self.correction_trees().map(|trees| change_diff(&trees));
             let feedback = change_request_feedback(r, diff.as_deref().unwrap_or_default());
             v.push(("implementationFiles", diff.map(text)));
@@ -639,17 +639,12 @@ impl Ctx<'_> {
         ]
     }
 
-    /// Where a change an earlier version launched is taken to start: the last commit, or the base.
     fn fallback_base(&self) -> String {
-        self.record
-            .last_commit
-            .clone()
-            .unwrap_or_else(|| format!("origin/{}", self.base))
+        fallback_base(self.record, self.base)
     }
 
-    /// The trees the executor's latest change started and ended at (see `recorded_change`).
     fn correction_trees(&self) -> Option<(String, String)> {
-        recorded_change(self.record, &self.fallback_base())
+        correction_trees(self.record, self.base)
     }
 
     /// Use the previous judgment of this subject even when routing the correction restarted a stage.
@@ -783,6 +778,19 @@ impl Ctx<'_> {
     }
 }
 
+/// Where a change an earlier version launched is taken to start: the last commit, or the base.
+fn fallback_base(record: &IssueRecord, base: &str) -> String {
+    record
+        .last_commit
+        .clone()
+        .unwrap_or_else(|| format!("origin/{base}"))
+}
+
+/// The trees the executor's latest change started and ended at (see `recorded_change`).
+pub(crate) fn correction_trees(record: &IssueRecord, base: &str) -> Option<(String, String)> {
+    recorded_change(record, &fallback_base(record, base))
+}
+
 /// The trees a test review compares: the recorded change's start and end, or, for a change an
 /// earlier version launched, the last two recorded trees (`fallback` before the only one). A
 /// change still open, or one whose start or end could not be recorded, gives none: the recorded
@@ -814,15 +822,11 @@ fn changed_between(worktree: &Path, before: &str, after: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use ovenspring_core::config::Role;
-    use ovenspring_core::flow::{ChangeRequestCheck, Correction, Filing};
-    use ovenspring_core::output::{CorrectionOwner, Review};
-    use ovenspring_core::step::Step;
+    use ovenspring_core::flow::Correction;
+    use ovenspring_core::output::Review;
     use serde_json::json;
 
-    use super::{
-        COMMENTS_CHECK_JUDGMENT, Ctx, Entry, executor_applied, handed, kept_under, recorded_change,
-    };
+    use super::{handed, recorded_change};
     use crate::issues::{Change, IssueRecord};
 
     /// A round's findings as `review-response` receives them: one entry per finding of each
@@ -907,146 +911,6 @@ mod tests {
         assert_eq!(
             recorded_change(&record, "base"),
             Some(("t1".to_owned(), "t2".to_owned()))
-        );
-    }
-
-    fn write(dir: &std::path::Path, name: &str, value: &serde_json::Value) -> String {
-        let path = dir.join(name);
-        std::fs::write(&path, value.to_string()).unwrap();
-        path.display().to_string()
-    }
-
-    /// A comment batch whose judgment applied two change-request comments and an ordinary one,
-    /// and declined a third change-request comment.
-    fn checked_batch(dir: &std::path::Path) -> IssueRecord {
-        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![]);
-        record.flow.correction = Some(Correction::PrComments);
-        record.flow.change_request_check = Some(ChangeRequestCheck::Filed);
-        let finding = |id: &str, change_request: Option<&str>| json!({"id": id, "description": format!("text of {id}"), "change_request": change_request});
-        record.findings.insert(
-            "comments".into(),
-            vec![
-                finding("review-comment-100", Some("review-300")),
-                finding("review-301", Some("review-301")),
-                finding("review-comment-102", Some("review-301")),
-                finding("issue-comment-7", None),
-            ],
-        );
-        let judgment = json!({"status": "completed", "dispositions": [
-            {"id": "review-comment-100", "disposition": "apply", "reason": "r100"},
-            {"id": "review-301", "disposition": "apply", "reason": "r301"},
-            {"id": "review-comment-102", "disposition": "decline", "reason": "r102"},
-            {"id": "issue-comment-7", "disposition": "apply", "reason": "r7"}
-        ]});
-        record.outputs.insert(
-            "review-response".into(),
-            write(dir, "batch.json", &judgment),
-        );
-        record
-    }
-
-    fn check_inputs(record: &IssueRecord) -> Vec<(&'static str, Entry)> {
-        let filing = Filing {
-            step: Step::CodeReview,
-            role: Role::Reviewer,
-            round: None,
-            unit: None,
-            task: None,
-        };
-        Ctx {
-            record,
-            filing: &filing,
-            issue: "issues/ACME-1.md",
-            base: "main",
-            worktree: std::path::Path::new("."),
-        }
-        .inputs()
-    }
-
-    // Behavior: the check of a comment correction receives one prior_feedback entry per applied
-    //     change-request comment, with the executor's reason and the finding naming its review, and
-    //     the correction's recorded trees as its diff; without recorded trees it gets no files.
-    #[test]
-    fn the_comment_check_receives_the_applied_change_request_findings_and_the_correction_diff() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut record = checked_batch(dir.path());
-        record.change = Some(Change::Ended {
-            trees: Some(("t1".into(), "t2".into())),
-        });
-
-        let inputs = check_inputs(&record);
-
-        let entry = |name: &str| inputs.iter().find(|(k, _)| *k == name).map(|(_, e)| e);
-        let Some(Entry::Text(files)) = entry("implementationFiles") else {
-            panic!("implementationFiles is given");
-        };
-        assert!(files.contains("git diff t1 t2"), "{files}");
-        let Some(Entry::Json(feedback)) = entry("prior_feedback") else {
-            panic!("prior_feedback is given");
-        };
-        let got: Vec<(&str, &str, &str, &str)> = feedback
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| {
-                (
-                    e["id"].as_str().unwrap(),
-                    e["reason"].as_str().unwrap(),
-                    e["evidence"]["finding"]["change_request"].as_str().unwrap(),
-                    e["evidence"]["correction"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("review-comment-100", "r100", "review-300", files.as_str()),
-                ("review-301", "r301", "review-301", files.as_str()),
-            ]
-        );
-        assert!(!inputs.iter().any(|(k, _)| *k == "previous_review"));
-
-        record.change = Some(Change::Ended { trees: None });
-        let inputs = check_inputs(&record);
-        assert!(!inputs.iter().any(|(k, _)| *k == "implementationFiles"));
-    }
-
-    // Behavior: the judgment of what the check maintained is kept under its own key, so the
-    //     quality run's scope stays every finding the batch's judgment applied.
-    #[test]
-    fn the_gap_judgment_leaves_the_quality_scope_on_the_batch_judgment() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut record = checked_batch(dir.path());
-        let key = kept_under(&record.flow, Step::ReviewResponse, None);
-        assert_eq!(key, COMMENTS_CHECK_JUDGMENT);
-        let gap = json!({"status": "completed", "dispositions": [
-            {"id": "review-301", "disposition": "decline", "reason": "already holds"}
-        ]});
-        record
-            .outputs
-            .insert(key, write(dir.path(), "gap.json", &gap));
-
-        let scope = executor_applied(&record, CorrectionOwner::Executor);
-
-        let got: Vec<(&str, &str, &str)> = scope
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|f| {
-                (
-                    f["id"].as_str().unwrap(),
-                    f["description"].as_str().unwrap(),
-                    f["executor"]["reason"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("review-comment-100", "text of review-comment-100", "r100"),
-                ("review-301", "text of review-301", "r301"),
-                ("issue-comment-7", "text of issue-comment-7", "r7"),
-            ]
         );
     }
 }

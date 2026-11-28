@@ -1028,7 +1028,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
 
 fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> Vec<Action> {
     if let Some(result) = output.check_result() {
-        return checked(s, step, result);
+        return checked(s, step, output, result);
     }
     match output {
         StepOutput::Requirements(r) => requirements_done(s, r),
@@ -1297,9 +1297,15 @@ fn after_commit(s: &mut IssueState, after: CommitPoint, limits: Limits) -> Vec<A
 
 /// A check's result. Findings, and a maintained applied finding, go to the step that wrote what
 /// the check reviewed; a clear check moves on.
-fn checked(s: &mut IssueState, step: Step, result: CheckResult) -> Vec<Action> {
+fn checked(
+    s: &mut IssueState,
+    step: Step,
+    output: &StepOutput,
+    result: CheckResult,
+) -> Vec<Action> {
     let Some(check) = step.check() else {
         if step == Step::CodeReview && s.change_request_check == Some(ChangeRequestCheck::Filed) {
+            join_approvals(s, output);
             return correction_reviewed(s, result);
         }
         return vec![];
@@ -1563,14 +1569,7 @@ fn reviewed(s: &mut IssueState, review: Review, output: &StepOutput) -> Vec<Acti
     if !s.round.pending.remove(&review) {
         return vec![];
     }
-    // What the code shows a change falls under joins what its design declared, for the gate.
-    if let StepOutput::CodeReview(r) = output {
-        for a in &r.approvals {
-            if !s.approvals.contains(a) {
-                s.approvals.push(a.clone());
-            }
-        }
-    }
+    join_approvals(s, output);
     match output.check_result() {
         Some(CheckResult::Clear) => {
             s.round.passed.insert(review);
@@ -1594,6 +1593,17 @@ fn reviewed(s: &mut IssueState, review: Review, output: &StepOutput) -> Vec<Acti
     }
     actions.extend(round_progress(s));
     actions
+}
+
+/// What a code review shows a change falls under joins what its design declared, for the gate.
+fn join_approvals(s: &mut IssueState, output: &StepOutput) {
+    if let StepOutput::CodeReview(r) = output {
+        for a in &r.approvals {
+            if !s.approvals.contains(a) {
+                s.approvals.push(a.clone());
+            }
+        }
+    }
 }
 
 fn rerun_checked(s: &mut IssueState, output: &StepOutput) -> Vec<Action> {
@@ -4299,6 +4309,38 @@ mod tests {
                 (quality("pass"), vec!["commit after quality", "Push"]),
             ],
             Limits::default(),
+        );
+    }
+
+    // Behavior: a kind of change a person reviews that the change-request check names joins what
+    //     the design declared, so the merge of the corrected commit waits for the owner.
+    #[test]
+    fn a_kind_a_person_reviews_the_change_request_check_names_joins_what_the_design_declared() {
+        let mut start = at(Stage::WaitingReview);
+        start.approvals = vec![Approval::Schema];
+        let s = drive(
+            start,
+            vec![
+                (comments_arrived(&["review-301"]), vec!["review-response"]),
+                (
+                    judged_comments(&json!([apply("review-301", None)]), false),
+                    vec!["code-review"],
+                ),
+                (
+                    done(
+                        "code-review",
+                        json!({"verdict": "pass", "findings": [], "approvals": ["payments"],
+                               "prior_feedback_reconciliation": [{"id": "review-301",
+                                   "prior_disposition": "apply", "status": "resolved", "evidence": "e"}]}),
+                    ),
+                    vec!["quality"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(
+            s.approvals,
+            vec![Approval::Schema, Approval::Named("payments".into())]
         );
     }
 

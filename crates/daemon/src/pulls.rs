@@ -569,7 +569,7 @@ impl Daemon {
         if accepted.is_empty() {
             return Ok(None);
         }
-        let context = change_request_context(&all, &accepted);
+        let context = change_request_context(&all, &accepted, seen);
         let n = record.comments_seen.len() + 1;
         let text = comments::render(
             record.key(),
@@ -830,14 +830,18 @@ impl Daemon {
     }
 }
 
-/// The bodies of the Request changes reviews that accepted comments belong to but that are not in
-/// the batch themselves, such as a body accepted in an earlier poll: the text the batch's line
-/// comments rely on.
-fn change_request_context(all: &[Comment], accepted: &[Comment]) -> Vec<Comment> {
+/// The bodies of the Request changes reviews that accepted comments belong to and that an earlier
+/// batch accepted (`seen`): the text the batch's line comments rely on. Only an accepted body may
+/// reach an agent, so a body never accepted stays out even when a line comment names it.
+fn change_request_context(
+    all: &[Comment],
+    accepted: &[Comment],
+    seen: &BTreeSet<String>,
+) -> Vec<Comment> {
     let named: BTreeSet<u64> = accepted.iter().filter_map(|c| c.change_request).collect();
     all.iter()
         .filter(|c| c.kind == CommentKind::Review && named.contains(&c.id))
-        .filter(|c| !accepted.iter().any(|a| a.key() == c.key()))
+        .filter(|c| seen.contains(&c.key()))
         .cloned()
         .collect()
 }
@@ -1154,6 +1158,31 @@ mod tests {
             CommentKind::IssueComment,
             &format!("Codex review <!-- codex-review-state:v1 {reviews} -->"),
         )
+    }
+
+    // Behavior: a line comment's Request changes body reaches the batch as context only when an
+    //     earlier batch accepted it; a linked body the acceptance never let through stays out.
+    #[test]
+    fn only_a_change_request_body_an_earlier_batch_accepted_is_given_as_context() {
+        let body = |id: u64| Comment {
+            id,
+            ..comment(
+                CommentKind::Review,
+                "A failed save leaves both as they were.",
+            )
+        };
+        let line = |review: u64| Comment {
+            id: 10 + review,
+            change_request: Some(review),
+            ..comment(CommentKind::ReviewComment, "Reverse the write order.")
+        };
+        let all = [body(1), body(2), line(1), line(2)];
+        let seen = BTreeSet::from([body(1).key()]);
+
+        let context = change_request_context(&all, &[line(1), line(2)], &seen);
+
+        let keys: Vec<String> = context.iter().map(Comment::key).collect();
+        assert_eq!(keys, [body(1).key()]);
     }
 
     #[test]

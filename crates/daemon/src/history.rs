@@ -207,7 +207,8 @@ fn text_at(v: &Value, keys: &[&str]) -> Option<String> {
 
 /// Findings with their dispositions: each review's findings as its source reports them, settled
 /// by the latest judgment that names their id, from the step they were handed to. A comment on the
-/// pull request becomes a finding when the executor answers it.
+/// pull request becomes a finding when the executor first answers it; a later judgment of what a
+/// check maintained of it leaves that answer, which its reply gave.
 fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
     let mut out: Vec<(String, FindingLine)> = Vec::new();
     for (_, item) in items {
@@ -235,9 +236,10 @@ fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
                 {
                     line.disposition = disposition;
                     line.answer = answer;
-                } else if let Some(c) = comments
-                    .iter()
-                    .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                } else if !out.iter().any(|(fid, _)| fid == id)
+                    && let Some(c) = comments
+                        .iter()
+                        .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
                 {
                     out.push((
                         id.to_owned(),

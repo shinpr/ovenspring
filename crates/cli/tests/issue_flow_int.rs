@@ -17,9 +17,10 @@ mod support;
 
 use std::sync::Arc;
 
-use ovenspring_core::flow::{Cause, Stage, Step};
+use ovenspring_core::flow::{Cause, ChangeRequestCheck, Stage, Step};
 use ovenspring_core::output::Disposition;
 use ovenspring_core::phase::{Following, Upcoming};
+use ovenspring_daemon::issues::Change;
 use ovenspring_integrations::channel::{Button, ChannelEvent, DecisionKind, NoticeKind};
 use ovenspring_integrations::github::{
     BranchRules, CheckState, CommentKind, GitHub as _, Permission, ReviewState,
@@ -3008,7 +3009,28 @@ fn check_run(answers: &[(&str, &str)]) -> Value {
 fn run_checked_batch(
     env: &Env,
     script: serde_json::Map<String, Value>,
+    observe: impl FnMut(&ovenspring_daemon::Daemon),
+) -> Arc<FakeGitHub> {
+    let pushed = |env: &Env, d: &ovenspring_daemon::Daemon| {
+        let events = env.events();
+        let later = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e["event"] == "comments-accepted")
+            .nth(1)
+            .map(|(i, _)| i);
+        stage(d, "ACME-160") == Stage::WaitingReview
+            && later.is_some_and(|at| events[at..].iter().any(|e| e["event"] == "pushed"))
+    };
+    run_checked_batch_until(env, script, observe, pushed)
+}
+
+/// `run_checked_batch`, run until `done`.
+fn run_checked_batch_until(
+    env: &Env,
+    script: serde_json::Map<String, Value>,
     mut observe: impl FnMut(&ovenspring_daemon::Daemon),
+    done: impl Fn(&Env, &ovenspring_daemon::Daemon) -> bool,
 ) -> Arc<FakeGitHub> {
     env.configure(CONFIG);
     env.add_branch("develop");
@@ -3022,16 +3044,6 @@ fn run_checked_batch(
     d.begin_issue("ACME-160", "Order totals", vec![]).unwrap();
     let worktree = env.state().join("worktrees/ACME-160");
     let (mut first, mut later) = (None, false);
-    let accepted = |n: usize| {
-        let events = env.events();
-        let at = events
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e["event"] == "comments-accepted")
-            .nth(n)
-            .map(|(i, _)| i);
-        at.is_some_and(|at| events[at..].iter().any(|e| e["event"] == "pushed"))
-    };
     run_until(
         &mut d,
         90,
@@ -3076,7 +3088,7 @@ fn run_checked_batch(
             }
             observe(d);
         },
-        |d| stage(d, "ACME-160") == Stage::WaitingReview && accepted(1),
+        |d| done(env, d),
     );
     gh
 }
@@ -3136,6 +3148,25 @@ fn link_of(gh: &FakeGitHub, key: &str) -> String {
         .find(|c| c.key() == key)
         .unwrap_or_else(|| panic!("no comment {key}"))
         .url
+}
+
+/// The texts and dispositions of `key`'s findings from pull request comments, as its issue page
+/// shows them.
+fn comment_findings(env: &Env, key: &str) -> Vec<(String, Option<Disposition>)> {
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    ovenspring_daemon::history::issue_detail(&store, key)
+        .unwrap()
+        .unwrap()
+        .findings
+        .into_iter()
+        .filter(|f| {
+            matches!(
+                f.source,
+                ovenspring_daemon::history::FindingSource::Comment { .. }
+            )
+        })
+        .map(|f| (f.text, f.disposition))
+        .collect()
 }
 
 /// An item's `name: value` entry.
@@ -3354,6 +3385,26 @@ fn a_maintained_change_request_finding_is_corrected_once_then_pushed_without_ano
                 "Log which pair was saved.",
                 "r5: the log names the pair"
             ),
+        ]
+    );
+    // The issue page keeps one finding per comment, with the judgment its reply gave.
+    let comments = comment_findings(&env, "ACME-160");
+    let comments: Vec<(&str, Option<Disposition>)> =
+        comments.iter().map(|(t, d)| (t.as_str(), *d)).collect();
+    assert_eq!(
+        comments,
+        [
+            (
+                "Here too: the token is written first.",
+                Some(Disposition::Apply)
+            ),
+            ("Reverse the write order.", Some(Disposition::Apply)),
+            ("Rename the token field.", Some(Disposition::Decline)),
+            (
+                "A failed save leaves both the destination and the token as they were.",
+                Some(Disposition::Apply)
+            ),
+            ("Log which pair was saved.", Some(Disposition::Apply)),
         ]
     );
 }
@@ -3581,6 +3632,23 @@ fn a_check_that_withdraws_an_applied_finding_fails_and_its_retry_gets_the_same_i
         .unwrap();
     assert!(unreadable < quality && quality < pushed, "{events:?}");
     assert!(!while_excepted.is_empty() && while_excepted.iter().all(|kept| !kept));
+    // The rejected attempt reads as failed in the run history, and its retry as a pass.
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    let results: Vec<ovenspring_daemon::history::RunResult> =
+        ovenspring_daemon::history::launch_rows(&store, None, Some("ACME-160"))
+            .unwrap()
+            .into_iter()
+            .rev()
+            .filter(|r| r.step == Step::CodeReview)
+            .map(|r| r.result)
+            .collect();
+    assert_eq!(
+        results[1..],
+        [
+            ovenspring_daemon::history::RunResult::Failed,
+            ovenspring_daemon::history::RunResult::Pass
+        ]
+    );
     let checks = archived_checks(&env);
     assert_eq!(checks.len(), 2, "{checks:?}");
     let inputs = |item: &str| {
@@ -3590,6 +3658,64 @@ fn a_check_that_withdraws_an_applied_finding_fails_and_its_retry_gets_the_same_i
         )
     };
     assert_eq!(inputs(&checks[0]), inputs(&checks[1]));
+}
+
+// AC: GH-58 design FR1, AC4, § Error Handling: a check whose correction diff cannot be
+//     established fails as any step does, whatever its output says.
+// Behavior: shared scenario, the correction's recorded trees lost before the check finishes; the
+//     check answers every applied finding `resolved` -> the daemon logs `unreadable-output` for
+//     `code-review`, ACME-160 goes to the lead's exception, and no `quality` is filed and nothing
+//     is pushed after the later batch.
+// @lane: integration
+// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
+#[test]
+fn a_check_without_the_corrections_recorded_diff_fails_even_when_it_resolves_every_finding() {
+    let env = Env::new();
+    let mut script = checked_batch_script();
+    script.insert(
+        "code-review@ACME-160".into(),
+        json!([
+            support::scripts::code_pass(),
+            check_run(&[
+                ("$COMMENT_1", "resolved"),
+                ("$COMMENT_2", "resolved"),
+                ("$COMMENT_4", "resolved")
+            ])
+        ]),
+    );
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    let lose_trees = |d: &ovenspring_daemon::Daemon| {
+        let Some(mut record) = d.issue("ACME-160").unwrap() else {
+            return;
+        };
+        if record.flow.change_request_check == Some(ChangeRequestCheck::Filed)
+            && record.change != Some(Change::Ended { trees: None })
+        {
+            record.change = Some(Change::Ended { trees: None });
+            store.write_record("issues/ACME-160.json", &record).unwrap();
+        }
+    };
+    let excepted = |env: &Env, d: &ovenspring_daemon::Daemon| {
+        matches!(stage(d, "ACME-160"), Stage::Exception { .. })
+            && env
+                .events()
+                .iter()
+                .any(|e| e["event"] == "unreadable-output")
+    };
+    run_checked_batch_until(&env, script, lose_trees, excepted);
+
+    let events = after_later_batch(&env);
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "unreadable-output" && e["step"] == "code-review"),
+        "{events:?}"
+    );
+    assert_eq!(
+        filed_since_later_batch(&env),
+        ["review-response", "code-review", "exception"]
+    );
+    assert!(!events.iter().any(|e| e["event"] == "pushed"), "{events:?}");
 }
 
 // AC: GH-58 design AC5: applied findings outside a person's change request keep today's route.
