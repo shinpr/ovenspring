@@ -1,0 +1,5 @@
+# Quarantine newly published crate versions for seven days, as dashboard/pnpm-workspace.yaml does
+# for npm: malware is usually detected and pulled before then, so the cooldown keeps dependency
+# resolution off a fresh compromised release. Versions already in Cargo.lock stay as they are.
+[registry]
+global-min-publish-age = "7 days"
