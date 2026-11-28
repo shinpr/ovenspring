@@ -119,8 +119,9 @@ impl App<'_> {
         }
     }
 
-    /// The lock a new start hands to the app, or `None` when another start holds it first.
+    /// The lock a new start hands to the app, or `None` while something holds it.
     fn claim(&self) -> std::io::Result<Option<File>> {
+        fs::create_dir_all(self.dir())?;
         let lock = File::create(self.lock_path())?;
         match lock.try_lock() {
             Ok(()) => Ok(Some(lock)),
@@ -131,32 +132,29 @@ impl App<'_> {
 
     /// Starts the app unless it already runs and answers, and waits until it does. Returns its
     /// port, which is another one when something other than this app answers on the kept port.
+    ///
+    /// It launches only after taking the lock, not after probing it: a child forked while a probe
+    /// holds the lock keeps it until that child execs.
     pub fn start(&self, wait: Duration) -> Result<u16, AppError> {
         let start = self
             .config
             .start
             .as_deref()
             .ok_or(AppError::NotConfigured("start"))?;
-        let mut port = self.port()?;
-        let ours = self.running()?;
-        if ours && self.ready(port) {
-            return Ok(port);
-        }
-        while !ours && TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            port = self.new_port()?;
-        }
-        if !ours && let Some(lock) = self.claim()? {
-            self.setup()?;
-            let log = File::create(self.log_path())?;
-            let spawned = self
-                .shell(start)?
-                .stdin(lock)
-                .stdout(log.try_clone()?)
-                .stderr(log)
-                .process_group(0)
-                .spawn()?;
-            fs::write(self.pid_path(), format!("{}\n", spawned.id()))?;
-        }
+        let deadline = Instant::now() + wait;
+        let port = loop {
+            if let Some(lock) = self.claim()? {
+                break self.launch(start, lock)?;
+            }
+            let port = self.port()?;
+            if self.ready(port) {
+                return Ok(port);
+            }
+            if Instant::now() >= deadline {
+                return Err(self.not_ready(port, wait));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
         let deadline = Instant::now() + wait;
         while Instant::now() < deadline {
             if self.ready(port) {
@@ -169,11 +167,33 @@ impl App<'_> {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        Err(AppError::NotReady {
+        Err(self.not_ready(port, wait))
+    }
+
+    fn launch(&self, start: &str, lock: File) -> Result<u16, AppError> {
+        let mut port = self.port()?;
+        while TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            port = self.new_port()?;
+        }
+        self.setup()?;
+        let log = File::create(self.log_path())?;
+        let spawned = self
+            .shell(start)?
+            .stdin(lock)
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .process_group(0)
+            .spawn()?;
+        fs::write(self.pid_path(), format!("{}\n", spawned.id()))?;
+        Ok(port)
+    }
+
+    fn not_ready(&self, port: u16, wait: Duration) -> AppError {
+        AppError::NotReady {
             probe: self.probe(port),
             seconds: wait.as_secs(),
             tail: tail(&self.log_path()),
-        })
+        }
     }
 
     fn setup(&self) -> Result<(), AppError> {
@@ -293,4 +313,49 @@ fn last_lines(text: &str, n: usize) -> String {
         .get(lines.len().saturating_sub(n)..)
         .unwrap_or_default()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../cli/tests/support/serve");
+
+    #[test]
+    fn a_start_while_another_process_briefly_holds_the_lock_starts_the_app_once_it_is_free() {
+        let state = tempfile::tempdir().unwrap();
+        let worktree = state.path().join("worktree");
+        fs::create_dir_all(&worktree).unwrap();
+        let config = AppConfig {
+            setup: None,
+            start: Some(format!(
+                r#"echo up > "$OVENSPRING_DATA_DIR/up"; exec python3 "{SERVE}" "$PORT" "$OVENSPRING_DATA_DIR""#
+            )),
+            ready: Some("http://127.0.0.1:$PORT/up".into()),
+            nothing_to_run: false,
+        };
+        let app = App {
+            state: state.path(),
+            issue: "ACME-1",
+            worktree: &worktree,
+            config: &config,
+        };
+        fs::create_dir_all(app.dir()).unwrap();
+        // Stands in for a probe's lock that a forked child inherited.
+        let inherited = File::create(app.lock_path()).unwrap();
+        inherited.try_lock_shared().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(inherited);
+        });
+
+        let started = app.start(Duration::from_secs(20));
+
+        release.join().unwrap();
+        let answered = started
+            .as_ref()
+            .is_ok_and(|&port| TcpStream::connect(("127.0.0.1", port)).is_ok());
+        app.stop().unwrap();
+        assert!(answered, "{started:?}");
+    }
 }
