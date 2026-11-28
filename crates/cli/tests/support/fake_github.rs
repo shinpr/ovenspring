@@ -554,6 +554,7 @@ impl GitHub for FakeGitHub {
         Ok(Standing { review, merge })
     }
 
+    /// As the GitHub client returns them: a review whose body is empty is left out.
     fn comments(&self, number: u64) -> Result<Vec<Comment>, HttpError> {
         Ok(self
             .state
@@ -561,8 +562,11 @@ impl GitHub for FakeGitHub {
             .unwrap()
             .comments
             .get(&number)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.kind != CommentKind::Review || !c.body.trim().is_empty())
             .cloned()
-            .unwrap_or_default())
+            .collect())
     }
 
     fn permission(&self, login: &str) -> Result<Permission, HttpError> {

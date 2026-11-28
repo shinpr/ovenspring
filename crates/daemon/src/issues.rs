@@ -42,6 +42,10 @@ pub struct IssueRecord {
     pub comments_seen: BTreeSet<String>,
     /// The latest `sources/comments/` file.
     pub comments_source: Option<String>,
+    /// Each person's Request changes review a batch accepted, by its review id, as it read when
+    /// accepted: the text a later batch's line comments rely on, whatever GitHub holds now.
+    #[serde(default)]
+    pub change_requests: BTreeMap<u64, ovenspring_integrations::github::Comment>,
     /// The replies owed to the judged comments, each kept until it is posted or its failure is
     /// recorded.
     #[serde(default)]
@@ -138,6 +142,7 @@ impl IssueRecord {
             pr_url: None,
             comments_seen: BTreeSet::new(),
             comments_source: None,
+            change_requests: BTreeMap::new(),
             replies: Vec::new(),
             bots_since: None,
             answers: Vec::new(),

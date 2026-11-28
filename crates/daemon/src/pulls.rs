@@ -565,14 +565,7 @@ impl Daemon {
         if accepted.is_empty() {
             return Ok(None);
         }
-        // A body can be edited under the key an earlier batch accepted, so what it says now passes
-        // the same acceptance before it reaches an agent.
-        let context = comments::accept(
-            gh,
-            change_request_context(&all, &accepted, seen),
-            &trust,
-            &|_| false,
-        )?;
+        let context = change_request_context(&accepted, &record.change_requests);
         let n = record.comments_seen.len() + 1;
         let text = comments::render(
             record.key(),
@@ -588,8 +581,15 @@ impl Daemon {
             .map(Comment::key)
             .collect();
         let findings = comments::as_findings(&accepted);
+        let reviews: Vec<Comment> = accepted
+            .iter()
+            .filter(|c| c.kind == CommentKind::Review && c.change_request.is_some())
+            .cloned()
+            .collect();
         self.update_issue(record.key(), |r| {
             r.comments_seen.extend(keys.iter().cloned());
+            r.change_requests
+                .extend(reviews.iter().map(|c| (c.id, c.clone())));
             r.comments_source = Some(source.clone());
             r.findings
                 .insert(crate::handoff::COMMENTS.to_owned(), findings);
@@ -833,19 +833,15 @@ impl Daemon {
     }
 }
 
-/// The bodies of the Request changes reviews that accepted comments belong to and that an earlier
-/// batch accepted (`seen`): the text the batch's line comments rely on. A body never accepted stays
-/// out even when a line comment names it.
-fn change_request_context(
-    all: &[Comment],
-    accepted: &[Comment],
-    seen: &BTreeSet<String>,
-) -> Vec<Comment> {
+/// The Request changes reviews that accepted comments belong to and that an earlier batch accepted
+/// (`recorded`), as they read when accepted: the text the batch's line comments rely on. GitHub lets
+/// a review body be edited, even emptied, under the same id, so what it holds now is not what was
+/// judged. A review never accepted stays out even when a line comment names it.
+fn change_request_context(accepted: &[Comment], recorded: &BTreeMap<u64, Comment>) -> Vec<Comment> {
     let named: BTreeSet<u64> = accepted.iter().filter_map(|c| c.change_request).collect();
-    all.iter()
-        .filter(|c| c.kind == CommentKind::Review && named.contains(&c.id))
-        .filter(|c| seen.contains(&c.key()))
-        .cloned()
+    named
+        .iter()
+        .filter_map(|id| recorded.get(id).cloned())
         .collect()
 }
 
@@ -1163,8 +1159,8 @@ mod tests {
         )
     }
 
-    // Behavior: a line comment's Request changes body reaches the batch as context only when an
-    //     earlier batch accepted it; a linked body the acceptance never let through stays out.
+    // Behavior: a line comment's Request changes review reaches the batch as context only when an
+    //     earlier batch recorded it; a linked review the acceptance never let through stays out.
     #[test]
     fn only_a_change_request_body_an_earlier_batch_accepted_is_given_as_context() {
         let body = |id: u64| Comment {
@@ -1179,13 +1175,11 @@ mod tests {
             change_request: Some(review),
             ..comment(CommentKind::ReviewComment, "Reverse the write order.")
         };
-        let all = [body(1), body(2), line(1), line(2)];
-        let seen = BTreeSet::from([body(1).key()]);
+        let recorded = BTreeMap::from([(1, body(1))]);
 
-        let context = change_request_context(&all, &[line(1), line(2)], &seen);
+        let context = change_request_context(&[line(1), line(2)], &recorded);
 
-        let keys: Vec<String> = context.iter().map(Comment::key).collect();
-        assert_eq!(keys, [body(1).key()]);
+        assert_eq!(context, [body(1)]);
     }
 
     #[test]

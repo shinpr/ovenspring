@@ -213,7 +213,7 @@ No Ripple Effect:
 | Existing | New | Conversion Required | Compatibility Method |
 |----------|-----|--------------------|--------------------|
 | `Comment { kind, id, author, author_is_bot, body, path, line, url }` | `+ change_request: Option<u64>` (the change request's review id) | Yes | Every constructor sets it (github.rs, fake_github.rs, github_contract.rs, pulls.rs tests) |
-| `comments::render(issue, pr_url, comments)` | `render(issue, pr_url, comments, context)` | Yes | One caller (`new_comments`); `context` is the change-request review bodies from the same `comments()` result that are not in the batch |
+| `comments::render(issue, pr_url, comments)` | `render(issue, pr_url, comments, context)` | Yes | One caller (`new_comments`); `context` is the change-request reviews not in the batch that an earlier batch accepted, as recorded then (`IssueRecord.change_requests`) |
 | `Fact::CommentsArrived` | `Fact::CommentsArrived(NewComments)` | Yes | `Fact` is not persisted; callers updated in the same change |
 | `Fact::BotWaitEnded { comments: bool }` | `Fact::BotWaitEnded { comments: Option<NewComments> }` | Yes | Same |
 | `Daemon::new_comments -> Result<bool, _>` | `-> Result<Option<NewComments>, _>` | Yes | Two callers in pulls.rs |
@@ -301,7 +301,7 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
 
    A bot's comment is never marked, because the set holds only non-bot reviews. Reading the reviews last means a line comment in the line response always finds its review in the reviews response, so a newly submitted body-less change request is not taken as ordinary comments and then marked seen. `as_findings` writes `"change_request": "review-<id>"` (the review's comment key, `CommentKind::Review`), or `null`, on each finding. Comment keys, ordering, and the trust filter are unchanged.
 
-2. **The batch's ids and its change requests' text.** `new_comments` passes `render` a `context`. This is the review bodies from the same `comments()` result (`kind == Review`) that some accepted comment names in `change_request`, that an earlier batch accepted (their key is in `comments_seen`), and that pass `comments::accept` again as they read now, since GitHub lets a review body be edited under the same id. A body never accepted, or edited into text the acceptance excludes, stays out. `render` writes them after the batch under `## Context: <review key>`. Each section is labeled as the text of the change request that the comments naming it belong to, judged in an earlier batch, and not a comment to judge again. It is quoted in the same way as the batch, and the file's header already frames everything in it as material, not instruction. A body-less change request has no body, so it has no context section. The context is rebuilt from GitHub each time, so it does not depend on what earlier batches kept.
+2. **The batch's ids and its change requests' text.** `new_comments` passes `render` a `context`. This is the Request changes reviews that some accepted comment names in `change_request` and that an earlier batch accepted, as they read when accepted. `new_comments` records each accepted Request changes review whole in `IssueRecord.change_requests` (review id -> comment), since GitHub lets a review body be edited, or emptied so the review is no longer returned, under the same id, and the text the executor judged is the accepted one. A review never accepted stays out, and an edit made since does not reach the agents. `render` writes them after the batch under `## Context: <review key>`. Each section is labeled as the text of the change request that the comments naming it belong to, judged in an earlier batch, and not a comment to judge again. It is quoted in the same way as the batch, and the file's header already frames everything in it as material, not instruction. A body-less change request has no body, so it has no context section. The context comes from the record alone, not from what GitHub returns now. A review accepted before the record kept reviews (by a release without this change) has no entry, so it has no context section either.
 
    `new_comments` returns `Some(NewComments { change_requests })` when comments were accepted: the keys of the accepted comments with `change_request`. It returns `None` when nothing was accepted. `poll_bots` emits `Fact::BotWaitEnded { comments: new_comments(..)? }`, and the waiting-stage poll emits `Fact::CommentsArrived(c)` for `Some(c)`. `judge_comments(s, c)` sets `correction = PrComments` and `change_request_check = (!c.change_requests.is_empty()).then(|| ChangeRequestCheck::Owed(c.change_requests))`.
 
@@ -404,8 +404,9 @@ Invariants:
 
 Contract: comments::render(issue, pr_url, batch, context) -> String
 Input:
-  Type: batch = accepted comments; context = review comments from the same comments() result whose key an
-    accepted comment's change_request names and that are not in the batch
+  Type: batch = accepted comments; context = the Request changes reviews an accepted comment's
+    change_request names that an earlier batch accepted, as recorded then (IssueRecord.change_requests),
+    not as GitHub holds them now
 Output:
   Guarantees: the batch as today, then one "## Context: <review key>" section per context review, quoted,
     labeled as the change request's text judged in an earlier batch and not to be judged again
