@@ -961,6 +961,9 @@ const SENTENCE: Record<string, Sentence> = {
   'unreadable-output': failedWith("An agent's output could not be read: "),
   'task-files-unreadable': failedWith("The plan's task files could not be read: "),
   'nothing-to-commit': said('Nothing to commit.'),
+  'design-unscoped': said(
+    'The design document could not be found to commit, so the design is written again.'
+  ),
   committed: said('Committed its work.'),
   'commit-refused': failedWith('The repository refused the commit: '),
   'push-refused': failedWith('The push was refused: '),

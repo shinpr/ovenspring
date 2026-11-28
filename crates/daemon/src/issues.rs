@@ -21,6 +21,32 @@ use serde_json::json;
 use crate::worktree::{git, git_as};
 use crate::{Daemon, DaemonError};
 
+/// An ended run of the issue's build or review, as the board archive keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PriorRun {
+    pub step: Step,
+    /// The archived item.
+    pub item: PathBuf,
+    pub status: Status,
+    pub out: String,
+}
+
+/// The steps whose earlier runs a replacement plan is written from.
+const PRIOR_RUN_STEPS: [Step; 6] = [
+    Step::Implement,
+    Step::TestReview,
+    Step::Quality,
+    Step::ReviewResponse,
+    Step::CodeReview,
+    Step::SecurityReview,
+];
+
+/// Whether the issue's implementation has started: an `implement` run of it has ended, done or
+/// not. A plan written after that replaces one whose work the worktree may already hold.
+pub(crate) fn implementation_started(prior_runs: &[PriorRun]) -> bool {
+    prior_runs.iter().any(|r| r.step == Step::Implement)
+}
+
 /// What the daemon keeps about an issue: the flow's state and what the daemon's own actions need.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IssueRecord {
@@ -640,12 +666,18 @@ impl Daemon {
         }
         let worktree = self.worktree_of(key);
         let mut request = self.request_text(&record, filing)?;
+        let prior_runs = if matches!(step, Step::WorkPlan | Step::PlanReview) {
+            self.prior_runs(key)?
+        } else {
+            vec![]
+        };
         let entries = crate::handoff::Ctx {
             record: &record,
             filing,
             issue: &issue,
             base: &self.config.repo.base_branch,
             worktree: &worktree,
+            prior_runs: &prior_runs,
         }
         .inputs();
         if !entries.is_empty() {
@@ -1010,7 +1042,10 @@ impl Daemon {
                 })?;
                 Ok(fact)
             }
-            (Step::Decompose, StepOutput::Document(d)) => {
+            // A blocked decompose, or one with a question, is the flow's to route as a document.
+            (Step::Decompose, StepOutput::Document(d))
+                if d.status == DocumentStatus::Completed && d.question.is_none() =>
+            {
                 let paths: Vec<String> = d.paths.iter().chain(d.path.iter()).cloned().collect();
                 self.planned(key, &paths)
             }
@@ -1021,8 +1056,19 @@ impl Daemon {
         }
     }
 
-    /// `decompose`'s task files in dependency order, with the review units of a large change.
+    /// `decompose`'s task files in dependency order, with the review units of a large first plan.
+    /// A plan written after implementation started may have no task: the worktree holds its work.
+    /// It is reviewed as one change, since its task files cannot describe the earlier work.
     fn planned(&self, key: &str, paths: &[String]) -> Result<Fact, DaemonError> {
+        let started = implementation_started(&self.prior_runs(key)?);
+        if paths.is_empty() && !started {
+            self.event(&json!({"event": "task-files-unreadable", "issue": key,
+                               "error": "decompose wrote no task file for a first plan"}))?;
+            return Ok(Fact::Stuck {
+                step: Step::Decompose,
+                unit: None,
+            });
+        }
         let worktree = self.worktree_of(key);
         let read = |p: &String| -> Result<(String, plan::TaskMeta), String> {
             let path = worktree.join(p).display().to_string();
@@ -1050,7 +1096,7 @@ impl Daemon {
         let large = self
             .issue(key)?
             .is_some_and(|r| r.flow.scale == Some(Scale::Large));
-        let units = if large {
+        let units = if large && !started {
             plan::review_units(&deps)
         } else {
             vec![]
@@ -1062,6 +1108,20 @@ impl Daemon {
             r.change = None;
         })?;
         Ok(Fact::Planned { tasks, units })
+    }
+
+    /// The issue's ended `implement`, test review, quality and review runs, oldest first.
+    pub(crate) fn prior_runs(&self, key: &str) -> Result<Vec<PriorRun>, DaemonError> {
+        Ok(crate::history::ended_items_of(&self.store, key)?
+            .into_iter()
+            .filter(|(_, item)| PRIOR_RUN_STEPS.contains(&item.front.step))
+            .map(|(item, i)| PriorRun {
+                step: i.front.step,
+                item,
+                status: i.front.status,
+                out: i.front.out,
+            })
+            .collect())
     }
 
     /// The tasks whose recorded changes hold the files the quality run found incomplete; the last
@@ -1150,7 +1210,8 @@ impl Daemon {
     }
 
     /// Commits the worktree at one of the flow's fixed points, with a message composed from the
-    /// outputs that led to it: `Committed`, also when there is nothing to commit, or `CommitFailed`
+    /// outputs that led to it: `Committed`, also when there is nothing to commit, `DesignUnscoped`
+    /// when the design commit has no Design Doc path to scope it to, or `CommitFailed`
     /// with what the repository said kept for the quality run that corrects it.
     fn commit(&self, key: &str, after: CommitPoint) -> Result<Fact, DaemonError> {
         let committed = Fact::Committed { after };
@@ -1158,8 +1219,31 @@ impl Daemon {
             return Ok(committed);
         };
         let worktree = self.worktree_of(key);
-        let staged = git(&worktree, &["add", "-A"])
-            .and_then(|_| git(&worktree, &["diff", "--cached", "--name-only"]));
+        // The design commit takes only the Design Doc directory: implementation in the worktree,
+        // staged or not, waits for a passing quality run. Once a refusal's quality run passed on
+        // the whole worktree, the retried commit takes all of it, the run's corrections included.
+        // A Design Doc at the repository's root is its own directory. The directory is matched
+        // literally, so a name holding pattern characters cannot widen it. Without a Design Doc
+        // path to scope it to, nothing is staged: the design step names it again.
+        let design_dir = if after == CommitPoint::DesignSync && record.flow.refused.is_none() {
+            let Some(p) = record.design_path() else {
+                self.event(&json!({"event": "design-unscoped", "issue": key}))?;
+                return Ok(Fact::DesignUnscoped);
+            };
+            Some(match Path::new(&p).parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => format!(":(literal){}", dir.display()),
+                _ => format!(":(literal){p}"),
+            })
+        } else {
+            None
+        };
+        let scope: Vec<&str> = design_dir.iter().flat_map(|d| ["--", d.as_str()]).collect();
+        let staged = git(&worktree, &[&["add", "-A"][..], &scope].concat()).and_then(|_| {
+            git(
+                &worktree,
+                &[&["diff", "--cached", "--name-only"][..], &scope].concat(),
+            )
+        });
         let made = match staged {
             Ok(s) if s.is_empty() => {
                 // The branch head, which a merge brought in before a push may have moved past
@@ -1172,7 +1256,8 @@ impl Daemon {
             Ok(_) => {
                 let account = self.github()?.viewer()?;
                 let message = commit_message(&record, after, &self.config.repo.base_branch);
-                git_as(&worktree, &account, &["commit", "-q", "-m", &message])
+                let commit = [&["commit", "-q", "-m", message.as_str()][..], &scope].concat();
+                git_as(&worktree, &account, &commit)
                     .and_then(|_| git(&worktree, &["rev-parse", "HEAD"]))
             }
             Err(e) => Err(e),
