@@ -25,7 +25,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **correction_findings**: The plan review's findings as it wrote them, to judge (update mode)
 - **priorExecution**: present once implementation of the issue has begun: every earlier `implement`, `test-review`, `quality`, `review-response`, `code-review` and `security-review` run of the issue, oldest first, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the plan you write is a replacement plan (see *Replacement Plan*)
 
-Validate every supplied document and skeleton path. A Work Plan requires at least one Design Doc. A run in `priorExecution` that did not finish `done` may have written no output; its path is listed anyway and proves nothing.
+Validate every supplied document and skeleton path. A Work Plan requires at least one Design Doc. A run in `priorExecution` that did not finish `done` may have written no output; its path is listed anyway.
 
 ## Responsibility
 
@@ -107,7 +107,7 @@ Complete every item before writing the output. When an item is unsatisfied, go b
 
 - [ ] Every task cites a governing section or AC.
 - [ ] Every task produces a repository implementation outcome required by that source.
-- [ ] The tasks and the `Already Satisfied` entries together cover the complete implementation scope; a replacement plan has no task whose outcome an applicable earlier result already proves.
+- [ ] The tasks, and in a replacement plan the `Already Satisfied` entries, together cover the complete implementation scope; a replacement plan has no task whose outcome an applicable earlier result already proves.
 - [ ] Task boundaries come only from dependencies or independently completable outcomes.
 - [ ] Dependencies permit the listed order and the early verification runs at the earliest applicable point.
 - [ ] Every supplied test skeleton was read and its path is preserved unchanged in the task where its proof boundary first becomes executable, or, in a replacement plan, it is listed under `Already Satisfied` with its passing result.

@@ -18,7 +18,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **requirement_context**: Exact PRD path, or the orchestrator's unchanged convergence record only when there is no PRD
 - **codebase_analysis**: Compact codebase analysis JSON used by the author, when supplied
 - **ui_analysis**: UI analysis JSON used by the author, when supplied
-- **priorExecution**: present once implementation of the issue has begun, as the Work Plan author received it: the earlier runs, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the target is a replacement plan. A run that did not finish `done` may have no output; its archived item and the worktree stand for it
+- **priorExecution**: present once implementation of the issue has begun, as the Work Plan author received it: the earlier runs, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the target is a replacement plan. A run that did not finish `done` may have no output; its archived item and the worktree are its record, and it supplies no verification result
 - **prior_feedback**: On a rerun, your findings with the author's judgment of each: applied or declined, with its reason
 
 Verify each target exists. Follow a cited source only when it can change an in-scope finding or the verdict.
