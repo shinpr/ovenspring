@@ -244,6 +244,11 @@ fn design_samples() -> Samples {
                 json!({"status": "completed", "path": "docs/design/a.md", "approvals": ["schema", "schema"]}),
                 json!({"status": "completed", "path": "docs/design/a.md", "approvals": ["factory-configuration"]}),
                 json!({"status": "completed", "path": ""}),
+                // The design commit is scoped to the Design Doc's directory in the repository.
+                json!({"status": "completed", "documentType": "DesignDoc", "paths": ["docs/design/a.md"]}),
+                json!({"status": "completed", "documentType": "DesignDoc", "path": "./a.md"}),
+                json!({"status": "completed", "documentType": "DesignDoc", "path": "../a.md"}),
+                json!({"status": "completed", "documentType": "DesignDoc", "path": "/repo/docs/design/a.md"}),
             ],
         ),
         (

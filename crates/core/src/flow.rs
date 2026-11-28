@@ -1658,6 +1658,11 @@ fn after_exception(s: &mut IssueState, action: ExceptionAction) -> Vec<Action> {
         // The stopped daemon operation runs again from the state it stopped in.
         return return_to(s, *stage);
     }
+    // Sending the work back to its plan or design abandons the refused commit's correction: its
+    // quality run never passed, so no later commit is that commit's retry.
+    if matches!(action, ExceptionAction::Replan | ExceptionAction::Redesign) {
+        s.refused = None;
+    }
     match action {
         ExceptionAction::Retry => retry(s, &failed),
         ExceptionAction::Replan => {
@@ -4161,6 +4166,47 @@ mod tests {
                 },
                 resume: None,
             }
+        );
+    }
+
+    #[test]
+    fn a_redesign_after_a_refusal_quality_could_not_clear_drops_the_refusal_and_a_retry_keeps_it() {
+        let refused_then_blocked = |point: CommitPoint| {
+            let (s, actions) = next(
+                &at(Stage::Committing { after: point }),
+                &Fact::CommitFailed { after: point },
+                Limits::default(),
+            );
+            assert_eq!(names(&actions), ["quality"]);
+            let (s, actions) = next(&s, &quality("blocked"), Limits::default());
+            assert_eq!(names(&actions), ["exception"]);
+            s
+        };
+        for point in [CommitPoint::Quality, CommitPoint::DesignSync] {
+            let s = refused_then_blocked(point);
+            let (s, actions) = next(
+                &s,
+                &done("exception", json!({"action": "redesign", "note": "n"})),
+                Limits::default(),
+            );
+            assert_eq!(names(&actions), ["design"], "{point}");
+            assert_eq!(s.refused, None, "{point}");
+        }
+
+        let s = refused_then_blocked(CommitPoint::DesignSync);
+        drive(
+            s,
+            vec![
+                (
+                    done("exception", json!({"action": "retry", "note": "n"})),
+                    vec!["quality"],
+                ),
+                (
+                    quality("pass"),
+                    vec!["commit after design-sync", "test-design"],
+                ),
+            ],
+            Limits::default(),
         );
     }
 

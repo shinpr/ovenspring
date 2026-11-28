@@ -1085,11 +1085,30 @@ fn check_document(step: Step, d: &DocumentOutput) -> Result<(), String> {
                 return Err("path or paths: a completed document names what it wrote".into());
             }
             every("paths", &d.paths)?;
+            if step == Step::Design {
+                design_scope(d.path.as_deref())?;
+            }
         }
         DocumentStatus::Completed => {}
     }
     declared(&d.approvals)?;
     judged(&d.dispositions)
+}
+
+/// The design commit takes only the Design Doc's directory, so the Design Doc is named by `path`,
+/// relative to the repository root and inside it: `./x.md`, `../x.md` or an absolute path would
+/// widen that commit to the worktree or leave it unscoped.
+fn design_scope(path: Option<&str>) -> Result<(), String> {
+    use std::path::{Component, Path};
+    let inside = path.is_some_and(|p| {
+        let mut components = Path::new(p).components().peekable();
+        components.peek().is_some() && components.all(|c| matches!(c, Component::Normal(_)))
+    });
+    if inside {
+        Ok(())
+    } else {
+        Err("path: the Design Doc's path, relative to the repository root".into())
+    }
 }
 
 /// Each judgment names its finding and why.

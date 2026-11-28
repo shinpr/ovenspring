@@ -177,7 +177,8 @@ No Ripple Effect:
 | decompose output `{"status":"completed","paths":[…≥1]}` | also `{"status":"completed","paths":[]}`; a completed decompose without `paths` is refused | No | Decompose's own rule; every other document step keeps "names what it wrote" |
 | work-plan inputs | plus `priorExecution` when the issue has an `implement` run | No | Entry absent for first plans |
 | `Fact::Planned { tasks: [] }` → exception | → `quality` | No | Daemon turns a first-plan empty decompose into `Fact::Stuck`, keeping today's outcome |
-| DesignSync commit: `git add -A`, `git commit` | `git add -A -- <dir>`, `git commit -- <dir>` (Design Doc directory); unscoped when retrying after a refusal's `quality` passed | No | Other commit points unchanged; entries staged outside `<dir>` stay staged for them |
+| DesignSync commit: `git add -A`, `git commit` | `git add -A -- :(literal)<dir>`, `git commit -- :(literal)<dir>` (Design Doc directory); unscoped when retrying after a refusal's `quality` passed | No | Other commit points unchanged; entries staged outside `<dir>` stay staged for them |
+| design output names the Design Doc by `path` or `paths` | a completed design names it by `path`, relative to the repository root with no `.`, `..` or root component | No | The step file and every existing sample already give a relative `path`; a refused output is rewritten by its author |
 
 ### Selected Design
 
@@ -219,7 +220,7 @@ No Ripple Effect:
     - Stage with `git add -A -- <dir>`, so new files under `<dir>` are known to the index.
     - The nothing-to-commit check reads `git diff --cached --name-only -- <dir>`, so an entry staged elsewhere does not make an empty design commit.
     - Commit with `git commit -q -m <message> -- <dir>`. Entries already staged outside `<dir>` (an executor may have run `git add`) are left staged and uncommitted; the `Quality` commit point's `git add -A` and unscoped commit take them.
-    - When `record.flow.refused` is `Some` (the commit is retried after the refusal's `quality` passed), the DesignSync commit is unscoped like every other point: `quality` has passed on the whole worktree, and its correction can lie outside `<dir>` (a hook that checks the whole repository). Scoping it would leave that correction out of HEAD while a pending round's rechecks and the push go on.
+    - When `record.flow.refused` is `Some` (the commit is retried after the refusal's `quality` passed), the DesignSync commit is unscoped like every other point: `quality` has passed on the whole worktree, and its correction can lie outside `<dir>` (a hook that checks the whole repository). Scoping it would leave that correction out of HEAD while a pending round's rechecks and the push go on. A lead `redesign` or `replan` after the refusal's `quality` blocks clears `refused` in the flow (`after_exception`), so the refusal stands only while its own correction is under way.
     - Every other commit point keeps `git add -A` and the unscoped commit.
   - `file_step`: pass `prior_runs(key)` into `Ctx` for `work-plan` filings.
 - `handoff.rs`:

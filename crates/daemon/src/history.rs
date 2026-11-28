@@ -1632,17 +1632,20 @@ mod tests {
     }
 
     #[test]
-    fn only_an_implement_launched_after_the_installation_has_its_task() {
+    fn after_a_replacement_only_its_decompose_and_implement_show_the_current_list() {
         let plan = Plan::new();
         plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.planned("2026-11-27T09:00:30Z");
         plan.implement("implement-1", "2026-11-27T09:01:00Z", 1);
+        plan.decompose("decompose-2", "2026-11-27T09:02:00Z", true);
         plan.planned("2026-11-27T09:02:00.5Z");
         plan.implement("implement-2", "2026-11-27T09:03:00Z", 1);
 
         let rows = plan.rows();
 
-        assert_eq!(rows["decompose-1"], (Some(2), None));
+        assert_eq!(rows["decompose-1"], (None, None));
         assert_eq!(rows["implement-1"], (None, None));
+        assert_eq!(rows["decompose-2"], (Some(2), None));
         assert_eq!(rows["implement-2"], (None, Some(task(1, Some("First")))));
     }
 

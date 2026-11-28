@@ -1221,13 +1221,14 @@ impl Daemon {
         // The design commit takes only the Design Doc directory: implementation in the worktree,
         // staged or not, waits for a passing quality run. Once a refusal's quality run passed on
         // the whole worktree, the retried commit takes all of it, the run's corrections included.
-        // A Design Doc at the repository's root is its own directory.
+        // A Design Doc at the repository's root is its own directory. The directory is matched
+        // literally, so a name holding pattern characters cannot widen it.
         let design_dir = (after == CommitPoint::DesignSync && record.flow.refused.is_none())
             .then(|| record.design_path())
             .flatten()
             .map(|p| match Path::new(&p).parent() {
-                Some(dir) if !dir.as_os_str().is_empty() => dir.display().to_string(),
-                _ => p,
+                Some(dir) if !dir.as_os_str().is_empty() => format!(":(literal){}", dir.display()),
+                _ => format!(":(literal){p}"),
             });
         let scope: Vec<&str> = design_dir.iter().flat_map(|d| ["--", d.as_str()]).collect();
         let staged = git(&worktree, &[&["add", "-A"][..], &scope].concat()).and_then(|_| {
