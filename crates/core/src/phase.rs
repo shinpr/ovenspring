@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::flow::{
-    Cause, CommitPoint, Correction, IssueState, JudgmentRoute, QualityRoute, Stage, TaskRoute,
-    judgment_route, quality_route, task_route,
+    Cause, ChangeRequestCheck, CommitPoint, Correction, IssueState, JudgmentRoute, QualityRoute,
+    Stage, TaskRoute, judgment_route, quality_route, task_route,
 };
 use crate::output::Scale;
 use crate::step::{Check, Step};
@@ -89,6 +89,9 @@ pub enum Upcoming {
     Rechecks,
     DesignThenRechecks,
     QualityThenPush,
+    /// The review of the correction when a change a reviewer requested is applied, then the
+    /// quality checks and the push; only the quality checks and the push otherwise.
+    CorrectionReview,
     PushAndReplies,
     TestRecheck,
     Push,
@@ -325,6 +328,11 @@ impl IssueState {
                 if_applied: (applied != follows).then_some(applied),
             });
         }
+        // The comment correction's check: once it passes, the quality checks and the push.
+        if step == Step::CodeReview && self.change_request_check == Some(ChangeRequestCheck::Filed)
+        {
+            return Some(Following::to(Upcoming::QualityThenPush));
+        }
         step.check()
             .and_then(|check| self.after_check(check, false))
             .map(Following::to)
@@ -372,6 +380,7 @@ impl IssueState {
             JudgmentRoute::Rechecks => Some(Upcoming::Rechecks),
             JudgmentRoute::Converged => Some(Upcoming::Push),
             JudgmentRoute::Answer => Some(Upcoming::RepliesAndGate),
+            JudgmentRoute::ReviewCorrection => Some(Upcoming::CorrectionReview),
         }
     }
 

@@ -248,6 +248,24 @@ pub enum Correction {
     PrComments,
 }
 
+/// The once-only review of a pull request comment correction that applies a change a person
+/// requested in a Request changes review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChangeRequestCheck {
+    /// The batch holds these change-request findings: applying one files the check.
+    Owed(BTreeSet<String>),
+    /// The check is filed: what follows it goes to the quality run, without another check.
+    Filed,
+}
+
+/// Comments accepted from the pull request as one batch to judge.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewComments {
+    /// The finding ids of the batch's comments that belong to a person's Request changes review.
+    pub change_requests: BTreeSet<String>,
+}
+
 /// Whose findings the step under way receives: the open check's, or else the outer correction's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Corrected {
@@ -318,6 +336,9 @@ pub struct IssueState {
     /// The correction raised after the build, kept while a check inside it corrects its own
     /// findings; it decides what follows its quality run.
     pub correction: Option<Correction>,
+    /// The comment correction's change-request check; set only under `Correction::PrComments`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_request_check: Option<ChangeRequestCheck>,
     /// The check whose findings are being corrected (a document check or `test-review`).
     pub check: Option<Check>,
     /// Consecutive corrections of `check` whose applied finding its re-review maintained.
@@ -346,6 +367,7 @@ struct SavedIssueState {
     redoing: bool,
     units: usize,
     correction: Option<Correction>,
+    change_request_check: Option<ChangeRequestCheck>,
     origin: Option<SavedOrigin>,
     after: Option<SavedAfter>,
     check: Option<Check>,
@@ -411,6 +433,7 @@ impl From<SavedIssueState> for IssueState {
             redoing: saved.redoing,
             units: saved.units,
             correction,
+            change_request_check: saved.change_request_check,
             check: saved.check,
             attempts: saved.attempts,
             refused: saved.refused,
@@ -462,6 +485,7 @@ impl IssueState {
             redoing: false,
             units: 1,
             correction: None,
+            change_request_check: None,
             check: None,
             attempts: 0,
             refused: None,
@@ -550,12 +574,12 @@ pub enum Fact {
     Pushed,
     ChecksPassed,
     ChecksFailed,
-    /// The wait for review bots ended.
+    /// The wait for review bots ended, with the comments it accepted.
     BotWaitEnded {
-        comments: bool,
+        comments: Option<NewComments>,
     },
     /// New accepted comments arrived on the pull request.
-    CommentsArrived,
+    CommentsArrived(NewComments),
     /// Why the gate does not merge the current head (see `gate`).
     Gate(crate::gate::Wait),
     /// The pull request is merged: the daemon merged it, or GitHub reports it merged.
@@ -911,7 +935,7 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
         | Fact::ChecksPassed
         | Fact::ChecksFailed
         | Fact::BotWaitEnded { .. }
-        | Fact::CommentsArrived
+        | Fact::CommentsArrived(_)
         | Fact::Gate(_)
         | Fact::MergedOnGitHub
         | Fact::PushRefused
@@ -989,7 +1013,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
         | Fact::ChecksPassed
         | Fact::ChecksFailed
         | Fact::BotWaitEnded { .. }
-        | Fact::CommentsArrived
+        | Fact::CommentsArrived(_)
         | Fact::Gate(_)
         | Fact::MergedOnGitHub
         | Fact::Committed { .. }
@@ -1007,7 +1031,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
 
 fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> Vec<Action> {
     if let Some(result) = output.check_result() {
-        return checked(s, step, result);
+        return checked(s, step, output, result);
     }
     match output {
         StepOutput::Requirements(r) => requirements_done(s, r),
@@ -1259,7 +1283,7 @@ fn commit_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::ChecksPassed
         | Fact::ChecksFailed
         | Fact::BotWaitEnded { .. }
-        | Fact::CommentsArrived
+        | Fact::CommentsArrived(_)
         | Fact::Gate(_)
         | Fact::MergedOnGitHub
         | Fact::PushRefused
@@ -1304,6 +1328,7 @@ fn after_commit(s: &mut IssueState, after: CommitPoint, limits: Limits) -> Vec<A
             QualityRoute::Rechecks => recheck_round(s, limits),
             QualityRoute::Push => {
                 s.correction = None;
+                s.change_request_check = None;
                 s.stage = Stage::Pushing;
                 vec![Action::Push]
             }
@@ -1318,8 +1343,17 @@ fn after_commit(s: &mut IssueState, after: CommitPoint, limits: Limits) -> Vec<A
 
 /// A check's result. Findings, and a maintained applied finding, go to the step that wrote what
 /// the check reviewed; a clear check moves on.
-fn checked(s: &mut IssueState, step: Step, result: CheckResult) -> Vec<Action> {
+fn checked(
+    s: &mut IssueState,
+    step: Step,
+    output: &StepOutput,
+    result: CheckResult,
+) -> Vec<Action> {
     let Some(check) = step.check() else {
+        if step == Step::CodeReview && s.change_request_check == Some(ChangeRequestCheck::Filed) {
+            join_approvals(s, output);
+            return correction_reviewed(s, result);
+        }
         return vec![];
     };
     match result {
@@ -1333,6 +1367,18 @@ fn checked(s: &mut IssueState, step: Step, result: CheckResult) -> Vec<Action> {
             correct(s, check)
         }
         CheckResult::Clear => check_cleared(s, check),
+    }
+}
+
+/// The result of the comment correction's change-request check: a clear check goes on to the
+/// quality run, and a maintained applied finding to the executor, whose judgment of it goes to the
+/// quality run whatever it applies.
+fn correction_reviewed(s: &mut IssueState, result: CheckResult) -> Vec<Action> {
+    match result {
+        CheckResult::Clear => run(s, Step::Quality),
+        CheckResult::MaintainedApply => run(s, Step::ReviewResponse),
+        // A check given prior feedback that reports new findings is unreadable before it gets here.
+        CheckResult::Blocked | CheckResult::Findings => step_failed(s, Step::CodeReview),
     }
 }
 
@@ -1394,6 +1440,9 @@ pub(crate) enum JudgmentRoute {
     Converged,
     /// Nothing of the comments is applied: they are answered, and the gate runs.
     Answer,
+    /// The comments' correction applies something while their change-request check is owed: the
+    /// check when an applied finding is a change-request finding, otherwise the quality run.
+    ReviewCorrection,
 }
 
 /// What follows the receiver's judgment of the findings it was handed, which are those of
@@ -1407,8 +1456,13 @@ pub(crate) fn judgment_route(s: &IssueState, applied: bool) -> Option<JudgmentRo
         (Corrected::Round, true) if author => JudgmentRoute::DesignChecks,
         (Corrected::Round, false) if author => JudgmentRoute::Rechecks,
         (Corrected::Round, false) => JudgmentRoute::Converged,
-        (Corrected::PrComments, false) => JudgmentRoute::Answer,
-        (Corrected::Round | Corrected::PrComments, true) => JudgmentRoute::Quality,
+        (Corrected::Round, true) => JudgmentRoute::Quality,
+        (Corrected::PrComments, applied) => match (&s.change_request_check, applied) {
+            // A checked correction is in the worktree: it is pushed whatever the gap's judgment.
+            (Some(ChangeRequestCheck::Filed), _) | (None, true) => JudgmentRoute::Quality,
+            (Some(ChangeRequestCheck::Owed(_)), true) => JudgmentRoute::ReviewCorrection,
+            (Some(ChangeRequestCheck::Owed(_)) | None, false) => JudgmentRoute::Answer,
+        },
     })
 }
 
@@ -1428,12 +1482,32 @@ fn judged(s: &mut IssueState, dispositions: &[FindingDisposition], limits: Limit
         JudgmentRoute::DesignChecks => check(s, Check::DesignReview),
         JudgmentRoute::Rechecks => recheck_round(s, limits),
         JudgmentRoute::Converged => round_converged(s),
+        JudgmentRoute::ReviewCorrection => {
+            if applies_change_request(s, dispositions) {
+                s.change_request_check = Some(ChangeRequestCheck::Filed);
+                run(s, Step::CodeReview)
+            } else {
+                s.change_request_check = None;
+                run(s, Step::Quality)
+            }
+        }
         JudgmentRoute::Answer => {
             s.correction = None;
+            s.change_request_check = None;
             s.stage = Stage::Gate;
             vec![Action::AnswerComments, Action::RunGate]
         }
     }
+}
+
+/// Whether the judgment applies a finding owed the change-request check.
+fn applies_change_request(s: &IssueState, dispositions: &[FindingDisposition]) -> bool {
+    let Some(ChangeRequestCheck::Owed(ids)) = &s.change_request_check else {
+        return false;
+    };
+    dispositions
+        .iter()
+        .any(|d| d.disposition == Disposition::Apply && ids.contains(&d.id))
 }
 
 fn corrected_by_executor(
@@ -1541,14 +1615,7 @@ fn reviewed(s: &mut IssueState, review: Review, output: &StepOutput) -> Vec<Acti
     if !s.round.pending.remove(&review) {
         return vec![];
     }
-    // What the code shows a change falls under joins what its design declared, for the gate.
-    if let StepOutput::CodeReview(r) = output {
-        for a in &r.approvals {
-            if !s.approvals.contains(a) {
-                s.approvals.push(a.clone());
-            }
-        }
-    }
+    join_approvals(s, output);
     match output.check_result() {
         Some(CheckResult::Clear) => {
             s.round.passed.insert(review);
@@ -1572,6 +1639,17 @@ fn reviewed(s: &mut IssueState, review: Review, output: &StepOutput) -> Vec<Acti
     }
     actions.extend(round_progress(s));
     actions
+}
+
+/// What a code review shows a change falls under joins what its design declared, for the gate.
+fn join_approvals(s: &mut IssueState, output: &StepOutput) {
+    if let StepOutput::CodeReview(r) = output {
+        for a in &r.approvals {
+            if !s.approvals.contains(a) {
+                s.approvals.push(a.clone());
+            }
+        }
+    }
 }
 
 fn rerun_checked(s: &mut IssueState, output: &StepOutput) -> Vec<Action> {
@@ -1749,6 +1827,7 @@ fn redirect_author(s: &mut IssueState, target: Document, failed: &Cause) {
         return;
     }
     s.correction = None;
+    s.change_request_check = None;
     s.check = None;
     s.round = Round::default();
 }
@@ -1761,6 +1840,10 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
             s.stage = Stage::Pushing;
             vec![Action::Push]
         }
+        // The comment correction's check runs again, with the same inputs; it is not the round's.
+        Cause::Step {
+            step: Step::CodeReview,
+        } if s.change_request_check == Some(ChangeRequestCheck::Filed) => run(s, Step::CodeReview),
         Cause::Step {
             step: step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview),
         }
@@ -1797,9 +1880,12 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
     }
 }
 
-/// New pull request comments go to the executor to judge, each as a finding, like a review's.
-fn judge_comments(s: &mut IssueState) -> Vec<Action> {
+/// New pull request comments go to the executor to judge, each as a finding, like a review's. A
+/// batch holding a change a person requested owes the check of its correction.
+fn judge_comments(s: &mut IssueState, comments: &NewComments) -> Vec<Action> {
     s.correction = Some(Correction::PrComments);
+    s.change_request_check = (!comments.change_requests.is_empty())
+        .then(|| ChangeRequestCheck::Owed(comments.change_requests.clone()));
     run(s, Step::ReviewResponse)
 }
 
@@ -1823,12 +1909,14 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
                 run(s, Step::FixCi)
             }
         }
-        Fact::BotWaitEnded { comments: true } if s.stage == Stage::WaitingBots => judge_comments(s),
-        Fact::BotWaitEnded { comments: false } if s.stage == Stage::WaitingBots => {
+        Fact::BotWaitEnded {
+            comments: Some(comments),
+        } if s.stage == Stage::WaitingBots => judge_comments(s, comments),
+        Fact::BotWaitEnded { comments: None } if s.stage == Stage::WaitingBots => {
             s.stage = Stage::Gate;
             vec![Action::RunGate]
         }
-        Fact::CommentsArrived
+        Fact::CommentsArrived(comments)
             if matches!(
                 s.stage,
                 Stage::WaitingReview
@@ -1838,7 +1926,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
                     | Stage::BlockedOnGitHub
             ) =>
         {
-            judge_comments(s)
+            judge_comments(s, comments)
         }
         Fact::Gate(wait)
             if matches!(
@@ -1868,7 +1956,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::ChecksPassed
         | Fact::ChecksFailed
         | Fact::BotWaitEnded { .. }
-        | Fact::CommentsArrived
+        | Fact::CommentsArrived(_)
         | Fact::Gate(_)
         | Fact::MergedOnGitHub
         | Fact::Committed { .. }
@@ -2576,7 +2664,10 @@ mod tests {
         drive(
             at(Stage::WaitingReview),
             vec![
-                (Fact::CommentsArrived, vec!["review-response"]),
+                (
+                    Fact::CommentsArrived(NewComments::default()),
+                    vec!["review-response"],
+                ),
                 (
                     answered(
                         &json!([{"id": "doc", "disposition": "apply", "owner": "author",
@@ -2984,7 +3075,9 @@ mod tests {
         };
         let steps = vec![
             (
-                Fact::BotWaitEnded { comments: true },
+                Fact::BotWaitEnded {
+                    comments: Some(NewComments::default()),
+                },
                 vec!["review-response"],
             ),
             (
@@ -3151,7 +3244,9 @@ mod tests {
             ..at(Stage::WaitingBots)
         };
         for fact in [
-            Fact::BotWaitEnded { comments: true },
+            Fact::BotWaitEnded {
+                comments: Some(NewComments::default()),
+            },
             answered(&json!([apply("review-comment-1", None)])),
             quality("stub_detected"),
             Fact::Stubs { tasks: vec![0] },
@@ -3596,7 +3691,9 @@ mod tests {
             at(Stage::WaitingBots),
             vec![
                 (
-                    Fact::BotWaitEnded { comments: true },
+                    Fact::BotWaitEnded {
+                        comments: Some(NewComments::default()),
+                    },
                     vec!["review-response"],
                 ),
                 // The commenter reviews the correction's tests: no test review comes between.
@@ -3621,7 +3718,10 @@ mod tests {
         drive(
             at(Stage::WaitingReview),
             vec![
-                (Fact::CommentsArrived, vec!["review-response"]),
+                (
+                    Fact::CommentsArrived(NewComments::default()),
+                    vec!["review-response"],
+                ),
                 (
                     answered(&json!([decline("review-comment-1", "code-review/1")])),
                     vec!["AnswerComments", "RunGate"],
@@ -4096,7 +4196,7 @@ mod tests {
                 ),
                 (Fact::Pushed, vec![]),
                 (Fact::ChecksPassed, vec!["WaitForBots"]),
-                (Fact::BotWaitEnded { comments: false }, vec!["RunGate"]),
+                (Fact::BotWaitEnded { comments: None }, vec!["RunGate"]),
             ],
             Limits::default(),
         );
@@ -4286,5 +4386,359 @@ mod tests {
             Limits::default(),
         );
         assert_eq!(s.stage, Stage::Pushing);
+    }
+
+    /// A batch of pull request comments; `change_requests` are those a person's Request changes
+    /// review holds.
+    fn comments_arrived(change_requests: &[&str]) -> Fact {
+        Fact::CommentsArrived(NewComments {
+            change_requests: change_requests.iter().map(|&id| id.to_owned()).collect(),
+        })
+    }
+
+    fn judged_comments(dispositions: &Value, test_review: bool) -> Fact {
+        done(
+            "review-response",
+            json!({"status": "completed", "taskName": "t", "changeSummary": "Keep the pair consistent",
+                   "requiresTestReview": test_review, "dispositions": dispositions}),
+        )
+    }
+
+    fn decline_comment(id: &str) -> Value {
+        json!({"id": id, "disposition": "decline", "reason": "out of the issue's scope"})
+    }
+
+    /// The change-request check's re-review of the applied findings it was handed.
+    fn correction_checked(id: &str, status: &str) -> Fact {
+        done(
+            "code-review",
+            json!({"verdict": "pass", "findings": [], "limitations": [],
+                   "prior_feedback_reconciliation":
+                   [{"id": id, "prior_disposition": "apply", "status": status, "evidence": "e"}]}),
+        )
+    }
+
+    fn filed_steps(actions: &[Action]) -> Vec<Step> {
+        actions
+            .iter()
+            .filter_map(|a| {
+                if let Action::File(f) = a {
+                    Some(f.step)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    // AC: GH-58 Early Verification Point, AC3 (route), AC6: a correction that applies a change a
+    //     person requested is checked once; the judgment of what the check maintained goes to the
+    //     quality run and the push, with no second check and no test review.
+    #[test]
+    fn an_applied_change_request_is_checked_once_and_its_gap_correction_goes_to_the_push() {
+        let s = drive(
+            at(Stage::WaitingReview),
+            vec![
+                (comments_arrived(&["review-301"]), vec!["review-response"]),
+                (
+                    judged_comments(&json!([apply("review-301", None)]), true),
+                    vec!["code-review"],
+                ),
+                (
+                    correction_checked("review-301", "maintained"),
+                    vec!["review-response"],
+                ),
+                (
+                    judged_comments(&json!([decline_comment("review-301")]), true),
+                    vec!["quality"],
+                ),
+                (quality("pass"), vec!["commit after quality", "Push"]),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(
+            (s.stage, s.correction, s.change_request_check),
+            (Stage::Pushing, None, None)
+        );
+    }
+
+    // AC: GH-58 AC3 (route): a gap correction that applies what remains goes to the quality run,
+    //     not to a second check.
+    #[test]
+    fn a_gap_correction_that_applies_what_remains_goes_to_quality_without_a_second_check() {
+        drive(
+            at(Stage::Gate),
+            vec![
+                (comments_arrived(&["review-301"]), vec!["review-response"]),
+                (
+                    judged_comments(&json!([apply("review-301", None)]), false),
+                    vec!["code-review"],
+                ),
+                (
+                    correction_checked("review-301", "maintained"),
+                    vec!["review-response"],
+                ),
+                (
+                    judged_comments(&json!([apply("review-301", None)]), false),
+                    vec!["quality"],
+                ),
+                (quality("pass"), vec!["commit after quality", "Push"]),
+            ],
+            Limits::default(),
+        );
+    }
+
+    // AC: GH-58 AC2: a check that resolves every applied finding goes on to the quality run and
+    //     the push.
+    #[test]
+    fn a_change_request_check_that_resolves_every_finding_goes_to_quality_and_the_push() {
+        drive(
+            at(Stage::WaitingBots),
+            vec![
+                (
+                    Fact::BotWaitEnded {
+                        comments: Some(NewComments {
+                            change_requests: ["review-301".to_owned()].into(),
+                        }),
+                    },
+                    vec!["review-response"],
+                ),
+                (
+                    judged_comments(&json!([apply("review-301", None)]), false),
+                    vec!["code-review"],
+                ),
+                (
+                    correction_checked("review-301", "resolved"),
+                    vec!["quality"],
+                ),
+                (quality("pass"), vec!["commit after quality", "Push"]),
+            ],
+            Limits::default(),
+        );
+    }
+
+    // Behavior: a kind of change a person reviews that the change-request check names joins what
+    //     the design declared, so the merge of the corrected commit waits for the owner.
+    #[test]
+    fn a_kind_a_person_reviews_the_change_request_check_names_joins_what_the_design_declared() {
+        let mut start = at(Stage::WaitingReview);
+        start.approvals = vec![Approval::Schema];
+        let s = drive(
+            start,
+            vec![
+                (comments_arrived(&["review-301"]), vec!["review-response"]),
+                (
+                    judged_comments(&json!([apply("review-301", None)]), false),
+                    vec!["code-review"],
+                ),
+                (
+                    done(
+                        "code-review",
+                        json!({"verdict": "pass", "findings": [], "approvals": ["payments"],
+                               "prior_feedback_reconciliation": [{"id": "review-301",
+                                   "prior_disposition": "apply", "status": "resolved", "evidence": "e"}]}),
+                    ),
+                    vec!["quality"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(
+            s.approvals,
+            vec![Approval::Schema, Approval::Named("payments".into())]
+        );
+    }
+
+    // AC: GH-58 AC4 (route): a check that is blocked or cannot finish goes to the lead, and its
+    //     retry runs the same check again instead of the review round's rechecks.
+    #[test]
+    fn a_failed_change_request_check_goes_to_the_lead_and_its_retry_runs_the_check_again() {
+        let filed = drive(
+            at(Stage::WaitingReview),
+            vec![
+                (comments_arrived(&["review-301"]), vec!["review-response"]),
+                (
+                    judged_comments(&json!([apply("review-301", None)]), false),
+                    vec!["code-review"],
+                ),
+            ],
+            Limits::default(),
+        );
+        let blocked = done(
+            "code-review",
+            json!({"verdict": "blocked", "findings": [], "limitations": []}),
+        );
+        let stuck = Fact::Stuck {
+            step: Step::CodeReview,
+            unit: None,
+        };
+        for failure in [blocked, stuck] {
+            let s = drive(
+                filed.clone(),
+                vec![
+                    (failure, vec!["exception"]),
+                    (
+                        done("exception", json!({"action": "retry", "note": "n"})),
+                        vec!["code-review"],
+                    ),
+                    (
+                        correction_checked("review-301", "resolved"),
+                        vec!["quality"],
+                    ),
+                ],
+                Limits::default(),
+            );
+            assert_eq!(s.round, Round::default());
+        }
+    }
+
+    // AC: GH-58 AC5, AC8: only an applied change-request finding files the check; a batch that
+    //     applies only ordinary comments goes to quality, and one that applies nothing is answered.
+    #[test]
+    fn a_batch_that_applies_no_change_request_keeps_the_comment_route() {
+        let mixed = || comments_arrived(&["review-301"]);
+        let applies_conversation = drive(
+            at(Stage::WaitingReview),
+            vec![
+                (mixed(), vec!["review-response"]),
+                (
+                    judged_comments(
+                        &json!([
+                            decline_comment("review-301"),
+                            apply("issue-comment-7", None)
+                        ]),
+                        false,
+                    ),
+                    vec!["quality"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(applies_conversation.change_request_check, None);
+        drive(
+            at(Stage::WaitingReview),
+            vec![
+                (comments_arrived(&[]), vec!["review-response"]),
+                (
+                    judged_comments(&json!([apply("issue-comment-7", None)]), false),
+                    vec!["quality"],
+                ),
+            ],
+            Limits::default(),
+        );
+        let answered = drive(
+            at(Stage::WaitingReview),
+            vec![
+                (mixed(), vec!["review-response"]),
+                (
+                    judged_comments(&json!([decline_comment("review-301")]), false),
+                    vec!["AnswerComments", "RunGate"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(
+            (answered.correction, answered.change_request_check),
+            (None, None)
+        );
+    }
+
+    // AC: GH-58 AC8: the Next line reads the route of a mixed batch's judgment, which leads to the
+    //     check or to the quality run by what is applied; during the check it names the quality
+    //     run and the push, in the Merge phase.
+    #[test]
+    fn the_next_line_of_a_mixed_batch_names_the_check_only_for_an_applied_change_request() {
+        use crate::phase::{Following, Phase, Upcoming};
+        let judging = step(
+            &at(Stage::Gate),
+            &comments_arrived(&["review-301"]),
+            Limits::default(),
+        )
+        .0;
+        assert_eq!(
+            judging.following(),
+            Some(Following {
+                follows: Upcoming::RepliesAndGate,
+                if_applied: Some(Upcoming::CorrectionReview),
+            })
+        );
+        let (_, conversation) = step(
+            &judging,
+            &judged_comments(&json!([apply("issue-comment-7", None)]), false),
+            Limits::default(),
+        );
+        assert_eq!(filed_steps(&conversation), vec![Step::Quality]);
+        let (checking, request) = step(
+            &judging,
+            &judged_comments(&json!([apply("review-301", None)]), false),
+            Limits::default(),
+        );
+        assert_eq!(filed_steps(&request), vec![Step::CodeReview]);
+        assert_eq!(
+            (checking.following(), checking.phase()),
+            (
+                Some(Following {
+                    follows: Upcoming::QualityThenPush,
+                    if_applied: None,
+                }),
+                Some(Phase::Merge)
+            )
+        );
+    }
+
+    // AC: GH-58 AC10: an issue saved mid-correction of comments by the previous version, which
+    //     wrote no check, finishes on today's route; a record without a check omits the field.
+    #[test]
+    fn a_comment_correction_saved_by_the_previous_version_goes_to_quality_without_a_check() {
+        let saved = json!({
+            "key": "ACME-1",
+            "stage": {"stage": "running", "step": "review-response"},
+            "scale": null,
+            "documents": {"ui_spec": false, "adr": false, "prd_approved": false},
+            "approvals": [],
+            "tasks": [],
+            "task": 0,
+            "redo": [],
+            "redoing": false,
+            "units": 1,
+            "correction": "pr-comments",
+            "check": null,
+            "attempts": 0,
+            "refused": null,
+            "round": {"number": 1, "pending": [], "queued": [], "rerun_check": false,
+                "findings": [], "maintained": [], "passed": [], "correcting": [],
+                "stuck": null, "kept": 0},
+            "review_round": 0,
+            "fix_ci_round": 0,
+            "pr": 62
+        });
+        let read: IssueState = serde_json::from_value(saved).unwrap();
+        assert_eq!(read.change_request_check, None);
+        let written = serde_json::to_value(&read).unwrap();
+        assert!(written.get("change_request_check").is_none());
+        drive(
+            read,
+            vec![(
+                judged_comments(&json!([apply("review-301", None)]), false),
+                vec!["quality"],
+            )],
+            Limits::default(),
+        );
+    }
+
+    #[test]
+    fn an_owed_change_request_check_is_written_and_read_back() {
+        let s = IssueState {
+            correction: Some(Correction::PrComments),
+            change_request_check: Some(ChangeRequestCheck::Owed(["review-301".to_owned()].into())),
+            ..at(running("review-response"))
+        };
+        let written = serde_json::to_value(&s).unwrap();
+        assert_eq!(
+            written["change_request_check"],
+            json!({"owed": ["review-301"]})
+        );
+        let read: IssueState = serde_json::from_value(written).unwrap();
+        assert_eq!(read, s);
     }
 }

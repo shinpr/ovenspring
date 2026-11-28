@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use ovenspring_core::flow::{Corrected, Filing};
+use ovenspring_core::flow::{ChangeRequestCheck, Corrected, Filing, IssueState};
 use ovenspring_core::output::{
     CheckResult, CorrectionOwner, Disposition, FindingDisposition, PrototypeOutput, Review,
     StepOutput, output_key,
@@ -31,11 +31,29 @@ pub(crate) const COMMENTS: &str = "comments";
 /// after the correction and the comment replies read the correction's judgment after it.
 pub(crate) const TEST_REVIEW_JUDGMENT: &str = "test-review-judgment";
 
-/// The output key a finished step's output is kept under, given whose findings it received.
-pub(crate) fn kept_under(corrected: Option<Corrected>, step: Step, unit: Option<usize>) -> String {
-    match (step, corrected) {
+/// The output key of the once-only check of a pull request comment correction that applied a
+/// change a reviewer requested. Kept apart from the review round's `code-review`.
+pub(crate) const COMMENTS_CHECK: &str = "comments-check";
+
+/// The output key of the executor's judgment of what that check maintained. Kept apart from the
+/// batch's judgment under `review-response`, which the comment replies, the quality run's scope
+/// and the check's `prior_feedback` read.
+pub(crate) const COMMENTS_CHECK_JUDGMENT: &str = "comments-check-judgment";
+
+/// Whether the once-only check of the comment correction has been filed.
+fn comments_checked(flow: &IssueState) -> bool {
+    flow.change_request_check == Some(ChangeRequestCheck::Filed)
+}
+
+/// The output key a finished step's output is kept under, given the flow it finished in.
+pub(crate) fn kept_under(flow: &IssueState, step: Step, unit: Option<usize>) -> String {
+    match (step, flow.corrected()) {
         (Step::ReviewResponse, Some(Corrected::Check(Check::TestReview))) => {
             TEST_REVIEW_JUDGMENT.to_owned()
+        }
+        (Step::CodeReview, Some(Corrected::PrComments)) => COMMENTS_CHECK.to_owned(),
+        (Step::ReviewResponse, Some(Corrected::PrComments)) if comments_checked(flow) => {
+            COMMENTS_CHECK_JUDGMENT.to_owned()
         }
         _ => output_key(step, unit),
     }
@@ -182,15 +200,7 @@ fn prior_feedback(record: &IssueRecord, key: &str) -> Value {
                     .clone(),
                 None => finding(record, key, &d.id),
             };
-            Some(json!({
-                "id": d.id,
-                "disposition": d.disposition.as_str(),
-                "reason": d.reason,
-                "evidence": {
-                    "finding": original,
-                    "correction": correction,
-                },
-            }))
+            Some(feedback_entry(d, &original, &correction))
         })
         .collect();
     if [Step::DesignVerify, Step::DesignSync]
@@ -205,6 +215,45 @@ fn prior_feedback(record: &IssueRecord, key: &str) -> Value {
         });
     }
     Value::Array(entries)
+}
+
+/// One `prior_feedback` entry: the receiver's judgment of a finding, with the finding and the
+/// correction to check it against.
+fn feedback_entry(d: &FindingDisposition, finding: &Value, correction: &str) -> Value {
+    json!({
+        "id": d.id,
+        "disposition": d.disposition.as_str(),
+        "reason": d.reason,
+        "evidence": {
+            "finding": finding,
+            "correction": correction,
+        },
+    })
+}
+
+/// `prior_feedback` for the once-only check of a comment correction: one entry per comment the
+/// batch's judgment applied that belongs to a person's Request changes review.
+fn change_request_feedback(record: &IssueRecord, correction: &str) -> Value {
+    let entries: Vec<Value> = dispositions_for(record, COMMENTS)
+        .iter()
+        .filter(|d| d.disposition == Disposition::Apply)
+        .filter_map(|d| {
+            let original = finding(record, COMMENTS, &d.id);
+            original
+                .get("change_request")
+                .and_then(Value::as_str)
+                .is_some()
+                .then(|| feedback_entry(d, &original, correction))
+        })
+        .collect();
+    Value::Array(entries)
+}
+
+/// The correction's diff, for a check that reviews only what the correction changed.
+fn change_diff((before, after): &(String, String)) -> String {
+    format!(
+        "the correction's change: git diff {before} {after}, between the worktree trees recorded when the executor started and ended it"
+    )
 }
 
 fn latest_exception(record: &IssueRecord) -> Option<&str> {
@@ -230,6 +279,7 @@ fn corrected_checks(record: &IssueRecord) -> Vec<String> {
             .union(&flow.round.maintained)
             .map(|r| String::from(*r))
             .collect(),
+        Some(Corrected::PrComments) if comments_checked(flow) => vec![COMMENTS_CHECK.to_owned()],
         Some(Corrected::PrComments) => vec![COMMENTS.to_owned()],
         Some(Corrected::Check(check)) => vec![check.step().to_string()],
         None => vec![],
@@ -557,6 +607,17 @@ impl Ctx<'_> {
             "governingDocuments",
             Some(governing_documents(r, self.issue)),
         )];
+        if self.filing.step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments)
+        {
+            // The once-only check of a comment correction reviews only the correction. Without
+            // its recorded trees the entry is left out and the daemon fails the check whatever it
+            // reports: the worktree cannot tell the executor's changes from others.
+            let diff = self.correction_trees().map(|trees| change_diff(&trees));
+            let feedback = change_request_feedback(r, diff.as_deref().unwrap_or_default());
+            v.push(("implementationFiles", diff.map(text)));
+            v.push(("prior_feedback", Some(Entry::Json(feedback))));
+            return v;
+        }
         let unit = self
             .filing
             .unit
@@ -587,16 +648,12 @@ impl Ctx<'_> {
     /// integration-test-reviewer's entries.
     fn test_review(&self) -> Entries {
         let r = self.record;
-        let fallback = r
-            .last_commit
-            .clone()
-            .unwrap_or_else(|| format!("origin/{}", self.base));
-        let (base, head, changed) = match recorded_change(r, &fallback) {
+        let (base, head, changed) = match self.correction_trees() {
             Some((before, after)) => {
                 let changed = changed_between(self.worktree, &before, &after);
                 (before, Some(after), changed)
             }
-            None => (fallback, None, vec![]),
+            None => (self.fallback_base(), None, vec![]),
         };
         vec![
             (
@@ -616,6 +673,14 @@ impl Ctx<'_> {
         ]
     }
 
+    fn fallback_base(&self) -> String {
+        fallback_base(self.record, self.base)
+    }
+
+    fn correction_trees(&self) -> Option<(String, String)> {
+        correction_trees(self.record, self.base)
+    }
+
     /// Use the previous judgment of this subject even when routing the correction restarted a stage.
     fn review_scope(&self, v: &mut Entries) {
         let step = self.filing.step;
@@ -629,6 +694,9 @@ impl Ctx<'_> {
         ) && self.filing.round <= Some(1);
         if initial {
             return;
+        }
+        if step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments) {
+            return; // The comment correction's check is given its feedback by `code_review`.
         }
         let key = output_key(step, self.filing.unit);
         let Some(previous) = r.outputs.get(&key) else {
@@ -749,6 +817,19 @@ impl Ctx<'_> {
             .filter_map(|(k, e)| e.map(|e| (k, e)))
             .collect()
     }
+}
+
+/// Where a change an earlier version launched is taken to start: the last commit, or the base.
+fn fallback_base(record: &IssueRecord, base: &str) -> String {
+    record
+        .last_commit
+        .clone()
+        .unwrap_or_else(|| format!("origin/{base}"))
+}
+
+/// The trees the executor's latest change started and ended at (see `recorded_change`).
+pub(crate) fn correction_trees(record: &IssueRecord, base: &str) -> Option<(String, String)> {
+    recorded_change(record, &fallback_base(record, base))
 }
 
 /// The trees a test review compares: the recorded change's start and end, or, for a change an

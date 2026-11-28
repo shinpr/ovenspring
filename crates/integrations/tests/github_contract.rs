@@ -17,7 +17,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::Recorded;
-use ovenspring_integrations::comments::{Trust, accept, render};
+use ovenspring_integrations::comments::{Trust, accept, as_findings, render};
 use ovenspring_integrations::github::{
     Account, BranchRules, CheckState, Comment, CommentKind, GitHub, GitHubApi, MergeOutcome,
     MergeState, NewPull, Permission, PullState, RepoId, ReviewDecision, ReviewState, Standing,
@@ -371,6 +371,70 @@ fn reads_line_comments_conversation_comments_and_review_bodies() {
 }
 
 #[test]
+fn marks_a_persons_change_request_body_and_its_line_comments_with_the_review_they_belong_to() {
+    let t = Recorded::new()
+        .on((Method::Get, &format!("{REPO}/pulls/7/comments?per_page=100")), 200, &json!([
+                {"id": 500, "user": user("lee", "User"), "body": "This drops the last page.", "path": "src/orders.ts", "line": 42,
+                 "pull_request_review_id": 600, "html_url": "https://github.com/acme/storefront/pull/7#discussion_r500"},
+                {"id": 501, "user": user("dana", "User"), "body": "Why a loop here?", "path": "src/orders.ts", "line": 7,
+                 "pull_request_review_id": 601, "html_url": "https://github.com/acme/storefront/pull/7#discussion_r501"},
+                {"id": 502, "user": user("review-helper[bot]", "Bot"), "body": "Unchecked index.", "path": "src/orders.ts", "line": 9,
+                 "pull_request_review_id": 602, "html_url": "https://github.com/acme/storefront/pull/7#discussion_r502"},
+                {"id": 503, "user": user("mo", "User"), "body": "The token can outlive the destination.", "path": "src/settings.ts", "line": 12,
+                 "pull_request_review_id": 603, "html_url": "https://github.com/acme/storefront/pull/7#discussion_r503"}
+            ]))
+        .on((Method::Get, &format!("{REPO}/issues/7/comments?per_page=100")), 200, &json!([
+                {"id": 510, "user": user("lee", "User"), "body": "Also check the empty state.",
+                 "html_url": "https://github.com/acme/storefront/pull/7#issuecomment-510"}
+            ]))
+        .on((Method::Get, &format!("{REPO}/pulls/7/reviews?per_page=100")), 200, &json!([
+                {"id": 600, "user": user("lee", "User"), "state": "CHANGES_REQUESTED", "body": "Paging is broken.",
+                 "html_url": "https://github.com/acme/storefront/pull/7#pullrequestreview-600"},
+                {"id": 601, "user": user("dana", "User"), "state": "COMMENTED", "body": "A question inline.",
+                 "html_url": "https://github.com/acme/storefront/pull/7#pullrequestreview-601"},
+                {"id": 602, "user": user("review-helper[bot]", "Bot"), "state": "CHANGES_REQUESTED", "body": "Two issues found.",
+                 "html_url": "https://github.com/acme/storefront/pull/7#pullrequestreview-602"},
+                {"id": 603, "user": user("mo", "User"), "state": "CHANGES_REQUESTED", "body": "",
+                 "html_url": "https://github.com/acme/storefront/pull/7#pullrequestreview-603"}
+            ]));
+
+    let comments = client(&t).comments(7).unwrap();
+
+    // A review is submitted with its line comments, so only reviews read after the line comments
+    // are sure to include the review of every listed line comment.
+    let listings: Vec<String> = t.sent().into_iter().map(|r| r.url).collect();
+    assert_eq!(
+        listings,
+        [
+            format!("{REPO}/pulls/7/comments?per_page=100"),
+            format!("{REPO}/issues/7/comments?per_page=100"),
+            format!("{REPO}/pulls/7/reviews?per_page=100"),
+        ]
+    );
+    let membership: Vec<(String, Option<u64>)> = comments
+        .iter()
+        .map(|c| (c.key(), c.change_request))
+        .collect();
+    assert_eq!(
+        membership,
+        [
+            ("review-comment-500".to_owned(), Some(600)),
+            ("review-comment-501".to_owned(), None),
+            ("review-comment-502".to_owned(), None),
+            ("review-comment-503".to_owned(), Some(603)),
+            ("issue-comment-510".to_owned(), None),
+            ("review-600".to_owned(), Some(600)),
+            ("review-601".to_owned(), None),
+            ("review-602".to_owned(), None),
+        ]
+    );
+    let findings = as_findings(&comments);
+    assert_eq!(findings[0]["change_request"], json!("review-600"));
+    assert_eq!(findings[3]["change_request"], json!("review-603"));
+    assert_eq!(findings[4]["change_request"], Value::Null);
+}
+
+#[test]
 fn reads_write_maintain_and_admin_as_write_access_and_a_stranger_as_none() {
     let t = comment_routes();
     let gh = client(&t);
@@ -409,6 +473,7 @@ fn only_comments_from_write_access_accounts_and_configured_bots_reach_an_agent()
         "ACME-1",
         "https://github.com/acme/storefront/pull/7",
         &accepted,
+        &[],
     );
     assert!(source.contains("> This drops the last page."));
     assert!(source.contains("- On: src/orders.ts:42"));
@@ -454,6 +519,7 @@ fn replies_in_a_line_thread_and_otherwise_in_the_conversation() {
         path: None,
         line: None,
         url: "https://github.com/acme/storefront/pull/7#discussion_r100".into(),
+        change_request: None,
     };
     let conversation = Comment {
         kind: CommentKind::IssueComment,

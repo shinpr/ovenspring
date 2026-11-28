@@ -237,10 +237,15 @@ fn text_at(v: &Value, keys: &[&str]) -> Option<String> {
 
 /// Findings with their dispositions: each review's findings as its source reports them, settled
 /// by the latest judgment that names their id, from the step they were handed to. A comment on the
-/// pull request becomes a finding when the executor answers it.
+/// pull request becomes a finding when the executor first answers it; a later judgment of what a
+/// check maintained of it leaves that answer, which its reply gave. Only an output the factory
+/// accepted counts: a failed or blocked item's findings and judgments were never acted on.
 fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
     let mut out: Vec<(String, FindingLine)> = Vec::new();
     for (_, item) in items {
+        if item.front.status != Status::Done {
+            continue;
+        }
         let round = item.front.round.unwrap_or(1);
         let Some(raw) = raw_of(item) else {
             continue;
@@ -265,9 +270,10 @@ fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
                 {
                     line.disposition = disposition;
                     line.answer = answer;
-                } else if let Some(c) = comments
-                    .iter()
-                    .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                } else if !out.iter().any(|(fid, _)| fid == id)
+                    && let Some(c) = comments
+                        .iter()
+                        .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
                 {
                     out.push((
                         id.to_owned(),
@@ -1129,6 +1135,69 @@ mod tests {
             &[("comments", 3), ("code-review/1", 1)],
         );
         assert_eq!(judging(&comments), Some(3));
+    }
+
+    // Behavior: a judgment the factory rejected (its item failed) settles no comment; the
+    //     accepted retry's judgment is the one the issue page shows.
+    #[test]
+    fn a_comment_reads_as_the_accepted_judgment_not_a_rejected_attempt() {
+        use ovenspring_core::item::Front;
+        let dir = tempfile::tempdir().unwrap();
+        let attempt = |name: &str, status: Status, output: Value| {
+            let out = dir.path().join(format!("{name}.json"));
+            fs::write(&out, output.to_string()).unwrap();
+            let item = Item {
+                front: Front {
+                    step: Step::ReviewResponse,
+                    to: Step::ReviewResponse.role(),
+                    status,
+                    issue: Some("ACME-1".to_owned()),
+                    sprint: None,
+                    round: None,
+                    unit: None,
+                    refs: vec![],
+                    out: out.display().to_string(),
+                    prepare: false,
+                    resume: None,
+                },
+                body: String::new(),
+            };
+            (name.to_owned(), item)
+        };
+        let judged = |disposition: &str, reason: &str| {
+            serde_json::json!({"status": "completed", "dispositions": [
+                {"id": "review-comment-1", "disposition": disposition, "reason": reason}]})
+        };
+        let items = [
+            attempt(
+                "rejected",
+                Status::Failed,
+                judged("decline", "out of scope"),
+            ),
+            attempt(
+                "accepted",
+                Status::Done,
+                judged("apply", "the order is reversed"),
+            ),
+        ];
+        let comments = [
+            serde_json::json!({"id": "review-comment-1", "author": "lee",
+                               "description": "Reverse the write order."}),
+        ];
+
+        let lines = findings(&items, &comments);
+
+        assert_eq!(
+            lines,
+            [FindingLine {
+                source: FindingSource::Comment {
+                    author: "lee".to_owned()
+                },
+                text: "Reverse the write order.".to_owned(),
+                disposition: Some(Disposition::Apply),
+                answer: Some("the order is reversed".to_owned()),
+            }]
+        );
     }
 
     #[test]

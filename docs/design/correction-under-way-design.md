@@ -84,7 +84,7 @@ From the requirements record (`desired-future`):
 - [ ] **AC2** **When** a planned task's test review raised findings that were corrected and then passed, and the next task's `implement` asks for a test review, the system shall file that test review without `previous_review`, `change_to_review` or `prior_feedback` (FR2).
 - [ ] **AC3** **While** a test review rechecks the correction of its own findings, the system shall give it `prior_feedback`, or `previous_review` and `change_to_review` for a clear previous result, as before (preserved, `handoff.rs:576-617`).
 - [ ] **AC4** **If** a round correction's Design Doc correction passes its design review and design sync, **then** the system shall continue to the round's rechecks after the design-sync commit. This holds also when the lead sends a blocked design review or design sync back to the Design Doc's author (`Redesign`), and for a record saved by an earlier version (preserved `After::ReturnToRound` behavior, `flow.rs:1091-1094, 1211-1230, 1524-1536`). **If**, outside a round, a design review's applied findings clear and the design sync that follows is blocked and sent back to the author (`Redesign`), **then** the system shall commit the Design Doc after the author's judgment without filing the design review again (preserved `redirect_author` keep, `flow.rs:1524-1530`).
-- [ ] **AC10** **When** a `review-response` for pull request comments applies a comment and reports `requiresTestReview: true`, the system shall run `quality` next, with no `test-review` filed (preserved, GH-44 § Done when).
+- [ ] **AC10** **When** a `review-response` for pull request comments applies a comment and reports `requiresTestReview: true`, the system shall run `quality` next, or `code-review` first when an applied finding is a change-request finding owed the once-only check (GH-58 AC6), with no `test-review` filed (preserved, GH-44 § Done when). The judgment of the gap that check maintained also goes to `quality`, with no `test-review`.
 
 ### Test review inputs
 
@@ -255,7 +255,7 @@ test_review handoff ─► Ended { trees: Some((before, after)) } ─► diffBas
 - **Interface** (pure, `&IssueState`):
   - `task_route(s) -> TaskRoute { Implement(usize), Quality }`: the last `redo` entry if any; else `task + 1` when `!redoing` and it exists; else `Quality`. `next_task_or_redo` applies it (pops `redo`, resets `redoing` and `task`, as today).
   - `quality_route(s) -> QualityRoute { Design, Rechecks, Push, Round }`: `Round` with `round.author_follows` → `Design`; `Round` → `Rechecks`; `PrComments` → `Push`; `None` → `Round`. `after_commit(Quality)` applies it.
-  - `judgment_route(s, applied: bool) -> JudgmentRoute { Recheck, Cleared, Quality, Converged, Answer }`: `check` set → `Cleared` for `DesignSync` or when nothing is applied, else `Recheck`. Otherwise by `correction`: applied → `Quality`, or `Recheck` of the Design Doc's checks for the round's author; nothing applied → `Converged` (Round) or `Answer` (PrComments). `after_judgment`, `corrected_by_executor` and `corrected_by_author` apply it. The pre-upgrade author-edit refile in `corrected_by_executor` stays ahead of it.
+  - `judgment_route(s, applied: bool) -> JudgmentRoute { Recheck, Cleared, Quality, Converged, Answer, ReviewCorrection }`: `check` set → `Cleared` for `DesignSync` or when nothing is applied, else `Recheck`. Otherwise by `correction`: Round: applied → `Quality`, or `Recheck` of the Design Doc's checks for the round's author; nothing applied → `Converged`. PrComments, by `change_request_check` (`docs/design/change-request-correction-check-design.md`, Selected Design item 3): `Owed` and something applied → `ReviewCorrection`; `Filed` → `Quality`, applied or not; otherwise applied → `Quality`, nothing applied → `Answer`. `after_judgment`, `corrected_by_executor` and `corrected_by_author` apply it. The pre-upgrade author-edit refile in `corrected_by_executor` stays ahead of it.
 - **Dependencies**: `IssueState`.
 
 #### `following` (crates/core/src/phase.rs)
@@ -307,7 +307,7 @@ test_review handoff ─► Ended { trees: Some((before, after)) } ─► diffBas
 | `issues.rs:860` | `kept_under(origin, …)` | `kept_under(corrected(), …)` |
 | `history.rs:judging` | `origin?` | `correcting()` gate, then `handed` |
 
-3. **Comment correction (FR1).** Under `correction = PrComments`, `Fact::Stubs` sends the owning tasks back as today. A redone `implement` that asks for a test review gets one (`test_review_follows`). Its findings are the inner `check`'s: `review-response` judges them under `test-review-judgment`, and the test review rechecks with `prior_feedback`. When it clears, `next_task_or_redo` runs the next redone task or `quality` without clearing anything. `after_commit(Quality)` pushes. The replies were already recorded as owed after the comments' `review-response` (`issues.rs:870`), so they are posted after the push. A `review-response` for the comments themselves still goes straight to `quality` (AC10, `corrected_by_executor`).
+3. **Comment correction (FR1).** Under `correction = PrComments`, `Fact::Stubs` sends the owning tasks back as today. A redone `implement` that asks for a test review gets one (`test_review_follows`). Its findings are the inner `check`'s: `review-response` judges them under `test-review-judgment`, and the test review rechecks with `prior_feedback`. When it clears, `next_task_or_redo` runs the next redone task or `quality` without clearing anything. `after_commit(Quality)` pushes. The replies were already recorded as owed after the comments' `review-response` (`issues.rs:870`), so they are posted after the push. A `review-response` for the comments themselves goes to `quality`, or first to the once-only check of a change request (GH-58); neither files `test-review` (AC10).
 
 4. **Test review task (FR3).** `filing` sets `task` for `Implement` as today, and for `TestReview` from `test_review_task()`. The handoff already turns `filing.task` into `taskFile` (`handoff.rs:563-569`). A test review of a whole correction, which only an earlier version filed (`After::Correction`, mapped to `correction` with `redoing` false), has no task. Its refiled item keeps its correction-wide basis.
 
@@ -318,7 +318,8 @@ test_review handoff ─► Ended { trees: Some((before, after)) } ─► diffBas
 7. **Next line (FR4).** `IssueState::following()` returns a value only for `Stage::Running { step }`. It names what follows once the running step's work holds (a check clear, an executor done with nothing left incomplete). For a judgment, where applying and declining are both valid, it names both branches. `task(s)` below maps `task_route`: `Implement(_)` → `remaining-tasks`; `Quality` → by `quality_route`: `Round` → `quality-checks`, `Rechecks` or `Design` → `quality-then-rechecks`, `Push` → `quality-then-push`.
    - `implement`, `test-review`: `follows = task(s)`.
    - `quality`: `refused` at `Push` gives `push-again`. `refused` at another point except `Quality` gives `commit-again`. Otherwise by `quality_route`: `Round` → `reviews`; `Rechecks` → `rechecks`; `Design` → `design-then-rechecks`; `Push` → `push-and-replies`.
-   - `review-response`: `if_applied` from `judgment_route(s, true)` and `follows` from `judgment_route(s, false)`. `Recheck` of `TestReview` → `test-recheck`; `Cleared` of `TestReview` → `task(s)`; `Quality` → `quality-then-rechecks` (Round) or `quality-then-push` (PrComments); `Converged` → `push`; `Answer` → `replies-and-gate`.
+   - `review-response`: `if_applied` from `judgment_route(s, true)` and `follows` from `judgment_route(s, false)`. `Recheck` of `TestReview` → `test-recheck`; `Cleared` of `TestReview` → `task(s)`; `Quality` → `quality-then-rechecks` (Round) or `quality-then-push` (PrComments); `Converged` → `push`; `Answer` → `replies-and-gate`; `ReviewCorrection` → `correction-review`.
+   - `code-review` running under `PrComments` (the once-only check of a change request, GH-58): `follows = quality-then-push`.
    - `design` under `Round` with no open check: `if_applied = design-then-rechecks`, `follows = rechecks`. `design` under `Round` correcting an open `DesignReview`: `follows = design-then-rechecks` (applied, the design review checks again; not applied, `Cleared` goes to the design sync, so both branches reach the design's checks, then the round's rechecks). `design` under `Round` correcting an open `DesignSync`: `follows = rechecks` (`judgment_route` gives `Cleared`, then the design-sync commit and `recheck_round`). `design-review` under `Round`: `design-then-rechecks`. `design-sync` under `Round`: `rechecks`.
    - Otherwise `None`: the dashboard's per-activity text applies.
 
@@ -426,7 +427,7 @@ Invariants:
 Contract: Position (GET /overview, GET /issues/{key} `now`)
 Output:
   Type: next: null | {"follows": Upcoming, "ifApplied": null | Upcoming}
-  Upcoming: "remaining-tasks" | "quality-checks" | "reviews" | "quality-then-rechecks" | "rechecks" | "design-then-rechecks" | "quality-then-push" | "push-and-replies" | "test-recheck" | "push" | "replies-and-gate" | "commit-again" | "push-again"
+  Upcoming: "remaining-tasks" | "quality-checks" | "reviews" | "quality-then-rechecks" | "rechecks" | "design-then-rechecks" | "quality-then-push" | "correction-review" | "push-and-replies" | "test-recheck" | "push" | "replies-and-gate" | "commit-again" | "push-again"
   Guarantees: non-null whenever activity is implementing, reviewing-tests, quality-checks or applying-findings, and for design, design-review and design-sync steps under a round correction; null outside in-progress
 ```
 
@@ -458,6 +459,7 @@ State Transitions:
   None,DesignReview findings → design → recheck clear → None,DesignSync (round 1) → blocked → exception Redesign → None,DesignSync (design) → judgment → commit (no design review again)
   merge stage → comments → PrComments,None → review-response none applied → None,None (AnswerComments, RunGate)
   PrComments,None → review-response applied → quality (no test-review)
+  PrComments,Owed → review-response applies a change-request finding → code-review (Filed) → clear → quality | maintained → review-response → quality (no test-review, no second code-review)
   PrComments,None → quality stub_detected → PrComments,None (implement redo) → requiresTestReview → PrComments,TestReview → [findings → review-response → recheck]* → clear → PrComments,None → quality pass → commit → None,None (Push)
   None,None → implement requiresTestReview → None,TestReview (round 1) → findings → review-response → recheck (round 2) → clear → None,None → next task
 
@@ -489,7 +491,7 @@ System Invariants:
    - Prerequisites / Dependent Elements: none / all below.
    - Verification: existing flow and phase tests pass. New unit tests:
      - AC1 at flow level: comments → `stub_detected` → implement with `requiresTestReview: true` → `TestReview` filed → findings → `review-response` → recheck → clear → quality → commit → `Push`, with no `CodeReview` filed.
-     - AC10: a comment `review-response` with `requiresTestReview: true` → `Quality`.
+     - AC10: a comment `review-response` with `requiresTestReview: true` → `Quality`, or `ReviewCorrection` → `code-review` under an `Owed` check.
      - AC4 from saved JSON: `origin: document`, `after: return-to-round`, `check: design-sync`, `review_round: 1`, running `design-sync` → blocked → exception `Redesign` → design applied → design-sync commit → the round's rechecks filed.
      - AC4 outside a round: design review findings → design applied → recheck clear → design sync blocked → exception `Redesign` → design → design-sync commit, with no `DesignReview` filed after the redirect.
      - The legacy read table (AC9).
@@ -517,7 +519,7 @@ System Invariants:
      - the last task's test-review → `quality-checks`;
      - a redone task with another redo pending under PrComments → `remaining-tasks`;
      - quality under PrComments → `push-and-replies`;
-     - a comment `review-response` → `if_applied = quality-then-push`, `follows = replies-and-gate`;
+     - a comment `review-response` → `if_applied = quality-then-push`, or `correction-review` under an `Owed` check; `follows = replies-and-gate`, or `quality-then-push` under a `Filed` check;
      - a test review's `review-response` → `if_applied = test-recheck`, `follows = task(s)`;
      - `design` under Round with an open `DesignReview` → `design-then-rechecks`, and with an open `DesignSync` → `rechecks` (AC8).
 
