@@ -999,7 +999,11 @@ fn address_of(url: &str) -> std::net::SocketAddr {
 
 /// The pid of the daemon `start` started, once its output says it started one.
 fn started_daemon(start: &std::process::Output, pid_file: &Path) -> String {
-    assert!(start.status.success(), "{start:?}");
+    assert!(
+        start.status.success(),
+        "{start:?}\ndaemon.log:\n{}",
+        std::fs::read_to_string(pid_file.with_file_name("daemon.log")).unwrap_or_default()
+    );
     let pid = std::fs::read_to_string(pid_file).unwrap().trim().to_owned();
     assert_eq!(
         String::from_utf8_lossy(&start.stdout).trim(),
