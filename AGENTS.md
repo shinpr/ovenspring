@@ -18,7 +18,7 @@ This file defines the decision principles and authority boundaries that apply to
 Resolve conflicts in this order:
 
 1. The user's explicit outcome, constraints, and exclusions
-2. Approved PRDs, ADRs, UI Specs, Design Docs, and Work Plans
+2. The outcome, acceptance criteria, and non-goals recorded in PRDs, ADRs, UI Specs, Design Docs, and Work Plans; their technical content is the evidence-correctable baseline described above
 3. Executable code, configuration, tests, and public contracts
 4. Explicitly invoked recipes, applicable skills, and representative repository patterns
 5. Evidence-backed implementation judgment
@@ -69,7 +69,7 @@ Resolve technical design, contract, architecture, dependency, persistence, and i
 ## Review and Verification
 
 - Compare the result directly with the user request and governing sources before considering secondary improvements
-- Classify review findings as apply or decline. Apply findings that identify a requirement, correctness, compatibility, security, or verification failure. Leave Review Resolution for the parent value-boundary or irreversible-action gate only when its condition is met
+- Classify review findings as apply or decline. Apply findings that identify a requirement, correctness, compatibility, security, or verification failure. Return a finding for the user's decision only when it meets the value-boundary or irreversible-action condition above
 - Use a verification boundary that directly and sufficiently observes the changed behavior or contract
 - Run applicable tests and static checks for the changed paths. Fix change-caused failures; distinguish unavailable checks and pre-existing failures in the report
 - Complete the task when the requested outcome is observable and the applicable workflow criteria are satisfied
