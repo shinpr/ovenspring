@@ -18,7 +18,7 @@ This file defines the decision principles and authority boundaries that apply to
 Resolve conflicts in this order:
 
 1. The user's explicit outcome, constraints, and exclusions
-2. The outcome, acceptance criteria, and non-goals recorded in PRDs, ADRs, UI Specs, Design Docs, and Work Plans; their technical content is the evidence-correctable baseline described above
+2. PRDs, ADRs, UI Specs, Design Docs, and Work Plans
 3. Executable code, configuration, tests, and public contracts
 4. Applicable skills and representative repository patterns
 5. Evidence-backed implementation judgment
@@ -60,15 +60,15 @@ Resolve conflicts in this order:
 - Follow the completion criteria of each applicable skill
 - For each handoff, pass only the information the receiving agent uses to decide, act, or verify, and resolve decisions already determined by the governing sources
 - Use exact schemas at machine-consumed boundaries. Accept semantically equivalent evidence at human-reviewed boundaries
-- Keep governing artifacts unchanged unless the current request or an applicable skill assigns their update
+- Keep governing artifacts unchanged unless the current request assigns their update
 
 ## Review and Verification
 
 - Compare the result directly with the user request and governing sources before considering secondary improvements
-- Classify review findings as apply or decline. Apply findings that identify a requirement, correctness, compatibility, security, or verification failure. Return a finding for the user's decision only when it meets the value-boundary or irreversible-action condition above
+- Classify review findings as apply or decline. Apply findings that identify a requirement, correctness, compatibility, security, or verification failure
 - Use a verification boundary that directly and sufficiently observes the changed behavior or contract
 - Run applicable tests and static checks for the changed paths. Fix change-caused failures; distinguish unavailable checks and pre-existing failures in the report
-- Complete the task when the requested outcome is observable and the applicable skills' completion criteria are satisfied
+- Complete the task when the requested outcome is observable
 - For implementation work, report the outcome, changed paths, verification results, and material limitations or assumptions
 
 ## Communication and Working State
