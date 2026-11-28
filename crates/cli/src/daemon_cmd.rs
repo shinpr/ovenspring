@@ -1,6 +1,7 @@
 //! `ovenspring start | stop`, and `ovenspring daemon`, the resident process itself.
 
 use std::fs::{self, File};
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -114,10 +115,10 @@ pub fn start(repo: &Path) -> Result<String> {
     }
     let state = state_dir_for(repo);
     fs::create_dir_all(&state).with_context(|| format!("creating {}", state.display()))?;
-    let log = File::options()
-        .create(true)
-        .append(true)
-        .open(state.join("daemon.log"))?;
+    let log_path = state.join("daemon.log");
+    let log = File::options().create(true).append(true).open(&log_path)?;
+    // Earlier daemons appended to the same log; this one's output starts here.
+    let output_start = log.metadata()?.len();
     let exe = std::env::current_exe()?;
     let mut child = Command::new(exe)
         .arg("daemon")
@@ -134,10 +135,11 @@ pub fn start(repo: &Path) -> Result<String> {
         if let Some(url) = dashboard_url(repo, pid) {
             break url;
         }
-        if child.try_wait()?.is_some() {
+        if let Some(status) = child.try_wait()? {
             bail!(
-                "Oven Spring did not start; see {}",
-                state.join("daemon.log").display()
+                "Oven Spring did not start ({status}); its log, {}, ends with:\n{}",
+                log_path.display(),
+                written_since(&log_path, output_start)
             );
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -146,6 +148,19 @@ pub fn start(repo: &Path) -> Result<String> {
         "Oven Spring started (pid {pid}). {}",
         open_dashboard(&url)
     ))
+}
+
+/// What `path` holds after its first `offset` bytes, or why it could not be read.
+fn written_since(path: &Path, offset: u64) -> String {
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|mut file| {
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_to_end(&mut bytes)
+    });
+    match read {
+        Ok(_) => String::from_utf8_lossy(&bytes).trim_end().to_owned(),
+        Err(e) => format!("(the log could not be read: {e})"),
+    }
 }
 
 pub fn stop(repo: &Path) -> Result<String> {
