@@ -558,18 +558,21 @@ impl Daemon {
         let gh = self.github()?;
         let all = gh.comments(pr)?;
         let seen = &record.comments_seen;
-        let accepted = comments::accept(
-            gh,
-            all.clone(),
-            &Trust {
-                bots: &self.config.review.bots,
-            },
-            &|k| seen.contains(k),
-        )?;
+        let trust = Trust {
+            bots: &self.config.review.bots,
+        };
+        let accepted = comments::accept(gh, all.clone(), &trust, &|k| seen.contains(k))?;
         if accepted.is_empty() {
             return Ok(None);
         }
-        let context = change_request_context(&all, &accepted, seen);
+        // A body can be edited under the key an earlier batch accepted, so what it says now passes
+        // the same acceptance before it reaches an agent.
+        let context = comments::accept(
+            gh,
+            change_request_context(&all, &accepted, seen),
+            &trust,
+            &|_| false,
+        )?;
         let n = record.comments_seen.len() + 1;
         let text = comments::render(
             record.key(),
@@ -831,8 +834,8 @@ impl Daemon {
 }
 
 /// The bodies of the Request changes reviews that accepted comments belong to and that an earlier
-/// batch accepted (`seen`): the text the batch's line comments rely on. Only an accepted body may
-/// reach an agent, so a body never accepted stays out even when a line comment names it.
+/// batch accepted (`seen`): the text the batch's line comments rely on. A body never accepted stays
+/// out even when a line comment names it.
 fn change_request_context(
     all: &[Comment],
     accepted: &[Comment],

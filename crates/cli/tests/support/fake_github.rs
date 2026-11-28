@@ -274,6 +274,17 @@ impl FakeGitHub {
         });
     }
 
+    /// Replaces the text of the comment `key` on the pull request, as a person editing it.
+    pub fn edit_comment(&self, number: u64, key: &str, body: &str) {
+        let mut st = self.state.lock().unwrap();
+        let comment = st
+            .comments
+            .get_mut(&number)
+            .and_then(|cs| cs.iter_mut().find(|c| c.key() == key))
+            .unwrap_or_else(|| panic!("no {key} on #{number}"));
+        comment.body = body.into();
+    }
+
     /// Adds `comment` to the pull request, marked as part of the Request changes review
     /// `change_request` when it names one, as the GitHub client marks it. Returns its id.
     pub fn add_comment(&self, number: u64, comment: &Planned, change_request: Option<u64>) -> u64 {
