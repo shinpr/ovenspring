@@ -39,7 +39,7 @@ Resolve conflicts in this order:
 - Investigate until the evidence is sufficient to choose and verify an approach; additional discovery alone does not expand the task
 - Treat concerns and possible improvements found during investigation as candidates
 - For a non-trivial decision, compare viable candidates against the same requirements and constraints, then select one
-- Present multiple options only when no option is superior on the evidence and the choice changes a value boundary. Include the material pros, cons, and a recommendation
+- Present multiple options only when no option is superior on the evidence and the choice changes a value boundary. Include the material pros and cons
 - Judge exploration by its result: a justified design decision, a required implementation path, or an actionable review finding
 - Investigation volume, reasoning effort, and the number of candidates are not measures of quality
 
