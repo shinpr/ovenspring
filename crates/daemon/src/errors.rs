@@ -9,7 +9,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use ovenspring_core::config::{Cli, TrackerKind};
-use ovenspring_integrations::channel::{Notice, NoticeKind, NoticeMarker};
+use ovenspring_integrations::channel::{MessageRef, Notice, NoticeKind};
 use ovenspring_integrations::http::{HttpError, Unanswered};
 use ovenspring_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,18 @@ use crate::records::{self, Failing, Service};
 use crate::{Daemon, DaemonError};
 
 const EVENTS: &str = "events.jsonl";
+
+/// The message that told each error's start, by `<key>@<since>`, for its clear's thread and ✅.
+/// It lives in the isolated directory, which no agent can reach, so the clear replies to and
+/// reacts on only a message the daemon posted itself.
+const ERROR_STARTS: &str = "error-starts.json";
+
+type ErrorStarts = BTreeMap<String, MessageRef>;
+
+/// An occurrence's key in `ERROR_STARTS`.
+fn start_id(key: ErrorKey, since: &str) -> String {
+    format!("{key}@{since}")
+}
 
 /// What an earlier version kept of the services failing to answer, imported once at start.
 const UNANSWERED: &str = "services-unanswered.json";
@@ -64,7 +76,7 @@ impl ErrorKey {
     }
 }
 
-// The serialized name is the one name a key has, in lines, markers and the API alike.
+// The serialized name is the one name a key has, in lines, notice names and the API alike.
 impl fmt::Display for ErrorKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match serde_json::to_value(self) {
@@ -390,8 +402,6 @@ pub(crate) struct Live {
     /// Every way to GitHub that failed answered this pass, and nothing has failed as out of
     /// reach since; GitHub's error clears at the pass's end while it holds.
     pub github_clear: bool,
-    /// The notices whose refusal by Slack is already logged.
-    pub refused_notices: std::collections::HashSet<String>,
 }
 
 /// One failure of an error: the event that records it, and what tells its repeats apart.
@@ -544,12 +554,20 @@ impl Daemon {
         Ok(())
     }
 
-    /// Posts each waiting notice in the order it was recorded, or drops it while notices are off.
-    /// A refusal stops the pass's posting, so a later notice never goes before an earlier one,
-    /// while the drops still run; it is logged once per notice, not per attempt.
+    /// Attempts each waiting notice once, in the order it was recorded, or drops it while notices
+    /// are off. A notice Slack did not confirm is recorded `failed` and not posted again; the
+    /// notices after it are still attempted. A clear goes in the thread of its start's message, as
+    /// `ERROR_STARTS` keeps it, and that message then shows the error ended.
     pub(crate) fn deliver_error_notices(&mut self) -> Result<(), DaemonError> {
-        let mut refused = false;
+        // The configuration names a channel the services were not built for: the notices wait,
+        // unattempted, for the services of the channel in force.
+        if self.services_channel != self.config.slack.channel {
+            return Ok(());
+        }
+        let mut starts: ErrorStarts = self.store.read_isolated(ERROR_STARTS)?.unwrap_or_default();
+        let mut on_disk = starts.clone();
         for waiting in self.errors.state.waiting.clone() {
+            let id = start_id(waiting.key, &waiting.since);
             let failure = json!({"key": waiting.key.to_string(), "since": waiting.since});
             if !self.config.notices.errors && !waiting.pauses() {
                 self.record_notice(&json!({
@@ -559,52 +577,97 @@ impl Daemon {
                 }))?;
                 continue;
             }
-            if refused {
-                continue;
-            }
-            let notice = self.notice_of(&waiting);
-            let id = notice
-                .marker
+            let thread = match waiting.phase {
+                Phase::Started => None,
+                Phase::Cleared => starts.get(&id).cloned(),
+            };
+            let posted = self
+                .services
+                .channel
+                .post_notice(&self.notice_of(&waiting, thread.clone()));
+            // The start shows its error ended once its clear was attempted, told or not.
+            let ended = thread
                 .as_ref()
-                .map(|m| m.id.clone())
-                .unwrap_or_default();
-            match self.services.channel.post_notice(&notice) {
+                .map(|start| self.services.channel.mark_ended(start));
+            // Kept before the outcome line, whose append may fail; its own failure is reported
+            // after that line, so the notice is not attempted again.
+            let mut keeping = Ok(());
+            match &posted {
                 Ok(message) => {
-                    self.errors.refused_notices.remove(&id);
+                    if waiting.phase == Phase::Started {
+                        starts.insert(id.clone(), message.clone());
+                        keeping = self.store.write_isolated(ERROR_STARTS, &starts).map(drop);
+                        on_disk = starts.clone();
+                    }
                     self.record_notice(&json!({
                         "event": "error-notice", "failure": failure,
                         "phase": waiting.phase, "outcome": "told",
-                        // Slack's own `ts` is the told time; now when it is not Slack's form.
-                        "at": crate::owner::delivered_at(&message)
+                        "at": crate::owner::delivered_at(message)
                             .unwrap_or_else(jiff::Timestamp::now)
                             .to_string(),
                     }))?;
                 }
-                Err(e) => {
-                    if self.errors.refused_notices.insert(id.clone()) {
-                        let secrets: Vec<&str> =
-                            self.services.secrets.iter().map(String::as_str).collect();
-                        self.event(&json!({
-                            "event": "channel-error", "marker": id,
-                            "error": cut(&crate::download::mask(&e.0, &secrets)),
-                        }))?;
-                    }
-                    refused = true;
-                }
+                Err(_) => self.record_notice(&json!({
+                    "event": "error-notice", "failure": failure,
+                    "phase": waiting.phase, "outcome": "failed",
+                    "at": jiff::Timestamp::now().to_string(),
+                }))?,
             }
+            keeping?;
+            let notice = |phase: &str| format!("{id}/{phase}");
+            if let Err(e) = posted {
+                let phase = match waiting.phase {
+                    Phase::Started => "started",
+                    Phase::Cleared => "cleared",
+                };
+                self.channel_error(&notice(phase), &e.0)?;
+            }
+            if let Some(Err(e)) = ended {
+                self.channel_error(&notice("cleared"), &e.0)?;
+            }
+        }
+        // A start's message is kept only while its error goes on or its clear waits.
+        let state = &self.errors.state;
+        starts.retain(|id, _| {
+            state
+                .open
+                .iter()
+                .any(|(key, o)| *id == start_id(*key, &o.since))
+                || state
+                    .waiting
+                    .iter()
+                    .any(|w| w.phase == Phase::Cleared && *id == start_id(w.key, &w.since))
+        });
+        if starts != on_disk {
+            self.store.write_isolated(ERROR_STARTS, &starts)?;
         }
         Ok(())
     }
 
-    /// Appends a notice's outcome with its own `at` (when Slack took the message), then applies it.
+    /// Logs that Slack did not take what was sent for `notice`, its text masked and cut.
+    fn channel_error(&self, notice: &str, error: &str) -> Result<(), DaemonError> {
+        self.event(&json!({
+            "event": "channel-error", "notice": notice, "error": self.masked_cut(error),
+        }))
+    }
+
+    /// `text` masked, then cut to the length a failure's text is kept at, so a cut never leaves
+    /// part of a credential and a notice built from it stays one message.
+    fn masked_cut(&self, text: &str) -> String {
+        let secrets: Vec<&str> = self.services.secrets.iter().map(String::as_str).collect();
+        cut(&crate::download::mask(text, &secrets))
+    }
+
+    /// Applies a notice's outcome, then appends it with its own `at`. The attempt has already
+    /// happened, so the notice stops waiting in this run even when the append fails.
     fn record_notice(&mut self, line: &Value) -> Result<(), DaemonError> {
-        self.store.append_event(line)?;
         self.errors.state.apply(line);
+        self.store.append_event(line)?;
         Ok(())
     }
 
     /// The message a waiting notice posts, built from its line and masked.
-    fn notice_of(&self, waiting: &Waiting) -> Notice {
+    fn notice_of(&self, waiting: &Waiting, thread: Option<MessageRef>) -> Notice {
         let line = &waiting.line;
         let tracker = line
             .get("tracker")
@@ -641,21 +704,13 @@ impl Daemon {
             }
         };
         let secrets: Vec<&str> = self.services.secrets.iter().map(String::as_str).collect();
-        let phase = match waiting.phase {
-            Phase::Started => "started",
-            Phase::Cleared => "cleared",
-        };
         Notice {
             kind,
             issue: None,
             text: crate::download::mask(&text, &secrets),
             preview: false,
-            marker: Some(NoticeMarker {
-                id: format!("{}@{}/{phase}", waiting.key, waiting.since),
-                recorded: seconds_of(line.get("at").and_then(Value::as_str))
-                    .or_else(|| seconds_of(Some(&waiting.since)))
-                    .unwrap_or_else(|| jiff::Timestamp::now().as_second()),
-            }),
+            marker: None,
+            thread,
         }
     }
 
@@ -713,7 +768,12 @@ impl Daemon {
                     .pointer("/failure/reason")
                     .and_then(Value::as_str)
                     .unwrap_or(cause);
-                return (NoticeKind::Paused, crate::owner::pause_text(reason));
+                // Cut where the M-08 is built, so a reason recorded by any version posts as one
+                // message.
+                return (
+                    NoticeKind::Paused,
+                    crate::owner::pause_text(&self.masked_cut(reason)),
+                );
             }
         };
         let events_link = self
@@ -729,13 +789,6 @@ impl Daemon {
             ),
         )
     }
-}
-
-fn seconds_of(time: Option<&str>) -> Option<i64> {
-    time?
-        .parse::<jiff::Timestamp>()
-        .ok()
-        .map(jiff::Timestamp::as_second)
 }
 
 /// An RFC 3339 time on this computer's clock: "13:41" today, else "Nov 26, 13:41".

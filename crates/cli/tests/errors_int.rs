@@ -17,25 +17,22 @@
 //!   `sh -c` script (`Env::write_filter_script`, `Env::configure_filter`); git `origin` is a real
 //!   local repository (an unreachable path, then a reachable bare repository).
 //! - Slack: the real `Slack` adapter over `support::slack_stub::SlackStub` (`SlackStub::channel()`),
-//!   never `RecordingChannel`, because once-delivery depends on the adapter's marked post and
-//!   history lookup. The stub gains (Design § Implementation Path Mapping): `conversations.history`
-//!   returning posted messages with their metadata, honoring `oldest` and paging by `cursor`; a
-//!   mode that stores a post and then fails the transport (a lost answer).
+//!   never `RecordingChannel`, because placement (`thread_ts`) and the ✅ are request bodies the
+//!   adapter builds. The stub refuses a method (`fail`) or stores a post and then fails the
+//!   transport (`lose_answer`, a lost answer).
 //! - Substituted outside the claim: GitHub HTTP (`support::fake_github::FakeGitHub`, its
 //!   `unreachable` switch, and a way to fail pull reads while `viewer` answers), tracker HTTP
 //!   (`support::recording::RecordingTracker`, `unreachable` and a refusing mode), agent CLIs
 //!   (`Env::script_agents`).
-//! - Counting oracle: messages in the stub whose metadata is
-//!   `{event_type: "ovenspring_notice", event_payload: {id: "<key>@<since>/<started|cleared>"}}`,
+//! - Counting oracle: error notices in the stub by their wording and placement (`notices()`),
 //!   and lines in `events.jsonl` (`Env::events()`): start lines (`failure.start`), `error-cleared`,
 //!   `error-notice` by `outcome`. Expected counts are literals from the AC, never read back from
 //!   the daemon's own `Errors`.
 //!
 //! Consolidation: the per-line rules (fold order, attribution order, told state, window, masking
 //! of served strings) are owned by the single `GET /events` test at the end; the daemon tests assert
-//! only counts, order and the lines a transition writes. The adapter's request shape (history
-//! read before a marked post, `oldest` an hour before the line's time, metadata, a second history
-//! page after a short first page with `next_cursor`) is owned by
+//! only counts, order and the lines a transition writes. The adapter's request shape (no
+//! metadata and no history read on an error notice, `thread_ts`, the ✅) is owned by
 //! `crates/integrations/tests/slack_contract.rs`. `append_line` ending a torn line, `records::lines`
 //! decoding per line, the `[notices]` default, the notices section saving without a connection
 //! check, and the `config-reloaded.changes` diff are owned by their unit tests (Design § Test
@@ -121,15 +118,52 @@ fn started(env: &Env, services: ovenspring_daemon::Services) -> Daemon {
     d
 }
 
-/// The marker of each error notice in the channel, in the order they were posted.
+/// Each error notice of `key` in the channel, in the order it was posted: the phase its wording
+/// tells, `started` or `cleared`, followed by ` in thread` when it was posted as a reply. The
+/// tracker is Linear and the agent CLI Claude Code, as these tests configure them.
 fn notices(slack: &SlackStub, key: &str) -> Vec<String> {
+    let (start, clear) = match key {
+        "github-unreachable" => (
+            "**Error: can't reach GitHub.**",
+            "**Cleared: GitHub answers again.**",
+        ),
+        "tracker-unreachable" => (
+            "**Error: can't reach Linear.**",
+            "**Cleared: Linear answers again.**",
+        ),
+        "tracker-refused" => (
+            "**Error: Linear refuses the connection.**",
+            "**Cleared: Linear accepts the connection again.**",
+        ),
+        "filter" => (
+            "**Error: the issue filter fails.**",
+            "**Cleared: the issue filter ",
+        ),
+        "cli-claude" => (
+            "Oven Spring paused because ",
+            "**Cleared: Claude Code starts again.**",
+        ),
+        other => panic!("no notice wording for {other}"),
+    };
     slack
         .posted()
         .iter()
-        .filter(|m| m["metadata"]["event_type"] == "ovenspring_notice")
-        .filter_map(|m| m["metadata"]["event_payload"]["id"].as_str())
-        .filter(|id| id.starts_with(&format!("{key}@")))
-        .map(str::to_owned)
+        .filter_map(|m| {
+            let text = m["text"].as_str()?;
+            let phase = if text.starts_with(start) {
+                "started"
+            } else if text.starts_with(clear) {
+                "cleared"
+            } else {
+                return None;
+            };
+            let placement = if m.get("thread_ts").is_some() {
+                " in thread"
+            } else {
+                ""
+            };
+            Some(format!("{phase}{placement}"))
+        })
         .collect()
 }
 
@@ -186,30 +220,29 @@ fn bring_origin_back(env: &Env) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 1. Early verification point (Design § Verification Strategy > Early Verification Point).
+// 1. Each start and clear is told once; a lost answer is not posted again.
 // AC: "While notices are on, when an error starts, the system shall post one M-13. Repeats shall
 //     post nothing. When the error clears, the system shall post one M-14. A daemon restart while
-//     it lasts shall post nothing more." and "If Slack accepts a notice and its answer is lost, or
-//     the daemon stops before recording that it was told, then the next delivery shall find that
-//     message in the channel in force and record it as told without posting it again." (Design §
-//     Acceptance Criteria > Error notices; PRD AC-077)
+//     it lasts shall post nothing more." (Design § Acceptance Criteria > Error notices; PRD
+//     AC-077) and "If Slack refuses an M-13, M-14 or M-08, or Slack accepts it but its answer is
+//     lost, then the system shall append `error-notice` with `outcome: "failed"`, log one
+//     `channel-error` naming the notice, and not post that notice again in later passes or after a
+//     restart." (GH-55 Design § Acceptance Criteria > Single attempt; GH-55-spec-39.md)
 // Behavior: GitHub unreachable (`FakeGitHub.unreachable`) for three passes -> the stub stores the
-//     M-13 and loses its answer -> the daemon is dropped before another pass and a new `Daemon` is
-//     built over the same `Env` -> GitHub fails once more -> GitHub answers.
+//     M-13 and loses its answer -> the daemon is dropped and a new `Daemon` is built over the same
+//     `Env` -> GitHub fails once more -> GitHub answers.
 // Observable result:
-//     - the stub holds exactly one message marked `github-unreachable@<since>/started` and exactly
-//       one marked `github-unreachable@<since>/cleared`;
+//     - the stub holds exactly one M-13 and then one M-14 at top level (its start was not
+//       confirmed, so no thread), and no `reactions.add` call was made;
 //     - `events.jsonl` has exactly one start line for `github-unreachable`, one `error-cleared`
-//       for it, and one `error-notice` with `outcome: "told"` per phase;
-//     - `GET /api/v1/overview` (or `overview::status`) `status.unreachable` names GitHub with the
-//       first failure's `since` after the first failure, after the restart and after the last
-//       failure, and no longer names it after the clear.
+//       for it, one `error-notice` for the start with `outcome: "failed"` and one told clear;
+//     - `status.unreachable` names GitHub with the first failure's `since` after the first
+//       failure, after the restart and after the last failure, and no longer after the clear.
 // @lane: integration
-// @dependency: daemon (restart included), store, real `Slack` over `SlackStub` (lost-answer mode,
-//     history with metadata), FakeGitHub
-// Name: github_out_of_reach_is_told_once_when_it_starts_and_once_when_it_clears_across_a_lost_answer_and_a_restart
+// @dependency: daemon (restart included), store, real `Slack` over `SlackStub` (lost-answer mode),
+//     FakeGitHub
 #[test]
-fn github_out_of_reach_is_told_once_when_it_starts_and_once_when_it_clears_across_a_lost_answer_and_a_restart()
+fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_across_a_lost_answer_and_a_restart()
  {
     let env = Env::new();
     env.configure("");
@@ -221,7 +254,7 @@ fn github_out_of_reach_is_told_once_when_it_starts_and_once_when_it_clears_acros
     let mut d = started(&env, on_slack(&gh, &slack, None));
     d.begin_issue("ACME-123", "Export", vec![]).unwrap();
 
-    // The M-13 is posted and its answer lost; the daemon stops before another pass.
+    // The M-13 is posted and its answer lost; the daemon stops.
     run_until(
         &mut d,
         60,
@@ -234,7 +267,9 @@ fn github_out_of_reach_is_told_once_when_it_starts_and_once_when_it_clears_acros
     let since = starts(&env, "github-unreachable")[0]["failure"]["since"].clone();
     let now = json!({"service": "github", "since": since, "why": "no-connection"});
     assert_eq!(unreachable_now(&d), now);
-    assert_eq!(told(&env, "github-unreachable", "started"), 0);
+    let start = notice_lines(&env, "github-unreachable", "started");
+    assert_eq!(start.len(), 1, "{start:?}");
+    assert_eq!(start[0]["outcome"], "failed");
     drop(d);
 
     slack.lose_answer("chat.postMessage", false);
@@ -249,16 +284,14 @@ fn github_out_of_reach_is_told_once_when_it_starts_and_once_when_it_clears_acros
         &mut d,
         60,
         |_| {},
-        |_| {
-            failures(&env, "github-unreachable") > before
-                && told(&env, "github-unreachable", "started") == 1
-        },
+        |_| failures(&env, "github-unreachable") > before + 1,
     );
     assert_eq!(
         unreachable_now(&d),
         now,
         "a failure after the restart is a repeat"
     );
+    assert_eq!(notices(&slack, "github-unreachable"), ["started"]);
 
     gh.unreachable.store(false, Ordering::SeqCst);
     run_until(
@@ -268,99 +301,114 @@ fn github_out_of_reach_is_told_once_when_it_starts_and_once_when_it_clears_acros
         |_| told(&env, "github-unreachable", "cleared") == 1,
     );
 
-    let since = since.as_str().unwrap();
     assert_eq!(
         notices(&slack, "github-unreachable"),
-        vec![
-            format!("github-unreachable@{since}/started"),
-            format!("github-unreachable@{since}/cleared"),
-        ]
+        ["started", "cleared"]
     );
+    assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
     assert_eq!(starts(&env, "github-unreachable").len(), 1);
     assert_eq!(cleared(&env, "github-unreachable"), 1);
-    assert_eq!(told(&env, "github-unreachable", "started"), 1);
+    assert_eq!(notice_lines(&env, "github-unreachable", "started").len(), 1);
     assert_eq!(told(&env, "github-unreachable", "cleared"), 1);
     assert_eq!(unreachable_now(&d), Value::Null);
+    let lost: Vec<Value> = env
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "channel-error")
+        .map(|e| e["notice"].clone())
+        .collect();
+    assert_eq!(
+        lost,
+        [json!(format!(
+            "github-unreachable@{}/started",
+            since.as_str().unwrap()
+        ))],
+        "the lost answer is logged once, naming the M-13"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
 // 2.
-// AC: "If Slack does not accept a notice, then the system shall post it once Slack accepts again,
-//     in the order the notices were recorded. A waiting M-13 shall go before its M-14." (Design §
-//     Acceptance Criteria > Error notices; UI Spec Slack Messages, Delivery)
-// Behavior: the stub refuses `chat.postMessage` (`SlackStub::fail`) -> the tracker becomes
-//     unreachable and then answers again over several passes -> the stub accepts again.
-// Observable result: the stub's posted messages, in order, are exactly the
-//     `tracker-unreachable@<since>/started` message and then its `/cleared` message; `events.jsonl`
-//     has exactly one `channel-error` line, for the `/started` notice, however many passes were
-//     refused: a refusal stops the pass's delivery, so the waiting `/cleared` notice is never
-//     attempted while the one before it is refused (Design § Selected Design > Delivery; finding
-//     I001 of the work plan).
+// AC: "If Slack refuses an M-13, M-14 or M-08 …, then the system shall append `error-notice` with
+//     `outcome: "failed"`, log one `channel-error` naming the notice, and not post that notice
+//     again in later passes or after a restart. The notices after it in the same pass shall still
+//     be attempted, in order." (GH-55 Design § Acceptance Criteria > Single attempt;
+//     GH-55-spec-39.md)
+// Behavior: `events.jsonl` holds a `tracker-unreachable` start and its clear, both waiting; the
+//     stub refuses `chat.postMessage` for one pass, then accepts for three more.
+// Observable result: that one pass attempts the M-13 and then the M-14, each recorded `failed`
+//     with one `channel-error` naming it; the later passes post nothing and attempt nothing.
+//     A pass that stops at the first refusal fails this test.
 // @lane: integration
 // @dependency: daemon, store, real `Slack` over `SlackStub` (refusing mode), RecordingTracker
-// Name: notices_slack_refused_go_out_in_order_once_slack_accepts
 #[test]
-fn notices_slack_refused_go_out_in_order_once_slack_accepts() {
+fn notices_slack_refuses_are_each_attempted_once_and_the_later_ones_still_in_that_pass() {
     let env = Env::new();
     env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            tracker_unreachable_start(&since),
+            cleared_line("tracker-unreachable", &since, "waiting"),
+        ],
+    );
     let gh = passing_github(&env);
     let tracker = Arc::new(RecordingTracker::default());
-    tracker.unreachable.store(true, Ordering::SeqCst);
     let slack = SlackStub::default();
     slack.fail("chat.postMessage", true);
-    let mut d = started(&env, on_slack(&gh, &slack, Some(tracker.clone())));
+    let mut d = started(&env, on_slack(&gh, &slack, Some(tracker)));
 
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |_| failures(&env, "tracker-unreachable") >= 3,
+    d.tick().unwrap();
+
+    let attempted = |slack: &SlackStub| -> Vec<String> {
+        slack
+            .calls("chat.postMessage")
+            .iter()
+            .map(|c| c["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let attempts = attempted(&slack);
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert!(
+        attempts[0].starts_with("**Error: can't reach Linear.**"),
+        "{attempts:?}"
     );
-    tracker.unreachable.store(false, Ordering::SeqCst);
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |_| cleared(&env, "tracker-unreachable") == 1,
+    assert!(
+        attempts[1].starts_with("**Cleared: Linear answers again.**"),
+        "{attempts:?}"
     );
-    for _ in 0..3 {
-        d.tick().unwrap();
+    for phase in ["started", "cleared"] {
+        let lines = notice_lines(&env, "tracker-unreachable", phase);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["outcome"], "failed");
     }
-    assert_eq!(notices(&slack, "tracker-unreachable"), Vec::<String>::new());
-    slack.fail("chat.postMessage", false);
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |_| told(&env, "tracker-unreachable", "cleared") == 1,
-    );
-
-    let since = starts(&env, "tracker-unreachable")[0]["failure"]["since"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(
-        notices(&slack, "tracker-unreachable"),
-        vec![
-            format!("tracker-unreachable@{since}/started"),
-            format!("tracker-unreachable@{since}/cleared"),
-        ]
-    );
     let refusals: Vec<Value> = env
         .events()
         .into_iter()
-        .filter(|e| {
-            e["event"] == "channel-error"
-                && e["marker"]
-                    .as_str()
-                    .is_some_and(|m| m.starts_with("tracker-unreachable@"))
-        })
+        .filter(|e| e["event"] == "channel-error")
         .collect();
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
     assert_eq!(
-        refusals[0]["marker"],
-        format!("tracker-unreachable@{since}/started")
+        refusals
+            .iter()
+            .map(|e| e["notice"].clone())
+            .collect::<Vec<_>>(),
+        [
+            json!(format!("tracker-unreachable@{since}/started")),
+            json!(format!("tracker-unreachable@{since}/cleared")),
+        ]
     );
+    assert!(
+        refusals.iter().all(|e| e.get("marker").is_none()),
+        "{refusals:?}"
+    );
+
+    slack.fail("chat.postMessage", false);
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+    assert_eq!(attempted(&slack), attempts);
+    assert_eq!(error_messages(&slack), Vec::<Value>::new());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -373,7 +421,7 @@ fn notices_slack_refused_go_out_in_order_once_slack_accepts() {
 //     `config.toml` is rewritten with `[notices]\nerrors = false` (`Env::configure`) -> next pass ->
 //     the stub accepts again -> the tracker fails again, then answers.
 // Observable result:
-//     - the stub holds no message marked `tracker-unreachable@…`;
+//     - the stub holds no `tracker-unreachable` notice;
 //     - `events.jsonl` has the start line, its repeat lines and the `error-cleared` line, an
 //       `error-notice` with `outcome: "dropped"` for the waiting start, and the clear's
 //       `failure.notice` is `"off"`;
@@ -468,15 +516,15 @@ fn with_error_notices_turned_off_the_waiting_notice_is_dropped_and_nothing_is_po
 //     b. `via: api`: pull reads fail as unreachable (HTTP 502) while `viewer` answers -> several
 //        passes -> pull reads answer.
 // Observable result (each case): while the failing way still fails, `events.jsonl` has exactly one
-//     start line for `github-unreachable` and no `error-cleared`, and the stub one `/started`
-//     message; after the way answers, exactly one `error-cleared` and one `/cleared` message.
+//     start line for `github-unreachable` and no `error-cleared`, and the stub one M-13; after the
+//     way answers, exactly one `error-cleared` and one M-14 in the M-13's thread.
 // @lane: integration
 // @dependency: daemon, store, real git `origin` over the GitHttp fixture (case a), FakeGitHub, real
 //     `Slack` over `SlackStub`
 // Name: github_stays_one_open_error_until_every_failing_way_answers
 
 /// GitHub's error while one way to it keeps failing, then after `answer` makes that way answer:
-/// one start and one `/started` message while it fails, one clear and one `/cleared` message after.
+/// one start and one M-13 while it fails, one clear and one M-14 in its thread after.
 fn stays_open_until_it_answers(
     env: &Env,
     slack: &SlackStub,
@@ -508,7 +556,10 @@ fn stays_open_until_it_answers(
     }
     assert_eq!(starts(env, "github-unreachable").len(), 1);
     assert_eq!(cleared(env, "github-unreachable"), 1);
-    assert!(notices(slack, "github-unreachable")[1].ends_with("/cleared"));
+    assert_eq!(
+        notices(slack, "github-unreachable"),
+        ["started", "cleared in thread"]
+    );
 }
 
 #[test]
@@ -579,7 +630,7 @@ fn an_origin_changed_during_a_git_outage_does_not_clear_it() {
     assert!(
         notices(&slack, "github-unreachable")
             .iter()
-            .all(|n| !n.ends_with("/cleared")),
+            .all(|n| !n.starts_with("cleared")),
         "{:?}",
         notices(&slack, "github-unreachable")
     );
@@ -764,10 +815,7 @@ fn an_outage_recorded_by_the_previous_version_keeps_its_since_and_clears_once() 
     assert_eq!(cleared(&env, "github-unreachable"), 1);
     assert_eq!(
         notices(&slack, "github-unreachable"),
-        vec![
-            format!("github-unreachable@{since}/started"),
-            format!("github-unreachable@{since}/cleared"),
-        ]
+        ["started", "cleared in thread"]
     );
     assert_eq!(unreachable_now(&d), Value::Null);
 }
@@ -785,9 +833,9 @@ fn an_outage_recorded_by_the_previous_version_keeps_its_since_and_clears_once() 
 //     a. A launch exits with a fatal failure (`{"fail": "fatal"}`, as
 //        `resilience_int.rs` `fatal_launch_failure_pauses_with_the_cause_until_resume`) while the
 //        stub refuses -> the halt file exists -> restart -> the stub accepts -> `!resume` -> a later
-//        launch of the same CLI succeeds. Result: exactly one M-08 in the stub, naming the
-//        failure's cause and marked `cli-<cli>@<since>/started`; one `error-notice told` for that
-//        start only; one `error-cleared` for `cli-<cli>` and one `/cleared` message.
+//        launch of the same CLI succeeds. Result (single attempt, GH-55-spec-39.md): no M-08 in
+//        the stub and one `error-notice failed` for the start; the pause holds; one
+//        `error-cleared` for `cli-<cli>` and one top-level clear, with no `reactions.add`.
 //     b. Same failure with `[notices] errors = false`. Result: exactly one M-08; no `/cleared`
 //        message after the later good launch.
 //     c. `events.jsonl` seeded to end with a `launch-error` start line for `cli-claude` (with
@@ -799,8 +847,8 @@ fn an_outage_recorded_by_the_previous_version_keeps_its_since_and_clears_once() 
 //        begun after the failure clears it: exactly one M-08, one `/cleared` message and one
 //        `error-cleared`.
 //     e. With notices off, a waiting M-08 Slack refuses is followed by an ordinary waiting
-//        notice. Result: that notice is dropped in the same pass; once notices are on and Slack
-//        accepts, only the M-08 is posted.
+//        notice. Result: the M-08 is recorded `failed` and that notice dropped in the same pass;
+//        once notices are on and Slack accepts, nothing is posted.
 // Block 7 makes the spawn fail on its log, a directory, rather than on a program missing from
 //     `PATH`: an agent CLI installed on the machine would otherwise run.
 // @lane: integration
@@ -811,7 +859,7 @@ fn ok_requirements() -> Value {
     json!({"output": {"convergence": {"outcome": "o"}, "structuralScale": "medium", "decision": "proceed"}})
 }
 
-/// The M-08 messages in the channel, marked or not.
+/// The M-08 messages in the channel.
 fn m08s(slack: &SlackStub) -> Vec<Value> {
     slack
         .posted()
@@ -857,7 +905,7 @@ const REASON: &str =
 
 /// `events.jsonl` as an earlier run left it: ACME-123 begun, then a `cli-claude` start line
 /// recorded and the daemon stopped before the factory was paused.
-fn seed_unpaused_cli_start(env: &Env, slack: &SlackStub) -> String {
+fn seed_unpaused_cli_start(env: &Env, slack: &SlackStub, reason: &str) -> String {
     let gh = passing_github(env);
     started(env, on_slack(&gh, slack, None))
         .begin_issue("ACME-123", "Export", vec![])
@@ -869,14 +917,16 @@ fn seed_unpaused_cli_start(env: &Env, slack: &SlackStub) -> String {
             "event": "launch-error", "item": "requirements-ACME-123", "cli": "claude",
             "error": "Claude AI usage limit reached", "at": since,
             "failure": {"key": "cli-claude", "since": since, "cause": "Claude AI usage limit reached",
-                        "start": true, "notice": "pause", "reason": REASON},
+                        "start": true, "notice": "pause", "reason": reason},
         }))
         .unwrap();
     since
 }
 
+/// The M-08 is the CLI error's start notice, attempted once like any other: a refused one is not
+/// posted after a restart, while the pause and the clear go on.
 #[test]
-fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_across_a_refusal_and_a_restart() {
+fn an_agent_cli_error_pauses_once_and_its_m08_slack_refused_is_not_posted_after_a_restart() {
     let env = Env::new();
     env.configure("");
     env.script_agents(&json!({
@@ -889,36 +939,31 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_across_a_refusal_and_a_
     let mut d = started(&env, on_slack(&gh, &slack, None));
     d.begin_issue("ACME-123", "Export", vec![]).unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
-    for _ in 0..3 {
-        d.tick().unwrap();
-    }
-    let (key, since) = cli_start(&env);
-    assert!(m08s(&slack).is_empty(), "Slack refuses every post");
-    assert_eq!(told(&env, &key, "started"), 0);
+    let (key, _) = cli_start(&env);
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| !notice_lines(&env, &key, "started").is_empty(),
+    );
+    assert_eq!(notice_lines(&env, &key, "started")[0]["outcome"], "failed");
     drop(d);
 
     slack.fail("chat.postMessage", false);
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
-    let m08 = m08s(&slack);
-    assert_eq!(m08.len(), 1, "{m08:?}");
-    assert_eq!(
-        m08[0]["metadata"]["event_payload"]["id"],
-        format!("{key}@{since}/started")
-    );
-    assert!(m08[0].to_string().contains(REASON), "{}", m08[0]);
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+    assert!(d.halt_file().exists(), "the pause holds across the restart");
+    assert_eq!(m08s(&slack), Vec::<Value>::new());
 
     d.resume().unwrap();
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "cleared") == 1);
-    assert_eq!(
-        notices(&slack, &key),
-        vec![
-            format!("{key}@{since}/started"),
-            format!("{key}@{since}/cleared")
-        ]
-    );
-    assert_eq!(m08s(&slack).len(), 1);
-    assert_eq!(told(&env, &key, "started"), 1);
+    assert_eq!(notices(&slack, &key), ["cleared"]);
+    assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
+    let start = notice_lines(&env, &key, "started");
+    assert_eq!(start.len(), 1, "{start:?}");
+    assert_eq!(start[0]["outcome"], "failed");
     assert_eq!(cleared(&env, &key), 1);
     assert_eq!(paused_lines(&env).len(), 1);
 }
@@ -961,6 +1006,48 @@ fn an_agent_cli_error_whose_text_holds_a_credential_pauses_once_with_the_masked_
     );
 }
 
+// A CLI's diagnostic can be longer than one Slack message holds, and a previous version recorded
+// it whole in the pause reason: its M-08 is still one post, so its one attempt is one message the
+// clear can reply to.
+#[test]
+fn an_agent_cli_error_recorded_with_a_diagnostic_longer_than_one_message_is_told_by_one_m08_post() {
+    let env = Env::new();
+    env.configure("");
+    env.script_agents(
+        &json!({"requirements": [ok_requirements()], "codebase-analysis": [{"hang": true}]}),
+    );
+    let slack = SlackStub::default();
+    let prefix = "the agent on ACME-123 (requirements) stopped with an error: ";
+    seed_unpaused_cli_start(&env, &slack, &format!("{prefix}{}", "x".repeat(13_000)));
+    let gh = passing_github(&env);
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| told(&env, "cli-claude", "started") == 1,
+    );
+
+    let posts = slack.calls("chat.postMessage");
+    assert_eq!(
+        posts.len(),
+        1,
+        "one post, with no continuation in its thread"
+    );
+    assert_eq!(
+        posts[0]["text"],
+        m08_text(&format!("{prefix}{}", "x".repeat(300 - prefix.len())))
+    );
+}
+
+/// M-08 as the UI Spec words it for `reason`.
+fn m08_text(reason: &str) -> String {
+    format!(
+        "Oven Spring paused because {reason}.\nAgents already at work finish their step; nothing new starts. To start again, mention me with `!resume`."
+    )
+}
+
 #[test]
 fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_error_notices_are_off() {
     let env = Env::new();
@@ -974,7 +1061,7 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_error_notices_are
     let mut d = started(&env, on_slack(&gh, &slack, None));
     d.begin_issue("ACME-123", "Export", vec![]).unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
-    let (key, since) = cli_start(&env);
+    let (key, _) = cli_start(&env);
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
 
     d.resume().unwrap();
@@ -982,10 +1069,7 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_error_notices_are
     for _ in 0..3 {
         d.tick().unwrap();
     }
-    assert_eq!(
-        notices(&slack, &key),
-        vec![format!("{key}@{since}/started")]
-    );
+    assert_eq!(notices(&slack, &key), ["started"]);
     assert_eq!(m08s(&slack).len(), 1);
     let dropped = env
         .events()
@@ -996,10 +1080,17 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_error_notices_are
         dropped, 0,
         "an M-08 is never dropped, and the clear waits for no notice"
     );
+    assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
+    let threaded: Vec<Value> = slack
+        .posted()
+        .into_iter()
+        .filter(|m| m.get("thread_ts").is_some())
+        .collect();
+    assert_eq!(threaded, Vec::<Value>::new());
 }
 
-/// With notices off, an M-08 Slack refuses holds back no ordinary notice behind it: that one is
-/// dropped in the same pass, so once notices are on and Slack accepts, only the M-08 goes out.
+/// With notices off, an M-08 Slack refuses is recorded `failed` and the ordinary notice after it
+/// is dropped in the same pass, so once notices are on and Slack accepts, nothing is posted.
 #[test]
 fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_notices_are_off_and_slack_refuses_it()
  {
@@ -1007,48 +1098,36 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_notices_are_off_a
     env.configure("[notices]\nerrors = false\n");
     env.script_agents(&json!({"codebase-analysis": [{"hang": true}]}));
     let slack = SlackStub::default();
-    let since = seed_unpaused_cli_start(&env, &slack);
-    let store = ovenspring_store::Store::open(env.state()).unwrap();
-    store
-        .append_event(&json!({
-            "event": "service-unreachable", "why": "no-connection", "at": since,
-            "failure": {"key": "tracker-unreachable", "since": since, "cause": "no connection",
-                        "start": true, "notice": "waiting"},
-        }))
-        .unwrap();
+    let since = seed_unpaused_cli_start(&env, &slack, REASON);
+    seed(&env, &[tracker_unreachable_start(&since)]);
     let gh = passing_github(&env);
     let tracker = Arc::new(RecordingTracker::default());
     tracker.unreachable.store(true, Ordering::SeqCst);
     slack.fail("chat.postMessage", true);
     let mut d = started(&env, on_slack(&gh, &slack, Some(tracker)));
+    let earlier = slack.calls("chat.postMessage").len();
 
     d.tick().unwrap();
-    let dropped: Vec<Value> = env
-        .events()
-        .into_iter()
-        .filter(of_key("tracker-unreachable"))
-        .filter(|e| e["event"] == "error-notice" && e["outcome"] == "dropped")
-        .collect();
-    assert_eq!(dropped.len(), 1, "{dropped:?}");
-    assert_eq!(told(&env, "cli-claude", "started"), 0);
+    let attempts = slack.calls("chat.postMessage").split_off(earlier);
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    assert!(
+        attempts[0]["text"].as_str().unwrap().contains(REASON),
+        "only the M-08 is attempted: {attempts:?}"
+    );
+    let m08 = notice_lines(&env, "cli-claude", "started");
+    assert_eq!(m08.len(), 1, "{m08:?}");
+    assert_eq!(m08[0]["outcome"], "failed");
+    let tracker_notice = notice_lines(&env, "tracker-unreachable", "started");
+    assert_eq!(tracker_notice.len(), 1, "{tracker_notice:?}");
+    assert_eq!(tracker_notice[0]["outcome"], "dropped");
 
     env.configure("");
     slack.fail("chat.postMessage", false);
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| told(&env, "cli-claude", "started") == 1,
-    );
     for _ in 0..3 {
         d.tick().unwrap();
     }
-    assert_eq!(
-        notices(&slack, "cli-claude"),
-        vec![format!("cli-claude@{since}/started")]
-    );
-    assert_eq!(notices(&slack, "tracker-unreachable"), Vec::<String>::new());
-    assert_eq!(m08s(&slack).len(), 1);
+    assert_eq!(error_messages(&slack), Vec::<Value>::new());
+    assert_eq!(notice_lines(&env, "cli-claude", "started").len(), 1);
 }
 
 #[test]
@@ -1059,7 +1138,7 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_when_the_daemon_stopped
         &json!({"requirements": [ok_requirements()], "codebase-analysis": [{"hang": true}]}),
     );
     let slack = SlackStub::default();
-    let since = seed_unpaused_cli_start(&env, &slack);
+    seed_unpaused_cli_start(&env, &slack, REASON);
     let gh = passing_github(&env);
     let mut d = started(&env, on_slack(&gh, &slack, None));
 
@@ -1077,10 +1156,6 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_when_the_daemon_stopped
     );
     let m08 = m08s(&slack);
     assert_eq!(m08.len(), 1, "{m08:?}");
-    assert_eq!(
-        m08[0]["metadata"]["event_payload"]["id"],
-        format!("cli-claude@{since}/started")
-    );
     assert!(m08[0].to_string().contains(REASON), "{}", m08[0]);
     let paused = paused_lines(&env);
     assert_eq!(paused.len(), 1);
@@ -1121,7 +1196,7 @@ fn an_agent_cli_error_pauses_once_and_stays_open_when_a_launch_of_its_cli_begun_
 
     // ACME-123's launch fails while ACME-124's, begun before that failure, still runs.
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
-    let (key, since) = cli_start(&env);
+    let (key, _) = cli_start(&env);
     let ended = |item: &str| {
         std::fs::read_to_string(env.state().join("launches.jsonl"))
             .unwrap_or_default()
@@ -1155,13 +1230,7 @@ fn an_agent_cli_error_pauses_once_and_stays_open_when_a_launch_of_its_cli_begun_
         d.tick().unwrap();
     }
     assert_eq!(m08s(&slack).len(), 1);
-    assert_eq!(
-        notices(&slack, &key),
-        vec![
-            format!("{key}@{since}/started"),
-            format!("{key}@{since}/cleared")
-        ]
-    );
+    assert_eq!(notices(&slack, &key), ["started", "cleared in thread"]);
     assert_eq!(cleared(&env, &key), 1);
 }
 
@@ -1388,11 +1457,8 @@ fn a_failing_filter_is_one_error_until(clear_append_fails: bool) {
     reports(&tracker, &["ACME-1", "ACME-2", "ACME-3"]);
     run_until(&mut d, 10, |_| {}, |_| failures(&env, "filter") == 2);
     run_until(&mut d, 10, |_| {}, |_| told(&env, "filter", "started") == 1);
-    let since = one_start_and_one_repeat(&env);
-    assert_eq!(
-        notices(&slack, "filter"),
-        [format!("filter@{since}/started")]
-    );
+    one_start_and_one_repeat(&env);
+    assert_eq!(notices(&slack, "filter"), ["started"]);
 
     // ACME-1's admission is reapplied from the cache on every pass.
     for _ in 0..5 {
@@ -1433,18 +1499,12 @@ fn a_failing_filter_is_one_error_until(clear_append_fails: bool) {
         ),
         (&json!("ACME-4"), &json!(2), &Value::Null)
     );
-    assert_eq!(
-        notices(&slack, "filter"),
-        [
-            format!("filter@{since}/started"),
-            format!("filter@{since}/cleared")
-        ]
-    );
+    assert_eq!(notices(&slack, "filter"), ["started", "cleared in thread"]);
 }
 
 /// The filter's lines after ACME-2 and ACME-3 failed: ACME-2's start and ACME-3's repeat, with
-/// the command, stderr's line and the cause. Returns the error's `since`.
-fn one_start_and_one_repeat(env: &Env) -> String {
+/// the command, stderr's line and the cause, the repeat carrying the start's `since`.
+fn one_start_and_one_repeat(env: &Env) {
     let lines = filter_lines(env);
     let since = lines[0]["failure"]["since"].as_str().unwrap().to_owned();
     let shape = |line: &Value| {
@@ -1483,7 +1543,6 @@ fn one_start_and_one_repeat(env: &Env) -> String {
         ])
     );
     assert_eq!(lines[1]["failure"]["since"], since.as_str());
-    since
 }
 
 fn set_read_only(path: &std::path::Path, read_only: bool) {
@@ -1706,7 +1765,8 @@ fn complete_sprint_plan(d: &mut Daemon, path: &std::path::Path) {
 //     literal lines, including: lines naming `issue`, a `sprint` id, `sprint: true`, a sprint id in
 //     `issue` (`github-error`), and only an `item`; a `filter-dropped` and a `filter` start, a
 //     folded repeat and an unfolded repeat (other issue), an `error-cleared`; `error-notice` lines
-//     (`told`, `dropped`); a start with `notice: "off"`; a kind with no sentence; a `replay-reset`
+//     (`told` carrying the posted `message`, `dropped`, `failed`); a start with `notice: "off"`; a
+//     `channel-error` naming its notice; a kind with no sentence; a `replay-reset`
 //     line written with other JSON spacing; a torn last line; a held credential inside an old
 //     line's string; more than 65 lines -> the server (`ovenspring_server::Server` over the
 //     `Context`, as `dashboard_int.rs` builds it) is requested over HTTP.
@@ -1714,7 +1774,8 @@ fn complete_sprint_plan(d: &mut Daemon, path: &std::path::Path) {
 //     a. `GET /api/v1/events`: 15 lines newest first with `seq`, `kind`, masked `fields`,
 //        `issue`/`sprint` subjects as Design § Events read step 2 orders them, `error` roles
 //        (`started` with `times`/`last`/`open`/`told`, `repeat` with `startedAt`, `cleared` with
-//        `removed`), told states `told {at}` / `waiting` / `off`; no `error-notice` line; the
+//        `removed`), told states `told {at}` / `waiting` (not attempted yet) / `failed` / `off`;
+//        no `error-notice` line; the `channel-error` listed with its `error` masked; the
 //        unknown kind listed; `older` set; `errorsNow` holding the open errors oldest first;
 //        `notices`; `issues` sorted with titles.
 //     b. `?from=<older>`: every matching line with `seq ≥ from`, `older` for the next 50, then null.
@@ -1752,7 +1813,7 @@ fn the_events_endpoint_lists_the_recorded_lines_with_their_subjects_errors_and_t
             &page["unreadable"],
             &page["notices"]
         ),
-        (&json!(18), &json!(true), &json!(false), &json!(true)),
+        (&json!(20), &json!(true), &json!(false), &json!(true)),
         "a: frame"
     );
     assert_eq!(
@@ -1762,6 +1823,8 @@ fn the_events_endpoint_lists_the_recorded_lines_with_their_subjects_errors_and_t
              "cause": "no answer", "tracker": "linear", "cli": null, "command": null},
             {"key": "github-unreachable", "since": at(12), "last": at(12), "times": 1,
              "firstIssue": issue("ACME-1"), "cause": "HTTP 502", "tracker": null, "cli": null, "command": null},
+            {"key": "cli-claude", "since": CLI_SINCE, "last": CLI_SINCE, "times": 1,
+             "firstIssue": null, "cause": "exit 1", "tracker": null, "cli": "claude", "command": null},
         ]),
         "a: errors now"
     );
@@ -1815,6 +1878,11 @@ fn issue(key: &str) -> Value {
     json!({"key": key, "known": key != "ACME-9"})
 }
 
+/// When the agent CLI's error `seed_event_lines` records started, and when Slack refused its
+/// notice.
+const CLI_SINCE: &str = "2026-11-27T04:13:20Z";
+const SLACK_REFUSED: &str = "2026-11-27T04:13:30Z";
+
 /// The seq of the older filter failure `seed_event_lines` records without a `failure`.
 const OLD_FILTER_FAILURE: u64 = 60;
 
@@ -1854,7 +1922,9 @@ fn seed_event_lines(store: &ovenspring_store::Store) {
                "output": "boom", "at": at(8),
                "failure": {"key": "filter", "since": filter_since, "cause": "exit 1 (boom)"}}),
         json!({"event": "error-notice", "failure": {"key": "filter", "since": filter_since},
-               "phase": "started", "outcome": "told", "at": "2026-11-27T04:09:30Z"}),
+               "phase": "started", "outcome": "told", "at": "2026-11-27T04:09:30Z",
+               "message": {"channel": "C0123", "ts": "1764216570.000100",
+                           "permalink": "https://acme.slack.com/archives/C0123/p1764216570000100"}}),
         json!({"event": "error-cleared", "issue": "ACME-1", "count": 3, "at": at(10),
                "failure": {"key": "filter", "since": filter_since, "notice": "waiting"}}),
         json!({"event": "service-unreachable", "operation": "reading the tracker", "why": "no-connection",
@@ -1867,6 +1937,14 @@ fn seed_event_lines(store: &ovenspring_store::Store) {
                            "start": true, "notice": "waiting"}}),
         json!({"event": "error-notice", "failure": {"key": "github-unreachable", "since": at(12)},
                "phase": "started", "outcome": "dropped", "at": at(13)}),
+        json!({"event": "launch-error", "item": "implement-ACME-2", "error": "exit 1", "cli": "claude",
+               "at": CLI_SINCE,
+               "failure": {"key": "cli-claude", "since": CLI_SINCE, "cause": "exit 1", "start": true,
+                           "notice": "waiting"}}),
+        json!({"event": "error-notice", "failure": {"key": "cli-claude", "since": CLI_SINCE},
+               "phase": "started", "outcome": "failed", "at": SLACK_REFUSED}),
+        json!({"event": "channel-error", "notice": format!("cli-claude@{CLI_SINCE}/started"),
+               "error": format!("Slack chat.postMessage: invalid_auth ({HELD})"), "at": SLACK_REFUSED}),
         ]
         .iter()
         .map(Value::to_string),
@@ -1890,18 +1968,25 @@ fn seed_event_lines(store: &ovenspring_store::Store) {
 /// What `seed_event_lines` serves first: its newest 15 lines, newest first.
 fn newest_lines() -> Value {
     let filter_since = at(6);
-    let pushed = |seq: u64, minute: u64| {
-        json!({"seq": seq, "at": format!("2026-11-26T10:{minute:02}:00Z"), "kind": "pushed",
-               "fields": {"issue": "ACME-1", "n": seq}, "issue": issue("ACME-1"), "sprint": null, "error": null})
-    };
     json!([
-        {"seq": 85, "at": at(16), "kind": "tracker-error",
+        {"seq": 88, "at": at(16), "kind": "tracker-error",
          "fields": {"issue": "ACME-2", "error": "refused with [masked]"},
          "issue": issue("ACME-2"), "sprint": null, "error": null},
-        {"seq": 84, "at": at(15), "kind": "mystery-kind", "fields": {"issue": "ACME-2"},
+        {"seq": 87, "at": at(15), "kind": "mystery-kind", "fields": {"issue": "ACME-2"},
          "issue": issue("ACME-2"), "sprint": null, "error": null},
-        {"seq": 83, "at": at(14), "kind": "replay-reset", "fields": {"from": 3},
+        {"seq": 86, "at": at(14), "kind": "replay-reset", "fields": {"from": 3},
          "issue": null, "sprint": null, "error": null},
+        {"seq": 85, "at": SLACK_REFUSED, "kind": "channel-error",
+         "fields": {"notice": "cli-claude@2026-11-27T04:13:20Z/started",
+                    "error": "Slack chat.postMessage: invalid_auth ([masked])"},
+         "issue": null, "sprint": null, "error": null},
+        {"seq": 83, "at": CLI_SINCE, "kind": "launch-error",
+         "fields": {"item": "implement-ACME-2", "error": "exit 1", "cli": "claude",
+                    "failure": {"key": "cli-claude", "since": CLI_SINCE, "cause": "exit 1",
+                                "start": true, "notice": "waiting"}},
+         "issue": issue("ACME-2"), "sprint": null,
+         "error": {"role": "started", "key": "cli-claude", "cause": "exit 1", "times": 1,
+                   "last": CLI_SINCE, "open": true, "told": {"state": "failed"}}},
         {"seq": 81, "at": at(12), "kind": "service-unreachable",
          "fields": {"operation": "reading its pull request", "why": "server-error", "issue": "ACME-1",
                     "failure": {"key": "github-unreachable", "since": at(12), "cause": "HTTP 502",
@@ -1952,8 +2037,6 @@ fn newest_lines() -> Value {
          "issue": null,
          "sprint": {"id": "20261127-0900", "purpose": "Customers export orders", "listed": true},
          "error": null},
-        pushed(69, 9),
-        pushed(68, 8),
     ])
 }
 
@@ -1969,15 +2052,15 @@ fn seqs(page: &Value) -> Vec<u64> {
 /// b. Older lines, 50 at a time; c. the lines each filter keeps.
 fn assert_windows_and_filters(dash: &Dashboard) {
     let shown = |from: u64| -> Vec<u64> {
-        let mut seqs: Vec<u64> = vec![85, 84, 83, 81, 80, 79, 77, 75, 74, 73, 72, 71, 70];
+        let mut seqs: Vec<u64> = vec![88, 87, 86, 85, 83, 81, 80, 79, 77, 75, 74, 73, 72, 71, 70];
         seqs.extend((from..70).rev());
         seqs
     };
-    let more = dash.get("/api/v1/events?from=18").json();
+    let more = dash.get("/api/v1/events?from=20").json();
     assert_eq!(
         (seqs(&more), &more["older"]),
-        (shown(18), &json!(0)),
-        "b: from 18"
+        (shown(20), &json!(0)),
+        "b: from 20"
     );
     let all = dash.get("/api/v1/events?from=0").json();
     assert_eq!(
@@ -1987,9 +2070,9 @@ fn assert_windows_and_filters(dash: &Dashboard) {
     );
 
     for (query, expected) in [
-        ("show=errors", vec![81, 80, 79, 77, 75]),
+        ("show=errors", vec![83, 81, 80, 79, 77, 75]),
         ("show=filter", vec![79, 77, 75, 74, OLD_FILTER_FAILURE]),
-        ("issue=ACME-2", vec![85, 84, 75, 73]),
+        ("issue=ACME-2", vec![88, 87, 83, 75, 73]),
     ] {
         let narrowed = dash.get(&format!("/api/v1/events?{query}")).json();
         assert_eq!(
@@ -2088,4 +2171,685 @@ fn seed_events_records(store: &ovenspring_store::Store) {
                                "effort": null, "permissions": "auto", "attempt": 1, "pid": 999_999,
                                "log": "x.log"}))
         .unwrap();
+}
+
+// Error notices on Slack: an error's clear goes in its start's thread and the start gets a ✅;
+// each notice gets one attempt. These run the real `Slack` adapter over `SlackStub`, because
+// placement (`thread_ts`) and the ✅ (`reactions.add`) are request bodies the adapter builds.
+
+/// Appends `lines` to `events.jsonl`, as an earlier run of the daemon left them.
+fn seed(env: &Env, lines: &[Value]) {
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    for line in lines {
+        store.append_event(line).unwrap();
+    }
+}
+
+/// The error notices in the channel (M-13, M-14, M-08), in the order they were posted.
+fn error_messages(slack: &SlackStub) -> Vec<Value> {
+    slack
+        .posted()
+        .into_iter()
+        .filter(|m| {
+            m["text"].as_str().is_some_and(|t| {
+                t.starts_with("**Error: ")
+                    || t.starts_with("**Cleared: ")
+                    || t.contains("Oven Spring paused because")
+            })
+        })
+        .collect()
+}
+
+/// Where the first `method` request whose body `matches` is among Slack's requests, in order.
+fn request_index(slack: &SlackStub, method: &str, matches: impl Fn(&Value) -> bool) -> usize {
+    slack
+        .requests()
+        .iter()
+        .position(|c| c.method == method && matches(&c.args))
+        .unwrap_or_else(|| panic!("no matching {method} request"))
+}
+
+/// Whether a request body posts a message whose text starts with `start`.
+fn text_starts(start: &str) -> impl Fn(&Value) -> bool + '_ {
+    move |args| args["text"].as_str().is_some_and(|t| t.starts_with(start))
+}
+
+fn github_unreachable_start(since: &str) -> Value {
+    json!({"event": "service-unreachable", "operation": "reading its pull request",
+           "why": "no-connection", "issue": "ACME-1", "at": since,
+           "failure": {"key": "github-unreachable", "since": since, "cause": "no connection",
+                       "via": ["api"], "start": true, "notice": "waiting"}})
+}
+
+fn tracker_unreachable_start(since: &str) -> Value {
+    json!({"event": "service-unreachable", "operation": "reading the tracker",
+           "why": "no-connection", "tracker": "linear", "at": since,
+           "failure": {"key": "tracker-unreachable", "since": since, "cause": "no answer",
+                       "start": true, "notice": "waiting"}})
+}
+
+fn cleared_line(key: &str, since: &str, notice: &str) -> Value {
+    json!({"event": "error-cleared", "count": 1, "at": since,
+           "failure": {"key": key, "since": since, "notice": notice}})
+}
+
+fn told_start_line(key: &str, since: &str) -> Value {
+    json!({"event": "error-notice", "failure": {"key": key, "since": since},
+           "phase": "started", "outcome": "told", "at": since})
+}
+
+/// The message that told a start in an earlier run.
+fn start_message() -> Value {
+    json!({"channel": support::slack_stub::CHANNEL, "ts": "1764400000.000001", "permalink": null})
+}
+
+/// What the daemon keeps, in the isolated directory, of the messages that told errors' starts.
+fn start_messages(env: &Env) -> Value {
+    ovenspring_store::Store::open(env.state())
+        .unwrap()
+        .read_isolated::<Value>("error-starts.json")
+        .unwrap()
+        .unwrap_or_else(|| json!({}))
+}
+
+/// `key`'s start at `since` told by `start_message()` in an earlier run: its told line, and its
+/// message where the daemon keeps it.
+fn told_in_an_earlier_run(env: &Env, key: &str, since: &str) -> Value {
+    ovenspring_store::Store::open(env.state())
+        .unwrap()
+        .write_isolated(
+            "error-starts.json",
+            &json!({format!("{key}@{since}"): start_message()}),
+        )
+        .unwrap();
+    told_start_line(key, since)
+}
+
+fn notice_lines(env: &Env, key: &str, phase: &str) -> Vec<Value> {
+    env.events()
+        .into_iter()
+        .filter(of_key(key))
+        .filter(|e| e["event"] == "error-notice" && e["phase"] == phase)
+        .collect()
+}
+
+/// The error's M-13 and then its M-14, the M-14 a reply in the M-13's thread, and one ✅ on the M-13.
+fn assert_cleared_in_the_starts_thread_with_a_check_mark(env: &Env, slack: &SlackStub) {
+    let messages = error_messages(slack);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    let (start, clear) = (&messages[0], &messages[1]);
+    assert!(
+        start["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("**Error: can't reach GitHub.**"),
+        "{start}"
+    );
+    assert_eq!(start.get("thread_ts"), None, "{start}");
+    assert!(
+        clear["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("**Cleared: GitHub answers again.** It failed "),
+        "{clear}"
+    );
+    assert_eq!(
+        (
+            &clear["thread_ts"],
+            clear.get("reply_broadcast"),
+            clear.get("metadata")
+        ),
+        (&start["ts"], None, None),
+        "a reply in the M-13's thread, not sent to the channel, with no metadata: {clear}"
+    );
+    assert_eq!(
+        slack.calls("reactions.add"),
+        vec![
+            json!({"channel": support::slack_stub::CHANNEL, "timestamp": start["ts"],
+                    "name": "white_check_mark"})
+        ]
+    );
+    assert!(
+        request_index(slack, "chat.postMessage", text_starts("**Cleared: "))
+            < request_index(slack, "reactions.add", |_| true),
+        "the ✅ came before the clear's post"
+    );
+    assert_eq!(slack.calls("chat.update"), Vec::<Value>::new());
+    let told_start: Vec<Value> = notice_lines(env, "github-unreachable", "started")
+        .into_iter()
+        .filter(|e| e["outcome"] == "told")
+        .collect();
+    assert_eq!(told_start.len(), 1, "{told_start:?}");
+    assert_eq!(told(env, "github-unreachable", "cleared"), 1);
+    assert_eq!(
+        start_messages(env),
+        json!({}),
+        "nothing kept once the clear went out"
+    );
+}
+
+// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "When an error
+//     whose M-13 was told clears while notices are on, the system shall post one M-14, unchanged
+//     in wording, with `thread_ts` equal to that M-13's `ts` and no `reply_broadcast`. It shall
+//     then make one `reactions.add` call with `name: white_check_mark` and that M-13's channel and
+//     `ts`, and make no `chat.update` on it." and "When an error starts and clears before the next
+//     delivery pass, the system shall post the M-13 and then the M-14 in the M-13's thread in that
+//     one pass."
+// Behavior: a start and its clear wait for one pass, a start told in an earlier pass, or a start
+//     told before a restart -> the clear -> the M-14 in the M-13's thread, then one ✅ on the M-13.
+// @lane: integration
+// @dependency: daemon, store, real `Slack` over `SlackStub`, FakeGitHub
+#[test]
+fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_when_both_wait_for_one_pass()
+ {
+    let env = Env::new();
+    env.configure("");
+    // Two days ago, so the M-14 names the start by its date whatever the clock reads when it renders.
+    let since = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(48)).to_string();
+    seed(
+        &env,
+        &[
+            github_unreachable_start(&since),
+            cleared_line("github-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+
+    d.tick().unwrap();
+
+    assert_cleared_in_the_starts_thread_with_a_check_mark(&env, &slack);
+    let from = since
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%b %-d, %H:%M")
+        .to_string();
+    assert_eq!(
+        error_messages(&slack)[1]["text"],
+        format!("**Cleared: GitHub answers again.** It failed once from {from}.")
+    );
+}
+
+#[test]
+fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_when_the_start_was_told_earlier()
+ {
+    let env = Env::new();
+    env.configure("");
+    env.script_agents(&Value::Object(support::scripts::straight("ACME-123")));
+    let gh = passing_github(&env);
+    gh.unreachable.store(true, Ordering::SeqCst);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| told(&env, "github-unreachable", "started") == 1,
+    );
+
+    gh.unreachable.store(false, Ordering::SeqCst);
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| told(&env, "github-unreachable", "cleared") == 1,
+    );
+
+    assert_cleared_in_the_starts_thread_with_a_check_mark(&env, &slack);
+}
+
+#[test]
+fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_when_the_start_was_told_before_a_restart()
+ {
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            github_unreachable_start(&since),
+            told_in_an_earlier_run(&env, "github-unreachable", &since),
+            cleared_line("github-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+
+    d.tick().unwrap();
+
+    let messages = error_messages(&slack);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(
+        messages[0]["thread_ts"], "1764400000.000001",
+        "{}",
+        messages[0]
+    );
+    assert_eq!(
+        slack.calls("reactions.add"),
+        vec![
+            json!({"channel": support::slack_stub::CHANNEL, "timestamp": "1764400000.000001",
+                    "name": "white_check_mark"})
+        ]
+    );
+    assert_eq!(start_messages(&env), json!({}));
+}
+
+// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "If the start
+//     was told in a channel other than the one in force, then the system shall post the M-14 at
+//     top level in the channel in force."
+// Behavior: a start told in the configured channel -> the owner saves another channel, which
+//     the pass reads while Slack is still the old channel's -> nothing is attempted -> the
+//     daemon's loop rebuilds Slack for the new channel and the next pass delivers the clear ->
+//     one M-14, top level in the new channel; the ✅ on the start in the old one.
+// @lane: integration
+// @dependency: daemon (`tick`, `replace_services`), store, `config.toml`, real `Slack` over
+//     `SlackStub`
+#[test]
+fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top_level_there() {
+    const SECOND_CHANNEL: &str = "C0SECOND001";
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            github_unreachable_start(&since),
+            told_in_an_earlier_run(&env, "github-unreachable", &since),
+            cleared_line("github-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+    let mut config = ovenspring_core::config::Config::read(&env.repo).unwrap();
+    config.slack.channel = SECOND_CHANNEL.into();
+    std::fs::write(
+        env.repo.join(".ovenspring/config.toml"),
+        config.to_toml().unwrap(),
+    )
+    .unwrap();
+
+    // The save lands after the loop compared its connections: this pass reads it on the old Slack.
+    d.tick().unwrap();
+    assert_eq!(error_messages(&slack), Vec::<Value>::new());
+    assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
+    // The loop's next turn sees the changed connection and rebuilds Slack before its pass.
+    d.replace_services(ovenspring_daemon::Services {
+        channel: slack.channel_on(SECOND_CHANNEL),
+        ..on_slack(&gh, &slack, None)
+    });
+    d.tick().unwrap();
+
+    let messages = error_messages(&slack);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(
+        (&messages[0]["channel"], messages[0].get("thread_ts")),
+        (&json!(SECOND_CHANNEL), None),
+        "{}",
+        messages[0]
+    );
+    assert_eq!(
+        slack.calls("reactions.add"),
+        vec![
+            json!({"channel": support::slack_stub::CHANNEL, "timestamp": "1764400000.000001",
+                    "name": "white_check_mark"})
+        ]
+    );
+}
+
+// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅; Notices switch):
+//     "When an agent CLI error whose M-08 was told clears while notices are on, the system shall
+//     post its M-14 in that M-08's thread and add the ✅ to that M-08." and "While error notices
+//     are off, when an error clears (including an agent CLI error whose M-08 was told), the system
+//     shall post no reply and make no `reactions.add` call."
+// Behavior: notices on: a fatal launch pauses the factory and its M-08 is told -> `!resume` and a
+//     launch succeeds -> the M-14 in the M-08's thread and one ✅ on it. Notices off: a clear whose
+//     start was told waits -> one pass -> it is dropped, with no reply and no ✅.
+// @lane: integration
+// @dependency: daemon (`finished`, `pause`, `!resume`), store, halt file, scripted agent CLIs,
+//     `config.toml`, real `Slack` over `SlackStub`, RecordingTracker
+#[test]
+fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_and_check_mark_while_notices_are_on()
+ {
+    let env = Env::new();
+    env.configure("");
+    env.script_agents(&json!({
+        "requirements@ACME-123": [{"fail": "fatal"}, ok_requirements()],
+        "codebase-analysis": [{"hang": true}],
+    }));
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    let (key, _) = cli_start(&env);
+    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
+
+    d.resume().unwrap();
+    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "cleared") == 1);
+
+    let m08 = m08s(&slack);
+    assert_eq!(m08.len(), 1, "{m08:?}");
+    let clears: Vec<Value> = error_messages(&slack)
+        .into_iter()
+        .filter(|m| m["text"].as_str().unwrap().starts_with("**Cleared: "))
+        .collect();
+    assert_eq!(clears.len(), 1, "{clears:?}");
+    assert_eq!(clears[0]["thread_ts"], m08[0]["ts"], "{}", clears[0]);
+    assert_eq!(
+        slack.calls("reactions.add"),
+        vec![
+            json!({"channel": support::slack_stub::CHANNEL, "timestamp": m08[0]["ts"],
+                    "name": "white_check_mark"})
+        ]
+    );
+}
+
+#[test]
+fn a_told_m13_s_clear_is_dropped_with_no_reply_and_no_check_mark_while_error_notices_are_off() {
+    let env = Env::new();
+    env.configure("[notices]\nerrors = false\n");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            tracker_unreachable_start(&since),
+            told_in_an_earlier_run(&env, "tracker-unreachable", &since),
+            cleared_line("tracker-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let tracker = Arc::new(RecordingTracker::default());
+    let mut d = started(&env, on_slack(&gh, &slack, Some(tracker)));
+
+    d.tick().unwrap();
+
+    assert_eq!(error_messages(&slack), Vec::<Value>::new());
+    assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
+    let clear = notice_lines(&env, "tracker-unreachable", "cleared");
+    assert_eq!(clear.len(), 1, "{clear:?}");
+    assert_eq!(clear[0]["outcome"], "dropped");
+}
+
+/// One M-14 for the tracker, posted at top level, no ✅, and its clear told.
+fn assert_cleared_at_top_level_without_a_check_mark(env: &Env, slack: &SlackStub) {
+    let messages = error_messages(slack);
+    let clears: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m["text"].as_str().unwrap().starts_with("**Cleared: "))
+        .collect();
+    assert_eq!(clears.len(), 1, "{messages:?}");
+    assert!(
+        clears[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("**Cleared: Linear answers again.**"),
+        "{}",
+        clears[0]
+    );
+    assert_eq!(clears[0].get("thread_ts"), None, "{}", clears[0]);
+    assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
+    let told_clears: Vec<Value> = notice_lines(env, "tracker-unreachable", "cleared")
+        .into_iter()
+        .filter(|e| e["outcome"] == "told")
+        .collect();
+    assert_eq!(told_clears.len(), 1, "{told_clears:?}");
+}
+
+// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "If the error's
+//     start has no told message (notices were off, it was dropped, its attempt failed, or it was
+//     told by the previous version), then the system shall post the M-14 once at top level and make
+//     no `reactions.add` call."
+// Behavior: a start told by the previous version, a start dropped while notices were off, or a
+//     start whose message `events.jsonl` alone names (a file agents can write) -> the clear -> one
+//     top-level M-14, told, and no ✅.
+// @lane: integration
+// @dependency: daemon, store, `config.toml`, real `Slack` over `SlackStub`, RecordingTracker
+#[test]
+fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_check_mark_when_the_previous_version_told_it()
+ {
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            tracker_unreachable_start(&since),
+            told_start_line("tracker-unreachable", &since),
+            cleared_line("tracker-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let tracker = Arc::new(RecordingTracker::default());
+    let mut d = started(&env, on_slack(&gh, &slack, Some(tracker)));
+
+    d.tick().unwrap();
+
+    assert_cleared_at_top_level_without_a_check_mark(&env, &slack);
+}
+
+// An agent can write `events.jsonl`: a message it names there is not one the daemon replies to or
+// reacts on.
+#[test]
+fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_check_mark_when_only_events_jsonl_names_one()
+ {
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    let mut told = told_start_line("tracker-unreachable", &since);
+    told["message"] = start_message();
+    seed(
+        &env,
+        &[
+            tracker_unreachable_start(&since),
+            told,
+            cleared_line("tracker-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let tracker = Arc::new(RecordingTracker::default());
+    let mut d = started(&env, on_slack(&gh, &slack, Some(tracker)));
+
+    d.tick().unwrap();
+
+    assert_cleared_at_top_level_without_a_check_mark(&env, &slack);
+}
+
+#[test]
+fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_check_mark_when_its_start_came_while_notices_were_off()
+ {
+    let env = Env::new();
+    env.configure("[notices]\nerrors = false\n");
+    let gh = passing_github(&env);
+    let tracker = Arc::new(RecordingTracker::default());
+    tracker.unreachable.store(true, Ordering::SeqCst);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, Some(tracker.clone())));
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| failures(&env, "tracker-unreachable") >= 1,
+    );
+
+    env.configure("");
+    d.tick().unwrap();
+    tracker.unreachable.store(false, Ordering::SeqCst);
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| told(&env, "tracker-unreachable", "cleared") == 1,
+    );
+
+    assert_eq!(
+        starts(&env, "tracker-unreachable")[0]["failure"]["notice"],
+        "off"
+    );
+    assert_cleared_at_top_level_without_a_check_mark(&env, &slack);
+}
+
+// AC: error-clear-in-thread-design.md § AC (Single attempt): "If `reactions.add` fails (no answer,
+//     `missing_scope`, or any other error), then the system shall log one `channel-error` and not
+//     try the ✅ again. The M-14's recorded outcome shall stay as it was, and the notices after it
+//     shall still be attempted."
+// Behavior: `reactions.add` refused; a clear whose start was told waits, then a tracker M-13 ->
+//     one pass: the M-14 in the start's thread, told, then the M-13 -> three more passes: one
+//     `channel-error` for the clear and one `reactions.add` attempt in all.
+// @lane: integration
+// @dependency: daemon, store, real `Slack` over `SlackStub` (`reactions.add` refusing)
+#[test]
+fn a_check_mark_slack_refuses_is_logged_once_and_the_clear_and_later_notices_still_go_out() {
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            github_unreachable_start(&since),
+            told_in_an_earlier_run(&env, "github-unreachable", &since),
+            cleared_line("github-unreachable", &since, "waiting"),
+            tracker_unreachable_start(&since),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    slack.fail("reactions.add", true);
+    let tracker = Arc::new(RecordingTracker::default());
+    // The tracker stays out of reach, so its error neither clears nor asks for a ✅ of its own.
+    tracker.unreachable.store(true, Ordering::SeqCst);
+    let mut d = started(&env, on_slack(&gh, &slack, Some(tracker)));
+
+    d.tick().unwrap();
+
+    let messages = error_messages(&slack);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("**Cleared: GitHub answers again.**"),
+        "{}",
+        messages[0]
+    );
+    assert_eq!(messages[0]["thread_ts"], "1764400000.000001");
+    assert!(
+        messages[1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("**Error: can't reach Linear.**"),
+        "{}",
+        messages[1]
+    );
+    assert!(
+        request_index(&slack, "reactions.add", |_| true)
+            < request_index(
+                &slack,
+                "chat.postMessage",
+                text_starts("**Error: can't reach Linear.**")
+            ),
+        "the later notice went out before the ✅ was attempted"
+    );
+    let clear = notice_lines(&env, "github-unreachable", "cleared");
+    assert_eq!(clear.len(), 1, "{clear:?}");
+    assert_eq!(clear[0]["outcome"], "told");
+
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+    let refusals: Vec<Value> = env
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "channel-error")
+        .collect();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(
+        refusals[0]["notice"],
+        format!("github-unreachable@{since}/cleared")
+    );
+    assert_eq!(slack.calls("reactions.add").len(), 1);
+    assert_eq!(error_messages(&slack).len(), 2);
+}
+
+// The ✅ does not wait on Slack taking the clear.
+#[test]
+fn a_clear_slack_refuses_still_gets_one_check_mark_attempt_on_its_start() {
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            github_unreachable_start(&since),
+            told_in_an_earlier_run(&env, "github-unreachable", &since),
+            cleared_line("github-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    slack.fail("chat.postMessage", true);
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+
+    d.tick().unwrap();
+
+    assert_eq!(error_messages(&slack), Vec::<Value>::new());
+    assert_eq!(
+        slack.calls("reactions.add"),
+        vec![
+            json!({"channel": support::slack_stub::CHANNEL, "timestamp": "1764400000.000001",
+                    "name": "white_check_mark"})
+        ]
+    );
+    assert!(
+        request_index(&slack, "chat.postMessage", text_starts("**Cleared: "))
+            < request_index(&slack, "reactions.add", |_| true),
+        "the ✅ came before the clear's attempt"
+    );
+}
+
+// AC: error-clear-in-thread-design.md § AC (Single attempt): "If a notice's outcome line cannot be
+//     appended, then the system shall not attempt that notice again while the daemon runs."
+// Behavior: the stub refuses an M-13 while `events.jsonl` is read-only, so the pass fails on its
+//     outcome line -> the file is writable and the stub accepts -> two more passes -> one attempt
+//     of that M-13 in all. A repeat after a restart is the accepted residual and is not asserted.
+// @lane: integration
+// @dependency: daemon, store with a read-only `events.jsonl`, real `Slack` over `SlackStub`
+#[test]
+fn a_notice_whose_outcome_line_cannot_be_appended_is_not_attempted_again_in_that_run() {
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(&env, &[tracker_unreachable_start(&since)]);
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    slack.fail("chat.postMessage", true);
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+    let events = env.state().join("events.jsonl");
+
+    set_read_only(&events, true);
+    let failed = d.tick();
+    set_read_only(&events, false);
+    assert!(
+        failed.is_err(),
+        "the pass fails on the outcome line's append"
+    );
+    slack.fail("chat.postMessage", false);
+    for _ in 0..2 {
+        d.tick().unwrap();
+    }
+
+    let attempts: Vec<Value> = slack
+        .calls("chat.postMessage")
+        .into_iter()
+        .filter(text_starts("**Error: can't reach Linear.**"))
+        .collect();
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    assert_eq!(error_messages(&slack), Vec::<Value>::new());
 }

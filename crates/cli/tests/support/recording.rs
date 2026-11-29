@@ -28,6 +28,9 @@ pub enum Sent {
         ts: String,
         resolution: String,
     },
+    Ended {
+        ts: String,
+    },
     Told {
         user: String,
         text: String,
@@ -108,6 +111,11 @@ impl Channel for RecordingChannel {
             ts: m.ts.clone(),
             resolution: resolution.into(),
         });
+        Ok(())
+    }
+
+    fn mark_ended(&self, m: &MessageRef) -> Result<(), ChannelError> {
+        self.record(Sent::Ended { ts: m.ts.clone() });
         Ok(())
     }
 

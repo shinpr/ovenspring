@@ -178,6 +178,9 @@ pub struct Daemon {
     pub(crate) store: Store,
     codex_user: CodexUserConfig,
     pub(crate) services: Services,
+    /// The Slack channel the services were built for. A configuration read since may name
+    /// another, until the caller rebuilds them.
+    pub(crate) services_channel: String,
     pub(crate) running: HashMap<String, Running>,
     attempts: HashMap<String, u32>,
     /// Each item's transient launch failures in a row, which `RETRIES` bounds.
@@ -275,6 +278,7 @@ impl Daemon {
     pub fn new(parts: Parts) -> Daemon {
         let pause_announced = parts.store.halt_file().exists();
         Daemon {
+            services_channel: parts.config.slack.channel.clone(),
             paths: parts.paths,
             config: parts.config,
             store: parts.store,
@@ -314,9 +318,10 @@ impl Daemon {
         &self.config
     }
 
-    /// Replaces the services after the owner changed a connection or its credentials; dropping
-    /// the old channel closes its Slack connection.
+    /// Replaces the services, built from the configuration in force, after the owner changed a
+    /// connection or its credentials; dropping the old channel closes its Slack connection.
     pub fn replace_services(&mut self, services: Services) {
+        self.services_channel = self.config.slack.channel.clone();
         if let Some(run) = self.filter_run.as_mut() {
             run.secrets.extend(services.secrets.iter().cloned());
         }
