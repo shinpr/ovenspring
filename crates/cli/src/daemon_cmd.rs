@@ -307,6 +307,7 @@ fn factory(paths: &Paths, store: &Store, credentials: &Path) -> Result<Daemon> {
         codex_user,
         services,
         timing: Timing::default(),
+        delete_folder: Arc::new(|folder: &Path| fs::remove_dir_all(folder)),
     });
     daemon.recover()?;
     Ok(daemon)

@@ -851,13 +851,14 @@ fn a_recovery_runs_only_the_copy_an_owner_approved_and_a_failure_returns_to_the_
     .unwrap();
     *gh.refuse_pull_of.lock().unwrap() = None;
     press(&channel, &second.id, Button::Approve, "U0123456789");
-    merged(&mut d);
+    // The procedure's file is not committed, and the merge releases the checkout, so it is read
+    // while the procedure's run is not yet taken in.
+    d.tick().unwrap();
     let worktree = env.state().join("worktrees/ACME-123");
-    assert_eq!(
-        std::fs::read_to_string(worktree.join("RECOVERY.txt")).unwrap(),
-        "first\nsecond\n"
-    );
+    let ran = || std::fs::read_to_string(worktree.join("RECOVERY.txt")).unwrap_or_default();
+    assert!(wait_until(30, || ran() == "first\nsecond\n"), "{}", ran());
     assert!(!worktree.join("TAMPERED").exists());
+    merged(&mut d);
 }
 
 // AC: "When an owner approves M-09, the system shall run the copied procedure ...; on failure it

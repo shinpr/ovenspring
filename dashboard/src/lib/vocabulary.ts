@@ -990,6 +990,7 @@ const SENTENCE: Record<string, Sentence> = {
   'github-error': failedWith('GitHub refused a request: '),
   canceled: said('You canceled it.'),
   'app-stop-error': failedWith('Could not stop its app: '),
+  'cleanup-error': failedWith('Could not remove what it used on your disk: '),
   'item-ended-with-issue': said('Stopped its agent work: the issue ended.'),
   'recovery-started': said('Started the recovery you approved.'),
   'recovery-ended': (f) => [

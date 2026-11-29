@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use ovenspring_daemon::worktree::{ensure, ensure_detached};
+use ovenspring_daemon::worktree::{ensure, ensure_detached, unregister};
 use ovenspring_store::Store;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -86,4 +86,65 @@ fn worktrees_of_a_state_directory_moved_aside_are_created_again() {
     let base = ensure_detached(&repo, &store, "base", "main").unwrap();
     let issue = ensure(&repo, &store, "GH-1", "main").unwrap();
     assert!(base.join(".git").exists() && issue.join(".git").exists());
+}
+
+/// The paths `git worktree list` registers, read whole even when they hold a newline.
+fn registered(repo: &Path) -> Vec<std::path::PathBuf> {
+    let out = Command::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter_map(|f| f.strip_prefix("worktree "))
+        .map(|p| Path::new(p).canonicalize().unwrap_or_else(|_| p.into()))
+        .collect()
+}
+
+// Behavior: a state directory whose path holds a newline; two issues' checkouts are moved off
+//     their paths while git still registers both -> only the named checkout's registration goes
+//     (the other stale one stays), and its branch can then be deleted.
+// @lane: integration
+#[test]
+fn a_moved_checkout_is_unregistered_alone_under_a_state_path_with_a_newline() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo(dir.path());
+    let store = Store::open(dir.path().join("sta\nte")).unwrap();
+    let gone = ensure(&repo, &store, "GH-1", "main").unwrap();
+    let stale = ensure(&repo, &store, "GH-2", "main").unwrap();
+    std::fs::rename(&gone, dir.path().join("aside-1")).unwrap();
+    std::fs::rename(&stale, dir.path().join("aside-2")).unwrap();
+    let before = registered(&repo);
+    assert!(before.iter().any(|p| p.ends_with("GH-1")), "{before:?}");
+    assert!(before.iter().any(|p| p.ends_with("GH-2")), "{before:?}");
+
+    unregister(&repo, &store, "GH-1").unwrap();
+
+    let listed = registered(&repo);
+    assert!(listed.iter().any(|p| p.ends_with("GH-2")), "{listed:?}");
+    assert!(!listed.iter().any(|p| p.ends_with("GH-1")), "{listed:?}");
+    git(&repo, &["branch", "-D", "ovenspring/GH-1"]);
+}
+
+// Behavior: a name git does not register (a plain directory, or nothing) -> nothing changes.
+// @lane: integration
+#[test]
+fn unregistering_a_checkout_git_does_not_know_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo(dir.path());
+    let store = Store::open(dir.path().join("state")).unwrap();
+    let plain = store.worktree("GH-3");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("sentinel"), "kept").unwrap();
+    let before = registered(&repo);
+
+    unregister(&repo, &store, "GH-3").unwrap();
+
+    assert_eq!(registered(&repo), before);
+    assert_eq!(
+        std::fs::read_to_string(plain.join("sentinel")).unwrap(),
+        "kept"
+    );
 }

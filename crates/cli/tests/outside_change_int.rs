@@ -320,8 +320,11 @@ fn a_head_a_person_pushes_while_the_merge_is_held_is_asked_for_again() {
 
 // AC: "for each issue with a pull request in any state ... merged -> the merged path" (AC-063)
 //     — docs/design/factory-core-design.md § Acceptance Criteria > Observation.
-// Behavior: the owner holds ACME-123's merge for the sprint review -> they merge its pull request
-//     on GitHub themselves -> the issue ends merged: closed on the tracker and its branch deleted.
+//     Also "While an issue is Held, the system shall keep its `worktrees/<key>`", and the merge from
+//     Held releases it — docs/design/issue-cleanup-design.md § AC › Issue ending.
+// Behavior: the owner holds ACME-123's merge for the sprint review -> its checkout stays while it is
+//     held -> they merge its pull request on GitHub themselves -> the issue ends merged: closed on
+//     the tracker, its branch deleted and its checkout gone.
 // @dependency: daemon, gate, owner channel, FakeGitHub, RecordingTracker
 #[test]
 fn a_held_pull_request_the_owner_merges_takes_the_merged_path() {
@@ -334,6 +337,11 @@ fn a_held_pull_request_the_owner_merges_takes_the_merged_path() {
         user: "U0123456789".into(),
     });
     run_until(&mut d, 30, |_| {}, |d| stage(d, "ACME-123") == Stage::Held);
+    let checkout = env.state().join("worktrees/ACME-123");
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+    assert!(checkout.join(".git").exists());
 
     gh.merge_as_owner(pr_of(&d, "ACME-123"));
     run_until(
@@ -352,6 +360,12 @@ fn a_held_pull_request_the_owner_merges_takes_the_merged_path() {
     assert!(
         gh.calls()
             .contains(&"delete_branch ovenspring/ACME-123".to_owned())
+    );
+    assert!(!checkout.exists());
+    let branches = git(&env.repo, &["for-each-ref", "refs/heads/ovenspring/"]);
+    assert!(
+        !branches.contains("refs/heads/ovenspring/ACME-123"),
+        "{branches}"
     );
 }
 

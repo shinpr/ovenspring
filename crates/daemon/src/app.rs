@@ -285,6 +285,22 @@ pub fn alive(pid: u32) -> bool {
         })
 }
 
+/// When `pid` started, `None` when no process has it. With `alive`'s pid it names one process: a
+/// reused pid has another start time. `ps` prints it in the caller's timezone and locale, so it
+/// runs in UTC and the C locale: a daemon restarted under another environment reads the same
+/// string for the same process.
+pub(crate) fn started(pid: u32) -> Option<String> {
+    let o = Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .env("TZ", "UTC0")
+        .env("LC_ALL", "C")
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let started = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    (o.status.success() && !started.is_empty()).then_some(started)
+}
+
 /// Sends TERM to the process group led by `pid`, then KILL if it is still there after
 /// [`STOP_GRACE`].
 pub(crate) fn stop_group(pid: u32) {

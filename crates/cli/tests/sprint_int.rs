@@ -488,6 +488,23 @@ fn assert_events_read_each_proposal_once(env: &Env, d: &Daemon, next: &str) {
     assert_eq!(listed, ids, "one line for each proposal posted");
 }
 
+/// Whether the agreements checkout of `sprint` and its local branch exist on the owner's machine.
+fn agreements_checkout(env: &Env, sprint: &str) -> (bool, bool) {
+    let checkout = env
+        .state()
+        .join(format!("worktrees/agreements-{sprint}"))
+        .exists();
+    let branch = !git(
+        &env.repo,
+        &[
+            "for-each-ref",
+            &format!("refs/heads/ovenspring/agreements-{sprint}"),
+        ],
+    )
+    .is_empty();
+    (checkout, branch)
+}
+
 #[test]
 fn whole_sprint_runs_from_proposal_to_the_start_of_the_next_sprint() {
     let env = Env::new();
@@ -728,7 +745,10 @@ fn goal_rewritten_mid_sprint_reaches_later_launches_without_stopping_the_sprint(
 // Behavior: `merge.by = "owner"`; the sprint is `awaiting-review-approval` with an agreements patch
 //     -> the approver approves the review -> the agreements pull request is opened and linked in the
 //     thread -> FakeGitHub later reports it merged by the owner -> the next sprint's first items are
-//     filed.
+//     filed. The sprint's agreements checkout and local branch stay while the pull request is open
+//     and are gone once the sprint ends (docs/design/issue-cleanup-design.md § Acceptance Criteria:
+//     "When a sprint ends after its agreements pull request merged, the system shall leave no
+//     `worktrees/agreements-<id>` and no `refs/heads/ovenspring/agreements-<id>`").
 // @lane: integration
 // @dependency: daemon, sprint flow, store, FakeGitHub, RecordingChannel
 #[test]
@@ -788,6 +808,13 @@ fn owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agre
         )
     );
 
+    let ended = d.sprint().unwrap().unwrap().id;
+    assert_eq!(
+        agreements_checkout(&env, &ended),
+        (true, true),
+        "the checkout and local branch stay while the pull request is open"
+    );
+
     gh.merge_as_owner(pr);
     // The next sprint is proposed on its own; the owner approves that proposal.
     run_until(&mut d, 30, owner(channel, approve), |_| {
@@ -796,6 +823,12 @@ fn owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agre
             .map(String::as_str)
             == Some("requirements")
     });
+    assert_ne!(d.sprint().unwrap().unwrap().id, ended);
+    assert_eq!(
+        agreements_checkout(&env, &ended),
+        (false, false),
+        "the ended sprint's checkout and local branch are removed"
+    );
 }
 
 // AC: "When the owner approves a sprint review that changes working agreements, the system shall
@@ -910,6 +943,46 @@ fn an_agreements_file_the_review_leaves_empty_is_deleted() {
             &["diff", "--name-status", &format!("develop...{branch}")]
         ),
         "D\t.ovenspring/agreements/common.md"
+    );
+}
+
+// AC: docs/design/issue-cleanup-design.md § Acceptance Criteria > Sprint ending: "When a sprint
+//     ends without an agreements pull request, the system shall end it with no `cleanup-error`."
+// Behavior: the approved review has no agreements and no knowledge -> the sprint ends with no
+//     agreements checkout to remove, and its ending reports no cleanup failure.
+// @lane: integration
+// @dependency: daemon, sprint flow, FakeGitHub
+#[test]
+fn a_sprint_ending_without_an_agreements_pull_request_reports_no_cleanup_error() {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, false, &plan(&[]));
+    let (mut d, _, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
+    let ended_sprint = |env: &Env| {
+        env.events()
+            .into_iter()
+            .find(|e| e["event"] == "sprint-begun" && e.get("after").is_some())
+            .map(|e| e["after"].as_str().unwrap().to_owned())
+    };
+    run_until(&mut d, 60, owner(channel, approve), |_| {
+        ended_sprint(&env).is_some()
+    });
+
+    let ended = ended_sprint(&env).unwrap();
+    assert!(
+        !env.events().iter().any(|e| e["event"] == "agreements-pr"),
+        "the sprint had no agreements pull request"
+    );
+    assert!(
+        !env.events().iter().any(|e| e["event"] == "cleanup-error"),
+        "{:?}",
+        env.events()
+    );
+    assert!(
+        !env.state()
+            .join(format!("worktrees/agreements-{ended}"))
+            .exists()
     );
 }
 

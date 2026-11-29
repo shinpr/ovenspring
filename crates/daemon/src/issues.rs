@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, TryLockError};
 
 use ovenspring_core::config::Role;
 use ovenspring_core::flow::{self, Action, Cause, CommitPoint, Fact, Filing, IssueState, Stage};
@@ -119,6 +120,27 @@ pub struct IssueRecord {
     /// Why the owner canceled the issue, as the tracker is told.
     #[serde(default)]
     pub canceled: Option<String>,
+    /// What the issue used on disk is still to be released: set by the save that ends the issue,
+    /// cleared once the release ran. A record that ended before releases existed has none.
+    #[serde(default)]
+    pub release_due: bool,
+}
+
+/// What happens to a checkout's local branch when the checkout is removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalBranch {
+    /// Its commits are all where they are needed (merged, or nothing to keep).
+    Delete,
+    /// It holds work that would otherwise be lost, or that may be taken up again.
+    Keep,
+}
+
+/// What a merged pull request holds, both commits present locally.
+struct Merge {
+    /// The head GitHub merged: the bound for deleting the local branch.
+    head: String,
+    /// The commit the merge produced on the base, with the merged copy of every file.
+    commit: String,
 }
 
 /// The worktree's trees around an executor's change. A tree that could not be recorded is `None`,
@@ -184,6 +206,7 @@ impl IssueRecord {
             recovery_log: None,
             resume: None,
             canceled: None,
+            release_due: false,
             change: None,
         }
     }
@@ -364,6 +387,10 @@ impl Daemon {
             if record.flow.resume().is_none() {
                 record.stopped = None;
             }
+            // Owed from the save itself, so whatever happens after it, `reconcile` releases.
+            if record.flow.stage.has_ended() && !from.has_ended() {
+                record.release_due = true;
+            }
             self.save_issue(&record)?;
             if record.flow.stage.is_finished() && !from.is_finished() {
                 self.end_work(key)?;
@@ -414,10 +441,6 @@ impl Daemon {
                 Ok(None)
             }
             Action::Commit { after } => self.commit(key, *after).map(Some),
-            Action::StopApp => {
-                self.stop_app(key);
-                Ok(None)
-            }
             Action::ClosePull => {
                 self.close_pull(key)?;
                 Ok(None)
@@ -505,8 +528,8 @@ impl Daemon {
         Ok(record)
     }
 
-    /// After an issue ends: a merged one is closed on the tracker and its branch and app are
-    /// cleared; the issues waiting on a dropped one learn of it. Issues a merge unblocks start from
+    /// After an issue ends: a merged one is closed on the tracker and its GitHub branch deleted;
+    /// the issues waiting on a dropped one learn of it. Issues a merge unblocks start from
     /// `schedule`, within `limits.issues_at_once`.
     fn notify_dependents(&mut self, key: &str) -> Result<(), DaemonError> {
         let Some(me) = self.issue(key)? else {
@@ -526,7 +549,6 @@ impl Daemon {
                 }
             }
             self.delete_branch(("issue", key), &me.branch())?;
-            self.stop_app(key);
             return Ok(());
         }
         for other in self.issues()? {
@@ -1376,8 +1398,229 @@ impl Daemon {
             let key = record.key().to_owned();
             let repaired = self.reconcile_issue(&record, &present);
             self.settle(&key, "filing its step, committing or pushing", repaired)?;
+            // Read again: the repair just made can end the issue.
+            if self.issue(&key)?.is_some_and(|r| r.release_due) {
+                // The issue's launches work in its checkout, so they stop before it goes.
+                let released = self.end_work(&key).and_then(|()| self.release_issue(&key));
+                self.settle(&key, "releasing what it used on disk", released)?;
+            }
         }
         Ok(())
+    }
+
+    /// Releases what an ended issue used on disk: its app stops, its committed prototype is kept,
+    /// and its app folder and checkout leave their paths, their files deleted off the loop. A
+    /// merged issue's branch is deleted when the head GitHub merged holds its tip; every other
+    /// branch is kept. While a recovery procedure for the issue is under way (one an earlier run
+    /// left running included) or a preview start holds the lock, nothing changes and the release
+    /// stays due for a later pass; it also stays due when GitHub is out of reach for reading what the
+    /// merge holds, the one `Err`. A step that fails is logged as a `cleanup-error` and the next
+    /// one still runs; the release is not retried.
+    fn release_issue(&self, key: &str) -> Result<(), DaemonError> {
+        if self.recovery_names(key)? {
+            return Ok(());
+        }
+        let previews = Arc::clone(&self.previews);
+        let _no_preview_starts = match previews.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        let record = self
+            .issue(key)?
+            .ok_or_else(|| DaemonError::NoRecord(key.to_owned()))?;
+        let merge = if record.flow.stage == Stage::Merged {
+            self.read_merge(&record)?
+        } else {
+            None
+        };
+        let tip = git(
+            &self.paths.repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{}", record.branch()),
+            ],
+        )
+        .ok();
+        let owner = ("issue", key);
+        if let Err(e) = self.stop_app(key) {
+            self.cleanup_error(owner, &format!("stopping its app: {e}"))?;
+        }
+        let apps = self.store.root().join("apps").join(key);
+        if let Err(e) = self.discard(owner, &apps) {
+            self.cleanup_error(owner, &format!("moving {} aside: {e}", apps.display()))?;
+        }
+        let committed = merge.as_ref().map(|m| m.commit.as_str()).or(tip.as_deref());
+        if let Err(e) = self.keep_prototype(&record, committed) {
+            self.cleanup_error(owner, &format!("keeping its prototype: {e}"))?;
+        }
+        let branch = match (&merge, &tip) {
+            (Some(merge), Some(tip))
+                if git(
+                    &self.paths.repo,
+                    &["merge-base", "--is-ancestor", tip, &merge.head],
+                )
+                .is_ok() =>
+            {
+                LocalBranch::Delete
+            }
+            (Some(_), Some(_)) => {
+                self.cleanup_error(
+                    owner,
+                    &format!(
+                        "kept {}: it holds commits the merge did not include",
+                        record.branch()
+                    ),
+                )?;
+                LocalBranch::Keep
+            }
+            _ => LocalBranch::Keep,
+        };
+        self.remove_checkout(owner, key, branch)?;
+        self.update_issue(key, |r| r.release_due = false)?;
+        Ok(())
+    }
+
+    /// The head GitHub merged and the commit the merge produced on the base, both fetched. `Err`
+    /// only when GitHub is out of reach. When it answers but the merge cannot be read, one
+    /// `cleanup-error` says so and the answer is `None`: the branch is then kept.
+    fn read_merge(&self, record: &IssueRecord) -> Result<Option<Merge>, DaemonError> {
+        let unreadable = |why: &str| -> Result<Option<Merge>, DaemonError> {
+            self.cleanup_error(
+                ("issue", record.key()),
+                &format!(
+                    "kept {}: could not read what the merge holds: {why}",
+                    record.branch()
+                ),
+            )?;
+            Ok(None)
+        };
+        // Out of reach is waited out; any other answer would not change by waiting.
+        let judged = |e: DaemonError| match self.unreachable(&e) {
+            Some(_) => Err(e),
+            None => Ok(e.to_string()),
+        };
+        let Some(number) = record.flow.pr else {
+            return unreadable("no pull request is recorded");
+        };
+        let gh = match self.github() {
+            Ok(gh) => gh,
+            Err(e) => return unreadable(&e.to_string()),
+        };
+        let pull = match gh.pull(number) {
+            Ok(pull) => pull,
+            Err(e) => return unreadable(&judged(e.into())?),
+        };
+        let Some(commit) = pull.merge_commit_sha else {
+            return unreadable(&format!("pull request #{number} names no merge commit"));
+        };
+        let base = pull
+            .base
+            .unwrap_or_else(|| self.config.repo.base_branch.clone());
+        // GitHub keeps the merged head under the pull request after the branch is deleted.
+        if let Err(e) = crate::worktree::git_remote(
+            &self.paths.repo,
+            &gh.git_remote(),
+            &[
+                "fetch",
+                "-q",
+                "origin",
+                &base,
+                &format!("refs/pull/{number}/head"),
+            ],
+        ) {
+            return unreadable(&judged(e.into())?);
+        }
+        Ok(Some(Merge {
+            head: pull.head_sha,
+            commit,
+        }))
+    }
+
+    /// Writes the issue's prototype file, byte for byte as `commit` holds it, to
+    /// `prototypes/<key>.html`, which the prototype page reads once the checkout is gone. With no
+    /// commit, no prototype output or no such file in it, no copy is kept.
+    fn keep_prototype(&self, record: &IssueRecord, commit: Option<&str>) -> Result<(), String> {
+        let kept = self.store.prototype(record.key());
+        let bytes = match (commit, crate::history::prototype_path(record)) {
+            (Some(commit), Some(path)) => {
+                crate::worktree::read_blob(&self.paths.repo, commit, &path)
+                    .map_err(|e| e.to_string())?
+            }
+            _ => None,
+        };
+        match bytes {
+            Some(bytes) => fs::write(&kept, bytes),
+            // An issue taken up again may have kept a copy at its earlier end.
+            None => match fs::remove_file(&kept) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                removed => removed,
+            },
+        }
+        .map_err(|e| format!("{}: {e}", kept.display()))
+    }
+
+    /// Takes the checkout `worktrees/<checkout>` off its path and out of git's registrations, and
+    /// deletes its local branch when `branch` says so. When it cannot be moved, it stays
+    /// registered with all it holds, and its branch stays. Failures are logged under their owner:
+    /// `("issue", key)` or `("sprint", id)`.
+    pub(crate) fn remove_checkout(
+        &self,
+        owner: (&str, &str),
+        checkout: &str,
+        branch: LocalBranch,
+    ) -> Result<(), DaemonError> {
+        let path = self.store.worktree(checkout);
+        if let Err(e) = self.discard(owner, &path) {
+            return self.cleanup_error(owner, &format!("moving {} aside: {e}", path.display()));
+        }
+        if let Err(e) = crate::worktree::unregister(&self.paths.repo, &self.store, checkout) {
+            self.cleanup_error(owner, &e.to_string())?;
+        }
+        match branch {
+            LocalBranch::Delete => {
+                if let Err(e) = crate::worktree::delete_branch(&self.paths.repo, checkout) {
+                    self.cleanup_error(owner, &e.to_string())?;
+                }
+            }
+            LocalBranch::Keep => {}
+        }
+        Ok(())
+    }
+
+    /// Moves the folder at `path` into `removing/` in one rename, so it leaves its path at once
+    /// whatever it holds, and deletes it there on its own thread; a failed deletion comes back
+    /// to the pass as a `cleanup-error` under `(field, name)`. Nothing to do when `path` is absent.
+    pub(crate) fn discard(&self, (field, name): (&str, &str), path: &Path) -> std::io::Result<()> {
+        let Some(folder) = path.file_name() else {
+            return Ok(());
+        };
+        if fs::symlink_metadata(path).is_err() {
+            return Ok(());
+        }
+        let removing = self.store.removing();
+        // A new name each time, so a folder created again at `path` never meets the old files.
+        let stamp = jiff::Timestamp::now().as_nanosecond();
+        let mut moved = removing.join(format!("{}.{stamp}", folder.to_string_lossy()));
+        let mut n = 0;
+        while fs::symlink_metadata(&moved).is_ok() {
+            n += 1;
+            moved = removing.join(format!("{}.{stamp}.{n}", folder.to_string_lossy()));
+        }
+        fs::rename(path, &moved)?;
+        self.delete_off_the_loop(Some((field.to_owned(), name.to_owned())), moved);
+        Ok(())
+    }
+
+    /// `{"event":"cleanup-error", <field>: <name>, "error": ...}`.
+    pub(crate) fn cleanup_error(
+        &self,
+        (field, name): (&str, &str),
+        error: &str,
+    ) -> Result<(), DaemonError> {
+        self.event(&json!({"event": "cleanup-error", field: name, "error": error}))
     }
 
     fn reconcile_issue(
@@ -1406,7 +1649,8 @@ impl Daemon {
         Ok(())
     }
 
-    pub(crate) fn stop_app(&self, key: &str) {
+    /// Stops the issue's app; each caller records a failure as what it was doing.
+    pub(crate) fn stop_app(&self, key: &str) -> Result<(), crate::app::AppError> {
         let worktree = self.store.worktree(key);
         let app = crate::app::App {
             state: self.store.root(),
@@ -1414,11 +1658,7 @@ impl Daemon {
             worktree: &worktree,
             config: &self.config.app,
         };
-        if let Err(e) = app.stop() {
-            // Stopping is best effort; the record of a failure is what the owner can act on.
-            let _ = self
-                .event(&json!({"event": "app-stop-error", "issue": key, "error": e.to_string()}));
-        }
+        app.stop().map(|_| ())
     }
 
     pub(crate) fn worktree_of(&self, key: &str) -> PathBuf {

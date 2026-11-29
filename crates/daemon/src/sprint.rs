@@ -20,7 +20,7 @@ use ovenspring_integrations::tracker::TrackerIssue;
 use ovenspring_store::{Store, StoreError, item_name};
 use serde_json::json;
 
-use crate::issues::IssueRecord;
+use crate::issues::{IssueRecord, LocalBranch};
 use crate::owner::{DecisionRecord, DecisionStatus, Proposal};
 use crate::pulls::{Gated, OwnerApprovals, Subject};
 use crate::worktree::{git, git_as, git_remote};
@@ -777,6 +777,11 @@ impl Daemon {
         ended.ended_at = Some(jiff::Timestamp::now().to_string());
         self.store
             .write_record(&Store::sprint_record(&state.id), &ended)?;
+        self.remove_checkout(
+            ("sprint", &state.id),
+            &format!("agreements-{}", state.id),
+            LocalBranch::Delete,
+        )?;
         let id = jiff::ZonedDateTime::now()
             .strftime("%Y%m%d-%H%M%S")
             .to_string();

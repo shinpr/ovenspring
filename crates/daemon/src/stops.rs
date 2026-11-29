@@ -167,7 +167,7 @@ impl Daemon {
     /// A failure that is the service's or the network's, not the factory's: no connection, a
     /// timeout, 429 or 5xx from an API, or a git command when GitHub's Git endpoint cannot be reached; with
     /// its cause and the way to GitHub that failed.
-    fn unreachable(&self, e: &DaemonError) -> Option<(Unanswered, String, Via)> {
+    pub(crate) fn unreachable(&self, e: &DaemonError) -> Option<(Unanswered, String, Via)> {
         match e {
             DaemonError::GitHub(e) => out_of_reach(e).map(|(why, cause)| (why, cause, Via::Api)),
             DaemonError::Git(e) if e.refused_locally => None,

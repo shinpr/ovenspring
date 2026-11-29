@@ -233,7 +233,12 @@ impl Stage {
     }
 
     pub fn is_finished(&self) -> bool {
-        matches!(self, Stage::Merged | Stage::Dropped | Stage::Held)
+        self.has_ended() || *self == Stage::Held
+    }
+
+    /// The issue's work is over and does not resume: unlike `Held`, nothing it used is needed again.
+    pub fn has_ended(&self) -> bool {
+        matches!(self, Stage::Merged | Stage::Dropped)
     }
 }
 
@@ -636,8 +641,6 @@ pub enum Action {
     Commit {
         after: CommitPoint,
     },
-    /// Stop the issue's app.
-    StopApp,
     Push,
     /// Put this question to the owner and wait (the lead's output carries the text).
     AskOwner,
@@ -894,7 +897,7 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
         // Once the lead or the owner has the closed pull request, the next look changes nothing.
         // A held issue's pull request stays open; a close by anyone reaches the lead like any other.
         Fact::PullClosed
-            if !matches!(s.stage, Stage::Merged | Stage::Dropped)
+            if !s.stage.has_ended()
                 && !matches!(
                     s.stage,
                     Stage::Exception { .. }
@@ -1937,7 +1940,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
             gate(s, wait)
         }
         // The owner may merge a held issue's pull request themselves.
-        Fact::MergedOnGitHub if !matches!(s.stage, Stage::Merged | Stage::Dropped) => {
+        Fact::MergedOnGitHub if !s.stage.has_ended() => {
             s.stage = Stage::Merged;
             vec![Action::NotifyDependents]
         }
@@ -1972,12 +1975,12 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
     }
 }
 
-/// The issue ends without merging: its app stops, its pull request closes with its branch kept,
-/// the tracker records why, and the issues that wait on it learn of it.
+/// The issue ends without merging: its pull request closes with its branch kept, the tracker
+/// records why, and the issues that wait on it learn of it. Its app and checkout go with the
+/// release every ending owes.
 fn drop_issue(s: &mut IssueState) -> Vec<Action> {
     s.stage = Stage::Dropped;
     vec![
-        Action::StopApp,
         Action::ClosePull,
         Action::CloseOnTracker,
         Action::NotifyDependents,
@@ -1986,7 +1989,7 @@ fn drop_issue(s: &mut IssueState) -> Vec<Action> {
 
 /// The owner's cancel ends any issue that has not ended, a held one included.
 fn canceled(s: &mut IssueState) -> Vec<Action> {
-    if matches!(s.stage, Stage::Merged | Stage::Dropped) {
+    if s.stage.has_ended() {
         return vec![];
     }
     drop_issue(s)
@@ -2068,8 +2071,7 @@ mod tests {
                 },
                 Action::Commit { after } => format!("commit after {after}"),
                 Action::RecordReviewRound { number } => format!("round {number} ended"),
-                Action::StopApp
-                | Action::Push
+                Action::Push
                 | Action::AskOwner
                 | Action::RequestApproval
                 | Action::WaitForBots
@@ -3539,9 +3541,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_merged_or_dropped_issue_has_ended_while_a_held_one_is_finished_too() {
+        let cases = [
+            (Stage::Merged, true, true),
+            (Stage::Dropped, true, true),
+            (Stage::Held, false, true),
+            (Stage::running(Step::Implement), false, false),
+        ];
+        for (stage, ended, finished) in cases {
+            assert_eq!(
+                (stage.has_ended(), stage.is_finished()),
+                (ended, finished),
+                "{stage:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_owners_cancel_ends_an_issue_wherever_it_is_and_leaves_an_ended_one_alone() {
         let ending = vec![
-            Action::StopApp,
             Action::ClosePull,
             Action::CloseOnTracker,
             Action::NotifyDependents,
@@ -3579,7 +3597,7 @@ mod tests {
                 ),
                 (
                     done("exception", json!({"action": "drop", "note": "abandoned"})),
-                    vec!["StopApp", "ClosePull", "CloseOnTracker", "NotifyDependents"],
+                    vec!["ClosePull", "CloseOnTracker", "NotifyDependents"],
                 ),
             ],
             Limits::default(),
@@ -4161,7 +4179,6 @@ mod tests {
         assert_eq!(
             actions,
             vec![
-                Action::StopApp,
                 Action::ClosePull,
                 Action::CloseOnTracker,
                 Action::NotifyDependents

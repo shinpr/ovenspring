@@ -52,8 +52,24 @@ channel = "C0123456789"
 owners = ["U0123456789"]
 "#;
 
+/// The directory an [`Env`] keeps everything under: removed with the environment that created it,
+/// and left alone by one reopened on it ([`Env::reopen`]).
+pub enum Root {
+    Created(tempfile::TempDir),
+    Reopened(PathBuf),
+}
+
+impl Root {
+    pub fn path(&self) -> &Path {
+        match self {
+            Root::Created(dir) => dir.path(),
+            Root::Reopened(path) => path,
+        }
+    }
+}
+
 pub struct Env {
-    pub dir: tempfile::TempDir,
+    pub dir: Root,
     pub repo: PathBuf,
     pub origin: PathBuf,
     pub home: PathBuf,
@@ -96,12 +112,23 @@ impl Env {
             &["remote", "add", "origin", origin.to_str().unwrap()],
         );
         git(&repo, &["push", "-q", "-u", "origin", "main"]);
+        Env::at(Root::Created(dir))
+    }
+
+    /// The environment another process created under `root`, which that process removes, for a
+    /// test that needs a daemon in another process environment, such as another timezone.
+    pub fn reopen(root: &Path) -> Env {
+        Env::at(Root::Reopened(root.to_path_buf()))
+    }
+
+    fn at(dir: Root) -> Env {
+        let root = dir.path().canonicalize().unwrap();
         Env {
+            repo: root.join("storefront"),
+            origin: root.join("origin.git"),
+            home: root.join("home"),
             fake_bin: root.join("fake-bin"),
             records: root.join("records"),
-            repo,
-            origin,
-            home,
             dir,
         }
     }
@@ -330,6 +357,21 @@ pub fn daemon_timed(
     services: ovenspring_daemon::Services,
     timing: ovenspring_daemon::Timing,
 ) -> ovenspring_daemon::Daemon {
+    daemon_deleting(
+        env,
+        services,
+        timing,
+        Arc::new(|folder: &Path| std::fs::remove_dir_all(folder)),
+    )
+}
+
+/// As [`daemon_timed`], deleting released folders with `delete_folder`.
+pub fn daemon_deleting(
+    env: &Env,
+    services: ovenspring_daemon::Services,
+    timing: ovenspring_daemon::Timing,
+    delete_folder: ovenspring_daemon::DeleteFolder,
+) -> ovenspring_daemon::Daemon {
     let config = ovenspring_core::config::Config::load(&env.repo).unwrap();
     let store = ovenspring_store::Store::open(env.state()).unwrap();
     ovenspring_daemon::Daemon::new(ovenspring_daemon::Parts {
@@ -346,6 +388,7 @@ pub fn daemon_timed(
         codex_user: ovenspring_agents::backend::CodexUserConfig::default(),
         services,
         timing,
+        delete_folder,
     })
 }
 

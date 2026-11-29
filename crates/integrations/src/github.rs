@@ -60,6 +60,9 @@ pub struct Pull {
     pub mergeable: Option<bool>,
     /// The branch it targets (`base.ref`), when GitHub names it.
     pub base: Option<String>,
+    /// The commit a merge produced on the base, which holds the merged copy of every file; `None`
+    /// until the pull request is merged, or when GitHub does not name it.
+    pub merge_commit_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -676,6 +679,8 @@ struct RawPull {
     head: RawBranchRef,
     #[serde(default)]
     base: Option<RawBaseRef>,
+    #[serde(default)]
+    merge_commit_sha: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -686,7 +691,8 @@ struct RawBaseRef {
 
 impl RawPull {
     fn into_pull(self) -> Pull {
-        let state = match (self.state.as_str(), self.merged_at.is_some()) {
+        let merged = self.merged_at.is_some();
+        let state = match (self.state.as_str(), merged) {
             (_, true) => PullState::Merged,
             ("open", false) => PullState::Open,
             _ => PullState::Closed,
@@ -698,6 +704,8 @@ impl RawPull {
             state,
             mergeable: self.mergeable,
             base: self.base.map(|b| b.name).filter(|b| !b.is_empty()),
+            // Before the merge, GitHub names a test merge here, which no base holds.
+            merge_commit_sha: self.merge_commit_sha.filter(|_| merged),
         }
     }
 }
