@@ -358,7 +358,7 @@ pub fn app_manifest() -> Value {
         "features": { "bot_user": { "display_name": APP_NAME, "always_online": true } },
         "oauth_config": { "scopes": { "bot": [
             "app_mentions:read", "channels:history", "groups:history",
-            "chat:write", "files:write", "users:read"
+            "chat:write", "files:write", "users:read", "reactions:write"
         ] } },
         "settings": {
             "event_subscriptions": { "bot_events": ["app_mention", "message.channels", "message.groups"] },
@@ -871,8 +871,10 @@ impl<T: Transport> Channel for Slack<T> {
         Ok(m)
     }
 
-    /// A marked notice is posted only when the channel has no message carrying its marker yet,
-    /// so a retry after Slack accepted it, its answer lost, finds that message instead.
+    /// A notice goes in its `thread` only while that message is in this channel: once the owner
+    /// moved the factory, the notice goes where they now read. A marked notice is posted only when
+    /// the channel has no message carrying its marker yet, so a retry after Slack accepted it, its
+    /// answer lost, finds that message instead.
     fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError> {
         let mut body = json!({"channel": self.channel, "text": n.text, "blocks": notice_blocks(n)});
         if let Some(marker) = &n.marker {
@@ -885,6 +887,11 @@ impl<T: Transport> Channel for Slack<T> {
                     json!({"event_type": NOTICE_METADATA_TYPE, "event_payload": {"id": marker.id}}),
                 );
             }
+        }
+        if let Some(thread) = n.thread.as_ref().filter(|t| t.channel == self.channel)
+            && let Some(fields) = body.as_object_mut()
+        {
+            fields.insert("thread_ts".into(), json!(thread.ts));
         }
         let m = self.post(&body)?;
         self.reply_rest(&m, &n.text)?;
@@ -983,6 +990,15 @@ impl<T: Transport> Channel for Slack<T> {
                 "text": str_at(&original, "text").unwrap_or(resolution),
                 "blocks": blocks,
             })),
+        )
+        .map(drop)
+    }
+
+    fn mark_ended(&self, m: &MessageRef) -> Result<(), ChannelError> {
+        self.call(
+            "reactions.add",
+            &[],
+            Some(json!({"channel": m.channel, "timestamp": m.ts, "name": "white_check_mark"})),
         )
         .map(drop)
     }

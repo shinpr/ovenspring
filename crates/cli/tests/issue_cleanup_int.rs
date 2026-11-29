@@ -720,6 +720,7 @@ fn replies_to(f: &Factory, ts: &str) -> Vec<String> {
             | Sent::Notice(_)
             | Sent::Attached { .. }
             | Sent::Resolved { .. }
+            | Sent::Ended { .. }
             | Sent::Told { .. } => None,
         })
         .collect()

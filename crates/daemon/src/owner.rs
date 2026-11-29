@@ -504,6 +504,7 @@ impl Daemon {
             text: format!("{key}: {}\n\n{message}", record.title),
             preview: false,
             marker: None,
+            thread: None,
         };
         if let Err(e) = self.services.channel.post_notice(&notice) {
             self.event(&json!({"event": "channel-error", "issue": key, "error": e.0}))?;
@@ -565,6 +566,7 @@ impl Daemon {
                 record.pr_url.as_deref().unwrap_or_default()
             ),
             preview: self.config.app.start.is_some(),
+            thread: None,
             marker: Some(NoticeMarker {
                 id: format!("ready:{key}@{ready_since}"),
                 recorded: since.as_second(),
@@ -1094,6 +1096,7 @@ impl Daemon {
             text: pause_text(&reason),
             preview: false,
             marker: None,
+            thread: None,
         };
         match self.services.channel.post_notice(&notice) {
             Ok(_) => {

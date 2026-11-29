@@ -2181,6 +2181,7 @@ fn a_preparation_that_only_tells_the_owner_goes_on_without_waiting() {
             | Sent::Reply { .. }
             | Sent::Attached { .. }
             | Sent::Resolved { .. }
+            | Sent::Ended { .. }
             | Sent::Told { .. } => None,
         })
         .collect();

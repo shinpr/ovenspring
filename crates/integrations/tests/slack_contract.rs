@@ -281,6 +281,7 @@ fn each_kind_of_decision_gets_its_buttons_and_an_issues_wait_can_cancel_it() {
         text: "ACME-125 is ready to merge".into(),
         preview: true,
         marker: None,
+        thread: None,
     });
     assert_eq!(
         buttons(&ready),
@@ -303,6 +304,7 @@ fn each_kind_of_decision_gets_its_buttons_and_an_issues_wait_can_cancel_it() {
         text: "ACME-125 is ready to merge".into(),
         preview: false,
         marker: None,
+        thread: None,
     });
     assert_eq!(buttons(&ready_without), [] as [(String, String); 0]);
     let paused = notice_blocks(&Notice {
@@ -311,6 +313,7 @@ fn each_kind_of_decision_gets_its_buttons_and_an_issues_wait_can_cancel_it() {
         text: "Oven Spring paused".into(),
         preview: false,
         marker: None,
+        thread: None,
     });
     assert_eq!(buttons(&paused), [] as [(String, String); 0]);
     assert_eq!(
@@ -483,18 +486,18 @@ fn a_decision_is_posted_with_its_id_in_its_metadata() {
     );
 }
 
-/// An error notice marked as the factory marks its transitions, recorded at Unix time
-/// 1_795_000_000.
+/// A ready-to-merge notice marked as the factory marks it, recorded at Unix time 1_795_000_000.
 fn marked_notice() -> Notice {
     Notice {
-        kind: NoticeKind::ErrorStarted,
-        issue: None,
-        text: "GitHub isn't answering.".into(),
+        kind: NoticeKind::ReadyToMerge,
+        issue: Some("ACME-123".into()),
+        text: "ACME-123: Export order history is ready to merge".into(),
         preview: false,
         marker: Some(NoticeMarker {
-            id: "github-unreachable@2026-11-18T04:26:40Z/started".into(),
+            id: "ready:ACME-123@2026-11-18T04:26:40Z".into(),
             recorded: 1_795_000_000,
         }),
+        thread: None,
     }
 }
 
@@ -507,7 +510,7 @@ fn marked_history(cursor: Option<&str>) -> String {
 }
 
 fn notice_message(ts: &str, id: &str) -> Value {
-    json!({"ts": ts, "text": "GitHub isn't answering.",
+    json!({"ts": ts, "text": "ACME-123: Export order history is ready to merge",
            "metadata": {"event_type": "ovenspring_notice", "event_payload": {"id": id}}})
 }
 
@@ -515,7 +518,7 @@ fn notice_message(ts: &str, id: &str) -> Value {
 fn a_marked_notice_not_in_the_channel_is_posted_with_its_marker() {
     let decision_with_same_id = json!({"ts": "1794999000.000100", "metadata": {
         "event_type": "ovenspring_decision",
-        "event_payload": {"id": "github-unreachable@2026-11-18T04:26:40Z/started"}}});
+        "event_payload": {"id": "ready:ACME-123@2026-11-18T04:26:40Z"}}});
     let t = Recorded::new()
         .on(
             (Method::Get, &marked_history(None)),
@@ -552,7 +555,7 @@ fn a_marked_notice_not_in_the_channel_is_posted_with_its_marker() {
     assert_eq!(
         posts[0]["metadata"],
         json!({"event_type": "ovenspring_notice",
-               "event_payload": {"id": "github-unreachable@2026-11-18T04:26:40Z/started"}})
+               "event_payload": {"id": "ready:ACME-123@2026-11-18T04:26:40Z"}})
     );
 }
 
@@ -562,14 +565,8 @@ fn a_marked_notice_already_in_the_channel_is_not_posted_again() {
         (Method::Get, &marked_history(None)),
         200,
         &history(&json!([
-            notice_message(
-                "1795000002.000100",
-                "github-unreachable@2026-11-18T04:26:40Z/cleared"
-            ),
-            notice_message(
-                "1795000001.000100",
-                "github-unreachable@2026-11-18T04:26:40Z/started"
-            ),
+            notice_message("1795000002.000100", "ready:ACME-124@2026-11-18T04:26:40Z"),
+            notice_message("1795000001.000100", "ready:ACME-123@2026-11-18T04:26:40Z"),
         ])),
     );
     let m = slack(&t).post_notice(&marked_notice()).unwrap();
@@ -596,7 +593,7 @@ fn a_marked_notice_is_looked_for_on_every_history_page() {
             (Method::Get, &marked_history(Some("bmV4dF90czox"))),
             200,
             &json!({"ok": true, "has_more": false,
-                    "messages": [notice_message("1795000001.000100", "github-unreachable@2026-11-18T04:26:40Z/started")],
+                    "messages": [notice_message("1795000001.000100", "ready:ACME-123@2026-11-18T04:26:40Z")],
                     "response_metadata": {"next_cursor": ""}}),
         );
     let m = slack(&t).post_notice(&marked_notice()).unwrap();
@@ -606,6 +603,61 @@ fn a_marked_notice_is_looked_for_on_every_history_page() {
         urls,
         [marked_history(None), marked_history(Some("bmV4dF90czox"))]
     );
+}
+
+/// A notice without a marker, as every error notice is, is posted as it is: Slack's history is
+/// not searched for an earlier post of it, and its body carries nothing that finds it again.
+#[test]
+fn an_unmarked_notice_is_posted_without_metadata_and_without_reading_the_channel_history() {
+    let t = Recorded::new()
+        .on(
+            (Method::Post, &format!("{API}/chat.postMessage")),
+            200,
+            &json!({"ok": true, "ts": "1795000001.000100"}),
+        )
+        .on(
+            (
+                Method::Get,
+                &format!("{API}/chat.getPermalink?channel={CHANNEL}&message_ts=1795000001.000100"),
+            ),
+            200,
+            &json!({"ok": true, "permalink": "https://norsica.slack.test/p1"}),
+        );
+    let m = slack(&t)
+        .post_notice(&Notice {
+            kind: NoticeKind::ErrorStarted,
+            issue: None,
+            text: "GitHub isn't answering.".into(),
+            preview: false,
+            marker: None,
+            thread: None,
+        })
+        .unwrap();
+    assert_eq!(m.ts, "1795000001.000100");
+    let sent = t.sent();
+    let urls: Vec<&str> = sent.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            format!("{API}/chat.postMessage"),
+            format!("{API}/chat.getPermalink?channel={CHANNEL}&message_ts=1795000001.000100"),
+        ],
+        "one post and its permalink, no conversations.history"
+    );
+    let body = sent[0].body.clone().unwrap();
+    let mut fields: Vec<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        ["blocks", "channel", "text", "unfurl_links", "unfurl_media"]
+    );
+    assert_eq!(body["channel"], CHANNEL);
+    assert_eq!(body["text"], "GitHub isn't answering.");
 }
 
 #[test]
@@ -856,6 +908,110 @@ fn a_slack_error_is_an_error() {
     assert!(err.0.contains("not_in_channel"), "{}", err.0);
 }
 
+/// An error's clear, with the message that told its start in `channel`.
+fn clear_in_thread_of(channel: &str) -> Notice {
+    Notice {
+        kind: NoticeKind::ErrorCleared,
+        issue: None,
+        text: "**Cleared: GitHub answers again.** It failed once from 13:26.".into(),
+        preview: false,
+        marker: None,
+        thread: Some(MessageRef {
+            channel: channel.into(),
+            ts: "1795000001.000100".into(),
+            permalink: None,
+        }),
+    }
+}
+
+/// The one `chat.postMessage` body `notice` sends.
+fn notice_post(notice: &Notice) -> Value {
+    let t = Recorded::new()
+        .on(
+            (Method::Post, &format!("{API}/chat.postMessage")),
+            200,
+            &json!({"ok": true, "ts": "1795000002.000100"}),
+        )
+        .on(
+            (
+                Method::Get,
+                &format!("{API}/chat.getPermalink?channel={CHANNEL}&message_ts=1795000002.000100"),
+            ),
+            200,
+            &json!({"ok": true, "permalink": "https://norsica.slack.test/p2"}),
+        );
+    slack(&t).post_notice(notice).unwrap();
+    let posts: Vec<Value> = t
+        .sent()
+        .iter()
+        .filter(|r| r.url.ends_with("/chat.postMessage"))
+        .map(|r| r.body.clone().unwrap())
+        .collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    posts[0].clone()
+}
+
+#[test]
+fn a_notice_whose_thread_is_in_the_channel_is_posted_as_a_reply_in_that_thread() {
+    let post = notice_post(&clear_in_thread_of(CHANNEL));
+    assert_eq!(post["channel"], CHANNEL);
+    assert_eq!(post["thread_ts"], "1795000001.000100");
+    assert_eq!(post.get("reply_broadcast"), None);
+    assert_eq!(
+        post["text"],
+        "**Cleared: GitHub answers again.** It failed once from 13:26."
+    );
+}
+
+#[test]
+fn a_notice_whose_thread_is_in_another_channel_is_posted_on_its_own_in_the_channel_in_force() {
+    let post = notice_post(&clear_in_thread_of("C0OLDCHANNEL"));
+    assert_eq!(post["channel"], CHANNEL);
+    assert_eq!(post.get("thread_ts"), None);
+}
+
+#[test]
+fn marking_a_message_ended_adds_a_check_mark_reaction_to_it() {
+    let t = Recorded::new().on(
+        (Method::Post, &format!("{API}/reactions.add")),
+        200,
+        &json!({"ok": true}),
+    );
+    // The message stays where it was posted, even after the factory moved to `CHANNEL`.
+    let m = MessageRef {
+        channel: "C0OLDCHANNEL".into(),
+        ts: "1795000001.000100".into(),
+        permalink: None,
+    };
+    slack(&t).mark_ended(&m).unwrap();
+    let sent = t.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].url.ends_with("/reactions.add"), "{}", sent[0].url);
+    assert_eq!(
+        sent[0].body,
+        Some(
+            json!({"channel": "C0OLDCHANNEL", "timestamp": "1795000001.000100",
+                    "name": "white_check_mark"})
+        )
+    );
+}
+
+#[test]
+fn a_check_mark_without_the_reaction_permission_is_an_error() {
+    let t = Recorded::new().on(
+        (Method::Post, &format!("{API}/reactions.add")),
+        200,
+        &json!({"ok": false, "error": "missing_scope"}),
+    );
+    let m = MessageRef {
+        channel: CHANNEL.into(),
+        ts: "1795000001.000100".into(),
+        permalink: None,
+    };
+    let err = slack(&t).mark_ended(&m).unwrap_err();
+    assert_eq!(err.0, "Slack reactions.add: missing_scope");
+}
+
 #[test]
 fn the_app_manifest_asks_for_socket_mode_buttons_and_the_scopes_the_channel_uses() {
     let m = app_manifest();
@@ -876,6 +1032,7 @@ fn the_app_manifest_asks_for_socket_mode_buttons_and_the_scopes_the_channel_uses
         "app_mentions:read",
         "files:write",
         "users:read",
+        "reactions:write",
     ] {
         assert!(scopes.iter().any(|s| s == scope), "missing {scope}");
     }

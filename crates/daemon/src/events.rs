@@ -146,10 +146,11 @@ pub enum EventError {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum NoticeState {
     /// Slack accepted the notice then.
-    Told {
-        at: String,
-    },
+    Told { at: String },
+    /// Its one attempt has not been made yet.
     Waiting,
+    /// Its one attempt failed: Slack refused the notice or its answer was lost.
+    Failed,
     /// No notice was or will be sent: notices were off.
     Off,
 }
@@ -532,8 +533,14 @@ impl Listed<'_> {
     }
 }
 
-/// When each start and clear was told, or dropped while notices were off.
-struct Notices(HashMap<(Occurrence, String), Option<String>>);
+/// What each start's and clear's notice attempt recorded.
+struct Notices(HashMap<(Occurrence, String), Recorded>);
+
+enum Recorded {
+    Told { at: String },
+    Failed,
+    Dropped,
+}
 
 fn told(lines: &[Value]) -> Notices {
     let mut out = HashMap::new();
@@ -547,16 +554,17 @@ fn told(lines: &[Value]) -> Notices {
         else {
             continue;
         };
-        let at = match text("/outcome") {
-            Some("told") => Some(text("/at").unwrap_or_default().to_owned()),
-            _ => None,
+        let recorded = match text("/outcome") {
+            Some("told") => Recorded::Told {
+                at: text("/at").unwrap_or_default().to_owned(),
+            },
+            Some("failed") => Recorded::Failed,
+            _ => Recorded::Dropped,
         };
-        let entry = out
-            .entry(((key.to_owned(), since.to_owned()), phase.to_owned()))
-            .or_insert(None);
-        // A told record wins over a dropped one.
-        if at.is_some() {
-            *entry = at;
+        let id = ((key.to_owned(), since.to_owned()), phase.to_owned());
+        // A told record wins over the others.
+        if matches!(recorded, Recorded::Told { .. }) || !out.contains_key(&id) {
+            out.insert(id, recorded);
         }
     }
     Notices(out)
@@ -565,8 +573,9 @@ fn told(lines: &[Value]) -> Notices {
 impl Notices {
     fn of(&self, occurrence: &Occurrence, phase: &str, failure: Option<&Value>) -> NoticeState {
         match self.0.get(&(occurrence.clone(), phase.to_owned())) {
-            Some(Some(at)) => NoticeState::Told { at: at.clone() },
-            Some(None) => NoticeState::Off,
+            Some(Recorded::Told { at }) => NoticeState::Told { at: at.clone() },
+            Some(Recorded::Failed) => NoticeState::Failed,
+            Some(Recorded::Dropped) => NoticeState::Off,
             None if failure.and_then(|f| f.get("notice")) == Some(&Value::from("off")) => {
                 NoticeState::Off
             }

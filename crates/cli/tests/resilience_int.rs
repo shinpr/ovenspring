@@ -89,6 +89,7 @@ fn paused_notices(channel: &RecordingChannel) -> Vec<String> {
             | Sent::Reply { .. }
             | Sent::Attached { .. }
             | Sent::Resolved { .. }
+            | Sent::Ended { .. }
             | Sent::Told { .. } => None,
         })
         .collect()
@@ -454,6 +455,7 @@ fn an_owner_pauses_and_resumes_from_slack_and_hears_back_in_the_thread() {
             | Sent::Decision(_)
             | Sent::Attached { .. }
             | Sent::Resolved { .. }
+            | Sent::Ended { .. }
             | Sent::Told { .. } => None,
         })
         .collect();
@@ -1110,14 +1112,14 @@ fn error_lines(env: &Env, key: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The marked notices posted for `key`'s error, as `(marker, kind, first line of the text)`.
-fn error_notices(channel: &RecordingChannel, key: &str) -> Vec<(String, NoticeKind, String)> {
+/// The error notices posted (M-13 and M-14), as `(kind, first line of the text)`.
+fn error_notices(channel: &RecordingChannel) -> Vec<(NoticeKind, String)> {
     let mut notices = Vec::new();
     for sent in channel.sent() {
         let Sent::Notice(n) = sent else { continue };
-        if let Some(marker) = n.marker.filter(|m| m.id.starts_with(&format!("{key}@"))) {
+        if matches!(n.kind, NoticeKind::ErrorStarted | NoticeKind::ErrorCleared) {
             let head = n.text.lines().next().unwrap_or_default().to_owned();
-            notices.push((marker.id, n.kind, head));
+            notices.push((n.kind, head));
         }
     }
     notices
@@ -1188,15 +1190,11 @@ fn a_tracker_that_refuses_is_one_error_told_when_it_starts_and_when_it_reads_aga
         "a start, then a repeat for each later poll"
     );
     let m13 = (
-        format!("tracker-refused@{since}/started"),
         NoticeKind::ErrorStarted,
         "**Error: Linear refuses the connection.** Linear refused the connection (HTTP 401)."
             .to_owned(),
     );
-    assert_eq!(
-        error_notices(&channel, "tracker-refused"),
-        vec![m13.clone()]
-    );
+    assert_eq!(error_notices(&channel), vec![m13.clone()]);
     assert_eq!(refusal_now(&d), vec!["Linear refused the connection."]);
 
     tracker
@@ -1211,16 +1209,17 @@ fn a_tracker_that_refuses_is_one_error_told_when_it_starts_and_when_it_reads_aga
         .map(|l| (l["count"].clone(), l["tracker"].clone()))
         .collect();
     assert_eq!(cleared, vec![(json!(3), json!("linear"))]);
-    let m14 = (
-        format!("tracker-refused@{since}/cleared"),
-        NoticeKind::ErrorCleared,
-        "**Cleared: Linear accepts the connection again.** It failed 3 times from ".to_owned(),
-    );
-    let notices = error_notices(&channel, "tracker-refused");
+    let notices = error_notices(&channel);
     assert_eq!(notices.len(), 2, "{notices:?}");
     assert_eq!(notices[0], m13);
-    assert_eq!((&notices[1].0, notices[1].1), (&m14.0, m14.1));
-    assert!(notices[1].2.starts_with(&m14.2), "{}", notices[1].2);
+    assert_eq!(notices[1].0, NoticeKind::ErrorCleared);
+    assert!(
+        notices[1].1.starts_with(
+            "**Cleared: Linear accepts the connection again.** It failed 3 times from "
+        ),
+        "{}",
+        notices[1].1
+    );
     assert_eq!(refusal_now(&d), Vec::<String>::new());
 }
 

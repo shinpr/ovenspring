@@ -22,7 +22,7 @@ The owner reaches the factory through Slack, where the owner acts (every decisio
 
 | Resource (project-tier label) | Feature-specific identifier | Notes |
 |-------------------------------|-----------------------------|-------|
-| Slack | Socket Mode (`apps.connections.open`, app-level token with `connections:write`); Web API `auth.test`, `chat.postMessage`, `chat.update`, `chat.postEphemeral`, `chat.getPermalink`, `conversations.history`, `conversations.replies`, `files.getUploadURLExternal`, `files.completeUploadExternal`, `users.info` | Bot scopes: `chat:write`, `channels:history`, `groups:history`, `app_mentions:read`, `files:write`, `users:read` |
+| Slack | Socket Mode (`apps.connections.open`, app-level token with `connections:write`); Web API `auth.test`, `chat.postMessage`, `chat.update`, `chat.postEphemeral`, `chat.getPermalink`, `conversations.history`, `conversations.replies`, `files.getUploadURLExternal`, `files.completeUploadExternal`, `users.info`, `reactions.add` | Bot scopes: `chat:write`, `channels:history`, `groups:history`, `app_mentions:read`, `files:write`, `users:read`, `reactions:write` (an app installed before `reactions:write` was added still gets every notice; only the ✅ is missing, see `docs/design/error-clear-in-thread-design.md`) |
 | Design origin | `docs/ui-spec/assets/dashboard/index.html` | Binding for structure, layout, spacing and vocabulary (UI Spec, Prototype Management) |
 | Fonts | Hanken Grotesk, IBM Plex Mono (SIL OFL) | Bundled; no network request |
 
@@ -195,6 +195,7 @@ browser ─▶ /api/v1/* (Host check) ─▶ state directory ─▶ JSON ─▶ 
       fn attach(&self, thread: &MessageRef, name: &str, content: &str) -> Result<(), ChannelError>;
       fn tell(&self, user: &str, text: &str) -> Result<(), ChannelError>; // privately, to one user
       fn mark_resolved(&self, m: &MessageRef, resolution: &str) -> Result<(), ChannelError>;
+      fn mark_ended(&self, m: &MessageRef) -> Result<(), ChannelError>; // ✅ on an error's start, text unchanged
       fn events(&self) -> Vec<ChannelEvent>; // Action, Preview, Said, Reply, Command
       fn connected(&self) -> bool;           // defaults: true, None, None
       fn trouble(&self) -> Option<String>;

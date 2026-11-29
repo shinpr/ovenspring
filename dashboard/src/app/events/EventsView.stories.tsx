@@ -133,8 +133,11 @@ export const NotReadYet: Story = {
 const open = first('open')
 const [newest, ...rest] = open.lines
 
-/** A repeat on another issue, a notice still waiting, a sprint S-03 does not list. */
-export const RepeatWaitingAndUnlistedSprint: Story = {
+/**
+ * A repeat on another issue, a notice not attempted yet, one whose attempt failed, and a sprint
+ * S-03 does not list.
+ */
+export const RepeatWaitingFailedAndUnlistedSprint: Story = {
   args: {
     page: {
       ...open,
@@ -186,6 +189,22 @@ export const RepeatWaitingAndUnlistedSprint: Story = {
             told: { state: 'waiting' },
           },
         },
+        {
+          seq: 898,
+          at: '2026-11-27T10:50:00Z',
+          kind: 'error-cleared',
+          fields: { failure: { key: 'filter', since: '2026-11-27T09:00:00Z' } },
+          issue: null,
+          sprint: null,
+          error: {
+            role: 'cleared',
+            key: 'filter',
+            startedAt: '2026-11-27T09:00:00Z',
+            times: 1,
+            removed: false,
+            told: { state: 'failed' },
+          },
+        },
         ...rest.slice(0, 3),
       ],
     },
@@ -195,10 +214,17 @@ export const RepeatWaitingAndUnlistedSprint: Story = {
     await expect(canvas.getByText(/Same error as at .+, so no new message\./)).toBeVisible()
     await expect(canvas.getByText('Sprint begun Nov 28, 09:00')).toBeVisible()
     await expect(canvas.getByText('The issue filter was removed.')).toBeVisible()
+    // Each line's anchor is its link target (`event-<seq>`); the told wording belongs to its own line.
+    const line = (seq: number): HTMLElement => {
+      const found = canvasElement.querySelector<HTMLElement>(`#event-${seq}`)
+      if (found === null) {
+        throw new Error(`event ${seq} is not on the page`)
+      }
+      return found
+    }
+    await expect(within(line(899)).getByText('Not told yet.')).toBeVisible()
     await expect(
-      canvas.getByText(
-        'Not told yet: Slack did not accept the message. It is sent once Slack accepts messages again.'
-      )
+      within(line(898)).getByText('Not told: Slack did not confirm the message.')
     ).toBeVisible()
   },
 }

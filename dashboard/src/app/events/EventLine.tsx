@@ -80,7 +80,9 @@ function toldWords(told: NoticeState, at: string): string {
       return when === clock(at) ? 'You were told in Slack.' : `You were told in Slack at ${when}.`
     }
     case 'waiting':
-      return 'Not told yet: Slack did not accept the message. It is sent once Slack accepts messages again.'
+      return 'Not told yet.'
+    case 'failed':
+      return 'Not told: Slack did not confirm the message.'
     case 'off':
       return 'Not told: error notices are off.'
   }

@@ -253,6 +253,7 @@ fn owner_merge_setting_never_merges_and_marks_merged_when_github_reports_it() {
             | Sent::Reply { .. }
             | Sent::Attached { .. }
             | Sent::Resolved { .. }
+            | Sent::Ended { .. }
             | Sent::Told { .. } => None,
         })
         .collect();
@@ -534,6 +535,7 @@ fn notices_of(channel: &RecordingChannel, kind: NoticeKind) -> Vec<String> {
             | Sent::Reply { .. }
             | Sent::Attached { .. }
             | Sent::Resolved { .. }
+            | Sent::Ended { .. }
             | Sent::Told { .. } => None,
         })
         .collect()
