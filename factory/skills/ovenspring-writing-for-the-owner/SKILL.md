@@ -26,7 +26,7 @@ A conversation reply is posted as its text. Give the answer or proposal and what
 - Keep a sentence only when it changes what the owner decides or understands. State each claim as exactly what was shown, so it needs no limit after it. Everything else stays on the board: how the work was checked, commit ids, tool versions, the items filed, and what was not claimed or not changed.
 - Choose the form by what the owner must grasp: a list for parallel points, a table to compare items on the same attributes.
 - Where the owner's own words decide something, quote them.
-- A question asking the owner's view starts from the problem, why it matters, and what you think causes it.
+- For an owner decision, give the concrete effects on users and the engineering trade-off. Leave the options unranked. Do not recommend an answer, mark a default, or take silence as agreement. A proposal assigned to the factory can still state and defend its own choice.
 
 ## Words
 
