@@ -158,7 +158,7 @@ PRD AC-072, AC-073, AC-074, AC-075; AC-015 as it names the filter.
 | `crates/daemon/src/download.rs:147-149` | Events with `issue` join that issue's download; no change needed |
 | `crates/daemon/src/download.rs:mask` | Masks held values and token formats; reused unchanged for the reason before it is logged |
 | `crates/cli/src/daemon_cmd.rs:services_for`, `connection_key` | Builds `Services` from the held credentials (and the signed-in `gh` token when none is held) and rebuilds them when the credentials file changes |
-| `docs/oven-spring-product-context.md` (Security: "Credentials never enter the repository, logs, downloads, or prompts"); `docs/design/factory-core-design.md` (Logging and Monitoring) | The reason is owner-command text written to `events.jsonl`, a log |
+| `docs/prd/oven-spring-product-wide-prd.md` (Security: "Credentials never enter the repository, logs, downloads, or prompts"); `docs/design/factory-core-design.md` (Logging and Monitoring) | The reason is owner-command text written to `events.jsonl`, a log |
 | `crates/server/src/settings.rs:287-293` | Tracker save mutates the read config; it writes `filter` from the Filter command field, and an empty field removes it |
 | `factory/steps/facts.md` (Inputs) | The facts step reads `events.jsonl`, so the drop reason reaches it |
 

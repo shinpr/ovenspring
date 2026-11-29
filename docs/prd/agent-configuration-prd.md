@@ -61,5 +61,5 @@ All requirements below are `desired-future`.
 
 ### References
 
-- [Oven Spring product context](../oven-spring-product-context.md)
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Choose the starting agent CLI during setup](install-and-set-up-prd.md#mvp-requirements)

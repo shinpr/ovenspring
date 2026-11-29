@@ -62,7 +62,7 @@ All requirements below are `desired-future`.
 
 ### References
 
-- [Oven Spring product context](../oven-spring-product-context.md)
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Install the factory and start a repository](install-and-set-up-prd.md#mvp-requirements)
 - [Filter the issues available for a proposal](issue-intake-filter-prd.md#mvp-requirements)
 - [Track the sprint from the dashboard](dashboard-progress-prd.md#mvp-requirements)

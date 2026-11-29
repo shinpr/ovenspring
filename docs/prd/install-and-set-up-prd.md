@@ -57,7 +57,7 @@ All requirements below are `desired-future`.
 
 ### References
 
-- [Oven Spring product context](../oven-spring-product-context.md)
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Choose how agents run](agent-configuration-prd.md#mvp-requirements)
 - [Set the product goal and start a sprint](sprint-management-prd.md#mvp-requirements)
 - [Configure the base branch and who merges](merge-gate-prd.md#mvp-requirements)

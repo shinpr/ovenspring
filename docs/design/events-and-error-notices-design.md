@@ -28,7 +28,7 @@ The dashboard gets an Events page (S-08) that reads the factory's `events.jsonl`
 ### Requirement Convergence
 
 - **Outcome**: N/A — covered by `docs/prd/issue-intake-filter-prd.md` (AC-072) and `docs/prd/events-and-error-notices-prd.md` (AC-076 to AC-078; Success Criteria 4)
-- **Non-Goals**: N/A — covered by `docs/oven-spring-product-context.md`, `docs/prd/dashboard-progress-prd.md`, `docs/prd/issue-intake-filter-prd.md` (Future / Out of Scope)
+- **Non-Goals**: N/A — covered by `docs/prd/oven-spring-product-wide-prd.md`, `docs/prd/dashboard-progress-prd.md`, `docs/prd/issue-intake-filter-prd.md` (Future / Out of Scope)
 - **Left open by the owner**: None. The issue (GH-9, "Left to the design") leaves two points to this document: which events are errors, and where the notice goes. The UI Spec already settles narrowing and the destination (Slack only, AC-077 row). The owner added the switch (`sources/answers/GH-9-prd-10.md`: "on by default", "Turning it off stops only the notices. The events page (AC-076) still shows everything.") and worded its two options (`sources/answers/GH-9-prototype-14.md`).
 
 ### Standards and Assumptions
@@ -801,7 +801,7 @@ Old event lines lack `failure` and are listed as Plain lines with their sentence
 
 ## References
 
-- `docs/prd/record-export-prd.md` AC-047; `docs/prd/dashboard-progress-prd.md` AC-048; `docs/oven-spring-product-context.md` AC-050; `docs/prd/issue-intake-filter-prd.md` AC-072; `docs/prd/events-and-error-notices-prd.md` AC-076–AC-078
+- `docs/prd/record-export-prd.md` AC-047; `docs/prd/dashboard-progress-prd.md` AC-048; `docs/prd/oven-spring-product-wide-prd.md` AC-050; `docs/prd/issue-intake-filter-prd.md` AC-072; `docs/prd/events-and-error-notices-prd.md` AC-076–AC-078
 - `docs/ui-spec/oven-spring-ui-spec.md` S-08, Errors, Slack Messages M-08, M-13, M-14, Delivery, Visual Acceptance
 - `docs/design/issue-filter-design.md` (filter events), `docs/design/owner-interface-design.md` (dashboard and Slack builders), `docs/design/distribution-design.md` (Configuration)
 - `sources/answers/GH-9-prd-10.md`, `GH-9-spec-13.md`, `GH-9-prototype-14.md`, `GH-9-prototype-15.md`

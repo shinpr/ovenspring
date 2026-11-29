@@ -65,7 +65,7 @@ All requirements below are `desired-future`.
 
 ### References
 
-- [Oven Spring product context](../oven-spring-product-context.md)
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Set up Slack credentials and owners](install-and-set-up-prd.md#mvp-requirements)
 - [Define when a pull request waits for the owner](merge-gate-prd.md#mvp-requirements)
 - [See work waiting on the owner in the dashboard](dashboard-progress-prd.md#mvp-requirements)

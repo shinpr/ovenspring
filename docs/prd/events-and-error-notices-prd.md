@@ -45,6 +45,6 @@ All requirements below are `desired-future`.
 
 ### References
 
-- [Oven Spring product context](../oven-spring-product-context.md)
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Filter drops and failures shown on the events page](issue-intake-filter-prd.md#mvp-requirements)
 - [Dashboard accessibility and local access](dashboard-progress-prd.md#mvp-requirements)

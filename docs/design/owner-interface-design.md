@@ -29,7 +29,7 @@ The owner reaches the factory through Slack, where the owner acts (every decisio
 ### Requirement Convergence
 
 - **Outcome**: N/A — covered by `docs/prd/install-and-set-up-prd.md`, `docs/prd/agent-configuration-prd.md`, `docs/prd/sprint-management-prd.md`, `docs/prd/owner-decisions-in-slack-prd.md`, `docs/prd/dashboard-progress-prd.md`, `docs/prd/record-export-prd.md`, `docs/prd/factory-recovery-prd.md`
-- **Non-Goals**: N/A — covered by `docs/oven-spring-product-context.md`, `docs/prd/owner-decisions-in-slack-prd.md`, `docs/prd/dashboard-progress-prd.md` (Future / Out of Scope)
+- **Non-Goals**: N/A — covered by `docs/prd/oven-spring-product-wide-prd.md`, `docs/prd/owner-decisions-in-slack-prd.md`, `docs/prd/dashboard-progress-prd.md` (Future / Out of Scope)
 - **Open questions**: None
 
 ### Standards and Assumptions

@@ -38,5 +38,5 @@ All requirements below are `desired-future`.
 
 ### References
 
-- [Oven Spring product context](../oven-spring-product-context.md)
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Inspect agent launches and issue progress in the dashboard](dashboard-progress-prd.md#mvp-requirements)

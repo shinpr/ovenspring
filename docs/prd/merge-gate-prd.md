@@ -55,7 +55,7 @@ All requirements below are `desired-future`.
 
 ### References
 
-- [Oven Spring product context](../oven-spring-product-context.md)
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Preview a held merge and approve it in Slack](owner-decisions-in-slack-prd.md#mvp-requirements)
 - [Get approvals through pull request review](code-and-pull-request-review-prd.md#mvp-requirements)
 

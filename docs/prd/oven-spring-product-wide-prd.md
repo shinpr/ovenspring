@@ -1,4 +1,4 @@
-# Oven Spring product context
+# PRD: Oven Spring product-wide requirements
 
 ## Overview
 
@@ -127,15 +127,14 @@ None.
 
 ### Feature PRDs
 
-
-- **R1 Install and enable** — [install and set up](prd/install-and-set-up-prd.md)
-- **R2 Updates** — [install and set up](prd/install-and-set-up-prd.md)
-- **R3 Configuration** — [agent configuration](prd/agent-configuration-prd.md), [merge gate](prd/merge-gate-prd.md), [install and set up](prd/install-and-set-up-prd.md)
-- **R4 Sprint planning** (source: the factory loop in the design article) — [sprint management](prd/sprint-management-prd.md), [issue intake filter](prd/issue-intake-filter-prd.md)
-- **R5 Issue pipeline** (source: the design article's loop) — [issue design and implementation](prd/issue-design-and-implementation-prd.md), [code and pull request review](prd/code-and-pull-request-review-prd.md), [merge gate](prd/merge-gate-prd.md)
-- **R6 Decisions and conversation in Slack** — [owner decisions in slack](prd/owner-decisions-in-slack-prd.md), [factory recovery](prd/factory-recovery-prd.md)
-- **R7 Exceptions and resilience** (source: the design article's exceptions and running sections) — [factory recovery](prd/factory-recovery-prd.md), [owner decisions in slack](prd/owner-decisions-in-slack-prd.md), [merge gate](prd/merge-gate-prd.md), [sprint management](prd/sprint-management-prd.md)
-- **R8 Sprint review and retrospective** (source: the design article) — [sprint management](prd/sprint-management-prd.md)
-- **R9 Dashboard** — [dashboard progress](prd/dashboard-progress-prd.md), [record export](prd/record-export-prd.md), [events and error notices](prd/events-and-error-notices-prd.md)
-- **R10 Agent backends** — [agent configuration](prd/agent-configuration-prd.md)
-- **R11 Guard boundaries** (source: the design article's deterministic boundaries) — [agent configuration](prd/agent-configuration-prd.md), [dashboard progress](prd/dashboard-progress-prd.md)
+- **R1 Install and enable** — [install and set up](install-and-set-up-prd.md)
+- **R2 Updates** — [install and set up](install-and-set-up-prd.md)
+- **R3 Configuration** — [agent configuration](agent-configuration-prd.md), [merge gate](merge-gate-prd.md), [install and set up](install-and-set-up-prd.md)
+- **R4 Sprint planning** (source: the factory loop in the design article) — [sprint management](sprint-management-prd.md), [issue intake filter](issue-intake-filter-prd.md)
+- **R5 Issue pipeline** (source: the design article's loop) — [issue design and implementation](issue-design-and-implementation-prd.md), [code and pull request review](code-and-pull-request-review-prd.md), [merge gate](merge-gate-prd.md)
+- **R6 Decisions and conversation in Slack** — [owner decisions in slack](owner-decisions-in-slack-prd.md), [factory recovery](factory-recovery-prd.md)
+- **R7 Exceptions and resilience** (source: the design article's exceptions and running sections) — [factory recovery](factory-recovery-prd.md), [owner decisions in slack](owner-decisions-in-slack-prd.md), [merge gate](merge-gate-prd.md), [sprint management](sprint-management-prd.md)
+- **R8 Sprint review and retrospective** (source: the design article) — [sprint management](sprint-management-prd.md)
+- **R9 Dashboard** — [dashboard progress](dashboard-progress-prd.md), [record export](record-export-prd.md), [events and error notices](events-and-error-notices-prd.md)
+- **R10 Agent backends** — [agent configuration](agent-configuration-prd.md)
+- **R11 Guard boundaries** (source: the design article's deterministic boundaries) — [agent configuration](agent-configuration-prd.md), [dashboard progress](dashboard-progress-prd.md)

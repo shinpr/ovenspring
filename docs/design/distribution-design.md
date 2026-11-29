@@ -22,7 +22,7 @@ Oven Spring is one executable that an owner installs once per machine and starts
 ### Requirement Convergence
 
 - **Outcome**: N/A — covered by `docs/prd/install-and-set-up-prd.md`, `docs/prd/agent-configuration-prd.md`, `docs/prd/merge-gate-prd.md`
-- **Non-Goals**: N/A — covered by `docs/oven-spring-product-context.md`, `docs/prd/install-and-set-up-prd.md`, `docs/prd/merge-gate-prd.md` (Future / Out of Scope)
+- **Non-Goals**: N/A — covered by `docs/prd/oven-spring-product-wide-prd.md`, `docs/prd/install-and-set-up-prd.md`, `docs/prd/merge-gate-prd.md` (Future / Out of Scope)
 - **Open questions**: None
 
 ### Standards and Assumptions

@@ -24,6 +24,6 @@ All requirements below are `desired-future`.
 
 ### References
 
-- [Oven Spring product context](../oven-spring-product-context.md)
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Review the implemented change](code-and-pull-request-review-prd.md#mvp-requirements)
 - [Approve product decisions in Slack](owner-decisions-in-slack-prd.md#mvp-requirements)
