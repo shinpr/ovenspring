@@ -853,13 +853,64 @@ fn a_recovery_runs_only_the_copy_an_owner_approved_and_a_failure_returns_to_the_
     .unwrap();
     *gh.refuse_pull_of.lock().unwrap() = None;
     press(&channel, &second.id, Button::Approve, "U0123456789");
-    merged(&mut d);
+    // The procedure's file is not committed, and the merge releases the checkout, so it is read
+    // while the procedure's run is not yet taken in.
+    d.tick().unwrap();
     let worktree = env.state().join("worktrees/ACME-123");
-    assert_eq!(
-        std::fs::read_to_string(worktree.join("RECOVERY.txt")).unwrap(),
-        "first\nsecond\n"
-    );
+    let ran = || std::fs::read_to_string(worktree.join("RECOVERY.txt")).unwrap_or_default();
+    assert!(wait_until(30, || ran() == "first\nsecond\n"), "{}", ran());
     assert!(!worktree.join("TAMPERED").exists());
+    merged(&mut d);
+}
+
+// AC: docs/design/issue-cleanup-design.md § Acceptance Criteria: "If an approved procedure's first
+//     line does not name an interpreter (`#!`), then the system shall run none of it, not under
+//     `sh` either, write why it could not start to its log, and take it as failed".
+// Behavior: the lead writes a procedure without `#!` -> the owner approves it -> nothing runs, its
+//     log says why, and the lead gets it as failed and writes another.
+// @lane: integration
+// @dependency: daemon, flow, owner channel, store, fake agent, FakeGitHub
+#[test]
+fn an_approved_procedure_naming_no_interpreter_runs_nothing_and_returns_to_the_lead_as_failed() {
+    let (env, _gh, channel, mut d) =
+        stopping_on_its_pull_request(&[recover("touch RAN\n"), json!({"hang": true})]);
+    let request = pending(&d, DecisionKind::Recovery).unwrap();
+
+    press(&channel, &request.id, Button::Approve, "U0123456789");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| {
+            env.events()
+                .iter()
+                .filter(|e| {
+                    e["event"] == "filed" && e["issue"] == "ACME-123" && e["step"] == "exception"
+                })
+                .count()
+                == 2
+        },
+    );
+
+    let ended: Vec<Value> = env
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "recovery-ended")
+        .collect();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["succeeded"], false);
+    let script = env
+        .isolated()
+        .join("recoveries")
+        .join(request.procedure.clone().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(script.with_extension("log")).unwrap(),
+        format!(
+            "{}: cannot start: its first line does not name an interpreter\n",
+            script.display()
+        )
+    );
+    assert!(!env.state().join("worktrees/ACME-123/RAN").exists());
 }
 
 // AC: "When an owner approves M-09, the system shall run the copied procedure ...; on failure it

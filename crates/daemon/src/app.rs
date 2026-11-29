@@ -285,6 +285,49 @@ pub fn alive(pid: u32) -> bool {
         })
 }
 
+/// What `ps` says of a pid: the process's start time while it runs, which a reused pid does not
+/// share. `ps` prints it in the caller's timezone and locale, so it runs in UTC and the C locale:
+/// a daemon restarted under another environment reads the same string for the same process.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Started {
+    At(String),
+    /// No process has the pid, or only an exited one its parent has not reaped (a zombie).
+    Ended,
+    /// `ps` could not be run or failed otherwise: whether the process runs is not known.
+    Unknown,
+}
+
+pub(crate) fn started(pid: u32) -> Started {
+    let Ok(o) = Command::new("ps")
+        .args(["-o", "stat=", "-o", "lstart=", "-p", &pid.to_string()])
+        .env("TZ", "UTC0")
+        .env("LC_ALL", "C")
+        .output()
+    else {
+        return Started::Unknown;
+    };
+    let out = String::from_utf8_lossy(&o.stdout);
+    let out = out.trim();
+    // `ps` exits with 1 and prints nothing when no process matches. It also exits with 1 and no
+    // output when it fails, even after finding the process, but then it names the failure on
+    // stderr: only a silent exit says the process is gone.
+    if out.is_empty() {
+        return if o.status.code() == Some(1) && o.stderr.is_empty() {
+            Started::Ended
+        } else {
+            Started::Unknown
+        };
+    }
+    if !o.status.success() {
+        return Started::Unknown;
+    }
+    match out.split_once(char::is_whitespace) {
+        Some((stat, _)) if stat.starts_with('Z') => Started::Ended,
+        Some((_, lstart)) => Started::At(lstart.trim().to_owned()),
+        None => Started::Unknown,
+    }
+}
+
 /// Sends TERM to the process group led by `pid`, then KILL if it is still there after
 /// [`STOP_GRACE`].
 pub(crate) fn stop_group(pid: u32) {
@@ -318,6 +361,37 @@ fn last_lines(text: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exited_child_not_yet_reaped_has_ended_and_a_running_one_has_its_start_time() {
+        let mut running = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut exited = Command::new("true").spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while started(exited.id()) != Started::Ended && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let of_exited = started(exited.id());
+        let of_running = started(running.id());
+
+        assert_eq!(of_exited, Started::Ended, "a zombie does not run");
+        assert!(
+            matches!(of_running, Started::At(ref at) if !at.is_empty()),
+            "{of_running:?}"
+        );
+        running.kill().unwrap();
+        running.wait().unwrap();
+        exited.wait().unwrap();
+    }
+
+    #[test]
+    fn a_ps_that_fails_without_output_leaves_whether_the_process_runs_unknown() {
+        // `ps` refuses a pid beyond the system's range with exit status 1, no output and an
+        // error on stderr, the same shape as a lookup that fails after finding the process.
+        let refused = started(u32::MAX);
+
+        assert_eq!(refused, Started::Unknown);
+    }
 
     const SERVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../cli/tests/support/serve");
 

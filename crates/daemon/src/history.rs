@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ovenspring_core::config::{Cli, Role};
 use ovenspring_core::flow::{Fact, Stage};
@@ -444,26 +444,53 @@ pub fn issue_detail(store: &Store, key: &str) -> Result<Option<IssueDetail>, Dae
     }))
 }
 
-/// The issue's prototype, the HTML file its `prototype` output names inside the issue's
-/// worktree; `None` while there is none or the file is gone. A path leading out of the worktree
-/// is not read.
+/// The issue's prototype, the HTML file its `prototype` output names: read inside the issue's
+/// worktree while there is one, and otherwise the copy kept when its work ended. `None` while
+/// there is none or the file is gone. A path leading out of the worktree is not read.
 pub fn prototype_html(store: &Store, key: &str) -> Result<Option<String>, DaemonError> {
     let Some(record) = records::issue(store, key)? else {
         return Ok(None);
     };
-    let Some(StepOutput::Prototype(p)) = record.output(Step::Prototype) else {
+    let Some(path) = prototype_path(&record) else {
         return Ok(None);
     };
-    let Ok(worktree) = store.worktree(key).canonicalize() else {
-        return Ok(None);
-    };
-    let Ok(file) = worktree.join(&p.path).canonicalize() else {
-        return Ok(None);
-    };
-    if !file.starts_with(&worktree) {
+    let checkout = store.worktree(key);
+    if let Some(html) = read_inside(&checkout, &path) {
+        return Ok(Some(html));
+    }
+    // Read only once the checkout is gone, a release possibly having moved it during the read:
+    // the copy is kept before the checkout leaves its path.
+    if fs::symlink_metadata(&checkout).is_ok() {
         return Ok(None);
     }
-    Ok(fs::read_to_string(file).ok())
+    Ok(fs::read_to_string(store.prototype(key)).ok())
+}
+
+/// The file at `path` inside `dir`, when there is one and it does not lead out of `dir`.
+fn read_inside(dir: &Path, path: &str) -> Option<String> {
+    let dir = dir.canonicalize().ok()?;
+    let file = dir.join(path).canonicalize().ok()?;
+    file.starts_with(&dir)
+        .then(|| fs::read_to_string(file).ok())
+        .flatten()
+}
+
+/// Where the issue's `prototype` output puts its file, relative to the repository's root, with
+/// `/` between its parts; `None` when there is no output or its path is absolute or climbs with
+/// `..`.
+pub(crate) fn prototype_path(record: &IssueRecord) -> Option<String> {
+    let Some(StepOutput::Prototype(p)) = record.output(Step::Prototype) else {
+        return None;
+    };
+    let mut parts = Vec::new();
+    for part in Path::new(&p.path).components() {
+        match part {
+            Component::Normal(name) => parts.push(name.to_str()?.to_owned()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

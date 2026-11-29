@@ -49,6 +49,7 @@ fn pull_json(state: &str, merged_at: Option<&str>) -> Value {
     json!({
         "number": 7, "html_url": "https://github.com/acme/storefront/pull/7", "state": state,
         "merged_at": merged_at, "mergeable": true, "mergeable_state": "clean", "draft": false,
+        "merge_commit_sha": "3333333333333333333333333333333333333333",
         "user": user("factory-bot", "User"),
         "head": {"ref": "ovenspring/ACME-1", "sha": "1111111111111111111111111111111111111111", "label": "acme:ovenspring/ACME-1"},
         "base": {"ref": "main", "sha": "2222222222222222222222222222222222222222", "label": "acme:main"}
@@ -101,6 +102,11 @@ fn finds_the_pull_request_of_a_branch_and_reads_its_state() {
     assert_eq!(pull.state, PullState::Merged);
     assert_eq!(pull.head_sha, "1111111111111111111111111111111111111111");
     assert_eq!(pull.base.as_deref(), Some("main"), "the merge line's base");
+    assert_eq!(
+        pull.merge_commit_sha.as_deref(),
+        Some("3333333333333333333333333333333333333333"),
+        "the commit the merge produced on the base"
+    );
     assert_eq!(gh.pull_for_branch("ovenspring/ACME-2").unwrap(), None);
 }
 
@@ -120,6 +126,10 @@ fn opens_a_pull_request_from_the_issue_branch() {
         })
         .unwrap();
     assert_eq!(pull.state, PullState::Open);
+    assert_eq!(
+        pull.merge_commit_sha, None,
+        "an open pull request's test merge is not a merge"
+    );
     assert_eq!(
         t.sent()[0].body,
         Some(

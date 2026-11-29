@@ -43,7 +43,12 @@ pub fn git_remote(dir: &Path, remote: &GitRemote<'_>, args: &[&str]) -> Result<S
     remote_with(dir, remote, &inherited_config(), args)
 }
 
-fn run(mut command: Command, dir: &Path, args: &[&str]) -> Result<String, GitError> {
+fn run(command: Command, dir: &Path, args: &[&str]) -> Result<String, GitError> {
+    run_bytes(command, dir, args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// What `git` wrote to standard output, untouched.
+fn run_bytes(mut command: Command, dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     let out = command
         .args(args)
         .current_dir(dir)
@@ -54,7 +59,7 @@ fn run(mut command: Command, dir: &Path, args: &[&str]) -> Result<String, GitErr
             refused_locally: false,
         })?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Ok(out.stdout)
     } else {
         // A hook's standard output reaches git's standard output, so what explains a refusal can
         // be on either stream; git's own error closes standard error.
@@ -423,6 +428,83 @@ pub fn ensure_detached(
 /// or deleted; git refuses to add a worktree at a path it still has registered.
 fn prune(repo: &Path) -> Result<(), GitError> {
     git(repo, &["worktree", "prune"]).map(|_| ())
+}
+
+/// Removes git's registration of the checkout `name` whose directory is already gone, leaving
+/// every other registration as it is; a checkout git does not list is left alone.
+pub fn unregister(repo: &Path, store: &Store, name: &str) -> Result<(), GitError> {
+    let target = resolved(&store.worktree(name));
+    // NUL-delimited, so a state path holding a newline is read whole.
+    let listed = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    let registered = listed
+        .split('\0')
+        .filter_map(|field| field.strip_prefix("worktree "))
+        .find(|path| resolved(Path::new(path)) == target);
+    if let Some(path) = registered {
+        // With the directory gone, `--force` only removes the registration.
+        git(repo, &["worktree", "remove", "--force", path])?;
+    }
+    Ok(())
+}
+
+/// Where the local branch of `name` points; `None` when there is none.
+pub fn branch_tip(repo: &Path, name: &str) -> Option<String> {
+    git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{}", branch_for(name)),
+        ],
+    )
+    .ok()
+}
+
+/// Deletes the local branch of `name` only while it still points at `tip`, the commit the caller
+/// judged; a branch moved since, or checked out in another worktree, is kept and is an error.
+pub fn delete_branch(repo: &Path, name: &str, tip: &str) -> Result<(), GitError> {
+    let reference = format!("refs/heads/{}", branch_for(name));
+    let listed = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    if listed
+        .split('\0')
+        .any(|field| field.strip_prefix("branch ") == Some(reference.as_str()))
+    {
+        return Err(GitError {
+            args: format!("update-ref -d {reference}"),
+            message: "kept: another worktree has it checked out".to_owned(),
+            refused_locally: true,
+        });
+    }
+    // Compared and deleted in one step, so a commit made since the judgment is never lost.
+    git(repo, &["update-ref", "-d", &reference, tip]).map(|_| ())
+}
+
+/// The file at `path` as `commit` holds it, byte for byte; `None` when `commit` has no file
+/// there.
+pub fn read_blob(repo: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+    git(
+        repo,
+        &["rev-parse", "--verify", &format!("{commit}^{{commit}}")],
+    )?;
+    let object = format!("{commit}:{path}");
+    if git(repo, &["cat-file", "-e", &object]).is_err() {
+        return Ok(None);
+    }
+    // Not through `git`, which trims what it reads.
+    run_bytes(Command::new("git"), repo, &["cat-file", "blob", &object]).map(Some)
+}
+
+/// `path` with its parent resolved through symlinks, so the path git recorded and the store's
+/// path of the same checkout compare equal even after the checkout itself is gone.
+fn resolved(path: &Path) -> PathBuf {
+    match (
+        path.parent().and_then(|p| p.canonicalize().ok()),
+        path.file_name(),
+    ) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 #[cfg(test)]

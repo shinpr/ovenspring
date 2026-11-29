@@ -21,6 +21,14 @@ use crate::issues::IssueRecord;
 use crate::{Daemon, DaemonError};
 use ovenspring_store::StoreError;
 
+/// What a preview of an ended issue answers after the issue's key.
+const NOTHING_TO_PREVIEW: &str = "has ended, so there is nothing to preview";
+
+/// Whether an issue has no work left to preview: its record is gone or its stage ended.
+fn ended(record: Option<&IssueRecord>) -> bool {
+    record.is_none_or(|r| r.flow.stage.has_ended())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DecisionStatus {
@@ -854,9 +862,15 @@ impl Daemon {
     /// Starts the issue's app from its worktree and replies in the pressed message's thread with
     /// its address. The start runs on its own thread so the factory keeps working while
     /// the app sets up; previews start one at a time, so a second press finds the first app.
+    /// An ended issue's checkout is released, so there is nothing to start. The worker checks
+    /// the stage again once it holds the lock the release also takes, so a press accepted before
+    /// the ending starts nothing after it.
     fn preview(&self, key: &str, user: &str, at: MessageRef) -> Result<(), DaemonError> {
         if !self.is_owner(user) {
             return self.refuse_press(user, key);
+        }
+        if ended(self.issue(key)?.as_ref()) {
+            return self.preview_refused(key, &at, &format!("{key} {NOTHING_TO_PREVIEW}"));
         }
         if self.config.app.start.is_none() {
             return self.preview_refused(
@@ -868,28 +882,32 @@ impl Daemon {
         let worktree = self.worktree_of(key);
         let config = self.config.app.clone();
         self.event(&json!({"event": "preview", "issue": key, "user": user}))?;
-        let state = self.store.root().to_path_buf();
+        let store = self.store.clone();
         let channel = Arc::clone(&self.services.channel);
         let one_at_a_time = Arc::clone(&self.previews);
         let key = key.to_owned();
         std::thread::spawn(move || {
             let _turn = one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner);
             let app = App {
-                state: &state,
+                state: store.root(),
                 issue: &key,
                 worktree: &worktree,
                 config: &config,
             };
-            let text = match app.start(READY_WAIT) {
-                // Slack links no bare localhost address, so the reply makes it a link.
-                Ok(port) => {
-                    format!("{key}'s preview: [http://localhost:{port}](http://localhost:{port})")
-                }
-                Err(e) => format!(
-                    "{key}'s preview did not start: {}. Its log: `{}`",
-                    e.to_string().lines().next().unwrap_or_default(),
-                    app.log_path().display()
-                ),
+            let text = match crate::records::issue(&store, &key) {
+                Ok(r) if ended(r.as_ref()) => format!("{key} {NOTHING_TO_PREVIEW}."),
+                Err(e) => format!("{key}'s preview did not start: {e}"),
+                Ok(_) => match app.start(READY_WAIT) {
+                    // Slack links no bare localhost address, so the reply makes it a link.
+                    Ok(port) => format!(
+                        "{key}'s preview: [http://localhost:{port}](http://localhost:{port})"
+                    ),
+                    Err(e) => format!(
+                        "{key}'s preview did not start: {}. Its log: `{}`",
+                        e.to_string().lines().next().unwrap_or_default(),
+                        app.log_path().display()
+                    ),
+                },
             };
             if let Err(e) = channel.reply(&at, &text) {
                 eprintln!("ovenspring: {e}");

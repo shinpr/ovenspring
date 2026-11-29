@@ -172,6 +172,17 @@ struct Exit {
     code: Option<i32>,
 }
 
+/// Deletes a folder and everything in it: `std::fs::remove_dir_all`, or what a test puts there.
+pub type DeleteFolder = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+
+/// A folder under `removing/` whose deletion ended, with the field and name it is logged under
+/// (none for one left by an earlier run) and why it failed.
+struct Removed {
+    owner: Option<(String, String)>,
+    path: PathBuf,
+    error: Option<String>,
+}
+
 pub struct Daemon {
     paths: Paths,
     pub(crate) config: Config,
@@ -226,6 +237,9 @@ pub struct Daemon {
     /// The start of the product with the lead's commands, while it runs (`product_run`).
     pub(crate) product_check: Option<std::thread::JoinHandle<()>>,
     pub(crate) errors: errors::Live,
+    delete_folder: DeleteFolder,
+    /// Deletions under `removing/` that ended, from the threads that ran them.
+    removals: (Sender<Removed>, Receiver<Removed>),
 }
 
 /// A filter command belongs to the daemon that started it, so no path that ends the daemon
@@ -272,12 +286,14 @@ pub struct Parts {
     pub codex_user: CodexUserConfig,
     pub services: Services,
     pub timing: Timing,
+    /// How folders moved into `removing/` are deleted, off the loop.
+    pub delete_folder: DeleteFolder,
 }
 
 impl Daemon {
     pub fn new(parts: Parts) -> Daemon {
         let pause_announced = parts.store.halt_file().exists();
-        Daemon {
+        let daemon = Daemon {
             services_channel: parts.config.slack.channel.clone(),
             paths: parts.paths,
             config: parts.config,
@@ -311,7 +327,15 @@ impl Daemon {
             unfinished_recoveries_taken: false,
             product_check: None,
             errors: errors::Live::default(),
+            delete_folder: parts.delete_folder,
+            removals: channel(),
+        };
+        // What an earlier run left there (it stopped while deleting, or the deletion failed).
+        let removing = daemon.store.removing();
+        for entry in fs::read_dir(&removing).into_iter().flatten().flatten() {
+            daemon.delete_off_the_loop(None, entry.path());
         }
+        daemon
     }
 
     pub fn config(&self) -> &Config {
@@ -419,8 +443,47 @@ impl Daemon {
         }
         let apps = self.store.root().join("apps");
         for entry in fs::read_dir(&apps).into_iter().flatten().flatten() {
-            self.stop_app(&entry.file_name().to_string_lossy());
+            let key = entry.file_name().to_string_lossy().into_owned();
+            if let Err(e) = self.stop_app(&key) {
+                // Stopping is best effort; the record of a failure is what the owner can act on.
+                let _ = self.event(
+                    &json!({"event": "app-stop-error", "issue": key, "error": e.to_string()}),
+                );
+            }
         }
+    }
+
+    /// Deletes `path` on its own thread; the pass takes in how it ended (`take_removals`).
+    pub(crate) fn delete_off_the_loop(&self, owner: Option<(String, String)>, path: PathBuf) {
+        let delete = Arc::clone(&self.delete_folder);
+        let done = self.removals.0.clone();
+        std::thread::spawn(move || {
+            let error = match delete(&path) {
+                Ok(()) => None,
+                // Already deleted, such as by an earlier run's thread.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => Some(e.to_string()),
+            };
+            let _ = done.send(Removed { owner, path, error });
+        });
+    }
+
+    /// Logs each deletion under `removing/` that failed.
+    fn take_removals(&self) -> Result<(), DaemonError> {
+        while let Ok(removed) = self.removals.1.try_recv() {
+            let Some(error) = removed.error else {
+                continue;
+            };
+            let mut event = json!({
+                "event": "cleanup-error",
+                "error": format!("deleting {}: {error}", removed.path.display()),
+            });
+            if let (Some((field, name)), Some(fields)) = (removed.owner, event.as_object_mut()) {
+                fields.insert(field, json!(name));
+            }
+            self.event(&event)?;
+        }
+        Ok(())
     }
 
     /// Items left `doing` by a previous process run again. A launch that process left running (it
@@ -498,6 +561,8 @@ impl Daemon {
             let r = self.finished(&exit);
             self.settle_part("taking in a finished launch", r)?;
         }
+        let r = self.take_removals();
+        self.settle_part("taking in finished deletions", r)?;
         let r = self.pause_for_cli_errors();
         self.settle_part("pausing for an agent CLI error", r)?;
         let r = self.take_recoveries();
@@ -520,7 +585,9 @@ impl Daemon {
         let r = self.check_prerequisites();
         self.settle_part("checking the prerequisites", r)?;
         if self.halt_file().exists() {
-            return Ok(());
+            // An issue canceled while paused has ended all the same.
+            let r = self.release_owed();
+            return self.settle_part("releasing what ended issues used on disk", r);
         }
         let r = self.take_filter_run();
         self.settle_part("taking in a finished tracker filter", r)?;
@@ -557,6 +624,8 @@ impl Daemon {
         }
         let r = self.reconcile();
         self.settle_part("repairing the board", r)?;
+        let r = self.release_owed();
+        self.settle_part("releasing what ended issues used on disk", r)?;
         let r = self.reconcile_sprint();
         self.settle_part("repairing the sprint's item", r)?;
         let r = self.deliver_waits();

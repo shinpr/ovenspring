@@ -17,6 +17,9 @@ use ovenspring_integrations::http::{HttpError, Unanswered};
 /// The checks a pushed commit gets, by the order it was first asked about (0 = first push).
 pub type CheckScript = Box<dyn Fn(usize) -> Vec<(String, CheckState)> + Send + Sync>;
 
+/// What GitHub does once a read has answered a pull request merged.
+pub type AfterMergeRead = Box<dyn FnOnce(&FakeGitHub) + Send>;
+
 /// A comment to post on a pull request when it opens (on every branch, or only on `branch`).
 #[derive(Clone)]
 pub struct Planned {
@@ -48,6 +51,8 @@ struct State {
     shas: Vec<String>,
     comments: BTreeMap<u64, Vec<Comment>>,
     reviews: BTreeMap<u64, Vec<Review>>,
+    /// The commit each merge created on the base, by pull request.
+    merge_commits: BTreeMap<u64, String>,
     next_id: u64,
 }
 
@@ -70,6 +75,9 @@ pub struct FakeGitHub {
     pub dismiss_stale: bool,
     /// Runs once, at the first read of a branch head (the factory's last look before merging).
     pub before_merge_look: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Runs once, right after a read of a pull request answers it merged: what GitHub does next,
+    /// once the factory has seen the merge.
+    pub after_merge_read: Mutex<Option<AfterMergeRead>>,
     checks: CheckScript,
     state: Mutex<State>,
     /// Makes the next `open_pull` fail as if GitHub were unreachable.
@@ -84,6 +92,10 @@ pub struct FakeGitHub {
     pub refuse_viewer: std::sync::atomic::AtomicBool,
     /// While set, reading the pull request of this branch is refused (HTTP 403).
     pub refuse_pull_of: Mutex<Option<String>>,
+    /// While set, a merged pull request reads without `merge_commit_sha`.
+    pub omit_merge_commit: std::sync::atomic::AtomicBool,
+    /// While set, a merge squashes: its commit has the base as its only parent.
+    pub squash: std::sync::atomic::AtomicBool,
     /// While set, deleting a branch is refused (HTTP 403).
     pub refuse_branch_deletes: std::sync::atomic::AtomicBool,
     /// While set, a pull request reads with this head, as GitHub does for a moment after a push.
@@ -120,12 +132,15 @@ impl FakeGitHub {
             reviews_on_open: Vec::new(),
             dismiss_stale: false,
             before_merge_look: Mutex::new(None),
+            after_merge_read: Mutex::new(None),
             fail_next_open: std::sync::atomic::AtomicBool::new(false),
             unreachable: std::sync::atomic::AtomicBool::new(false),
             failing_pull_reads: std::sync::atomic::AtomicBool::new(false),
             refuse_replies: std::sync::atomic::AtomicBool::new(false),
             refuse_viewer: std::sync::atomic::AtomicBool::new(false),
             refuse_pull_of: Mutex::new(None),
+            omit_merge_commit: std::sync::atomic::AtomicBool::new(false),
+            squash: std::sync::atomic::AtomicBool::new(false),
             refuse_branch_deletes: std::sync::atomic::AtomicBool::new(false),
             stale_head: Mutex::new(None),
             checks,
@@ -207,8 +222,22 @@ impl FakeGitHub {
             .find(|p| p.0 == number)
             .cloned()
             .ok_or_else(|| HttpError::Decode(format!("no pull {number}")))?;
+        let merge_commit_sha = st.merge_commits.get(&number).cloned().filter(|_| {
+            !self
+                .omit_merge_commit
+                .load(std::sync::atomic::Ordering::SeqCst)
+        });
         drop(st);
-        let head_sha = self.head(&head);
+        // As GitHub does, `refs/pull/<n>/head` follows the head while its branch exists and keeps
+        // the last one after the branch is deleted.
+        let kept = format!("refs/pull/{n}/head");
+        let head_sha = match self.head(&head) {
+            sha if sha.is_empty() => bare(&self.origin, &["rev-parse", &kept]).unwrap_or_default(),
+            sha => {
+                bare(&self.origin, &["update-ref", &kept, &sha]).unwrap();
+                sha
+            }
+        };
         let base_sha = self.head(&base);
         let mergeable = bare(
             &self.origin,
@@ -222,6 +251,7 @@ impl FakeGitHub {
             state,
             mergeable: Some(mergeable),
             base: Some(base),
+            merge_commit_sha,
         })
     }
 
@@ -437,6 +467,12 @@ impl GitHub for FakeGitHub {
         let mut pull = self.pull_of(number)?;
         if let Some(head) = self.stale_head.lock().unwrap().clone() {
             pull.head_sha = head;
+        }
+        if pull.state == PullState::Merged {
+            let next = self.after_merge_read.lock().unwrap().take();
+            if let Some(next) = next {
+                next(self);
+            }
         }
         Ok(pull)
     }
@@ -656,24 +692,22 @@ impl GitHub for FakeGitHub {
         let tree = bare(&self.origin, &["merge-tree", "--write-tree", &base, sha])
             .map_err(|e| HttpError::Decode(format!("conflict: {e}")))?;
         let tree = tree.lines().next().unwrap_or_default().to_owned();
-        let commit = bare(
-            &self.origin,
-            &[
-                "-c",
-                "user.name=GitHub",
-                "-c",
-                "user.email=noreply@github.test",
-                "commit-tree",
-                &tree,
-                "-p",
-                &base,
-                "-p",
-                sha,
-                "-m",
-                &format!("Merge pull request #{number}"),
-            ],
-        )
-        .map_err(HttpError::Decode)?;
+        let message = format!("Merge pull request #{number}");
+        let mut args = vec![
+            "-c",
+            "user.name=GitHub",
+            "-c",
+            "user.email=noreply@github.test",
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+        ];
+        if !self.squash.load(std::sync::atomic::Ordering::SeqCst) {
+            args.extend(["-p", sha]);
+        }
+        args.extend(["-m", &message]);
+        let commit = bare(&self.origin, &args).map_err(HttpError::Decode)?;
         bare(
             &self.origin,
             &["update-ref", &format!("refs/heads/{base_ref}"), &commit],
@@ -683,6 +717,7 @@ impl GitHub for FakeGitHub {
         if let Some(p) = st.pulls.iter_mut().find(|p| p.0 == number) {
             p.3 = PullState::Merged;
         }
+        st.merge_commits.insert(number, commit.clone());
         Ok(MergeOutcome::Merged { sha: commit })
     }
 }

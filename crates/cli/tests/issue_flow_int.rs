@@ -303,6 +303,62 @@ fn a_review_return_receives_only_the_outstanding_finding() {
     }
 }
 
+/// Before the issue starts: the shared base checkout exists and is registered, holding an
+/// untracked sentinel, and the issue has an app folder with a file in it, so the merge's release
+/// has both to leave alone and to remove.
+fn seed_the_base_checkout_and_the_issues_app_folder(env: &Env, d: &ovenspring_daemon::Daemon) {
+    let base = ovenspring_daemon::worktree::ensure_detached(
+        &env.repo,
+        d.store(),
+        ovenspring_daemon::worktree::BASE,
+        "develop",
+    )
+    .unwrap();
+    std::fs::write(base.join("sentinel"), "base").unwrap();
+    let listed = git(&env.repo, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains("worktrees/base"), "{listed}");
+    let apps = env.state().join("apps/ACME-123");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(apps.join("build.log"), "built").unwrap();
+}
+
+// AC: "When an issue's pull request is merged, by the factory's gate ... the system shall leave no
+//     `worktrees/<key>`, no `apps/<key>` and no `refs/heads/ovenspring/<key>` in the repository.
+//     `git worktree list` shall no longer list the checkout,
+//     and `worktrees/base` shall be unchanged." — docs/design/issue-cleanup-design.md § AC › Issue
+//     ending.
+/// The pass that saw the merge released the issue: its checkout and app folder left their paths
+/// and git's registrations, its merged local branch is gone, the shared base checkout stayed, and
+/// the moved files are then deleted off the loop.
+fn assert_the_merged_issue_left_its_checkout_and_app_folder(
+    env: &Env,
+    d: &mut ovenspring_daemon::Daemon,
+) {
+    let state = env.state();
+    assert!(!state.join("worktrees/ACME-123").exists());
+    assert!(!state.join("apps/ACME-123").exists());
+    let listed = git(&env.repo, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains("worktrees/ACME-123"), "{listed}");
+    assert_eq!(
+        std::fs::read_to_string(state.join("worktrees/base/sentinel")).unwrap(),
+        "base"
+    );
+    assert!(listed.contains("worktrees/base"), "{listed}");
+    let branches = git(&env.repo, &["for-each-ref", "refs/heads/ovenspring/"]);
+    assert!(
+        !branches.contains("refs/heads/ovenspring/ACME-123"),
+        "{branches}"
+    );
+    assert!(!d.issue("ACME-123").unwrap().unwrap().release_due);
+    let removing = state.join("removing");
+    run_until(
+        d,
+        30,
+        |_| {},
+        |_| std::fs::read_dir(&removing).unwrap().next().is_none(),
+    );
+}
+
 /// One merge, of the head whose checks passed; the base then has the design and the code, and
 /// the merged branch is gone.
 fn assert_the_checked_head_merged_into_the_base(env: &Env, gh: &FakeGitHub) {
@@ -469,6 +525,7 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
         ),
     );
 
+    seed_the_base_checkout_and_the_issues_app_folder(&env, &d);
     d.begin_issue("ACME-123", "Export order history", vec![])
         .unwrap();
     run_until(
@@ -483,6 +540,7 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
         |d| d.issue("ACME-123").unwrap().unwrap().flow.stage == Stage::Merged,
     );
 
+    assert_the_merged_issue_left_its_checkout_and_app_folder(&env, &mut d);
     assert_each_implement_item_carries_its_task_file(&env);
     let fix_ci = std::fs::read_dir(env.state().join("board/archive"))
         .unwrap()

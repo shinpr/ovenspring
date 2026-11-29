@@ -243,7 +243,7 @@ pub fn request_cancel(store: &Store, key: &str, words: &str) -> Result<(), Daemo
             "{key} is not an issue of this factory"
         )));
     };
-    if matches!(record.flow.stage, Stage::Merged | Stage::Dropped) {
+    if record.flow.stage.has_ended() {
         return Err(DaemonError::Invalid(format!("{key} has already ended")));
     }
     store.write_isolated(

@@ -104,6 +104,7 @@ pub fn hex<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> String {
     })
 }
 
+#[derive(Clone)]
 pub struct Store {
     root: PathBuf,
     isolated: PathBuf,
@@ -132,6 +133,8 @@ impl Store {
             "launches",
             "worktrees",
             "apps",
+            "removing",
+            "prototypes",
             "issues",
             "sprints",
             "sources/issues",
@@ -206,6 +209,17 @@ impl Store {
     /// The checkout named `name` (an issue's key, or another of the factory's own).
     pub fn worktree(&self, name: &str) -> PathBuf {
         self.root.join("worktrees").join(name)
+    }
+
+    /// `<state>/prototypes/<key>.html`: the issue's committed prototype, kept once its checkout
+    /// is gone.
+    pub fn prototype(&self, key: &str) -> PathBuf {
+        self.root.join("prototypes").join(format!("{key}.html"))
+    }
+
+    /// Where folders the factory no longer uses wait while their files are deleted.
+    pub fn removing(&self) -> PathBuf {
+        self.root.join("removing")
     }
 
     /// `<state>/sources/<rel>`: what the factory gives agents to read.

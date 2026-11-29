@@ -5,7 +5,9 @@
 //! is for an issue (its key) or for the sprint (`None`).
 
 use std::fs;
-use std::process::{Command, Stdio};
+use std::io::{Read as _, Write as _};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 
 use ovenspring_core::flow::Fact;
 use ovenspring_core::output::{ExceptionOutput, StepOutput};
@@ -15,16 +17,49 @@ use ovenspring_integrations::channel::DecisionKind;
 use serde_json::json;
 
 use crate::owner::{Answer, AnswerKind, DecisionRecord};
-use crate::{Daemon, DaemonError};
+use crate::{Daemon, DaemonError, app};
 use ovenspring_store::StoreError;
 
 /// A procedure under way, kept in `<isolated>/running-recoveries/<decision>.json` until its result
-/// is taken in: one still there when the factory starts was running when it stopped.
+/// is taken in: one still there when the factory starts was running when it stopped. While it is
+/// there, its issue's checkout is kept.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Running {
     /// The issue, or `None` for the sprint.
     issue: Option<String>,
+    /// The procedure's process, saved before the procedure may run: `None` means nothing of it
+    /// ran.
+    #[serde(default, flatten)]
+    process: Option<Process>,
+    /// Taken in, as failed with an unknown result, by a run after the one that started it, while
+    /// its process still ran: kept only to hold its issue's release until the process ends.
+    #[serde(default)]
+    reported: bool,
 }
+
+/// One process: its pid, and its start time, which a reused pid does not share.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Process {
+    pid: u32,
+    started: String,
+}
+
+impl Process {
+    /// Whether it may still run: it does, or `ps` could not say. Only a process known to have
+    /// ended, or a pid now naming another one, gives up what it holds.
+    fn may_run(&self) -> bool {
+        match app::started(self.pid) {
+            app::Started::At(started) => started == self.started,
+            app::Started::Ended => false,
+            app::Started::Unknown => true,
+        }
+    }
+}
+
+/// Holds the procedure until the daemon writes a line, so it runs only once its process is saved
+/// in its marker; a daemon that stops first closes the pipe and the gate exits, running nothing.
+/// `exec` keeps the pid, however the procedure then redirects its streams.
+const GATE: &str = r#"read _ || exit 125; exec "$0""#;
 
 const RUNNING: &str = "running-recoveries";
 
@@ -34,6 +69,9 @@ pub(crate) struct Recovered {
     pub key: Option<String>,
     pub decision: String,
     pub succeeded: bool,
+    /// Its process may still run (one an earlier run left): once reported, its marker stays,
+    /// marked reported, to hold its issue's checkout until it ends.
+    pub may_run: bool,
 }
 
 impl Daemon {
@@ -156,40 +194,72 @@ impl Daemon {
                 self.checkout_for(None)?
             }
         };
-        self.store.write_isolated(
-            &format!("{RUNNING}/{}.json", d.id),
-            &Running {
-                issue: key.map(str::to_owned),
-            },
-        )?;
-        let out = fs::File::create(&log).map_err(StoreError::io(&log))?;
-        let err = out.try_clone().map_err(StoreError::io(&log))?;
+        let marker = format!("{RUNNING}/{}.json", d.id);
+        let mut running = Running {
+            issue: key.map(str::to_owned),
+            process: None,
+            reported: false,
+        };
+        self.store.write_isolated(&marker, &running)?;
         self.event(&json!({"event": "recovery-started", "issue": key, "decision": d.id}))?;
         let done = self.recoveries.0.clone();
-        let (key, decision) = (key.map(str::to_owned), d.id.clone());
+        let failed = Recovered {
+            key: key.map(str::to_owned),
+            decision: d.id.clone(),
+            succeeded: false,
+            may_run: false,
+        };
+        let Some(mut child) = start(&script, &place, &log)? else {
+            let _ = done.send(failed);
+            return Ok(());
+        };
+        let pid = child.id();
+        let app::Started::At(started) = app::started(pid) else {
+            close_gate(&mut child);
+            let reason = format!("cannot read when its process {pid} started");
+            fs::write(&log, format!("{}: {reason}\n", script.display()))
+                .map_err(StoreError::io(&log))?;
+            let _ = done.send(failed);
+            return Ok(());
+        };
+        running.process = Some(Process { pid, started });
+        if let Err(e) = self.store.write_isolated(&marker, &running) {
+            close_gate(&mut child);
+            return Err(e.into());
+        }
+        if let Some(mut gate) = child.stdin.take() {
+            // A line that cannot be written leaves the gate at the end of its input: it exits
+            // without running the procedure, and the procedure is taken as failed.
+            let _ = gate.write_all(b"\n");
+        }
         std::thread::spawn(move || {
-            let succeeded = match Command::new(&script)
-                .current_dir(&place)
-                .stdin(Stdio::null())
-                .stdout(out)
-                .stderr(err)
-                .status()
-            {
+            let succeeded = match child.wait() {
                 Ok(status) => status.success(),
-                // A procedure that cannot start, such as one with no interpreter line, leaves
-                // the reason in its log for the lead.
                 Err(e) => {
                     let _ = fs::write(&log, format!("{}: {e}\n", script.display()));
                     false
                 }
             };
             let _ = done.send(Recovered {
-                key,
-                decision,
                 succeeded,
+                ..failed
             });
         });
         Ok(())
+    }
+
+    /// Whether a procedure under way names `key`, including one an earlier run left running: the
+    /// issue's checkout is in use.
+    pub(crate) fn recovery_names(&self, key: &str) -> Result<bool, DaemonError> {
+        for decision in self.store.isolated_names(RUNNING)? {
+            let running = self
+                .store
+                .read_isolated::<Running>(&format!("{RUNNING}/{decision}.json"))?;
+            if running.is_some_and(|r| r.issue.as_deref() == Some(key)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Takes in the procedures that finished: a success resumes what stopped; a failure goes back
@@ -199,12 +269,20 @@ impl Daemon {
             self.take_unfinished_recoveries()?;
             self.unfinished_recoveries_taken = true;
         }
+        self.forget_ended_reported()?;
         while let Ok(r) = self.recoveries.1.try_recv() {
-            let running = self
-                .store
-                .isolated()
-                .join(format!("{RUNNING}/{}.json", r.decision));
-            fs::remove_file(&running).map_err(StoreError::io(&running))?;
+            let marker = format!("{RUNNING}/{}.json", r.decision);
+            match self.store.read_isolated::<Running>(&marker)? {
+                Some(mut running) if r.may_run => {
+                    running.reported = true;
+                    self.store.write_isolated(&marker, &running)?;
+                }
+                Some(_) => {
+                    let running = self.store.isolated().join(&marker);
+                    fs::remove_file(&running).map_err(StoreError::io(&running))?;
+                }
+                None => {}
+            }
             self.event(&json!({"event": "recovery-ended", "issue": r.key, "decision": r.decision, "succeeded": r.succeeded}))?;
             if r.succeeded {
                 match &r.key {
@@ -235,15 +313,17 @@ impl Daemon {
     }
 
     /// Takes in, as failed, each procedure an earlier run left without a result. It is not run
-    /// again: some procedures cannot run twice.
+    /// again: some procedures cannot run twice. One whose process may still run keeps its marker
+    /// once reported, so its issue's checkout is kept until it ends.
     fn take_unfinished_recoveries(&mut self) -> Result<(), DaemonError> {
         for decision in self.store.isolated_names(RUNNING)? {
-            let Some(running) = self
-                .store
-                .read_isolated::<Running>(&format!("{RUNNING}/{decision}.json"))?
-            else {
+            let marker = format!("{RUNNING}/{decision}.json");
+            let Some(running) = self.store.read_isolated::<Running>(&marker)? else {
                 continue;
             };
+            if running.reported {
+                continue;
+            }
             let log = self
                 .store
                 .isolated()
@@ -255,10 +335,27 @@ impl Daemon {
             );
             fs::write(&log, printed).map_err(StoreError::io(&log))?;
             let _ = self.recoveries.0.send(Recovered {
+                may_run: running.process.as_ref().is_some_and(Process::may_run),
                 key: running.issue,
                 decision,
                 succeeded: false,
             });
+        }
+        Ok(())
+    }
+
+    /// Deletes the marker of each procedure already reported whose process has ended: it no longer
+    /// holds its issue's checkout, and nothing more is reported.
+    fn forget_ended_reported(&self) -> Result<(), DaemonError> {
+        for decision in self.store.isolated_names(RUNNING)? {
+            let marker = format!("{RUNNING}/{decision}.json");
+            let Some(running) = self.store.read_isolated::<Running>(&marker)? else {
+                continue;
+            };
+            if running.reported && !running.process.as_ref().is_some_and(Process::may_run) {
+                let path = self.store.isolated().join(&marker);
+                fs::remove_file(&path).map_err(StoreError::io(&path))?;
+            }
         }
         Ok(())
     }
@@ -285,4 +382,51 @@ impl Daemon {
             None => self.resume_sprint(),
         }
     }
+}
+
+/// Starts the procedure at `script` in `place`, its output going to `log`, held at the gate: it
+/// runs nothing until a line is written to the child's stdin. When it cannot start, the reason is
+/// written to `log` and `None` is returned. A file whose first line names no interpreter is not
+/// started at all, since the gate's shell would run it as a shell script.
+fn start(script: &Path, place: &Path, log: &Path) -> Result<Option<Child>, StoreError> {
+    let out = fs::File::create(log).map_err(StoreError::io(log))?;
+    let err = out.try_clone().map_err(StoreError::io(log))?;
+    let spawned = match names_its_interpreter(script) {
+        Ok(true) => Command::new("sh")
+            .args(["-c", GATE])
+            .arg(script)
+            .current_dir(place)
+            .stdin(Stdio::piped())
+            .stdout(out)
+            .stderr(err)
+            .spawn()
+            .map_err(|e| e.to_string()),
+        Ok(false) => Err("its first line does not name an interpreter".to_owned()),
+        Err(e) => Err(e.to_string()),
+    };
+    match spawned {
+        Ok(child) => Ok(Some(child)),
+        Err(reason) => {
+            fs::write(
+                log,
+                format!("{}: cannot start: {reason}\n", script.display()),
+            )
+            .map_err(StoreError::io(log))?;
+            Ok(None)
+        }
+    }
+}
+
+/// Whether the file begins with `#!`.
+fn names_its_interpreter(script: &Path) -> std::io::Result<bool> {
+    let mut head = Vec::with_capacity(2);
+    fs::File::open(script)?.take(2).read_to_end(&mut head)?;
+    Ok(head == b"#!")
+}
+
+/// Lets the gate read the end of its input, so it exits running nothing, and waits for it.
+fn close_gate(child: &mut Child) {
+    drop(child.stdin.take());
+    // The gate exits on its own; its status says nothing more.
+    let _ = child.wait();
 }

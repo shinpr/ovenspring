@@ -428,7 +428,7 @@ impl Daemon {
             return Ok(Observed::Nothing);
         };
         // A held issue's pull request stays open; the owner may merge or close it.
-        if matches!(record.flow.stage, Stage::Merged | Stage::Dropped) {
+        if record.flow.stage.has_ended() {
             return Ok(Observed::Nothing);
         }
         let pull = self.github()?.pull(pr)?;
