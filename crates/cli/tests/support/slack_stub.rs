@@ -106,7 +106,7 @@ fn answer(st: &mut State, method: &str, args: &Value) -> Value {
             let mut message = args.clone();
             message["ts"] = json!(ts);
             st.messages.push(message);
-            json!({"ok": true, "channel": CHANNEL, "ts": ts})
+            json!({"ok": true, "channel": args["channel"], "ts": ts})
         }
         "chat.getPermalink" => json!({"ok": true, "permalink": format!(
             "https://acme.slack.test/archives/{CHANNEL}/p{}",
@@ -166,11 +166,17 @@ fn history_page(st: &State, args: &Value) -> Value {
 impl SlackStub {
     /// The channel the daemon talks through, as configuration builds it, on this stub.
     pub fn channel(&self) -> Arc<Slack<SlackStub>> {
+        self.channel_on(CHANNEL)
+    }
+
+    /// As [`SlackStub::channel`], configured for the Slack channel `id`, as after the owner
+    /// changes it.
+    pub fn channel_on(&self, id: &str) -> Arc<Slack<SlackStub>> {
         Arc::new(Slack::with_api(
             self.clone(),
             API,
             "xoxb-test-0001".into(),
-            CHANNEL.into(),
+            id.into(),
         ))
     }
 

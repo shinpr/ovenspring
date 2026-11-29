@@ -1006,6 +1006,50 @@ fn an_agent_cli_error_whose_text_holds_a_credential_pauses_once_with_the_masked_
     );
 }
 
+// A CLI's diagnostic can be longer than one Slack message holds: its M-08 is still one post, so
+// its one attempt is one message the clear can reply to.
+#[test]
+fn an_agent_cli_error_with_a_diagnostic_longer_than_one_message_is_told_by_one_m08_post() {
+    let env = Env::new();
+    env.configure("");
+    let diagnostic = "x".repeat(13_000);
+    env.script_agents(&json!({
+        "requirements@ACME-123": [{"fail": "fatal", "message": diagnostic}],
+        "codebase-analysis": [{"hang": true}],
+    }));
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    let (key, _) = cli_start(&env);
+    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
+
+    let posts = slack.calls("chat.postMessage");
+    assert_eq!(
+        posts.len(),
+        1,
+        "one post, with no continuation in its thread"
+    );
+    assert!(
+        posts[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Oven Spring paused because the agent on ACME-123 (requirements) stopped with an error: xxx"),
+        "{}",
+        posts[0]["text"]
+    );
+    let paused = paused_lines(&env);
+    assert_eq!(paused.len(), 1, "{paused:?}");
+    assert_eq!(
+        paused[0]["reason"],
+        format!(
+            "the agent on ACME-123 (requirements) stopped with an error: {}",
+            "x".repeat(300)
+        )
+    );
+}
+
 #[test]
 fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_error_notices_are_off() {
     let env = Env::new();
@@ -2131,74 +2175,10 @@ fn seed_events_records(store: &ovenspring_store::Store) {
         .unwrap();
 }
 
-// =============================================================================================
-// GH-55 (test-design): an error's clear goes in its start's thread, and the start gets a ✅.
-// Each notice gets one attempt.
-//
-// Governing source: `docs/design/error-clear-in-thread-design.md` ("GH-55 Design"),
-// § Acceptance Criteria, § Selected Design, § Data Contracts, § Test Boundaries > Integration
-// Verification Points; the owner's answers GH-55-spec-34.md, -38.md, -39.md (factory state
-// directory, `sources/answers/`).
-//
-// Proof contract for blocks 12-16:
-// - Real: `Daemon` (`support::daemon`, `started`, `tick()`, `run_until`; a restart is a new
-//   `Daemon` over the same `Env`); the store and `events.jsonl`; the real `Slack` adapter over
-//   `SlackStub` (`on_slack`). Use the real adapter, never `RecordingChannel`, because placement
-//   (`thread_ts`) and the ✅ (`reactions.add`) are request bodies the adapter builds from the
-//   `message` the fold carried.
-// - Substituted outside the claim, as in blocks 1-11: FakeGitHub, RecordingTracker, scripted
-//   agent CLIs.
-// - SlackStub already stores `thread_ts` on a posted message and records every `reactions.add`
-//   call (`calls("reactions.add")`). `fail("reactions.add", true)` gives a not-ok answer.
-//   `lose_answer` and `fail` on `chat.postMessage` stay as they are.
-// - Counting oracle: an error notice is identified by its wording and its placement
-//   (`notices()`, `error_messages()`). Expected `ts`, channel and counts are taken from the stub's
-//   own posted message or are literals from the AC, never read back from the daemon's `Errors`.
-//
-// Owned elsewhere, not repeated here:
-// - The adapter's request shape is owned by `crates/integrations/tests/slack_contract.rs`
-//   (GH-55 Design, Implementation Order step 1). That covers: `thread_ts` only when
-//   `thread.channel` is the channel in force, so a start in another channel gives a top-level
-//   clear; no `metadata` and no history read; the exact `reactions.add` body; a `missing_scope`
-//   answer is `Err`; the manifest scope `reactions:write`.
-// - The told-line words ("Not told: Slack did not confirm the message.", "Not told yet.") are
-//   owned by `dashboard/src/app/events/EventsView.stories.tsx`. `dashboard/e2e/events.fixture.e2e.test.ts`
-//   already leaves each state's markup to the stories.
-// - The M-13 / M-14 / M-08 text, byte-identical to today, is owned by the existing text
-//   assertions (GH-55 Design § Output Comparison).
+// Error notices on Slack: an error's clear goes in its start's thread and the start gets a ✅;
+// each notice gets one attempt. These run the real `Slack` adapter over `SlackStub`, because
+// placement (`thread_ts`) and the ✅ (`reactions.add`) are request bodies the adapter builds.
 
-// ---------------------------------------------------------------------------------------------
-// 12. Early verification point (GH-55 Design § Verification Strategy > Early Verification Point).
-// AC: "When an error whose M-13 was told clears while notices are on, the system shall post one
-//     M-14, unchanged in wording, with `thread_ts` equal to that M-13's `ts` and no
-//     `reply_broadcast`. It shall then make one `reactions.add` call with `name: white_check_mark`
-//     and that M-13's channel and `ts`, and make no `chat.update` on it." and "When an error
-//     starts and clears before the next delivery pass, the system shall post the M-13 and then the
-//     M-14 in the M-13's thread in that one pass." (GH-55 Design § Acceptance Criteria > Clear in
-//     the start's thread, with ✅)
-// Cases (reported distinctly; each from a fresh `Env`, notices on):
-//     a. Start and clear in one pass (the riskiest ordering, Selected Design step 3, second
-//        bullet). Seed `events.jsonl` with a `github-unreachable` start line
-//        (`notice: "waiting"`) followed by its `error-cleared` (`failure.notice: "waiting"`).
-//        Neither is told yet. Then run one `tick()`.
-//     b. Start told in an earlier pass. GitHub is unreachable until the M-13 is told
-//        (`told(.., "started") == 1`). GitHub then answers until the clear is told.
-// Observable result (each case):
-//     - the stub holds exactly two error messages for the key. The first, the M-13, has no
-//       `thread_ts`. The second, the M-14, has `thread_ts` equal to the M-13's stub `ts`, no
-//       `reply_broadcast` and no `metadata`;
-//     - `calls("reactions.add")` is exactly
-//       `[{channel: <stub CHANNEL>, timestamp: <M-13 ts>, name: "white_check_mark"}]`;
-//     - `calls("chat.update")` is empty;
-//     - `events.jsonl`: the start's `error-notice {outcome: "told"}` carries
-//       `message: {channel: <stub CHANNEL>, ts: <M-13 ts>, permalink: <string>}`, and the
-//       clear's `error-notice` has `outcome: "told"`;
-//     - case a only: all of the above after that single `tick()`.
-// Failure response: if case a cannot thread the M-14, revisit GH-55 Design Selected Design
-//     step 3 before the Events wording (Early Verification Point).
-// @lane: integration
-// @dependency: daemon, store, real `Slack` over `SlackStub`, FakeGitHub
-// Name: a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark
 /// Appends `lines` to `events.jsonl`, as an earlier run of the daemon left them.
 fn seed(env: &Env, lines: &[Value]) {
     let store = ovenspring_store::Store::open(env.state()).unwrap();
@@ -2255,19 +2235,36 @@ fn cleared_line(key: &str, since: &str, notice: &str) -> Value {
            "failure": {"key": key, "since": since, "notice": notice}})
 }
 
-/// A start's told line; `message` absent is how the previous version wrote it.
-fn told_start_line(key: &str, since: &str, message: Option<Value>) -> Value {
-    let mut line = json!({"event": "error-notice", "failure": {"key": key, "since": since},
-                          "phase": "started", "outcome": "told", "at": since});
-    if let Some(message) = message {
-        line["message"] = message;
-    }
-    line
+fn told_start_line(key: &str, since: &str) -> Value {
+    json!({"event": "error-notice", "failure": {"key": key, "since": since},
+           "phase": "started", "outcome": "told", "at": since})
 }
 
-/// The start message's reference as a told line records it, for a start told in an earlier run.
+/// The message that told a start in an earlier run.
 fn start_message() -> Value {
     json!({"channel": support::slack_stub::CHANNEL, "ts": "1764400000.000001", "permalink": null})
+}
+
+/// What the daemon keeps, in the isolated directory, of the messages that told errors' starts.
+fn start_messages(env: &Env) -> Value {
+    ovenspring_store::Store::open(env.state())
+        .unwrap()
+        .read_isolated::<Value>("error-starts.json")
+        .unwrap()
+        .unwrap_or_else(|| json!({}))
+}
+
+/// `key`'s start at `since` told by `start_message()` in an earlier run: its told line, and its
+/// message where the daemon keeps it.
+fn told_in_an_earlier_run(env: &Env, key: &str, since: &str) -> Value {
+    ovenspring_store::Store::open(env.state())
+        .unwrap()
+        .write_isolated(
+            "error-starts.json",
+            &json!({format!("{key}@{since}"): start_message()}),
+        )
+        .unwrap();
+    told_start_line(key, since)
 }
 
 fn notice_lines(env: &Env, key: &str, phase: &str) -> Vec<Value> {
@@ -2325,13 +2322,25 @@ fn assert_cleared_in_the_starts_thread_with_a_check_mark(env: &Env, slack: &Slac
         .filter(|e| e["outcome"] == "told")
         .collect();
     assert_eq!(told_start.len(), 1, "{told_start:?}");
-    let message = &told_start[0]["message"];
-    assert_eq!(message["channel"], support::slack_stub::CHANNEL);
-    assert_eq!(message["ts"], start["ts"]);
-    assert!(message["permalink"].is_string(), "{message}");
     assert_eq!(told(env, "github-unreachable", "cleared"), 1);
+    assert_eq!(
+        start_messages(env),
+        json!({}),
+        "nothing kept once the clear went out"
+    );
 }
 
+// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "When an error
+//     whose M-13 was told clears while notices are on, the system shall post one M-14, unchanged
+//     in wording, with `thread_ts` equal to that M-13's `ts` and no `reply_broadcast`. It shall
+//     then make one `reactions.add` call with `name: white_check_mark` and that M-13's channel and
+//     `ts`, and make no `chat.update` on it." and "When an error starts and clears before the next
+//     delivery pass, the system shall post the M-13 and then the M-14 in the M-13's thread in that
+//     one pass."
+// Behavior: a start and its clear wait for one pass, a start told in an earlier pass, or a start
+//     told before a restart -> the clear -> the M-14 in the M-13's thread, then one ✅ on the M-13.
+// @lane: integration
+// @dependency: daemon, store, real `Slack` over `SlackStub`, FakeGitHub
 #[test]
 fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_when_both_wait_for_one_pass()
  {
@@ -2394,33 +2403,113 @@ fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_w
     assert_cleared_in_the_starts_thread_with_a_check_mark(&env, &slack);
 }
 
-// ---------------------------------------------------------------------------------------------
-// 13. Agent CLI error: the clear goes in the M-08's thread. The notices switch governs the reply
-//     and the ✅.
-// AC: "When an agent CLI error whose M-08 was told clears while notices are on, the system shall
+#[test]
+fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_when_the_start_was_told_before_a_restart()
+ {
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            github_unreachable_start(&since),
+            told_in_an_earlier_run(&env, "github-unreachable", &since),
+            cleared_line("github-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+
+    d.tick().unwrap();
+
+    let messages = error_messages(&slack);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(
+        messages[0]["thread_ts"], "1764400000.000001",
+        "{}",
+        messages[0]
+    );
+    assert_eq!(
+        slack.calls("reactions.add"),
+        vec![
+            json!({"channel": support::slack_stub::CHANNEL, "timestamp": "1764400000.000001",
+                    "name": "white_check_mark"})
+        ]
+    );
+    assert_eq!(start_messages(&env), json!({}));
+}
+
+// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "If the start
+//     was told in a channel other than the one in force, then the system shall post the M-14 at
+//     top level in the channel in force."
+// Behavior: a start told in the configured channel -> the owner saves another channel -> the
+//     daemon's loop reads the configuration and rebuilds Slack for it, then the pass delivers the
+//     clear -> one M-14, top level in the new channel; the ✅ on the start in the old one.
+// @lane: integration
+// @dependency: daemon (`reload_config`, `replace_services`), store, `config.toml`, real `Slack`
+//     over `SlackStub`
+#[test]
+fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top_level_there() {
+    const SECOND_CHANNEL: &str = "C0SECOND001";
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    seed(
+        &env,
+        &[
+            github_unreachable_start(&since),
+            told_in_an_earlier_run(&env, "github-unreachable", &since),
+            cleared_line("github-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let mut d = started(&env, on_slack(&gh, &slack, None));
+    let mut config = ovenspring_core::config::Config::read(&env.repo).unwrap();
+    config.slack.channel = SECOND_CHANNEL.into();
+    std::fs::write(
+        env.repo.join(".ovenspring/config.toml"),
+        config.to_toml().unwrap(),
+    )
+    .unwrap();
+
+    // The order of the daemon's loop: the configuration, then the services it names, then a pass.
+    d.reload_config().unwrap();
+    d.replace_services(ovenspring_daemon::Services {
+        channel: slack.channel_on(SECOND_CHANNEL),
+        ..on_slack(&gh, &slack, None)
+    });
+    d.tick().unwrap();
+
+    let messages = error_messages(&slack);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(
+        (&messages[0]["channel"], messages[0].get("thread_ts")),
+        (&json!(SECOND_CHANNEL), None),
+        "{}",
+        messages[0]
+    );
+    assert_eq!(
+        slack.calls("reactions.add"),
+        vec![
+            json!({"channel": support::slack_stub::CHANNEL, "timestamp": "1764400000.000001",
+                    "name": "white_check_mark"})
+        ]
+    );
+}
+
+// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅; Notices switch):
+//     "When an agent CLI error whose M-08 was told clears while notices are on, the system shall
 //     post its M-14 in that M-08's thread and add the ✅ to that M-08." and "While error notices
 //     are off, when an error clears (including an agent CLI error whose M-08 was told), the system
-//     shall post no reply and make no `reactions.add` call." (GH-55 Design § Acceptance Criteria;
-//     GH-55-spec-34.md)
-// Cases (reported distinctly; each from a fresh `Env`):
-//     a. Notices on. A fatal launch failure pauses the factory and its M-08 is told. Then
-//        `!resume`, and a later launch of the same CLI succeeds (the setup of block 6a, without
-//        the refusal). Result: the M-14 has `thread_ts` equal to the M-08's stub `ts`.
-//        `calls("reactions.add")` is exactly one call naming that `ts`, with
-//        `name: "white_check_mark"`.
-//     b. A clear already waiting when notices turn off, with its start's message known. Seed
-//        `events.jsonl` with a `tracker-unreachable` start line, its told `error-notice` with the
-//        literal `message` `{channel: <stub CHANNEL>, ts: "1764400000.000001", permalink: null}`,
-//        and its `error-cleared` (`failure.notice: "waiting"`). `config.toml` has
-//        `[notices]\nerrors = false`. Build the daemon over it and run one `tick()`. Result: no
-//        `chat.postMessage` call for the clear, `calls("reactions.add")` empty, and the clear's
-//        `error-notice {phase: "cleared", outcome: "dropped"}`. (A clear recorded while notices
-//        are already off is `failure.notice: "off"`, never waits, and is covered by block 6b.)
-// The M-08 told while notices are off is covered by rewritten block 6b.
+//     shall post no reply and make no `reactions.add` call."
+// Behavior: notices on: a fatal launch pauses the factory and its M-08 is told -> `!resume` and a
+//     launch succeeds -> the M-14 in the M-08's thread and one ✅ on it. Notices off: a clear whose
+//     start was told waits -> one pass -> it is dropped, with no reply and no ✅.
 // @lane: integration
-// @dependency: daemon (`finished`, `pause`, `!resume`, `reload_config`), store, halt file,
-//     scripted agent CLIs, `config.toml`, real `Slack` over `SlackStub`, RecordingTracker
-// Name: a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_and_check_mark
+// @dependency: daemon (`finished`, `pause`, `!resume`), store, halt file, scripted agent CLIs,
+//     `config.toml`, real `Slack` over `SlackStub`, RecordingTracker
 #[test]
 fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_and_check_mark_while_notices_are_on()
  {
@@ -2468,7 +2557,7 @@ fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_
         &env,
         &[
             tracker_unreachable_start(&since),
-            told_start_line("tracker-unreachable", &since, Some(start_message())),
+            told_in_an_earlier_run(&env, "tracker-unreachable", &since),
             cleared_line("tracker-unreachable", &since, "waiting"),
         ],
     );
@@ -2486,27 +2575,6 @@ fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_
     assert_eq!(clear[0]["outcome"], "dropped");
 }
 
-// ---------------------------------------------------------------------------------------------
-// 14. A clear whose start has no told message goes at top level.
-// AC: "If the error's start has no told message (notices were off, it was dropped, its attempt
-//     failed, or it was told by the previous version), then the system shall post the M-14 once at
-//     top level and make no `reactions.add` call." (GH-55 Design § Acceptance Criteria; GH-55
-//     "Wanted": "If no start message was posted …, the clear is still sent.")
-// Cases (reported distinctly; each from a fresh `Env`, notices on at the clear):
-//     a. Told by the previous version. Seed `events.jsonl` with a `tracker-unreachable` start line,
-//        then its `error-notice {phase: "started", outcome: "told", at}` without `message`
-//        (the previous version's line), then its `error-cleared` (`failure.notice: "waiting"`).
-//        Then `tick()`.
-//     b. Dropped while off. Notices are off when the tracker becomes unreachable (the start is
-//        dropped). `config.toml` turns them on, then the tracker answers.
-// The failed-start case is covered by rewritten blocks 1 and 2. The other-channel case is owned
-//     by slack_contract.rs, since the fold carries `message` unchanged (proved by block 12).
-// Observable result (each case): exactly one M-14 in the stub, with no `thread_ts`.
-//     `calls("reactions.add")` is empty. One `error-notice {phase: "cleared", outcome: "told"}`.
-// @lane: integration
-// @dependency: daemon, store (seeded lines for a), `config.toml` (b), real `Slack` over
-//     `SlackStub`, RecordingTracker
-// Name: a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_check_mark
 /// One M-14 for the tracker, posted at top level, no ✅, and its clear told.
 fn assert_cleared_at_top_level_without_a_check_mark(env: &Env, slack: &SlackStub) {
     let messages = error_messages(slack);
@@ -2532,6 +2600,15 @@ fn assert_cleared_at_top_level_without_a_check_mark(env: &Env, slack: &SlackStub
     assert_eq!(told_clears.len(), 1, "{told_clears:?}");
 }
 
+// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "If the error's
+//     start has no told message (notices were off, it was dropped, its attempt failed, or it was
+//     told by the previous version), then the system shall post the M-14 once at top level and make
+//     no `reactions.add` call."
+// Behavior: a start told by the previous version, a start dropped while notices were off, or a
+//     start whose message `events.jsonl` alone names (a file agents can write) -> the clear -> one
+//     top-level M-14, told, and no ✅.
+// @lane: integration
+// @dependency: daemon, store, `config.toml`, real `Slack` over `SlackStub`, RecordingTracker
 #[test]
 fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_check_mark_when_the_previous_version_told_it()
  {
@@ -2542,7 +2619,35 @@ fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_chec
         &env,
         &[
             tracker_unreachable_start(&since),
-            told_start_line("tracker-unreachable", &since, None),
+            told_start_line("tracker-unreachable", &since),
+            cleared_line("tracker-unreachable", &since, "waiting"),
+        ],
+    );
+    let gh = passing_github(&env);
+    let slack = SlackStub::default();
+    let tracker = Arc::new(RecordingTracker::default());
+    let mut d = started(&env, on_slack(&gh, &slack, Some(tracker)));
+
+    d.tick().unwrap();
+
+    assert_cleared_at_top_level_without_a_check_mark(&env, &slack);
+}
+
+// An agent can write `events.jsonl`: a message it names there is not one the daemon replies to or
+// reacts on.
+#[test]
+fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_check_mark_when_only_events_jsonl_names_one()
+ {
+    let env = Env::new();
+    env.configure("");
+    let since = jiff::Timestamp::now().to_string();
+    let mut told = told_start_line("tracker-unreachable", &since);
+    told["message"] = start_message();
+    seed(
+        &env,
+        &[
+            tracker_unreachable_start(&since),
+            told,
             cleared_line("tracker-unreachable", &since, "waiting"),
         ],
     );
@@ -2590,27 +2695,15 @@ fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_chec
     assert_cleared_at_top_level_without_a_check_mark(&env, &slack);
 }
 
-// ---------------------------------------------------------------------------------------------
-// 15. A failed ✅ is logged once and changes nothing else.
-// AC: "If `reactions.add` fails (no answer, `missing_scope`, or any other error), then the system
-//     shall log one `channel-error` and not try the ✅ again. The M-14's recorded outcome shall
-//     stay as it was, and the notices after it shall still be attempted." (GH-55 Design
-//     § Acceptance Criteria > Single attempt; GH-55 "Wanted": "A Slack app without the reaction
-//     permission still receives every notice. Only the ✅ is missing.")
-// Behavior: `slack.fail("reactions.add", true)`. Seed `events.jsonl`, in this order, with: a
-//     `github-unreachable` start line; its told `error-notice` with the literal `message`
-//     `{channel: <stub CHANNEL>, ts: "1764400000.000001", permalink: null}`; its `error-cleared`
-//     (`failure.notice: "waiting"`); then a `tracker-unreachable` start line
-//     (`notice: "waiting"`). Build the daemon over it, run one `tick()`, then three more.
-// Observable result:
-//     - the M-14 is posted with `thread_ts` `"1764400000.000001"`, and its `error-notice` has
-//       `outcome: "told"`;
-//     - after the first `tick()`, the `tracker-unreachable` M-13 is posted, after the M-14;
-//     - exactly one `channel-error` whose `notice` is `"github-unreachable@<since>/cleared"`;
-//     - `calls("reactions.add")` holds exactly one call after all four `tick()`s.
+// AC: error-clear-in-thread-design.md § AC (Single attempt): "If `reactions.add` fails (no answer,
+//     `missing_scope`, or any other error), then the system shall log one `channel-error` and not
+//     try the ✅ again. The M-14's recorded outcome shall stay as it was, and the notices after it
+//     shall still be attempted."
+// Behavior: `reactions.add` refused; a clear whose start was told waits, then a tracker M-13 ->
+//     one pass: the M-14 in the start's thread, told, then the M-13 -> three more passes: one
+//     `channel-error` for the clear and one `reactions.add` attempt in all.
 // @lane: integration
 // @dependency: daemon, store, real `Slack` over `SlackStub` (`reactions.add` refusing)
-// Name: a_check_mark_slack_refuses_is_logged_once_and_the_clear_and_later_notices_still_go_out
 #[test]
 fn a_check_mark_slack_refuses_is_logged_once_and_the_clear_and_later_notices_still_go_out() {
     let env = Env::new();
@@ -2620,7 +2713,7 @@ fn a_check_mark_slack_refuses_is_logged_once_and_the_clear_and_later_notices_sti
         &env,
         &[
             github_unreachable_start(&since),
-            told_start_line("github-unreachable", &since, Some(start_message())),
+            told_in_an_earlier_run(&env, "github-unreachable", &since),
             cleared_line("github-unreachable", &since, "waiting"),
             tracker_unreachable_start(&since),
         ],
@@ -2684,8 +2777,7 @@ fn a_check_mark_slack_refuses_is_logged_once_and_the_clear_and_later_notices_sti
     assert_eq!(error_messages(&slack).len(), 2);
 }
 
-// The ✅ does not wait on Slack taking the clear (GH-55 Design § Selected Design step 6). Whether a
-// refused clear is attempted again in a later pass belongs to the single-attempt rule, not here.
+// The ✅ does not wait on Slack taking the clear.
 #[test]
 fn a_clear_slack_refuses_still_gets_one_check_mark_attempt_on_its_start() {
     let env = Env::new();
@@ -2695,7 +2787,7 @@ fn a_clear_slack_refuses_still_gets_one_check_mark_attempt_on_its_start() {
         &env,
         &[
             github_unreachable_start(&since),
-            told_start_line("github-unreachable", &since, Some(start_message())),
+            told_in_an_earlier_run(&env, "github-unreachable", &since),
             cleared_line("github-unreachable", &since, "waiting"),
         ],
     );
@@ -2721,19 +2813,11 @@ fn a_clear_slack_refuses_still_gets_one_check_mark_attempt_on_its_start() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// 16. A notice whose outcome line cannot be appended is not attempted again while the daemon runs.
-// AC: "If a notice's outcome line cannot be appended, then the system shall not attempt that notice
-//     again while the daemon runs. Only after a restart may it be attempted once more …" (GH-55
-//     Design § Acceptance Criteria > Single attempt; Selected Design step 1; Error Handling,
-//     "Outcome append fails")
-// Behavior: the stub refuses `chat.postMessage`. A `tracker-unreachable` M-13 waits (seeded start
-//     line). `events.jsonl` is made read-only with `set_read_only` (this file, near block 8), and
-//     one `tick()` returns `Err` (store failure). Then the file is made writable, the stub
-//     accepts, and two more `tick()`s run on the same `Daemon`.
-// Observable result: `calls("chat.postMessage")` holds exactly one attempt of that M-13 across
-//     all three passes, and the stub holds no posted M-13. A repeat after a restart is the
-//     accepted residual and is not asserted.
+// AC: error-clear-in-thread-design.md § AC (Single attempt): "If a notice's outcome line cannot be
+//     appended, then the system shall not attempt that notice again while the daemon runs."
+// Behavior: the stub refuses an M-13 while `events.jsonl` is read-only, so the pass fails on its
+//     outcome line -> the file is writable and the stub accepts -> two more passes -> one attempt
+//     of that M-13 in all. A repeat after a restart is the accepted residual and is not asserted.
 // @lane: integration
 // @dependency: daemon, store with a read-only `events.jsonl`, real `Slack` over `SlackStub`
 #[test]

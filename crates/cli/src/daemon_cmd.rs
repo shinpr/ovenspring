@@ -241,7 +241,11 @@ pub fn run(repo: &Path) -> Result<()> {
         match daemon.as_mut() {
             Some(d) => {
                 // A connection or its credentials changed from the dashboard: the services are
-                // rebuilt, so the next poll and launch use them.
+                // rebuilt, so the next poll and launch use them. The configuration is read first,
+                // so the pass that follows posts through the channel it names.
+                if let Err(e) = d.reload_config() {
+                    eprintln!("ovenspring: {e}");
+                }
                 let now = connection_key(d.config(), &credentials);
                 if now != connections {
                     match ovenspring_store::credentials::read(&credentials) {

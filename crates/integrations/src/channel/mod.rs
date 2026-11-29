@@ -50,12 +50,21 @@ pub enum NoticeKind {
     WaitingForIssues,
     /// What the owner should know or prepare, told before a design-phase step works on.
     Preparation,
-    /// What still waits on the owner, told again while it waits.
-    Reminder,
     /// An error has started.
     ErrorStarted,
     /// An error has cleared.
     ErrorCleared,
+}
+
+/// What makes a notice one message however often it is posted: a post first looks for the
+/// message carrying `id` and posts only when there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeMarker {
+    /// Names what the notice tells, not the attempt to post it.
+    pub id: String,
+    /// When what the notice tells was recorded, in Unix seconds. The message is never older, so
+    /// the search reads back only to shortly before it.
+    pub recorded: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +74,8 @@ pub struct Notice {
     pub text: String,
     /// A ready-to-merge notice offers Preview when the product has commands to start it.
     pub preview: bool,
+    /// Set when posting the notice again must not post a second message.
+    pub marker: Option<NoticeMarker>,
     /// The message whose thread this notice goes in, when the channel still posts where that
     /// message is; otherwise the notice is posted on its own.
     pub thread: Option<MessageRef>,

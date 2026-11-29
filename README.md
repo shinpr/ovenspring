@@ -58,12 +58,6 @@ Its thread gives the lead's reasons, down to the files it checked, and why the o
 
 <img src="assets/slack-sprint-proposal-thread.png" width="580" alt="The proposal's thread: why this purpose, with the code each issue traces to; why the measures hold however the issues are fixed; and the order of the issues">
 
-## Why I built it
-
-I wanted to hand the development process to agents. If people keep the design, they become the bottleneck. Agents that implement with no process around them leave code that gets harder to maintain with every change.
-
-So Oven Spring runs the whole process, from requirements to merge, and fits into the way a team already works: its repository, its issues and its review rules. The product's direction stays with the people who own it.
-
 ## Requirements
 
 - macOS or Linux, on arm64 or x86_64
@@ -105,6 +99,12 @@ Agent usage is billed by your CLIs' providers, as it is when you use them yourse
 - the design documents of the issues that needed them, merged with their code
 
 Credentials, decisions, logs and the factory's state stay outside the repository.
+
+## Why I built it
+
+I wanted to hand the development process to agents. If people keep the design, they become the bottleneck. Agents that implement with no process around them leave code that gets harder to maintain with every change.
+
+So Oven Spring runs the whole process, from requirements to merge, and fits into the way a team already works: its repository, its issues and its review rules. The product's direction stays with the people who own it.
 
 ## Documentation
 

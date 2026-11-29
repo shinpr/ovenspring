@@ -187,8 +187,9 @@ pub struct Daemon {
     pub(crate) timing: Timing,
     last_poll: Option<Instant>,
     last_tracker_poll: Option<Instant>,
-    /// Earliest time another owner reminder could be due.
-    next_reminder_check: Instant,
+    /// The latest time the owner's waits were checked for a due reminder; a check covers the time
+    /// since.
+    last_reminder_check: jiff::Timestamp,
     /// Whether the tracker has answered since start.
     pub(crate) tracker_read: bool,
     pub(crate) open_issues: Vec<ovenspring_integrations::tracker::TrackerIssue>,
@@ -287,7 +288,7 @@ impl Daemon {
             timing: parts.timing,
             last_poll: None,
             last_tracker_poll: None,
-            next_reminder_check: Instant::now() + parts.timing.remind,
+            last_reminder_check: jiff::Timestamp::now(),
             tracker_read: false,
             open_issues: Vec::new(),
             tracker_issues: Vec::new(),
@@ -328,8 +329,10 @@ impl Daemon {
 
     /// Reads the configuration again when its file changed, so a setting saved from the dashboard
     /// applies from the next launch. A file that does not hold a valid configuration
-    /// leaves the last one in force and is logged once.
-    fn reload_config(&mut self) -> Result<(), DaemonError> {
+    /// leaves the last one in force and is logged once. Each pass reads it first; a caller that
+    /// rebuilds the services from the configuration reads it before that, so a pass never posts
+    /// through a channel the configuration has left.
+    pub fn reload_config(&mut self) -> Result<(), DaemonError> {
         let path = self.paths.repo.join(ovenspring_core::config::CONFIG_FILE);
         let text = fs::read_to_string(&path).map_err(StoreError::io(&path))?;
         if self.config_text.as_deref() == Some(text.as_str()) {
@@ -509,7 +512,7 @@ impl Daemon {
         self.settle_part("canceling the issues the owner canceled", r)?;
         let r = self.announce_pause();
         self.settle_part("announcing the pause", r)?;
-        let r = self.remind_owner();
+        let r = self.remind_owner(jiff::Timestamp::now());
         self.settle_part("reminding the owner", r)?;
         let r = self.check_prerequisites();
         self.settle_part("checking the prerequisites", r)?;
@@ -553,7 +556,7 @@ impl Daemon {
         self.settle_part("repairing the board", r)?;
         let r = self.reconcile_sprint();
         self.settle_part("repairing the sprint's item", r)?;
-        let r = self.deliver_decisions();
+        let r = self.deliver_waits();
         self.settle_part("sending the owner's decisions", r)?;
         let r = self.launch_open();
         self.settle_part("launching steps", r)?;
@@ -937,9 +940,10 @@ impl Daemon {
                     (None, Some(_)) => format!("the agent on the sprint ({})", item.front.step),
                     (None, None) => format!("the agent of {}", item.front.step),
                 };
+                // Cut at its source: the pause, its `paused` line and its M-08 all name this reason.
                 let reason = format!(
                     "{launch} stopped with an error: {}",
-                    message.trim().trim_end_matches('.')
+                    self.masked_cut(message.trim().trim_end_matches('.'))
                 );
                 let cli = run.launch.cli;
                 // The start line commits the pause: a pause it records and does not complete here

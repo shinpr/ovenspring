@@ -21,6 +21,13 @@ use crate::{Daemon, DaemonError};
 
 const EVENTS: &str = "events.jsonl";
 
+/// The message that told each error's start, by `<key>@<since>`, for its clear's thread and ✅.
+/// It lives in the isolated directory, which no agent can reach, so the clear replies to and
+/// reacts on only a message the daemon posted itself.
+const ERROR_STARTS: &str = "error-starts.json";
+
+type ErrorStarts = BTreeMap<String, MessageRef>;
+
 /// What an earlier version kept of the services failing to answer, imported once at start.
 const UNANSWERED: &str = "services-unanswered.json";
 
@@ -121,8 +128,6 @@ pub struct Occurrence {
     pub why: Option<Unanswered>,
     /// The ways to GitHub recorded failing.
     pub via: BTreeSet<Via>,
-    /// The message that told its start, once one did.
-    pub message: Option<MessageRef>,
 }
 
 /// A notice that waits to be posted, with the line that tells what it says.
@@ -132,8 +137,6 @@ pub struct Waiting {
     pub since: String,
     pub phase: Phase,
     pub line: Value,
-    /// The message that told the start of the error a clear ends, for a cleared notice.
-    pub thread: Option<MessageRef>,
 }
 
 impl Waiting {
@@ -193,22 +196,17 @@ impl Errors {
         ) else {
             return;
         };
-        // The start's message, carried to the clear that ends it.
-        let mut thread = None;
         // The transition the line records, which waits for its notice when the line says so.
         let transition = match text(line, "event").as_deref() {
             Some("error-notice") => {
                 let phase = line.get("phase").and_then(|p| Phase::deserialize(p).ok());
                 self.waiting
                     .retain(|w| !(w.key == key && w.since == since && Some(w.phase) == phase));
-                if phase == Some(Phase::Started) {
-                    self.told_start(key, &since, line);
-                }
                 None
             }
             Some("error-cleared") => {
                 if self.open.get(&key).is_some_and(|o| o.since == since) {
-                    thread = self.open.remove(&key).and_then(|o| o.message);
+                    self.open.remove(&key);
                 }
                 Some(Phase::Cleared)
             }
@@ -233,7 +231,6 @@ impl Errors {
                             .and_then(|t| TrackerKind::deserialize(t).ok()),
                         why: why_of(line),
                         via: via_of(failure),
-                        message: None,
                     },
                 );
                 Some(Phase::Started)
@@ -266,32 +263,7 @@ impl Errors {
                 since,
                 phase,
                 line: line.clone(),
-                thread,
             });
-        }
-    }
-
-    /// Keeps where a told start's message is: on its occurrence while it goes on, or on its
-    /// waiting clear when the error cleared before its start was told. A line that names no
-    /// message (an earlier version's) leaves the clear to go on its own.
-    fn told_start(&mut self, key: ErrorKey, since: &str, line: &Value) {
-        if text(line, "outcome").as_deref() != Some("told") {
-            return;
-        }
-        let Some(message) = line
-            .get("message")
-            .and_then(|m| MessageRef::deserialize(m).ok())
-        else {
-            return;
-        };
-        if let Some(o) = self.open.get_mut(&key).filter(|o| o.since == since) {
-            o.message = Some(message);
-        } else if let Some(w) = self
-            .waiting
-            .iter_mut()
-            .find(|w| w.key == key && w.since == since && w.phase == Phase::Cleared)
-        {
-            w.thread = Some(message);
         }
     }
 
@@ -579,20 +551,13 @@ impl Daemon {
 
     /// Attempts each waiting notice once, in the order it was recorded, or drops it while notices
     /// are off. A notice Slack did not confirm is recorded `failed` and not posted again; the
-    /// notices after it are still attempted.
+    /// notices after it are still attempted. A clear goes in the thread of its start's message, as
+    /// `ERROR_STARTS` keeps it, and that message then shows the error ended.
     pub(crate) fn deliver_error_notices(&mut self) -> Result<(), DaemonError> {
-        for queued in self.errors.state.waiting.clone() {
-            // Read again, so a clear whose start was told earlier in this pass goes in its thread.
-            let Some(waiting) = self
-                .errors
-                .state
-                .waiting
-                .iter()
-                .find(|w| w.key == queued.key && w.since == queued.since && w.phase == queued.phase)
-                .cloned()
-            else {
-                continue;
-            };
+        let mut starts: ErrorStarts = self.store.read_isolated(ERROR_STARTS)?.unwrap_or_default();
+        let mut on_disk = starts.clone();
+        for waiting in self.errors.state.waiting.clone() {
+            let id = format!("{}@{}", waiting.key, waiting.since);
             let failure = json!({"key": waiting.key.to_string(), "since": waiting.since});
             if !self.config.notices.errors && !waiting.pauses() {
                 self.record_notice(&json!({
@@ -602,25 +567,44 @@ impl Daemon {
                 }))?;
                 continue;
             }
-            let posted = self.services.channel.post_notice(&self.notice_of(&waiting));
+            let thread = match waiting.phase {
+                Phase::Started => None,
+                Phase::Cleared => starts.get(&id).cloned(),
+            };
+            let posted = self
+                .services
+                .channel
+                .post_notice(&self.notice_of(&waiting, thread.clone()));
             // The start shows its error ended once its clear was attempted, told or not.
-            let ended = waiting
-                .thread
+            let ended = thread
                 .as_ref()
                 .map(|start| self.services.channel.mark_ended(start));
+            // Kept before the outcome line, whose append may fail; its own failure is reported
+            // after that line, so the notice is not attempted again.
+            let mut keeping = Ok(());
             match &posted {
-                Ok(message) => self.record_notice(&json!({
-                    "event": "error-notice", "failure": failure,
-                    "phase": waiting.phase, "outcome": "told",
-                    "at": time_of_ts(&message.ts), "message": message,
-                }))?,
+                Ok(message) => {
+                    if waiting.phase == Phase::Started {
+                        starts.insert(id.clone(), message.clone());
+                        keeping = self.store.write_isolated(ERROR_STARTS, &starts).map(drop);
+                        on_disk = starts.clone();
+                    }
+                    self.record_notice(&json!({
+                        "event": "error-notice", "failure": failure,
+                        "phase": waiting.phase, "outcome": "told",
+                        "at": crate::owner::delivered_at(message)
+                            .unwrap_or_else(jiff::Timestamp::now)
+                            .to_string(),
+                    }))?;
+                }
                 Err(_) => self.record_notice(&json!({
                     "event": "error-notice", "failure": failure,
                     "phase": waiting.phase, "outcome": "failed",
                     "at": jiff::Timestamp::now().to_string(),
                 }))?,
             }
-            let notice = |phase: &str| format!("{}@{}/{phase}", waiting.key, waiting.since);
+            keeping?;
+            let notice = |phase: &str| format!("{id}/{phase}");
             if let Err(e) = posted {
                 let phase = match waiting.phase {
                     Phase::Started => "started",
@@ -632,16 +616,36 @@ impl Daemon {
                 self.channel_error(&notice("cleared"), &e.0)?;
             }
         }
+        // A start's message is kept only while its error goes on or its clear waits.
+        let state = &self.errors.state;
+        starts.retain(|id, _| {
+            state
+                .open
+                .iter()
+                .any(|(key, o)| *id == format!("{key}@{}", o.since))
+                || state
+                    .waiting
+                    .iter()
+                    .any(|w| w.phase == Phase::Cleared && *id == format!("{}@{}", w.key, w.since))
+        });
+        if starts != on_disk {
+            self.store.write_isolated(ERROR_STARTS, &starts)?;
+        }
         Ok(())
     }
 
     /// Logs that Slack did not take what was sent for `notice`, its text masked and cut.
     fn channel_error(&self, notice: &str, error: &str) -> Result<(), DaemonError> {
-        let secrets: Vec<&str> = self.services.secrets.iter().map(String::as_str).collect();
         self.event(&json!({
-            "event": "channel-error", "notice": notice,
-            "error": cut(&crate::download::mask(error, &secrets)),
+            "event": "channel-error", "notice": notice, "error": self.masked_cut(error),
         }))
+    }
+
+    /// `text` masked, then cut to the length a failure's text is kept at, so a cut never leaves
+    /// part of a credential and a notice built from it stays one message.
+    pub(crate) fn masked_cut(&self, text: &str) -> String {
+        let secrets: Vec<&str> = self.services.secrets.iter().map(String::as_str).collect();
+        cut(&crate::download::mask(text, &secrets))
     }
 
     /// Applies a notice's outcome, then appends it with its own `at`. The attempt has already
@@ -653,7 +657,7 @@ impl Daemon {
     }
 
     /// The message a waiting notice posts, built from its line and masked.
-    fn notice_of(&self, waiting: &Waiting) -> Notice {
+    fn notice_of(&self, waiting: &Waiting, thread: Option<MessageRef>) -> Notice {
         let line = &waiting.line;
         let tracker = line
             .get("tracker")
@@ -695,7 +699,8 @@ impl Daemon {
             issue: None,
             text: crate::download::mask(&text, &secrets),
             preview: false,
-            thread: waiting.thread.clone(),
+            marker: None,
+            thread,
         }
     }
 
@@ -769,16 +774,6 @@ impl Daemon {
             ),
         )
     }
-}
-
-/// When Slack took a message, from its `ts`; now when the `ts` is not Slack's form.
-fn time_of_ts(ts: &str) -> String {
-    ts.split('.')
-        .next()
-        .and_then(|s| s.parse::<i64>().ok())
-        .and_then(|s| jiff::Timestamp::from_second(s).ok())
-        .unwrap_or_else(jiff::Timestamp::now)
-        .to_string()
 }
 
 /// An RFC 3339 time on this computer's clock: "13:41" today, else "Nov 26, 13:41".
