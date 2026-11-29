@@ -49,7 +49,7 @@ Render this shape at every requirements confirmation stop, whether or not the he
 
 | Section | Contents |
 |---------|----------|
-| **Scope** | Use the requester's and owner's words for the outcome, requirements and stated exclusions. Where the issue or existing behavior could reasonably put adjacent work in scope, name what you would leave out as your reading. |
+| **Scope** | Use the requester's and owner's words for the outcome, requirements and stated exclusions. |
 | **Decision evidence** | Each material observed fact with its source, followed by what that fact can change about scope, outcome, or cost |
 | **User decisions** | One question per convergence field below `ready` and per decision of the owner's part (Hearing Protocol Step 1), followed by the scope, outcome, or cost effects of its materially different answers |
 | **Workflow** | Rough cost band with the unknowns that remain, Structural Scale, and the selected document and workflow route |
@@ -79,4 +79,4 @@ A flow that produces neither document carries the record in its own context to t
 
 ## References
 
-- [references/criteria.md](references/criteria.md) — judgment rules per field, cost inputs, challenge intensity, solution-in-disguise test
+- [references/criteria.md](references/criteria.md) — judgment rules per field, cost inputs, interpreting cost, solution-in-disguise test

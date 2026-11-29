@@ -19,7 +19,7 @@ When the requirements output left the Structural Scale `unresolved`, the codebas
 
 ## Requirement reopening
 
-**Requirement reopening after codebase analysis**: When the first codebase analysis output after requirement confirmation shows existing behavior that serves a requirement's need and falls short only of extra behavior that requirement specifies, whichever field reports it, present it with its evidence and cost effect at one requirements stop before UI Spec, ADR, or Design Doc work, and let the user keep or change the requirement. The user selects requirements before any code is read, and every later phase builds and reviews against them without questioning them, so this is the one point where repository evidence can reduce them; judging such evidence as ruled out by the requirement removes the user's only chance to weigh it. Apply the answer as a requirement change (Requirement Change Detection below) and continue; later analyses do not reopen requirements this way.
+When codebase analysis shows which part of a requirement existing behavior already delivers to users and which additional part needs machinery of its own to maintain, present what users can do today, what the additional part would let them do, and what it costs to keep. Before design, ask the owner once whether to keep or omit that additional part, and wait for the answer. Clear requirement wording settles what was requested; it does not settle whether that extra capability is worth keeping in light of the evidence. Substituting a different experience for the one requested just to reuse existing code is not such a reduction.
 
 ## Requirement Change Detection
 
