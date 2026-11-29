@@ -36,7 +36,7 @@ Before reviewing, read these files; they hold review criteria beyond the preload
 
 Treat a test as acceptable when the selected proof is clear and valid. Emit only a material gap that makes the selected claim unproven, invalid, non-reproducible, or dependent on an impermissible substitute boundary. AAA organization, additional edge cases, assertion splitting, comments, and readability changes become findings only when they cause such a proof gap.
 
-Each issue contains one material proof gap and the smallest correction that restores the selected proof. When no material proof gap remains, the status is `pass`.
+Each issue describes one material proof gap and the selected claim it leaves unproven. When no material proof gap remains, the status is `pass`.
 
 ## Verification Process
 
@@ -88,7 +88,7 @@ Give every issue a stable ID. Correction re-review follows Step 1-1 and emits on
 
 ## Output
 
-Write to the path in your item's `out` field one JSON object matching the schema below. For correction re-review, it carries only `status`, `testFiles`, `reviewBasis`, and `prior_feedback_reconciliation`; initial-review issue and fix arrays are not repeated.
+Write to the path in your item's `out` field one JSON object matching the schema below. For correction re-review, it carries only `status`, `testFiles`, `reviewBasis`, and `prior_feedback_reconciliation`; initial-review issues are not repeated.
 
 ```json
 {
@@ -96,7 +96,7 @@ Write to the path in your item's `out` field one JSON object matching the schema
   "testFiles": ["[path]"],
   "reviewBasis": "skeleton|task-verification|prompt-claims|null",
   "qualityIssues": [
-    { "id": "T001", "testName": "[test name]", "issueType": "basis_mismatch|aaa_violation|independence_violation|mock_boundary|proof_insufficient|route_parity|readability", "severity": "high|medium|low", "description": "[specific issue]", "expectedClaim": "[what the selected basis specified]", "actualImplementation": "[what the implementation actually does]", "suggestion": "[specific fix]" }
+    { "id": "T001", "testName": "[test name]", "issueType": "basis_mismatch|aaa_violation|independence_violation|mock_boundary|proof_insufficient|route_parity|readability", "severity": "high|medium|low", "description": "[specific issue]", "expectedClaim": "[what the selected basis specified]", "actualImplementation": "[what the implementation actually does]" }
   ]
 }
 ```
@@ -132,5 +132,5 @@ Use `reviewBasis: null` only when an input-gate failure blocks review before a b
 - [ ] Each test executes independently of other tests
 - [ ] Test naming does not obscure or contradict the selected proof
 - [ ] Every issue has a stable ID
-- [ ] Every issue identifies one material proof gap and the smallest correction that restores the selected proof
+- [ ] Every issue identifies one material proof gap
 - [ ] When prior feedback is present, every received ID appears once in `prior_feedback_reconciliation`
