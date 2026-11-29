@@ -31,17 +31,9 @@ Estimate rough lifecycle cost from affected responsibilities, contract consumers
 
 Record `cost` as one evidence-supported band and its remaining unknowns. When an unresolved condition could raise the band, state that condition and the higher-band consequence in the existing cost evidence so scope confirmation exposes the trade-off. A flow declares `cost` out of scope only where its own steps say so.
 
-## Challenge intensity
+## Interpreting cost
 
-The band's only job is to select a row here, so cheap requirements stay cheap to accept.
-
-| Band | Meaning | Challenge |
-|------|---------|-----------|
-| `low-reversible` | Additive, flagged, or easily deleted | Record the fields and accept the requirement |
-| `medium` | Reverting would touch other work | Present cost and a lower-cost alternative when a materially distinct sufficient option exists |
-| `high-irreversible` | Public contract, persisted data shape, or dependency swap | Present the trade-off; obtain a user decision when a required outcome, explicit constraint or irreversible-action authority must change |
-
-Resolve repository-answerable uncertainty locally. Ask the user when a remaining unknown changes required scope, constraints or authority, or is the owner's part (Factory Rules, When the owner decides); otherwise record its cost effect and keep independent work moving.
+Use `low-reversible` for an easily removed change, `medium` when reversal touches other work, and `high-irreversible` for a public contract, persistent data shape or dependency swap. The band describes the implementation's lifetime burden. It neither establishes a user need nor settles a product choice. When the remaining choice changes the value users receive, use the governing outcome and the owner's words; take an unresolved trade-off to the owner. Resolve technical choices from repository evidence within that boundary.
 
 ## Solution-in-disguise test
 

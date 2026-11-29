@@ -80,7 +80,7 @@ Your evidence becomes the `scopeEvidence` and `costEvidence` fields of the outpu
 
 ## The orchestrator's judgment
 
-Retain the user's complete wording. Compare the scope evidence and cost evidence against that retained wording to judge requirement convergence and Structural Scale. The evidence answers an evidence target; the retained wording supplies product requirements and exclusions. Classify evaluation requests, speculative ideas, and prescribed mechanisms from that retained wording rather than from the collected evidence, because a classification produced while collecting evidence is inference presented in the same object as observation.
+Use the issue's problem and the existing user-facing contract to interpret its requested change. Attribute any added interaction to a need supported by those sources. If the change as requested meets the existing commitment, proceed. An additional behavior belongs in scope or in a question only if omitting it would break an identifiable promise to users. Interpret each promise under the conditions governing the feature it belongs to. Treat the visibility or convenience lost on purpose as part of the trade-off. If two supported needs really conflict, settle that point with the owner before work proceeds. A possibility raised by the factory alone belongs neither in the scope nor in a question.
 
 Build and judge the `convergence` record with the ovenspring-requirement-convergence skill. Run its hearing protocol at the requirements stop point. Collect evidence again only when an answer changes the repository analysis target or scope evidence; otherwise update the convergence and Structural Scale judgment directly.
 
