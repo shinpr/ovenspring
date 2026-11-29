@@ -276,27 +276,27 @@ pub fn sprint(store: &Store) -> Result<Option<SprintState>, DaemonError> {
     Ok(store.read_record(SPRINT)?)
 }
 
+/// The issue's record. It is saved under its own key, and callers act on a record by its key, so a
+/// record whose key is not its file name is corrupt: acting on it would reach another file.
 pub fn issue(store: &Store, key: &str) -> Result<Option<IssueRecord>, DaemonError> {
-    Ok(store.read_record(&crate::issues::record_path(key))?)
+    let path = crate::issues::record_path(key);
+    let record: Option<IssueRecord> = store.read_record(&path)?;
+    if let Some(r) = &record
+        && r.key() != key
+    {
+        return Err(StoreError::Corrupt {
+            path: store.root().join(&path).display().to_string(),
+            message: format!("its key {:?} is not its file name", r.key()),
+        }
+        .into());
+    }
+    Ok(record)
 }
 
-/// Every issue record. Each is saved under its own key, and callers act on a record by its key, so
-/// a record whose key is not its file name is corrupt: acting on it would reach another file.
 pub fn issues(store: &Store) -> Result<Vec<IssueRecord>, DaemonError> {
     let mut out = Vec::new();
-    for name in store.record_names("issues")? {
-        if let Some(r) = issue(store, &name)? {
-            if r.key() != name {
-                return Err(StoreError::Corrupt {
-                    path: store
-                        .root()
-                        .join(crate::issues::record_path(&name))
-                        .display()
-                        .to_string(),
-                    message: format!("its key {:?} is not its file name", r.key()),
-                }
-                .into());
-            }
+    for key in store.record_names("issues")? {
+        if let Some(r) = issue(store, &key)? {
             out.push(r);
         }
     }
@@ -356,8 +356,8 @@ mod tests {
     }
 
     // Behavior: `issues/ACME-1.json` holds a record whose key leads out of the issue directory ->
-    //     listing the issues refuses it as corrupt, naming its file, instead of returning a key the
-    //     daemon would read and write by.
+    //     reading it by its key, alone or in the listing, refuses it as corrupt, naming its file,
+    //     instead of returning a key the daemon would read and write by.
     #[test]
     fn an_issue_record_whose_key_is_not_its_file_name_is_corrupt() {
         let dir = tempfile::tempdir().unwrap();
@@ -365,11 +365,14 @@ mod tests {
         let record = IssueRecord::new("../../isolated/ready", "Escape", vec![]);
         store.write_record("issues/ACME-1.json", &record).unwrap();
 
-        let err = issues(&store).unwrap_err();
+        let by_key = issue(&store, "ACME-1").unwrap_err();
+        let listed = issues(&store).unwrap_err();
 
-        assert!(
-            matches!(&err, DaemonError::Store(StoreError::Corrupt { path, .. }) if path.ends_with("ACME-1.json")),
-            "{err:?}"
-        );
+        for err in [by_key, listed] {
+            assert!(
+                matches!(&err, DaemonError::Store(StoreError::Corrupt { path, .. }) if path.ends_with("ACME-1.json")),
+                "{err:?}"
+            );
+        }
     }
 }
