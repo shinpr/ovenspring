@@ -823,7 +823,12 @@ fn owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agre
             .map(String::as_str)
             == Some("requirements")
     });
-    assert_ne!(d.sprint().unwrap().unwrap().id, ended);
+    assert!(
+        env.events()
+            .iter()
+            .any(|e| e["event"] == "sprint-begun" && e["after"] == ended.as_str()),
+        "the sprint ended and the next one began after it"
+    );
     assert_eq!(
         agreements_checkout(&env, &ended),
         (false, false),
