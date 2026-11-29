@@ -68,8 +68,6 @@ Connect has four blocks. GitHub, Issues and Slack are checked against the real s
 
 "The app is not in channel …" means the invitation in step 4 is missing.
 
-An app created from an earlier manifest lacks the `reactions:write` bot scope, so a cleared error's message gets no ✅: add the scope under OAuth & Permissions (Bot Token Scopes), then reinstall the app to the workspace. Every notice still arrives without it.
-
 **Agents.** Choose Claude Code, Codex or OpenCode. Every role starts on that CLI, and you can give each role a different one later in Settings. The CLI runs as it is set up on this machine, so install it and sign in before you continue. Setup doesn't test it: a run that fails pauses the factory and shows the CLI's error.
 
 ### Run the product

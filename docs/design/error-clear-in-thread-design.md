@@ -128,7 +128,7 @@ An error's start (M-13, or M-08 for a CLI error) and its clear (M-14) are two un
 | Existing | `crates/daemon/src/events.rs` (`told`, `Notices::of`, `NoticeState`) | `Failed` state from `outcome: "failed"` |
 | Existing | `dashboard/src/app/events/EventLine.tsx`, `dashboard/src/api/types.gen.ts`, `dashboard/src/fixtures/events.ts`, `dashboard/src/app/events/EventsView.stories.tsx` | Told-line wording for `waiting` and `failed` |
 | Existing | `crates/integrations/tests/slack_contract.rs`, `crates/cli/tests/support/slack_stub.rs`, `crates/cli/tests/support/recording.rs`, `crates/cli/tests/errors_int.rs` | Contract and integration cases; stub `reactions.add`; recording channel `mark_ended` |
-| Existing | `docs/ui-spec/oven-spring-ui-spec.md`, `docs/GUIDE.md` | Placement, delivery and told-line wording; the scope note |
+| Existing | `docs/ui-spec/oven-spring-ui-spec.md` | Placement, delivery and told-line wording |
 | Existing | `docs/design/events-and-error-notices-design.md` | Revised in this design step: single attempt, no marker on error notices (GH-55-spec-39.md) |
 
 ### Integration Points
@@ -158,7 +158,7 @@ An error's start (M-13, or M-08 for a CLI error) and its clear (M-14) are two un
 | crates/daemon/src/errors.rs:deliver_error_notices | Where the clear goes, and its once-only guarantee | transform | The clear goes in its start's thread when the start was told in the channel in force, else top-level. The once-only guarantee across a lost answer is removed by the owner's answer (GH-55-spec-39.md): each notice gets one attempt, so no lookup in history or in the thread is made | crates/daemon/src/errors.rs:550-595; crates/integrations/src/channel/slack.rs:700-733,876-892; crates/cli/tests/support/slack_stub.rs:history_page (filters out messages with thread_ts) |
 | crates/daemon/src/errors.rs:Errors::apply | Knowing at delivery time whether the start was posted, and where | transform | When a start's post returns, its `MessageRef` is written to the isolated `error-starts.json` under `<key>@<since>`. Delivery reads it for the clear. A start told by the previous version has no entry, so its clear goes top-level. Old lines are not rewritten | crates/daemon/src/errors.rs:203-209 (error-notice only removes the Waiting), 571-579 (told line keeps at = time_of_ts(ts)), 739-746 (time_of_ts keeps whole seconds only) |
 | crates/daemon/src/errors.rs:deliver_error_notices:notices-switch | Notices switch governs reply and ✅ | preserve | The existing drop of a waiting M-14 while off also prevents the reply, and the ✅ is attempted only after a clear's attempt, so a dropped clear gets no ✅. That holds for an M-08 told while on too, as the owner answered | crates/daemon/src/errors.rs:131-137 (Waiting::pauses), 412-418 (cli start notice "pause"), 554-561; sources/answers/GH-55-spec-34.md (Answer) |
-| crates/integrations/src/channel/slack.rs:app_manifest | reactions:write scope and existing installs | transform | The manifest adds `reactions:write`. Existing installs get every notice without the ✅. `docs/GUIDE.md`'s Slack step gets one sentence on adding the scope to an existing app | crates/integrations/src/channel/slack.rs:355-370; crates/integrations/tests/slack_contract.rs:860-880 (asserts the scope list); crates/server/src/setup.rs:308 (setup page serves this manifest); docs/GUIDE.md:59-67 (setup steps; lists no bot scopes) |
+| crates/integrations/src/channel/slack.rs:app_manifest | reactions:write scope and existing installs | transform | The manifest adds `reactions:write`. Existing installs get every notice without the ✅. `docs/GUIDE.md` is unchanged: its setup steps create the app from this manifest, which now carries the scope, and the step for an existing app belongs in the release notes of the version that ships it | crates/integrations/src/channel/slack.rs:355-370; crates/integrations/tests/slack_contract.rs:860-880 (asserts the scope list); crates/server/src/setup.rs:308 (setup page serves this manifest); docs/GUIDE.md:59-67 (setup steps; lists no bot scopes) |
 | crates/daemon/src/errors.rs:deliver_error_notices:refusal | A failed reaction and the stop-on-refusal rule | transform | The stop-on-refusal rule and the in-memory `refused_notices` set are removed: a refused notice is recorded `failed` and the pass goes on to the next notice. A failed ✅ is logged once and changes no recorded outcome | crates/daemon/src/errors.rs:551-552,582-592; crates/integrations/src/channel/mod.rs:157-159 (ChannelError is a plain String); crates/integrations/src/channel/slack.rs:595-611 (call maps a not-ok answer to "Slack <method>: <error>"), 463-468 (check_setup precedent: e.0.ends_with("not_in_channel")) |
 | crates/daemon/src/events.rs:told | Events page told state reads error-notice lines | transform | `told` reads `outcome: "failed"` as a new `Failed` state. `waiting` now means not attempted yet, and its words drop the resend promise. `told` and `off` are unchanged | crates/daemon/src/events.rs:110-155,535-572; docs/ui-spec/oven-spring-ui-spec.md:373 (Told vocabulary) |
 | crates/integrations/src/channel/slack.rs:message_event | Threads on Error messages and inbound events | preserve | The factory's reply has `bot_id` and is dropped by the parser. An owner's reply in an Error message's thread stays `ChannelEvent::Said` | crates/integrations/src/channel/slack.rs:117-123 (messages with bot_id are ignored); crates/integrations/src/channel/mod.rs:136-142 (ChannelEvent::Said for replies in threads whose root carries no decision) |
@@ -294,7 +294,7 @@ deliver_error_notices (each waiting notice, in order):
    - `docs/design/factory-core-design.md` (Exceptions, recovery and resilience): revised in this design step. M-08 is the CLI start's notice, attempted once, with no marker.
    - `docs/design/owner-interface-design.md` (External Resources Used, Slack; Channel interface): revised in this design step. It now lists `reactions.add`, the `reactions:write` scope and `mark_ended`.
    - The UI Spec: updated in Implementation Order, step 4.
-   - `docs/GUIDE.md`: updated in Implementation Order, step 4.
+   - `docs/GUIDE.md`: unchanged. It describes setup as it is now, and its app comes from the manifest that carries the scope; adding the scope to an existing app goes in the release notes.
 
 Added design surface:
 
@@ -482,7 +482,6 @@ System Invariants:
      - the AC-077 row's note;
      - the Told vocabulary rows: "Waiting for Slack" becomes "Not told yet." for a notice not attempted yet; a new row, "Slack did not confirm", reads "Not told: Slack did not confirm the message.";
      - a change-history row.
-   - `docs/GUIDE.md`, Slack step, one sentence: an app created before this version needs the `reactions:write` bot scope added under OAuth & Permissions, and a reinstall, to show the ✅; every notice arrives without it.
    - Prerequisites: 2 (wording matches behavior).
 
 ### Migration Strategy
@@ -574,7 +573,7 @@ Daemon plus the real Slack adapter on `SlackStub`:
 | Risk | Impact | Probability | Mitigation |
 |------|--------|-------------|------------|
 | The start's thread cannot take a reply (an admin locked it), so the clear's one attempt fails | Low | Low | `failed` line and `channel-error` on Events; the error's clear still shows on Events |
-| Existing installs never get the ✅ because the owner does not reinstall the app | Low | Medium | Every notice still arrives. GUIDE says how to add the scope, and each clear's `channel-error` names `missing_scope` |
+| Existing installs never get the ✅ because the owner does not reinstall the app | Low | Medium | Every notice still arrives. The release notes of the version that ships this say how to add the scope, and each clear's `channel-error` names `missing_scope` |
 
 ## References
 

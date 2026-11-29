@@ -242,7 +242,7 @@ fn bring_origin_back(env: &Env) {
 // @dependency: daemon (restart included), store, real `Slack` over `SlackStub` (lost-answer mode),
 //     FakeGitHub
 #[test]
-fn github_out_of_reach_is_told_once_when_it_starts_and_once_when_it_clears_across_a_lost_answer_and_a_restart()
+fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_across_a_lost_answer_and_a_restart()
  {
     let env = Env::new();
     env.configure("");
@@ -2550,8 +2550,7 @@ fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_
 }
 
 #[test]
-fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_and_check_mark_while_notices_are_off()
- {
+fn a_told_m13_s_clear_is_dropped_with_no_reply_and_no_check_mark_while_error_notices_are_off() {
     let env = Env::new();
     env.configure("[notices]\nerrors = false\n");
     let since = jiff::Timestamp::now().to_string();

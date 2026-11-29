@@ -28,6 +28,11 @@ const ERROR_STARTS: &str = "error-starts.json";
 
 type ErrorStarts = BTreeMap<String, MessageRef>;
 
+/// An occurrence's key in `ERROR_STARTS`.
+fn start_id(key: ErrorKey, since: &str) -> String {
+    format!("{key}@{since}")
+}
+
 /// What an earlier version kept of the services failing to answer, imported once at start.
 const UNANSWERED: &str = "services-unanswered.json";
 
@@ -562,7 +567,7 @@ impl Daemon {
         let mut starts: ErrorStarts = self.store.read_isolated(ERROR_STARTS)?.unwrap_or_default();
         let mut on_disk = starts.clone();
         for waiting in self.errors.state.waiting.clone() {
-            let id = format!("{}@{}", waiting.key, waiting.since);
+            let id = start_id(waiting.key, &waiting.since);
             let failure = json!({"key": waiting.key.to_string(), "since": waiting.since});
             if !self.config.notices.errors && !waiting.pauses() {
                 self.record_notice(&json!({
@@ -627,11 +632,11 @@ impl Daemon {
             state
                 .open
                 .iter()
-                .any(|(key, o)| *id == format!("{key}@{}", o.since))
+                .any(|(key, o)| *id == start_id(*key, &o.since))
                 || state
                     .waiting
                     .iter()
-                    .any(|w| w.phase == Phase::Cleared && *id == format!("{}@{}", w.key, w.since))
+                    .any(|w| w.phase == Phase::Cleared && *id == start_id(w.key, &w.since))
         });
         if starts != on_disk {
             self.store.write_isolated(ERROR_STARTS, &starts)?;
