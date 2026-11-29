@@ -178,6 +178,9 @@ pub struct Daemon {
     pub(crate) store: Store,
     codex_user: CodexUserConfig,
     pub(crate) services: Services,
+    /// The Slack channel the services were built for. A configuration read since may name
+    /// another, until the caller rebuilds them.
+    pub(crate) services_channel: String,
     pub(crate) running: HashMap<String, Running>,
     attempts: HashMap<String, u32>,
     /// Each item's transient launch failures in a row, which `RETRIES` bounds.
@@ -275,6 +278,7 @@ impl Daemon {
     pub fn new(parts: Parts) -> Daemon {
         let pause_announced = parts.store.halt_file().exists();
         Daemon {
+            services_channel: parts.config.slack.channel.clone(),
             paths: parts.paths,
             config: parts.config,
             store: parts.store,
@@ -314,9 +318,10 @@ impl Daemon {
         &self.config
     }
 
-    /// Replaces the services after the owner changed a connection or its credentials; dropping
-    /// the old channel closes its Slack connection.
+    /// Replaces the services, built from the configuration in force, after the owner changed a
+    /// connection or its credentials; dropping the old channel closes its Slack connection.
     pub fn replace_services(&mut self, services: Services) {
+        self.services_channel = self.config.slack.channel.clone();
         if let Some(run) = self.filter_run.as_mut() {
             run.secrets.extend(services.secrets.iter().cloned());
         }
@@ -329,10 +334,8 @@ impl Daemon {
 
     /// Reads the configuration again when its file changed, so a setting saved from the dashboard
     /// applies from the next launch. A file that does not hold a valid configuration
-    /// leaves the last one in force and is logged once. Each pass reads it first; a caller that
-    /// rebuilds the services from the configuration reads it before that, so a pass never posts
-    /// through a channel the configuration has left.
-    pub fn reload_config(&mut self) -> Result<(), DaemonError> {
+    /// leaves the last one in force and is logged once.
+    fn reload_config(&mut self) -> Result<(), DaemonError> {
         let path = self.paths.repo.join(ovenspring_core::config::CONFIG_FILE);
         let text = fs::read_to_string(&path).map_err(StoreError::io(&path))?;
         if self.config_text.as_deref() == Some(text.as_str()) {
@@ -940,10 +943,9 @@ impl Daemon {
                     (None, Some(_)) => format!("the agent on the sprint ({})", item.front.step),
                     (None, None) => format!("the agent of {}", item.front.step),
                 };
-                // Cut at its source: the pause, its `paused` line and its M-08 all name this reason.
                 let reason = format!(
                     "{launch} stopped with an error: {}",
-                    self.masked_cut(message.trim().trim_end_matches('.'))
+                    message.trim().trim_end_matches('.')
                 );
                 let cli = run.launch.cli;
                 // The start line commits the pause: a pause it records and does not complete here

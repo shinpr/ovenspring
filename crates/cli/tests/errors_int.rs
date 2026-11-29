@@ -905,7 +905,7 @@ const REASON: &str =
 
 /// `events.jsonl` as an earlier run left it: ACME-123 begun, then a `cli-claude` start line
 /// recorded and the daemon stopped before the factory was paused.
-fn seed_unpaused_cli_start(env: &Env, slack: &SlackStub) -> String {
+fn seed_unpaused_cli_start(env: &Env, slack: &SlackStub, reason: &str) -> String {
     let gh = passing_github(env);
     started(env, on_slack(&gh, slack, None))
         .begin_issue("ACME-123", "Export", vec![])
@@ -917,7 +917,7 @@ fn seed_unpaused_cli_start(env: &Env, slack: &SlackStub) -> String {
             "event": "launch-error", "item": "requirements-ACME-123", "cli": "claude",
             "error": "Claude AI usage limit reached", "at": since,
             "failure": {"key": "cli-claude", "since": since, "cause": "Claude AI usage limit reached",
-                        "start": true, "notice": "pause", "reason": REASON},
+                        "start": true, "notice": "pause", "reason": reason},
         }))
         .unwrap();
     since
@@ -1006,24 +1006,28 @@ fn an_agent_cli_error_whose_text_holds_a_credential_pauses_once_with_the_masked_
     );
 }
 
-// A CLI's diagnostic can be longer than one Slack message holds: its M-08 is still one post, so
-// its one attempt is one message the clear can reply to.
+// A CLI's diagnostic can be longer than one Slack message holds, and a previous version recorded
+// it whole in the pause reason: its M-08 is still one post, so its one attempt is one message the
+// clear can reply to.
 #[test]
-fn an_agent_cli_error_with_a_diagnostic_longer_than_one_message_is_told_by_one_m08_post() {
+fn an_agent_cli_error_recorded_with_a_diagnostic_longer_than_one_message_is_told_by_one_m08_post() {
     let env = Env::new();
     env.configure("");
-    let diagnostic = "x".repeat(13_000);
-    env.script_agents(&json!({
-        "requirements@ACME-123": [{"fail": "fatal", "message": diagnostic}],
-        "codebase-analysis": [{"hang": true}],
-    }));
-    let gh = passing_github(&env);
+    env.script_agents(
+        &json!({"requirements": [ok_requirements()], "codebase-analysis": [{"hang": true}]}),
+    );
     let slack = SlackStub::default();
+    let prefix = "the agent on ACME-123 (requirements) stopped with an error: ";
+    seed_unpaused_cli_start(&env, &slack, &format!("{prefix}{}", "x".repeat(13_000)));
+    let gh = passing_github(&env);
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
-    let (key, _) = cli_start(&env);
-    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
+
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| told(&env, "cli-claude", "started") == 1,
+    );
 
     let posts = slack.calls("chat.postMessage");
     assert_eq!(
@@ -1031,23 +1035,17 @@ fn an_agent_cli_error_with_a_diagnostic_longer_than_one_message_is_told_by_one_m
         1,
         "one post, with no continuation in its thread"
     );
-    assert!(
-        posts[0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Oven Spring paused because the agent on ACME-123 (requirements) stopped with an error: xxx"),
-        "{}",
-        posts[0]["text"]
-    );
-    let paused = paused_lines(&env);
-    assert_eq!(paused.len(), 1, "{paused:?}");
     assert_eq!(
-        paused[0]["reason"],
-        format!(
-            "the agent on ACME-123 (requirements) stopped with an error: {}",
-            "x".repeat(300)
-        )
+        posts[0]["text"],
+        m08_text(&format!("{prefix}{}", "x".repeat(300 - prefix.len())))
     );
+}
+
+/// M-08 as the UI Spec words it for `reason`.
+fn m08_text(reason: &str) -> String {
+    format!(
+        "Oven Spring paused because {reason}.\nAgents already at work finish their step; nothing new starts. To start again, mention me with `!resume`."
+    )
 }
 
 #[test]
@@ -1100,7 +1098,7 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_notices_are_off_a
     env.configure("[notices]\nerrors = false\n");
     env.script_agents(&json!({"codebase-analysis": [{"hang": true}]}));
     let slack = SlackStub::default();
-    let since = seed_unpaused_cli_start(&env, &slack);
+    let since = seed_unpaused_cli_start(&env, &slack, REASON);
     seed(&env, &[tracker_unreachable_start(&since)]);
     let gh = passing_github(&env);
     let tracker = Arc::new(RecordingTracker::default());
@@ -1140,7 +1138,7 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_when_the_daemon_stopped
         &json!({"requirements": [ok_requirements()], "codebase-analysis": [{"hang": true}]}),
     );
     let slack = SlackStub::default();
-    seed_unpaused_cli_start(&env, &slack);
+    seed_unpaused_cli_start(&env, &slack, REASON);
     let gh = passing_github(&env);
     let mut d = started(&env, on_slack(&gh, &slack, None));
 
@@ -2443,12 +2441,13 @@ fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_w
 // AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "If the start
 //     was told in a channel other than the one in force, then the system shall post the M-14 at
 //     top level in the channel in force."
-// Behavior: a start told in the configured channel -> the owner saves another channel -> the
-//     daemon's loop reads the configuration and rebuilds Slack for it, then the pass delivers the
-//     clear -> one M-14, top level in the new channel; the ✅ on the start in the old one.
+// Behavior: a start told in the configured channel -> the owner saves another channel, which
+//     the pass reads while Slack is still the old channel's -> nothing is attempted -> the
+//     daemon's loop rebuilds Slack for the new channel and the next pass delivers the clear ->
+//     one M-14, top level in the new channel; the ✅ on the start in the old one.
 // @lane: integration
-// @dependency: daemon (`reload_config`, `replace_services`), store, `config.toml`, real `Slack`
-//     over `SlackStub`
+// @dependency: daemon (`tick`, `replace_services`), store, `config.toml`, real `Slack` over
+//     `SlackStub`
 #[test]
 fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top_level_there() {
     const SECOND_CHANNEL: &str = "C0SECOND001";
@@ -2474,8 +2473,11 @@ fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top
     )
     .unwrap();
 
-    // The order of the daemon's loop: the configuration, then the services it names, then a pass.
-    d.reload_config().unwrap();
+    // The save lands after the loop compared its connections: this pass reads it on the old Slack.
+    d.tick().unwrap();
+    assert_eq!(error_messages(&slack), Vec::<Value>::new());
+    assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
+    // The loop's next turn sees the changed connection and rebuilds Slack before its pass.
     d.replace_services(ovenspring_daemon::Services {
         channel: slack.channel_on(SECOND_CHANNEL),
         ..on_slack(&gh, &slack, None)

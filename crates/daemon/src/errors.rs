@@ -554,6 +554,11 @@ impl Daemon {
     /// notices after it are still attempted. A clear goes in the thread of its start's message, as
     /// `ERROR_STARTS` keeps it, and that message then shows the error ended.
     pub(crate) fn deliver_error_notices(&mut self) -> Result<(), DaemonError> {
+        // The configuration names a channel the services were not built for: the notices wait,
+        // unattempted, for the services of the channel in force.
+        if self.services_channel != self.config.slack.channel {
+            return Ok(());
+        }
         let mut starts: ErrorStarts = self.store.read_isolated(ERROR_STARTS)?.unwrap_or_default();
         let mut on_disk = starts.clone();
         for waiting in self.errors.state.waiting.clone() {
@@ -643,7 +648,7 @@ impl Daemon {
 
     /// `text` masked, then cut to the length a failure's text is kept at, so a cut never leaves
     /// part of a credential and a notice built from it stays one message.
-    pub(crate) fn masked_cut(&self, text: &str) -> String {
+    fn masked_cut(&self, text: &str) -> String {
         let secrets: Vec<&str> = self.services.secrets.iter().map(String::as_str).collect();
         cut(&crate::download::mask(text, &secrets))
     }
@@ -758,7 +763,12 @@ impl Daemon {
                     .pointer("/failure/reason")
                     .and_then(Value::as_str)
                     .unwrap_or(cause);
-                return (NoticeKind::Paused, crate::owner::pause_text(reason));
+                // Cut where the M-08 is built, so a reason recorded by any version posts as one
+                // message.
+                return (
+                    NoticeKind::Paused,
+                    crate::owner::pause_text(&self.masked_cut(reason)),
+                );
             }
         };
         let events_link = self
