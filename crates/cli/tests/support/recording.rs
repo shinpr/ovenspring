@@ -60,7 +60,8 @@ impl RecordingChannel {
         sent.push(s);
         MessageRef {
             channel: "C-TEST".into(),
-            ts: format!("{}.000", sent.len()),
+            // A Slack `ts` is the Unix time it was taken: reminders count their cadence from it.
+            ts: format!("{}.{:06}", unix_seconds(), sent.len()),
             permalink: Some(format!(
                 "https://slack.test/archives/C-TEST/p{}",
                 sent.len()
@@ -116,6 +117,12 @@ impl Channel for RecordingChannel {
             .map(|mut q| q.drain(..).collect())
             .unwrap_or_default()
     }
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// A tracker that serves the issues a test gives it and keeps what it was asked to do.

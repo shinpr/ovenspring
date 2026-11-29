@@ -187,8 +187,9 @@ pub struct Daemon {
     pub(crate) timing: Timing,
     last_poll: Option<Instant>,
     last_tracker_poll: Option<Instant>,
-    /// Earliest time another owner reminder could be due.
-    next_reminder_check: Instant,
+    /// The latest time the owner's waits were checked for a due reminder; a check covers the time
+    /// since.
+    last_reminder_check: jiff::Timestamp,
     /// Whether the tracker has answered since start.
     pub(crate) tracker_read: bool,
     pub(crate) open_issues: Vec<ovenspring_integrations::tracker::TrackerIssue>,
@@ -287,7 +288,7 @@ impl Daemon {
             timing: parts.timing,
             last_poll: None,
             last_tracker_poll: None,
-            next_reminder_check: Instant::now() + parts.timing.remind,
+            last_reminder_check: jiff::Timestamp::now(),
             tracker_read: false,
             open_issues: Vec::new(),
             tracker_issues: Vec::new(),
@@ -509,7 +510,7 @@ impl Daemon {
         self.settle_part("canceling the issues the owner canceled", r)?;
         let r = self.announce_pause();
         self.settle_part("announcing the pause", r)?;
-        let r = self.remind_owner();
+        let r = self.remind_owner(jiff::Timestamp::now());
         self.settle_part("reminding the owner", r)?;
         let r = self.check_prerequisites();
         self.settle_part("checking the prerequisites", r)?;
@@ -553,7 +554,7 @@ impl Daemon {
         self.settle_part("repairing the board", r)?;
         let r = self.reconcile_sprint();
         self.settle_part("repairing the sprint's item", r)?;
-        let r = self.deliver_decisions();
+        let r = self.deliver_waits();
         self.settle_part("sending the owner's decisions", r)?;
         let r = self.launch_open();
         self.settle_part("launching steps", r)?;

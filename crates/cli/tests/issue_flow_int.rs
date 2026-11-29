@@ -34,6 +34,7 @@ use support::scripts::{
     always_passing, designed, filed_steps, implement_run, quality_pass, requiring_test, stage,
     straight,
 };
+use support::slack_stub::{CHANNEL, SlackStub};
 use support::{Env, QUICK, daemon, daemon_timed, git, push_as_person, run_until, services};
 
 const CONFIG: &str = r#"
@@ -846,91 +847,6 @@ fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_is
         },
     );
     assert_the_answer_reaches_the_leads_next_item(&env, &d);
-}
-
-// AC: PRD AC-068: "While a decision waits on the owner, the factory reminds them once an hour, in
-//     one message listing everything that waits with where to answer."
-// Behavior: ACME-123's lead asks the owner and the question waits -> once the reminder interval
-//     passes, one message lists ACME-123 with the link to its question -> it does not repeat before
-//     the next interval.
-// @lane: integration
-// @dependency: daemon, owner channel, RecordingChannel, fake agent
-#[test]
-fn a_question_that_waits_on_the_owner_is_reminded_in_one_message_per_interval() {
-    let env = Env::new();
-    env.configure(CONFIG);
-    env.add_branch("develop");
-    env.script_agents(&returned_comment_script());
-    let channel = Arc::new(RecordingChannel::default());
-    let mut d = daemon_timed(
-        &env,
-        services(
-            Arc::new(github_with_two_writer_comments(&env)),
-            channel.clone(),
-            Arc::new(RecordingTracker::default()),
-        ),
-        ovenspring_daemon::Timing {
-            remind: std::time::Duration::from_millis(300),
-            ..QUICK
-        },
-    );
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| matches!(stage(d, "ACME-123"), Stage::LeadAsking { .. }),
-    );
-    let reminders = |channel: &RecordingChannel| -> Vec<String> {
-        channel
-            .sent()
-            .into_iter()
-            .filter_map(|m| match m {
-                Sent::Notice(n) if n.kind == NoticeKind::Reminder => Some(n.text),
-                Sent::Notice(_)
-                | Sent::Decision(_)
-                | Sent::Reply { .. }
-                | Sent::Attached { .. }
-                | Sent::Resolved { .. }
-                | Sent::Told { .. } => None,
-            })
-            .collect()
-    };
-    let question = the_posted_spec_question(&d, &channel);
-    let mut second = d
-        .decisions()
-        .unwrap()
-        .into_iter()
-        .find(|x| x.id == question)
-        .unwrap();
-    let link = second.message.as_ref().unwrap().permalink.clone().unwrap();
-    let before = reminders(&channel).len();
-
-    std::thread::sleep(std::time::Duration::from_millis(350));
-    // A second delivered question appears just as the older question becomes due.
-    second.id = "ACME-123-spec-second".into();
-    let second_link = "https://slack.test/second";
-    second.message.as_mut().unwrap().permalink = Some(second_link.into());
-    d.store()
-        .write_isolated(&format!("decisions/{}.json", second.id), &second)
-        .unwrap();
-    d.tick().unwrap();
-    d.tick().unwrap();
-
-    let sent = reminders(&channel);
-    assert_eq!(sent.len(), before + 1, "{sent:?}");
-    assert_eq!(
-        sent.last().unwrap(),
-        &format!("Still waiting for you:\n- [ACME-123: Export order history]({link})")
-    );
-
-    std::thread::sleep(std::time::Duration::from_millis(350));
-    d.tick().unwrap();
-    let sent = reminders(&channel);
-    assert_eq!(sent.len(), before + 2);
-    let bundled = sent.last().unwrap();
-    assert!(bundled.contains(&link) && bundled.contains(second_link));
 }
 
 /// ACME-123 and ACME-124 pass every step, except that ACME-123's review response applies its
@@ -4773,4 +4689,862 @@ fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_desig
         ),
         doc
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// GH-51: each wait on the owner is reminded in its own asking message's thread, on its own hourly
+// cadence counted from that message's Slack `ts`, and nothing is posted at the top level.
+// Design: docs/design/owner-reminder-threads-design.md (§ Acceptance Criteria, § Test Boundaries >
+// Integration Verification Points 1-5). PRD AC-068 (docs/prd/oven-spring-prd.md).
+//
+// Shared constraints for every GH-51 test below:
+// - Slack is substituted only at the `Channel` adapter: `RecordingChannel` (a reminder is
+//   `Sent::Reply { thread, text }`), or the real `Slack` adapter over `SlackStub` where a refused
+//   post or a lost answer is the case. Daemon, store, flow and the dashboard server stay real.
+// - `RecordingChannel` stamps `ts` as `"{unix seconds}.{seq:06}"`, so a message's delivery time is
+//   the real time it was sent. A known delivery age is set by writing a record whose `message.ts`
+//   is in the past.
+// - The reminder interval is `QUICK`'s hour, so the ticks' own checks at the real time find
+//   nothing due; each reminder check a test observes runs at a time it chooses
+//   (`Daemon::remind_owner`). Only the test of reminders while paused waits for a real due time,
+//   to observe that the tick runs the check.
+// - A reminder is exactly the text "Still waiting for you." (no `<@` mention).
+// `reminder_due`'s window arithmetic (k = 0; first due time after last check; due time before last
+// check; several due times between two checks) is unit-test proof in crates/daemon/src/owner.rs
+// (design § Integration Verification Points 6), not repeated here.
+
+// AC: owner-reminder-threads-design.md § AC (AC-068): "While a delivered decision waits on the
+//     owner, the system shall reply "Still waiting for you." in that decision message's thread at
+//     the first check at or after each `delivered + k × interval` (k ≥ 1). It shall post no reply
+//     before `delivered + interval`." "While two waits were delivered at different times, the
+//     system shall remind each on its own cadence, each in its own thread." "The system shall post
+//     no reminder as a message of its own in the channel, and no reminder shall mention anyone."
+// Behavior: ACME-123's question is delivered through the real flow (Pending, `message.ts` = Q); a
+//     second Pending decision is written with `message.ts` = S = Q + interval / 2 -> checks at
+//     Q + interval − 1 s, Q + interval, Q + interval + 1 s, S + interval − 1 s, S + interval and
+//     Q + 2 × interval reply in none, Q, none, none, S and Q -> no notice is added.
+// @lane: integration
+// @dependency: daemon (flow, remind_owner), store, fake agent, RecordingChannel
+#[test]
+fn each_question_that_waits_is_reminded_in_its_own_thread_on_its_own_cadence() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&returned_comment_script());
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon(
+        &env,
+        services(
+            Arc::new(github_with_two_writer_comments(&env)),
+            channel.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.begin_issue("ACME-123", "Export order history", vec![])
+        .unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| matches!(stage(d, "ACME-123"), Stage::LeadAsking { .. }),
+    );
+    let question = the_posted_spec_question(&d, &channel);
+    let mut second = d
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == question)
+        .unwrap();
+    let q = second.message.as_ref().unwrap().ts.clone();
+    let q_at = sent_at(&q);
+    let s_at = q_at + interval() / 2;
+    let s = format!("{}.000777", s_at.as_second());
+    second.id = "ACME-123-spec-second".into();
+    second.message.as_mut().unwrap().ts = s.clone();
+    d.store()
+        .write_isolated(&format!("decisions/{}.json", second.id), &second)
+        .unwrap();
+    let notices_before = notices(&channel);
+    let replies = || reply_threads(&channel);
+
+    let checks = [
+        (q_at + interval() - SECOND, vec![]),
+        (q_at + interval(), vec![q.clone()]),
+        (q_at + interval() + SECOND, vec![]),
+        (s_at + interval() - SECOND, vec![]),
+        (s_at + interval(), vec![s.clone()]),
+        (q_at + interval() * 2, vec![q.clone()]),
+    ];
+
+    for (at, replied) in checks {
+        assert_eq!(check_at(&mut d, &replies, at), replied, "the check at {at}");
+    }
+    assert_eq!(replies(), [q.clone(), s, q], "no reply outside the checks");
+    assert_eq!(
+        notices(&channel),
+        notices_before,
+        "no reminder is a message of its own"
+    );
+}
+
+// AC: owner-reminder-threads-design.md § Non-Functional Requirements: "Due times that fall while
+//     the daemon is not running produce no reply, and the next due time after start produces
+//     one." § Migration Strategy: a Pending decision written before this change keeps its original
+//     cadence from `message.ts` with no write.
+// Behavior: the state holds a Pending decision record (no field beyond today's `DecisionRecord`)
+//     whose `message.ts` = T = start − 1.5 × interval -> a new `Daemon` starts -> a check at
+//     T + 2 × interval − 1 s replies in none (T + interval fell before start) -> a check at
+//     T + 2 × interval replies in T -> the decision record is unwritten.
+// @lane: integration
+// @dependency: daemon (new instance on existing state, remind_owner), store, RecordingChannel
+#[test]
+fn a_question_carried_over_a_restart_is_reminded_at_its_next_due_time() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    let ts = format!(
+        "{}.000100",
+        (jiff::Timestamp::now() - interval() * 3 / 2).as_second()
+    );
+    let decision = pending_decision(&ts);
+    store.write_isolated(DECISION_FILE, &decision).unwrap();
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon(&env, services_on(&env, channel.clone()));
+    let replies = || reply_threads(&channel);
+    let delivered = sent_at(&ts);
+
+    let before = check_at(&mut d, &replies, delivered + interval() * 2 - SECOND);
+    let at_next = check_at(&mut d, &replies, delivered + interval() * 2);
+
+    assert_eq!(
+        before,
+        Vec::<String>::new(),
+        "the due time before start is not made up"
+    );
+    assert_eq!(at_next, std::slice::from_ref(&ts));
+    assert_eq!(
+        store
+            .read_isolated::<serde_json::Value>(DECISION_FILE)
+            .unwrap(),
+        Some(decision),
+        "the carried-over decision keeps its message and cadence, unwritten"
+    );
+}
+
+// AC: owner-reminder-threads-design.md § AC (AC-068): "While the factory is paused, the system
+//     shall keep reminding waits on the same cadence." "While the working agreements' pull request
+//     waits to merge, the system shall post no reminder for it."
+// Behavior: the halt file, a sprint applying the working agreements whose pull request waits to
+//     merge (records as dashboard_int.rs `applying_agreements` writes them, `merge.by = "owner"`),
+//     and a Pending decision delivered now, with a 2 s interval -> the daemon ticks until a reply
+//     is sent -> the one message sent is a reminder in the decision's thread, and the factory is
+//     still paused.
+// @lane: integration
+// @dependency: daemon tick (remind_owner before the halt check), store, halt file,
+//     RecordingChannel
+#[test]
+fn a_question_is_reminded_by_the_tick_while_the_factory_is_paused() {
+    // A Slack `ts` has whole seconds, so the shortest interval a due time can follow is 2 s.
+    const REMIND: std::time::Duration = std::time::Duration::from_secs(2);
+    let env = Env::new();
+    env.configure(&format!("{CONFIG}[merge]\nby = \"owner\"\n"));
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    store
+        .write_record(
+            "sprint.json",
+            &ovenspring_core::sprint::SprintState {
+                id: "20261124-2113".into(),
+                stage: ovenspring_core::sprint::SprintStage::ApplyingAgreements,
+                plan: None,
+                review: None,
+                agreements_pr: Some(9),
+                agreements_url: Some("https://github.com/acme/storefront/pull/9".into()),
+                agreements_need_approval: false,
+                agreements_pushed_at: None,
+                started_at: Some("2026-11-24T12:13:00Z".into()),
+                ended_at: None,
+                failed: None,
+                failure: None,
+                resume: None,
+            },
+        )
+        .unwrap();
+    let ts = format!("{}.000100", jiff::Timestamp::now().as_second());
+    store
+        .write_isolated(DECISION_FILE, &pending_decision(&ts))
+        .unwrap();
+    std::fs::write(store.halt_file(), "lunch\n").unwrap();
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon_timed(
+        &env,
+        services_on(&env, channel.clone()),
+        ovenspring_daemon::Timing {
+            remind: REMIND,
+            ..QUICK
+        },
+    );
+
+    let deadline = std::time::Instant::now() + REMIND * 10;
+    while channel.sent().is_empty() && std::time::Instant::now() < deadline {
+        d.tick().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    assert_eq!(
+        channel.sent(),
+        vec![Sent::Reply {
+            thread: ts,
+            text: "Still waiting for you.".into(),
+        }],
+        "one reply in the question's thread, and nothing about the agreements' pull request"
+    );
+    assert!(d.halt_file().exists(), "still paused");
+}
+
+// AC: owner-reminder-threads-design.md § Non-Functional Requirements → Reminder cadence: "A check
+//     posts at most one reply per wait, and only when at least one of that wait's due times falls
+//     after the previous check and no later than this one."
+// Behavior: a Pending decision delivered at T -> a check at T + interval replies in T -> the clock
+//     is set back: a check at T + interval − 30 min and then one at T + interval + 1 s reply in
+//     none -> a check at T + 2 × interval replies in T.
+// @lane: integration
+// @dependency: daemon (remind_owner), store, RecordingChannel
+#[test]
+fn a_clock_set_back_does_not_remind_the_same_due_time_twice() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    let ts = format!("{}.000100", jiff::Timestamp::now().as_second());
+    store
+        .write_isolated(DECISION_FILE, &pending_decision(&ts))
+        .unwrap();
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon(&env, services_on(&env, channel.clone()));
+    let replies = || reply_threads(&channel);
+    let delivered = sent_at(&ts);
+    let set_back = delivered + interval() - jiff::SignedDuration::from_mins(30);
+
+    let checks = [
+        (delivered + interval(), vec![ts.clone()]),
+        (set_back, vec![]),
+        (delivered + interval() + SECOND, vec![]),
+        (delivered + interval() * 2, vec![ts.clone()]),
+    ];
+
+    for (at, replied) in checks {
+        assert_eq!(check_at(&mut d, &replies, at), replied, "the check at {at}");
+    }
+}
+
+// AC: owner-reminder-threads-design.md § Non-Functional Requirements → Failed reply: "a reply
+//     Slack refuses is logged and not retried. The next due time produces the next reply."
+// Behavior: real `Slack` adapter over `SlackStub`; a Pending decision delivered at T in the
+//     configured channel -> Slack refuses posts: the check at T + interval replies in none and logs
+//     a `channel-error` for thread T -> Slack serves again: a check at T + 1.5 × interval replies
+//     in none (no retry) -> a check at T + 2 × interval replies in T.
+// @lane: integration
+// @dependency: daemon (remind_owner), store, Slack adapter, SlackStub
+#[test]
+fn a_refused_reminder_is_not_retried_and_the_next_due_time_is_reminded() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    let ts = format!("{}.000100", jiff::Timestamp::now().as_second());
+    let mut decision = pending_decision(&ts);
+    decision["message"]["channel"] = json!(CHANNEL);
+    store.write_isolated(DECISION_FILE, &decision).unwrap();
+    let stub = SlackStub::default();
+    let mut d = slack_daemon(&env, Arc::new(github_without_reviews(&env)), stub.channel());
+    let replies = || stub_reply_threads(&stub);
+    let delivered = sent_at(&ts);
+
+    stub.fail("chat.postMessage", true);
+    let refused = check_at(&mut d, &replies, delivered + interval());
+    stub.fail("chat.postMessage", false);
+    let between = check_at(&mut d, &replies, delivered + interval() * 3 / 2);
+    let next = check_at(&mut d, &replies, delivered + interval() * 2);
+
+    assert_eq!(refused, Vec::<String>::new());
+    assert!(
+        env.events()
+            .iter()
+            .any(|e| e["event"] == "channel-error" && e["thread"] == json!(ts)),
+        "the refusal is logged"
+    );
+    assert_eq!(
+        between,
+        Vec::<String>::new(),
+        "a refused reply is not retried"
+    );
+    assert_eq!(next, [ts]);
+}
+
+// AC: owner-reminder-threads-design.md § AC (AC-068): "While an issue's pull request is ready for
+//     the owner to merge and its ready-to-merge message is recorded, the system shall reply "Still
+//     waiting for you." in that message's thread on the same cadence, counted from that message's
+//     delivery." "When Slack accepts a decision or a ready-to-merge message, the wait's record in
+//     the isolated directory holds that message." "When an issue returns to `ReadyForOwner` from a
+//     stop, the system shall keep the entry's existing message and cadence." "When the dashboard
+//     lists what waits on the owner (`GET /overview` `decisions[]`, `GET /issues/{key}`
+//     `decision`), the system shall read the same listing the reminder reads ... `delivered` is
+//     true exactly when that listing holds the wait's asking message". Design § Fact Disposition
+//     (flow.rs re-entry): each gate entry is a new wait with its own message and cadence.
+// Behavior: `merge.by = "owner"`; ACME-123 reaches `ReadyForOwner` through the gate -> one
+//     ReadyToMerge notice with ts R1; `<isolated>/ready.json["ACME-123"]` = {since: the issue
+//     record's `ready_since`, message.ts: R1}; on the real dashboard server
+//     `GET /api/v1/overview` lists ACME-123 `ask: merge-on-github`, `link` = its pull request,
+//     `delivered: true`, and `GET /api/v1/issues/ACME-123` gives the same `decision` -> checks at
+//     R1 + interval − 1 s and R1 + interval reply in none and R1 -> the issue is stopped and
+//     resumed back to `ReadyForOwner` (the `return_to` path in crates/core/src/flow.rs; no new
+//     notice) -> `ready_since` and the `ready.json` entry are unchanged and a check at
+//     R1 + 2 × interval replies in R1 -> the issue leaves `ReadyForOwner` and enters it again
+//     through the gate -> a second ReadyToMerge notice with ts R2, `ready.json` entry since = the
+//     new `ready_since` -> a check at R2 + 3 × interval, which also covers R1's next due time,
+//     replies in R2 only.
+// @lane: integration
+// @dependency: daemon (flow, gate, remind_owner), store (isolated ready.json), FakeGitHub, fake
+//     agent, RecordingChannel, dashboard server
+#[test]
+fn a_pull_request_ready_to_merge_is_reminded_in_its_ready_message_thread_until_a_new_entry() {
+    let env = Env::new();
+    env.configure(&format!("{CONFIG}[merge]\nby = \"owner\"\n"));
+    env.add_branch("develop");
+    let mut script = straight("ACME-123");
+    script.insert(
+        "review-response@ACME-123".into(),
+        json!([{"output": {"status": "completed", "taskName": "comments", "changeSummary": "Nothing to change",
+                           "requiresTestReview": false, "dispositions": []}}]),
+    );
+    env.script_agents(&Value::Object(script));
+    let gh = Arc::new(always_passing(&env, requiring_test()));
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon(
+        &env,
+        services(gh, channel.clone(), Arc::new(RecordingTracker::default())),
+    );
+    d.begin_issue("ACME-123", "Export order history", vec![])
+        .unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
+    );
+    let since_1 = ready_since(&d);
+    let entry_1 = ready_entry(&d).unwrap();
+    let r1 = entry_1["message"]["ts"].as_str().unwrap().to_owned();
+    assert_eq!(entry_1["since"], json!(since_1), "recorded for this entry");
+    assert_ready_notices(&channel, &[&r1]);
+    assert_dashboard_shows_delivered(&env, &d);
+    let r1_at = sent_at(&r1);
+    let replies = || reply_threads(&channel);
+
+    assert_eq!(
+        check_at(&mut d, &replies, r1_at + interval() - SECOND),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        check_at(&mut d, &replies, r1_at + interval()),
+        std::slice::from_ref(&r1)
+    );
+
+    d.apply(
+        "ACME-123",
+        ovenspring_core::flow::Fact::Stopped {
+            operation: "reading the pull request".into(),
+        },
+    )
+    .unwrap();
+    d.recover().unwrap();
+    assert_eq!(stage(&d, "ACME-123"), Stage::ReadyForOwner, "resumed");
+    assert_eq!(ready_since(&d), since_1, "a resume is the same wait");
+    assert_eq!(ready_entry(&d), Some(entry_1.clone()));
+    assert_ready_notices(&channel, &[&r1]);
+    assert_eq!(
+        check_at(&mut d, &replies, r1_at + interval() * 2),
+        std::slice::from_ref(&r1)
+    );
+
+    reenter_through_gate(&mut d, since_1.as_deref());
+    let since_2 = ready_since(&d);
+    let entry_2 = ready_entry(&d).unwrap();
+    let r2 = entry_2["message"]["ts"].as_str().unwrap().to_owned();
+    assert_eq!(
+        entry_2["since"],
+        json!(since_2),
+        "recorded for the new entry"
+    );
+    assert_ready_notices(&channel, &[&r1, &r2]);
+    assert_eq!(
+        check_at(&mut d, &replies, sent_at(&r2) + interval() * 3),
+        std::slice::from_ref(&r2),
+        "R1's next due time falls in this check too, but the wait is R2's"
+    );
+    assert_eq!(
+        replies(),
+        [r1.clone(), r1, r2],
+        "no reply outside the checks"
+    );
+}
+
+/// Takes ACME-123 out of `ReadyForOwner` and back in through the gate, a new entry.
+fn reenter_through_gate(d: &mut ovenspring_daemon::Daemon, since: Option<&str>) {
+    // The daemon reads comments only while the gate is undecided, so the batch that takes the
+    // issue out of the wait is handed to the flow directly; it comes back through the gate.
+    d.apply(
+        "ACME-123",
+        ovenspring_core::flow::Fact::CommentsArrived(ovenspring_core::flow::NewComments {
+            change_requests: std::collections::BTreeSet::new(),
+        }),
+    )
+    .unwrap();
+    run_until(
+        d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::ReadyForOwner && ready_since(d).as_deref() != since,
+    );
+}
+
+/// Both dashboard routes list ACME-123's merge wait as delivered.
+fn assert_dashboard_shows_delivered(env: &Env, d: &ovenspring_daemon::Daemon) {
+    let pr_url = d.issue("ACME-123").unwrap().unwrap().pr_url.unwrap();
+    let shown = json!({"issue": "ACME-123", "ask": "merge-on-github",
+                       "title": "Export order history", "link": pr_url, "delivered": true});
+    let dash = Dashboard::start(env);
+    let listed: Vec<Value> = dash.get("/api/v1/overview").json()["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["issue"] == "ACME-123")
+        .cloned()
+        .collect();
+    assert_eq!(listed, std::slice::from_ref(&shown));
+    assert_eq!(
+        dash.get("/api/v1/issues/ACME-123").json()["decision"],
+        shown
+    );
+}
+
+/// The issue's `ready_since`.
+fn ready_since(d: &ovenspring_daemon::Daemon) -> Option<String> {
+    d.issue("ACME-123").unwrap().unwrap().ready_since
+}
+
+/// ACME-123's entry in `<isolated>/ready.json`.
+fn ready_entry(d: &ovenspring_daemon::Daemon) -> Option<Value> {
+    d.store()
+        .read_isolated::<Value>("ready.json")
+        .unwrap()
+        .and_then(|r| r.get("ACME-123").cloned())
+}
+
+/// The ReadyToMerge notices sent are one per `ts`, in order. `RecordingChannel` numbers each
+/// message's `ts` by its place among everything sent.
+fn assert_ready_notices(channel: &RecordingChannel, ts: &[&str]) {
+    let numbers: Vec<String> = channel
+        .sent()
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| matches!(m, Sent::Notice(n) if n.kind == NoticeKind::ReadyToMerge))
+        .map(|(i, _)| format!(".{:06}", i + 1))
+        .collect();
+    assert_eq!(numbers.len(), ts.len(), "ReadyToMerge notices: {numbers:?}");
+    for (number, ts) in numbers.iter().zip(ts) {
+        assert!(ts.ends_with(number.as_str()), "{ts} is not notice {number}");
+    }
+}
+
+// AC: owner-reminder-threads-design.md § AC: "When an issue enters `ReadyForOwner` through the
+//     merge gate, the system shall post one ready-to-merge message for that entry. In the configured
+//     channel, this holds when the post failed, when Slack's answer was lost, and when the daemon
+//     stopped before or after posting. While no message is recorded for the entry, the wait gets no
+//     reminder."
+// Behavior: real `Slack` adapter over `SlackStub`; `merge.by = "owner"`; `SlackStub::fail(
+//     "chat.postMessage", true)` when ACME-123 enters `ReadyForOwner` -> a tick retries and is
+//     refused, and a check two intervals later replies in none: no ReadyToMerge message in
+//     `stub.posted()`, no `ready.json` entry -> `fail` off, `lose_answer("chat.postMessage", true)`
+//     -> the next post is accepted by the stub but its answer is lost; still no `ready.json` entry
+//     -> the daemon is dropped, `lose_answer` off, a new `Daemon` on the same state ticks ->
+//     exactly one top-level ReadyToMerge message for ACME-123 in `stub.posted()`, and
+//     `ready.json["ACME-123"].message.ts` equals that message's ts -> a check at that ts + interval
+//     replies in its thread.
+// @lane: integration
+// @dependency: daemon (two instances on one state), flow, gate, store, Slack adapter (post_notice
+//     marker lookup), SlackStub, FakeGitHub, fake agent
+#[test]
+fn one_ready_message_is_posted_and_recorded_across_a_refused_post_a_lost_answer_and_a_restart() {
+    let env = Env::new();
+    let (mut d, gh, stub) = ready_post_refused(&env);
+    let replies = || stub_reply_threads(&stub);
+    d.tick().unwrap();
+    let unrecorded = check_at(&mut d, &replies, jiff::Timestamp::now() + interval() * 2);
+    assert_eq!(ready_messages(&stub, CHANNEL), Vec::<Value>::new());
+    assert_eq!(ready_entry(&d), None);
+    assert_eq!(
+        unrecorded,
+        Vec::<String>::new(),
+        "no reminder while unrecorded"
+    );
+    let lost = lose_ready_answer(d, &stub);
+    let ts = lost["ts"].as_str().unwrap().to_owned();
+
+    let mut d = slack_daemon(&env, gh, stub.channel());
+    d.tick().unwrap();
+    let reminded = check_at(&mut d, &replies, sent_at(&ts) + interval());
+
+    assert_eq!(
+        ready_messages(&stub, CHANNEL),
+        std::slice::from_ref(&lost),
+        "one message"
+    );
+    assert_eq!(
+        ready_entry(&d).unwrap()["message"]["ts"],
+        json!(ts),
+        "recorded with the ts of the post whose answer was lost"
+    );
+    assert_eq!(reminded, std::slice::from_ref(&ts));
+    assert_eq!(replies(), [ts], "no reply outside the checks");
+}
+
+// AC: owner-reminder-threads-design.md § AC (The record of a wait): "When the owner changes the
+//     Slack channel after Slack accepted an entry's ready-to-merge message and before it was
+//     recorded, the system shall post that entry's message in the new channel, record it, and count
+//     the cadence from its `ts`. The old channel keeps its copy."
+// Behavior: the arrangement of the test above up to the lost answer (ts O in the original channel)
+//     -> at least 1 s after O's whole second, a new `Daemon` on the same state through a `Slack`
+//     adapter for a second channel ticks -> the original channel keeps its one message; the new
+//     channel holds one (N), later than O; `ready.json` records the new channel's message -> a
+//     check at O + interval replies in none -> a check at N + interval replies in thread N of the
+//     new channel.
+// @lane: integration
+// @dependency: daemon (two instances on one state), flow, gate, store, Slack adapter, SlackStub,
+//     FakeGitHub, fake agent
+#[test]
+fn a_ready_message_whose_answer_was_lost_before_a_channel_change_is_posted_and_recorded_in_the_new_channel()
+ {
+    const SECOND_CHANNEL: &str = "C0SECOND001";
+    let env = Env::new();
+    let (d, gh, stub) = ready_post_refused(&env);
+    let old = lose_ready_answer(d, &stub);
+    let o = old["ts"].as_str().unwrap().to_owned();
+    // A `ts` keeps whole seconds: a post in O's second would share its due times.
+    while jiff::Timestamp::now() < sent_at(&o) + SECOND {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut d = slack_daemon(&env, gh, stub.channel_on(SECOND_CHANNEL));
+    let replies = || stub_reply_threads(&stub);
+
+    d.tick().unwrap();
+    let new = ready_messages(&stub, SECOND_CHANNEL);
+    assert_eq!(new.len(), 1, "posted in the new channel: {new:?}");
+    let n = new[0]["ts"].as_str().unwrap().to_owned();
+    let at_old_due = check_at(&mut d, &replies, sent_at(&o) + interval());
+    let at_new_due = check_at(&mut d, &replies, sent_at(&n) + interval());
+
+    assert_eq!(
+        ready_messages(&stub, CHANNEL),
+        [old],
+        "the old channel keeps its copy"
+    );
+    assert!(sent_at(&n) > sent_at(&o), "{n} after {o}");
+    let message = &ready_entry(&d).unwrap()["message"];
+    assert_eq!(
+        (&message["channel"], &message["ts"]),
+        (&json!(SECOND_CHANNEL), &json!(n))
+    );
+    assert_eq!(
+        at_old_due,
+        Vec::<String>::new(),
+        "O is not the wait's message"
+    );
+    assert_eq!(at_new_due, std::slice::from_ref(&n));
+    let reply = &thread_replies(&stub)[0];
+    assert_eq!(
+        (&reply["channel"], &reply["thread_ts"]),
+        (&json!(SECOND_CHANNEL), &json!(n)),
+        "in the new channel's thread N"
+    );
+}
+
+/// `merge.by = "owner"`, Slack refusing every post: ACME-123 reaches `ReadyForOwner` through the
+/// gate, and its ready-to-merge post is refused.
+fn ready_post_refused(env: &Env) -> (ovenspring_daemon::Daemon, Arc<FakeGitHub>, SlackStub) {
+    env.configure(&format!("{CONFIG}[merge]\nby = \"owner\"\n"));
+    env.add_branch("develop");
+    env.script_agents(&Value::Object(straight("ACME-123")));
+    let gh = Arc::new(always_passing(env, requiring_test()));
+    let stub = SlackStub::default();
+    stub.fail("chat.postMessage", true);
+    let mut d = slack_daemon(env, gh.clone(), stub.channel());
+    d.begin_issue("ACME-123", "Export order history", vec![])
+        .unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
+    );
+    (d, gh, stub)
+}
+
+/// Slack accepts the next ready-to-merge post but its answer is lost, and the daemon stops before
+/// anything else: the message Slack holds, with no record of it.
+fn lose_ready_answer(mut d: ovenspring_daemon::Daemon, stub: &SlackStub) -> Value {
+    stub.fail("chat.postMessage", false);
+    stub.lose_answer("chat.postMessage", true);
+    d.tick().unwrap();
+    let accepted = ready_messages(stub, CHANNEL);
+    assert_eq!(accepted.len(), 1, "accepted once: {accepted:?}");
+    assert_eq!(ready_entry(&d), None, "the lost answer left no record");
+    drop(d);
+    stub.lose_answer("chat.postMessage", false);
+    accepted[0].clone()
+}
+
+fn slack_daemon(
+    env: &Env,
+    gh: Arc<FakeGitHub>,
+    slack: Arc<ovenspring_integrations::channel::slack::Slack<SlackStub>>,
+) -> ovenspring_daemon::Daemon {
+    daemon(
+        env,
+        ovenspring_daemon::Services {
+            github: Some(gh),
+            channel: slack,
+            tracker: Some(support::linear(Arc::new(RecordingTracker::default()))),
+            secrets: Vec::new(),
+        },
+    )
+}
+
+/// The top-level messages in `channel` saying ACME-123 is ready to merge.
+fn ready_messages(stub: &SlackStub, channel: &str) -> Vec<Value> {
+    stub.posted()
+        .into_iter()
+        .filter(|m| m["channel"] == channel && m.get("thread_ts").is_none())
+        .filter(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("ACME-123: Export order history is ready to merge"))
+        })
+        .collect()
+}
+
+/// Every reply posted in a thread.
+fn thread_replies(stub: &SlackStub) -> Vec<Value> {
+    stub.posted()
+        .into_iter()
+        .filter(|m| m.get("thread_ts").is_some())
+        .collect()
+}
+
+/// The `thread_ts` of every reply posted in a thread, each the plain reminder text.
+fn stub_reply_threads(stub: &SlackStub) -> Vec<String> {
+    thread_replies(stub)
+        .iter()
+        .map(|m| {
+            assert_eq!(
+                m["text"], "Still waiting for you.",
+                "a reminder is plain: {m:?}"
+            );
+            m["thread_ts"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+// AC: owner-reminder-threads-design.md § AC (as above: one ready-to-merge message per entry, and
+//     no reminder while none is recorded for it); § State Transitions: "stop after the save, before
+//     the post: deliver_waits posts for the new since; the old ready.json[key] is ignored";
+//     "ReadyForOwner without ready_since (upgrade): deliver_waits sets it, then posts".
+// Cases (reported distinctly), each starting from ACME-123 in `ReadyForOwner` with a recorded
+//     message O = now − 1.5 × interval and the daemon stopped, then editing the state before a new
+//     `Daemon` ticks:
+//     (a) stopped between the stage save and the post: the issue record's `ready_since` is set to a
+//         newer RFC 3339 time than `ready.json["ACME-123"].since`;
+//     (b) upgrade: the issue record has no `ready_since` and `ready.json` has no ACME-123 entry.
+// Behavior: while the factory is paused, the new `Daemon` ticks and a check at O + 2 × interval
+//     replies in none, and no ReadyToMerge notice is sent (the halt check holds back delivery, not
+//     reminders) -> the pause ends and the `Daemon` ticks -> exactly one new ReadyToMerge notice
+//     for ACME-123 (N) -> `ready.json["ACME-123"]` = {since: the issue record's `ready_since` (in
+//     (b) now set), message.ts: N} -> a check at N + interval replies in N only.
+// @lane: integration
+// @dependency: daemon (new instance on edited state), store, RecordingChannel, FakeGitHub
+#[test]
+fn a_ready_wait_without_its_own_message_gets_one_new_message_and_no_reminder_in_an_older_thread() {
+    let earlier = |seconds: i64| {
+        (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(seconds)).to_string()
+    };
+    for (case, written_since, recorded) in [
+        (
+            "(a) stopped between the save and the post",
+            Some(earlier(0)),
+            true,
+        ),
+        ("(b) upgrade", None, false),
+    ] {
+        let env = Env::new();
+        env.configure(&format!("{CONFIG}[merge]\nby = \"owner\"\n"));
+        let store = ovenspring_store::Store::open(env.state()).unwrap();
+        let o = format!(
+            "{}.000100",
+            (jiff::Timestamp::now() - interval() * 3 / 2).as_second()
+        );
+        let recorded_since = recorded.then(|| earlier(3 * 3600));
+        write_ready_wait(
+            &store,
+            written_since.as_deref(),
+            recorded_since.as_deref(),
+            &o,
+        );
+        std::fs::write(store.halt_file(), "lunch\n").unwrap();
+        let channel = Arc::new(RecordingChannel::default());
+        let mut d = daemon(&env, services_on(&env, channel.clone()));
+        let replies = || reply_threads(&channel);
+
+        d.tick().unwrap();
+        let paused = check_at(&mut d, &replies, sent_at(&o) + interval() * 2);
+        assert_ready_notices(&channel, &[]);
+        assert_eq!(
+            paused,
+            Vec::<String>::new(),
+            "{case}: O is not this wait's message"
+        );
+        std::fs::remove_file(store.halt_file()).unwrap();
+        d.tick().unwrap();
+        let Some(entry) = ready_entry(&d) else {
+            panic!("{case}: no message recorded");
+        };
+        let n = entry["message"]["ts"].as_str().unwrap().to_owned();
+        let reminded = check_at(&mut d, &replies, sent_at(&n) + interval());
+
+        let since = ready_since(&d);
+        assert!(since.is_some(), "{case}: the wait has its identity");
+        if written_since.is_some() {
+            assert_eq!(since, written_since, "{case}: the identity is kept");
+        }
+        assert_eq!(
+            entry["since"],
+            json!(since),
+            "{case}: recorded for this wait"
+        );
+        assert_ready_notices(&channel, &[&n]);
+        assert_eq!(
+            reminded,
+            std::slice::from_ref(&n),
+            "{case}: only thread N, none to O"
+        );
+        assert_eq!(replies(), [n], "{case}: no reply outside the checks");
+    }
+}
+
+/// Writes ACME-123 in `ReadyForOwner` with `ready_since` (absent when `None`, as written before the
+/// field existed) and, when `recorded_since` is given, a `ready.json` entry for it with message `o`.
+fn write_ready_wait(
+    store: &ovenspring_store::Store,
+    ready_since: Option<&str>,
+    recorded_since: Option<&str>,
+    o: &str,
+) {
+    let mut issue =
+        ovenspring_daemon::issues::IssueRecord::new("ACME-123", "Export order history", vec![]);
+    issue.flow.stage = Stage::ReadyForOwner;
+    issue.pr_url = Some("https://github.test/acme/storefront/pull/1".into());
+    issue.ready_since = ready_since.map(str::to_owned);
+    let mut written = serde_json::to_value(&issue).unwrap();
+    if ready_since.is_none() {
+        written.as_object_mut().unwrap().remove("ready_since");
+    }
+    store
+        .write_record("issues/ACME-123.json", &written)
+        .unwrap();
+    if let Some(since) = recorded_since {
+        store
+            .write_isolated(
+                "ready.json",
+                &json!({"ACME-123": {"since": since,
+                    "message": {"channel": "C-TEST", "ts": o, "permalink": null}}}),
+            )
+            .unwrap();
+    }
+}
+
+const SECOND: jiff::SignedDuration = jiff::SignedDuration::from_secs(1);
+
+const DECISION_FILE: &str = "decisions/ACME-123-spec-1.json";
+
+/// The reminder interval of every GH-51 test that chooses its check times: `QUICK`'s.
+fn interval() -> jiff::SignedDuration {
+    jiff::SignedDuration::try_from(QUICK.remind).unwrap()
+}
+
+/// Checks the owner's waits as at `at`, and gives the thread of each reply that check sent.
+fn check_at(
+    d: &mut ovenspring_daemon::Daemon,
+    replies: &impl Fn() -> Vec<String>,
+    at: jiff::Timestamp,
+) -> Vec<String> {
+    let before = replies().len();
+    d.remind_owner(at).unwrap();
+    replies()[before..].to_vec()
+}
+
+/// When Slack took the message with this `ts`: its whole seconds.
+fn sent_at(ts: &str) -> jiff::Timestamp {
+    jiff::Timestamp::from_second(ts.split('.').next().unwrap().parse().unwrap()).unwrap()
+}
+
+/// A Pending decision for ACME-123, as `DecisionRecord` is written today, delivered as `ts` in the
+/// recording channel.
+fn pending_decision(ts: &str) -> Value {
+    json!({
+        "id": "ACME-123-spec-1", "kind": "spec", "issue": "ACME-123", "sha": null,
+        "categories": [], "title": "Archived orders?", "text": "Include archived orders?",
+        "status": "pending", "answer": null,
+        "message": {"channel": "C-TEST", "ts": ts,
+            "permalink": "https://slack.test/archives/C-TEST/p1"},
+    })
+}
+
+/// A GitHub with no pull request activity.
+fn github_without_reviews(env: &Env) -> FakeGitHub {
+    FakeGitHub::new(
+        env.origin.clone(),
+        BranchRules {
+            required_checks: std::collections::BTreeSet::new(),
+        },
+        Box::new(|_| vec![]),
+    )
+}
+
+/// Services on `channel`, with a GitHub that has nothing to report.
+fn services_on(env: &Env, channel: Arc<RecordingChannel>) -> ovenspring_daemon::Services {
+    services(
+        Arc::new(github_without_reviews(env)),
+        channel,
+        Arc::new(RecordingTracker::default()),
+    )
+}
+
+/// The thread of every reply `channel` was sent, each the plain reminder text.
+fn reply_threads(channel: &RecordingChannel) -> Vec<String> {
+    channel
+        .sent()
+        .into_iter()
+        .filter_map(|m| {
+            let Sent::Reply { thread, text } = &m else {
+                return None;
+            };
+            assert_eq!(text, "Still waiting for you.", "a reminder is plain: {m:?}");
+            Some(thread.clone())
+        })
+        .collect()
+}
+
+fn notices(channel: &RecordingChannel) -> Vec<Sent> {
+    channel
+        .sent()
+        .into_iter()
+        .filter(|m| matches!(m, Sent::Notice(_)))
+        .collect()
 }
