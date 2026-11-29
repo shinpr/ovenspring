@@ -339,8 +339,18 @@ fn overview_reports_pause_cause_pending_decisions_and_sprint_progress_from_the_s
             {"issue": "ACME-160", "ask": "answer-question", "title": "Title of ACME-160",
              "link": null, "delivered": false},
             {"issue": "ACME-162", "ask": "merge-on-github", "title": "Title of ACME-162",
-             "link": "https://github.test/acme/storefront/pull/7", "delivered": true},
+             "link": "https://github.test/acme/storefront/pull/7", "delivered": false},
         ])
+    );
+    // No ready-to-merge message is recorded for ACME-162, and the issue page reads the same list.
+    let decision = dash.get("/api/v1/issues/ACME-162").json()["decision"].clone();
+    assert_eq!(
+        (&decision["ask"], &decision["link"], &decision["delivered"]),
+        (
+            &json!("merge-on-github"),
+            &json!("https://github.test/acme/storefront/pull/7"),
+            &json!(false)
+        )
     );
     assert_eq!(
         o["sprint"],

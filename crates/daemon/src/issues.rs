@@ -65,6 +65,11 @@ pub struct IssueRecord {
     /// When `pushed_sha` was pushed (RFC 3339).
     pub pushed_at: Option<String>,
     pub pr_url: Option<String>,
+    /// When the pull request last entered the wait for the owner's merge through the merge gate
+    /// (RFC 3339): which ready-to-merge message is the current wait's. A resume from a stop keeps
+    /// it, so the wait keeps its message and its reminders.
+    #[serde(default)]
+    pub ready_since: Option<String>,
     /// Keys of pull request comments already given to an agent.
     pub comments_seen: BTreeSet<String>,
     /// The latest `sources/comments/` file.
@@ -189,6 +194,7 @@ impl IssueRecord {
             pushed_sha: None,
             pushed_at: None,
             pr_url: None,
+            ready_since: None,
             comments_seen: BTreeSet::new(),
             comments_source: None,
             change_requests: BTreeMap::new(),
@@ -392,6 +398,11 @@ impl Daemon {
             if record.flow.stage.has_ended() && !from.has_ended() {
                 record.release_due = true;
             }
+            // Saved with the stage, so a stop before the post cannot pass off the previous
+            // entry's message as this one's.
+            if actions.contains(&Action::NotifyReadyForOwner) {
+                record.ready_since = Some(jiff::Timestamp::now().to_string());
+            }
             self.save_issue(&record)?;
             if record.flow.stage.is_finished() && !from.is_finished() {
                 self.end_work(key)?;
@@ -467,7 +478,7 @@ impl Daemon {
             }
             Action::RunGate => self.run_gate(key),
             Action::NotifyReadyForOwner => {
-                self.notify_ready(key)?;
+                self.post_ready_notice(key)?;
                 Ok(None)
             }
             Action::CloseOnTracker => {

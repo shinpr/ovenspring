@@ -574,7 +574,10 @@ impl Daemon {
                     self.record_notice(&json!({
                         "event": "error-notice", "failure": failure,
                         "phase": waiting.phase, "outcome": "told",
-                        "at": time_of_ts(&message.ts),
+                        // Slack's own `ts` is the told time; now when it is not Slack's form.
+                        "at": crate::owner::delivered_at(&message)
+                            .unwrap_or_else(jiff::Timestamp::now)
+                            .to_string(),
                     }))?;
                 }
                 Err(e) => {
@@ -733,16 +736,6 @@ fn seconds_of(time: Option<&str>) -> Option<i64> {
         .parse::<jiff::Timestamp>()
         .ok()
         .map(jiff::Timestamp::as_second)
-}
-
-/// When Slack took a message, from its `ts`; now when the `ts` is not Slack's form.
-fn time_of_ts(ts: &str) -> String {
-    ts.split('.')
-        .next()
-        .and_then(|s| s.parse::<i64>().ok())
-        .and_then(|s| jiff::Timestamp::from_second(s).ok())
-        .unwrap_or_else(jiff::Timestamp::now)
-        .to_string()
 }
 
 /// An RFC 3339 time on this computer's clock: "13:41" today, else "Nov 26, 13:41".

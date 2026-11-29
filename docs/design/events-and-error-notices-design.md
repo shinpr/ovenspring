@@ -792,7 +792,7 @@ Old event lines lack `failure` and are listed as Plain lines with their sentence
   - Old event lines are not rewritten.
   - A notice whose acceptance was not yet recorded when the owner changes the Slack channel is posted again in the new channel, and the old channel keeps its copy. The owner decided this: "A. A duplicate in the old channel is fine. This case is rare, so add no mechanism for it." (`sources/answers/GH-9-spec-16.md`, the factory's state directory; finding I001). No per-attempt channel record or deletion of the old copy is built.
 - **Existing extension points used**:
-  - `Channel::post_notice` (current consumers: `announce_pause`, ready-to-merge, preparation, reminder, waiting-for-issues);
+  - `Channel::post_notice` (current consumers: `announce_pause`, ready-to-merge, preparation, waiting-for-issues; the owner reminder replies in the asking message's thread through `Channel::reply`, owner-reminder-threads design);
   - Slack message metadata and history reads (current: `post_decision`, `decision_of`, `mark_resolved`, `catch_up`);
   - `SettingsSection` (current: 9 sections);
   - `records::lines` (current: overview, download, `last_activity`);

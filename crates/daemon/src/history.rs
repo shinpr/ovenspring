@@ -22,7 +22,7 @@ use ts_rs::TS;
 
 use crate::DaemonError;
 use crate::issues::IssueRecord;
-use crate::overview::{Around, Ending, Position, Section, Times, Waiting, position, waiting};
+use crate::overview::{Around, Ending, Position, Section, Times, Waiting, position, waits};
 use crate::owner::{DecisionRecord, DecisionStatus};
 use crate::records::{self, LaunchLine};
 
@@ -395,9 +395,15 @@ pub fn issue_detail(store: &Store, key: &str) -> Result<Option<IssueDetail>, Dae
             Some(StepOutput::Prototype(p)) => Some(p.reference_strength),
             _ => None,
         },
-        decision: waiting(&pending, std::slice::from_ref(&record), None)
-            .into_iter()
-            .find(|w| w.issue.as_deref() == Some(key)),
+        decision: waits(
+            &pending,
+            std::slice::from_ref(&record),
+            &records::ready_notices(store)?,
+            None,
+        )
+        .into_iter()
+        .map(|w| w.shown)
+        .find(|w| w.issue.as_deref() == Some(key)),
         canceled: record.canceled.clone(),
         scale: record.flow.scale,
         scale_evidence: requirements

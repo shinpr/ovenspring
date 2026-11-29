@@ -50,8 +50,6 @@ pub enum NoticeKind {
     WaitingForIssues,
     /// What the owner should know or prepare, told before a design-phase step works on.
     Preparation,
-    /// What still waits on the owner, told again while it waits.
-    Reminder,
     /// An error has started.
     ErrorStarted,
     /// An error has cleared.

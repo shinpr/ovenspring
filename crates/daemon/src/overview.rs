@@ -8,14 +8,14 @@ use ovenspring_core::output::{Decision, StepOutput};
 use ovenspring_core::phase::{Activity, Following, Phase};
 use ovenspring_core::sprint::SprintStage;
 use ovenspring_core::step::Step;
-use ovenspring_integrations::channel::DecisionKind;
+use ovenspring_integrations::channel::{DecisionKind, MessageRef};
 use ovenspring_store::Store;
 use serde::Serialize;
 use ts_rs::TS;
 
 use crate::DaemonError;
 use crate::issues::IssueRecord;
-use crate::owner::{DecisionRecord, DecisionStatus};
+use crate::owner::{DecisionRecord, DecisionStatus, ReadyNotices};
 use crate::prerequisites::Missing;
 use crate::records::{self, FactEvent, LaunchLine, Service};
 
@@ -266,6 +266,7 @@ pub fn overview(
     let goal = records::goal(store)?;
     let sprint = records::sprint(store)?;
     let all = records::issues(store)?;
+    let ready = records::ready_notices(store)?;
     let pending: Vec<DecisionRecord> = records::decisions(store)?
         .into_iter()
         .filter(|d| matches!(d.status, DecisionStatus::Unsent | DecisionStatus::Pending))
@@ -322,7 +323,11 @@ pub fn overview(
         }),
         decisions: merge_agreements(sprint.as_ref(), config)
             .into_iter()
-            .chain(waiting(&pending, &all, purpose))
+            .chain(
+                waits(&pending, &all, &ready, purpose)
+                    .into_iter()
+                    .map(|w| w.shown),
+            )
             .collect(),
         issues,
         tracker,
@@ -436,25 +441,45 @@ fn review_part(stage: Option<&SprintStage>) -> Option<ReviewPart> {
     }
 }
 
+/// A wait on the owner as the dashboard shows it, with the message that asked the owner: the
+/// thread its reminders go to, and through its `ts`, when the wait began.
+pub(crate) struct OwnerWait {
+    pub(crate) shown: Waiting,
+    pub(crate) message: Option<MessageRef>,
+}
+
 /// The pending decisions, with each issue ready for the owner to merge on GitHub, which has no
 /// decision of its own. A decision about the sprint goes by `purpose`, the purpose its sprint
-/// proposes or reached for.
-pub(crate) fn waiting(
+/// proposes or reached for. This is the one reading of what waits on the owner: the dashboard
+/// shows it and the reminder replies to its messages, so a wait is `delivered` exactly when it has
+/// a message to remind in.
+pub(crate) fn waits(
     pending: &[DecisionRecord],
     issues: &[IssueRecord],
+    ready: &ReadyNotices,
     purpose: Option<&str>,
-) -> Vec<Waiting> {
+) -> Vec<OwnerWait> {
     let title_of = |key: &str| {
         issues
             .iter()
             .find(|r| r.key() == key)
             .map(|r| r.title.clone())
     };
-    let mut out: Vec<Waiting> = pending
+    let wait = |shown: Waiting, message: Option<MessageRef>| OwnerWait {
+        shown: Waiting {
+            delivered: message.is_some(),
+            ..shown
+        },
+        message,
+    };
+    let mut out: Vec<OwnerWait> = pending
         .iter()
         .map(|d| {
-            let delivered = d.status == DecisionStatus::Pending;
-            Waiting {
+            let message = d
+                .message
+                .clone()
+                .filter(|_| d.status == DecisionStatus::Pending);
+            let shown = Waiting {
                 issue: d.issue.clone(),
                 ask: d.kind.into(),
                 title: d
@@ -463,28 +488,33 @@ pub(crate) fn waiting(
                     .and_then(title_of)
                     .or_else(|| purpose.map(str::to_owned))
                     .unwrap_or_else(|| d.title.clone()),
-                link: d
-                    .message
-                    .as_ref()
-                    .and_then(|m| m.permalink.clone())
-                    .filter(|_| delivered),
-                delivered,
-            }
+                link: message.as_ref().and_then(|m| m.permalink.clone()),
+                delivered: false,
+            };
+            wait(shown, message)
         })
         .chain(
             issues
                 .iter()
                 .filter(|r| r.flow.stage == Stage::ReadyForOwner)
-                .map(|r| Waiting {
-                    issue: Some(r.key().to_owned()),
-                    ask: Ask::MergeOnGithub,
-                    title: r.title.clone(),
-                    link: r.pr_url.clone(),
-                    delivered: r.pr_url.is_some(),
+                .map(|r| {
+                    let shown = Waiting {
+                        issue: Some(r.key().to_owned()),
+                        ask: Ask::MergeOnGithub,
+                        title: r.title.clone(),
+                        link: r.pr_url.clone(),
+                        delivered: false,
+                    };
+                    // An earlier entry's message is not this wait's.
+                    let message = ready
+                        .get(r.key())
+                        .filter(|n| r.ready_since.as_ref() == Some(&n.since))
+                        .map(|n| n.message.clone());
+                    wait(shown, message)
                 }),
         )
         .collect();
-    out.sort_by(|a, b| a.issue.cmp(&b.issue));
+    out.sort_by(|a, b| a.shown.issue.cmp(&b.shown.issue));
     out
 }
 
