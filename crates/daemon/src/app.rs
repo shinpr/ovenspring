@@ -302,16 +302,17 @@ pub(crate) fn started(pid: u32) -> Started {
         .args(["-o", "stat=", "-o", "lstart=", "-p", &pid.to_string()])
         .env("TZ", "UTC0")
         .env("LC_ALL", "C")
-        .stderr(Stdio::null())
         .output()
     else {
         return Started::Unknown;
     };
     let out = String::from_utf8_lossy(&o.stdout);
     let out = out.trim();
-    // `ps` exits with 1 and prints nothing when no process matches.
+    // `ps` exits with 1 and prints nothing when no process matches. It also exits with 1 and no
+    // output when it fails, even after finding the process, but then it names the failure on
+    // stderr: only a silent exit says the process is gone.
     if out.is_empty() {
-        return if o.status.code() == Some(1) {
+        return if o.status.code() == Some(1) && o.stderr.is_empty() {
             Started::Ended
         } else {
             Started::Unknown
@@ -381,6 +382,15 @@ mod tests {
         running.kill().unwrap();
         running.wait().unwrap();
         exited.wait().unwrap();
+    }
+
+    #[test]
+    fn a_ps_that_fails_without_output_leaves_whether_the_process_runs_unknown() {
+        // `ps` refuses a pid beyond the system's range with exit status 1, no output and an
+        // error on stderr, the same shape as a lookup that fails after finding the process.
+        let refused = started(u32::MAX);
+
+        assert_eq!(refused, Started::Unknown);
     }
 
     const SERVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../cli/tests/support/serve");
