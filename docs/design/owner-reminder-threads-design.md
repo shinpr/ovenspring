@@ -119,7 +119,7 @@ Each wait's reminder belongs under the message the owner has not answered. Today
 | `issues.rs:apply` | Saves the record before the fact event and the actions. `supersede_open_decisions` on a finished stage. It never touches the ready-to-merge wait. |
 | `core/flow.rs:gate`, `return_to` | Entering `ReadyForOwner` through the gate emits `NotifyReadyForOwner`. A resume restores the stage with no action. |
 | `slack.rs:post_notice`, `marked_message`; `errors.rs:notice_of`, `time_of_ts` | Marker-based recovery of an accepted post, and the told time from `ts`. |
-| `records.rs:issues`, `issues.rs:IssueRecord::key`, `store:read_isolated` | `issues` drops each record's file name, and `key()` is `flow.key` from the agent-writable record body. `read_isolated` joins the given relative path as is. A path built from an issue key is therefore not confined (I003). |
+| `records.rs:issues`, `issues.rs:IssueRecord::key`, `store:read_isolated` | `key()` is `flow.key` from the agent-writable record body, and the daemon reads and saves an issue by its key. `issues` refuses as corrupt a record whose key is not its file name, so a key it returns names that record's own file. `read_isolated` joins the given relative path as is, so no isolated path is built from an issue key (I003). |
 | `cli/tests/support/recording.rs` | `Sent::Reply { thread, text }` observes thread replies. `ts` is `"{n}.000"` today. |
 | `cli/tests/support/slack_stub.rs` | `ts` = `"{unix seconds}.{seq}"`. `fail` and `lose_answer` model a refused post and a lost answer. |
 
@@ -233,7 +233,7 @@ The reply's destination always comes from a record in the isolated directory, re
 - A lost answer or a stop after Slack accepted the post: the retry finds the marked message in the configured channel and records it with its original `ts`, so the cadence counts from the first post. When the owner changed the channel before the retry, the marker lookup does not see the old channel, so the retry posts in the new channel and records that message, whose `ts` sets the cadence. The old channel keeps its copy (`sources/answers/GH-9-spec-16.md`). A stop between the stage save and the post: `ready_since` is already new, so the old entry (another `since`) is not used, and `deliver_waits` posts this wait's message.
 
 #### `Daemon::remind_owner` (owner.rs)
-- **Responsibility**: Each tick (before the halt check, as today), read Pending decisions, issues and ready notices, then `waits(...)`. Skip a wait whose `message` is `None` or whose `ts` does not parse. When `reminder_due(delivered_at(message), now, self.last_reminder_check, self.timing.remind)` holds, call `Channel::reply(message, REMINDER)`. A failed reply appends `{"event": "channel-error", "thread": message.ts, "error": ...}` and is not retried. After the loop, set `self.last_reminder_check = now`. When at least one reply was posted, append `{"event": "reminded", "waiting": n}`.
+- **Responsibility**: Each tick (before the halt check, as today), read Pending decisions, issues and ready notices, then `waits(...)`. Skip a wait whose `message` is `None` or whose `ts` does not parse. When `reminder_due(delivered_at(message), now, self.last_reminder_check, self.timing.remind)` holds, call `Channel::reply(message, REMINDER)`. A failed reply appends `{"event": "channel-error", "thread": message.ts, "error": ...}` and is not retried. After the loop, set `self.last_reminder_check` to the later of itself and `now`, so a clock set back does not cover a due time again. The tick checks at `jiff::Timestamp::now()`; the check time is a parameter so integration tests choose it. When at least one reply was posted, append `{"event": "reminded", "waiting": n}`.
 - `const REMINDER: &str = "Still waiting for you.";`. It mentions no one.
 
 #### `reminder_due` (owner.rs, pure)
@@ -327,7 +327,7 @@ Ready-to-merge wait:
   ReadyForOwner without ready_since (upgrade): deliver_waits sets it, then posts
 Reminder clock:
   Daemon::new: last_reminder_check = now (due times during downtime produce nothing)
-  each tick: reply for each wait with reminder_due(delivered, now, last_reminder_check, interval); last_reminder_check = now
+  each tick: reply for each wait with reminder_due(delivered, now, last_reminder_check, interval); last_reminder_check = max(last_reminder_check, now)
 System Invariants:
   - At most one reminder reply per wait per check, and none for a check whose window holds none of its due times
   - No reminder is posted outside a wait's thread
@@ -369,8 +369,8 @@ System Invariants:
 ## Security Considerations
 
 - **Authentication & Authorization**: N/A. No new entry point. Answers and buttons are unchanged.
-- **Input Validation**: a reminder's destination (`channel`, `ts`) is read only from records the daemon wrote in the isolated directory: the decision record, or `ready.json`, each read whole. No isolated path is built from data in `state/issues`. The agent-writable issue record's key and `ready_since` only select an entry of the daemon's own `ready.json` by equality (I003). Changing it can at most make the daemon post M-06 for an identity of its own, into the configured channel, with a marker. It cannot redirect a reminder to a thread the daemon did not post as a ready-to-merge message, or to another channel.
-- **Sensitive Data Handling**: the reminder text is a fixed string. The M-06 text is unchanged and goes through the existing Slack adapter masking.
+- **Input Validation**: a reminder's destination (`channel`, `ts`) is read only from records the daemon wrote in the isolated directory: the decision record, or `ready.json`, each read whole. No isolated path is built from data in `state/issues`, and an issue record is listed only when its key is its file name, so the daemon's reads and saves by that key stay on that record's file. The agent-writable issue record's key and `ready_since` only select an entry of the daemon's own `ready.json` by equality (I003). Changing it can at most make the daemon post M-06 for an identity of its own, into the configured channel, with a marker. It cannot redirect a reminder to a thread the daemon did not post as a ready-to-merge message, or to another channel.
+- **Sensitive Data Handling**: the reminder text is a fixed string. The M-06 text is unchanged by this design; no message the daemon posts to Slack is masked today, and this design adds none.
 
 ## Test Boundaries
 
@@ -380,7 +380,7 @@ System Invariants:
 |---------------------|-------|-----------|
 | Slack | Yes: `RecordingChannel` (`Sent::Reply{thread, text}`); `SlackStub` for a refused post and a lost answer | External I/O, through the existing adapters |
 | Daemon, store, flow | No | Behavior under test |
-| Time | Real time with a short `Timing.remind` (at least 2 s, as `ts` has whole-second resolution) in integration tests; decision records written with an older `message.ts` for a known delivery age; explicit timestamps in `reminder_due` unit tests | Controls cadence |
+| Time | Integration tests call `Daemon::remind_owner(at)` at times they choose, with the one-hour interval, so the ticks' own checks find nothing due; one test ticks with a 2 s interval (`ts` has whole-second resolution) until a reply arrives, to observe the tick running the check while paused; decision records written with an older `message.ts` for a known delivery age; explicit timestamps in `reminder_due` unit tests | Controls cadence |
 
 `RecordingChannel` stamps `ts` as `"{unix seconds}.{seq:06}"`, as `SlackStub` already does. With today's `"{n}.000"`, every recorded message would date from 1970 and be due at once in every test.
 

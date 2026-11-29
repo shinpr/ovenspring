@@ -187,7 +187,8 @@ pub struct Daemon {
     pub(crate) timing: Timing,
     last_poll: Option<Instant>,
     last_tracker_poll: Option<Instant>,
-    /// When the owner's waits were last checked for a due reminder; a check covers the time since.
+    /// The latest time the owner's waits were checked for a due reminder; a check covers the time
+    /// since.
     last_reminder_check: jiff::Timestamp,
     /// Whether the tracker has answered since start.
     pub(crate) tracker_read: bool,
@@ -509,7 +510,7 @@ impl Daemon {
         self.settle_part("canceling the issues the owner canceled", r)?;
         let r = self.announce_pause();
         self.settle_part("announcing the pause", r)?;
-        let r = self.remind_owner();
+        let r = self.remind_owner(jiff::Timestamp::now());
         self.settle_part("reminding the owner", r)?;
         let r = self.check_prerequisites();
         self.settle_part("checking the prerequisites", r)?;

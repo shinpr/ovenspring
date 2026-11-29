@@ -1022,10 +1022,11 @@ impl Daemon {
     }
 
     /// Replies in each delivered wait's thread once per `timing.remind` since its message was
-    /// delivered, also while the factory is paused. Each check covers the time since the previous
-    /// one, so due times while the daemon was down are not made up for, and a refused reply waits
-    /// for the next due time.
-    pub(crate) fn remind_owner(&mut self) -> Result<(), DaemonError> {
+    /// delivered, also while the factory is paused; the tick checks at the current time. Each check
+    /// covers the time since the latest one, so due times while the daemon was down are not made
+    /// up for, a clock set back does not cover a due time again, and a refused reply waits for the
+    /// next due time.
+    pub fn remind_owner(&mut self, now: jiff::Timestamp) -> Result<(), DaemonError> {
         let pending: Vec<DecisionRecord> = self
             .decisions()?
             .into_iter()
@@ -1033,8 +1034,8 @@ impl Daemon {
             .collect();
         let issues = self.issues()?;
         let ready = crate::records::ready_notices(&self.store)?;
-        let now = jiff::Timestamp::now();
-        let last_check = std::mem::replace(&mut self.last_reminder_check, now);
+        let last_check = self.last_reminder_check;
+        self.last_reminder_check = last_check.max(now);
         let mut reminded = 0;
         for wait in crate::overview::waits(&pending, &issues, &ready, None) {
             let Some(message) = wait.message else {

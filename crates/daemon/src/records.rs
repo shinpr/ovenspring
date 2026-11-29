@@ -280,10 +280,23 @@ pub fn issue(store: &Store, key: &str) -> Result<Option<IssueRecord>, DaemonErro
     Ok(store.read_record(&crate::issues::record_path(key))?)
 }
 
+/// Every issue record. Each is saved under its own key, and callers act on a record by its key, so
+/// a record whose key is not its file name is corrupt: acting on it would reach another file.
 pub fn issues(store: &Store) -> Result<Vec<IssueRecord>, DaemonError> {
     let mut out = Vec::new();
-    for key in store.record_names("issues")? {
-        if let Some(r) = issue(store, &key)? {
+    for name in store.record_names("issues")? {
+        if let Some(r) = issue(store, &name)? {
+            if r.key() != name {
+                return Err(StoreError::Corrupt {
+                    path: store
+                        .root()
+                        .join(crate::issues::record_path(&name))
+                        .display()
+                        .to_string(),
+                    message: format!("its key {:?} is not its file name", r.key()),
+                }
+                .into());
+            }
             out.push(r);
         }
     }
@@ -339,6 +352,24 @@ mod tests {
         assert_eq!(
             lines(&store, "events.jsonl").unwrap(),
             [json!({"event": "first"}), json!({"event": "after"})]
+        );
+    }
+
+    // Behavior: `issues/ACME-1.json` holds a record whose key leads out of the issue directory ->
+    //     listing the issues refuses it as corrupt, naming its file, instead of returning a key the
+    //     daemon would read and write by.
+    #[test]
+    fn an_issue_record_whose_key_is_not_its_file_name_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("state")).unwrap();
+        let record = IssueRecord::new("../../isolated/ready", "Escape", vec![]);
+        store.write_record("issues/ACME-1.json", &record).unwrap();
+
+        let err = issues(&store).unwrap_err();
+
+        assert!(
+            matches!(&err, DaemonError::Store(StoreError::Corrupt { path, .. }) if path.ends_with("ACME-1.json")),
+            "{err:?}"
         );
     }
 }
