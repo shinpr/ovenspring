@@ -1,7 +1,7 @@
 //! What the factory asks the owner and what the owner answers. A decision is recorded before it is
 //! sent and resolved once, by id.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ovenspring_core::flow::{Approve, Fact, Stage};
 use ovenspring_core::output::{Approval, ReferenceStrength, StepOutput};
@@ -9,11 +9,11 @@ use ovenspring_core::sprint::SprintFact;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{
     Button, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
+    NoticeMarker,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::{Arc, PoisonError};
-use std::time::{Instant, SystemTime};
 
 use crate::app::{App, READY_WAIT};
 use crate::conversation::Said;
@@ -114,6 +114,20 @@ fn posted_line(d: &DecisionRecord) -> serde_json::Value {
     serde_json::Value::Object(line)
 }
 
+/// The ready-to-merge message Slack accepted for an issue's wait: the thread its reminders go to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadyNotice {
+    /// The issue's `ready_since` the message was posted for; another one is a later wait's.
+    pub since: String,
+    pub message: MessageRef,
+}
+
+/// Each issue's latest [`ReadyNotice`], by issue key, kept whole in one isolated file: a reminder's
+/// thread is read only from what the daemon wrote, and no path is built from an issue's key.
+pub type ReadyNotices = BTreeMap<String, ReadyNotice>;
+
+pub(crate) const READY_NOTICES: &str = "ready.json";
+
 pub(crate) fn decision_path(id: &str) -> String {
     format!("decisions/{id}.json")
 }
@@ -171,7 +185,7 @@ impl Daemon {
         })
     }
 
-    /// Records a new decision and sends it; a send that fails is retried by `deliver_decisions`.
+    /// Records a new decision and sends it; a send that fails is retried by `deliver_waits`.
     pub(crate) fn decide(&self, d: DecisionRecord) -> Result<(), DaemonError> {
         self.save_decision(&d)?;
         self.send_decision(d)
@@ -257,10 +271,22 @@ impl Daemon {
         Ok(Some((name, content)))
     }
 
-    pub(crate) fn deliver_decisions(&self) -> Result<(), DaemonError> {
+    /// Sends each decision not yet delivered, and posts the ready-to-merge message of each wait
+    /// for a merge that has none recorded, so every wait has the message it is reminded in.
+    pub(crate) fn deliver_waits(&self) -> Result<(), DaemonError> {
         for d in self.decisions()? {
             if d.status == DecisionStatus::Unsent {
                 self.send_decision(d)?;
+            }
+        }
+        let ready = crate::records::ready_notices(&self.store)?;
+        for r in self.issues()? {
+            let recorded = r
+                .ready_since
+                .as_ref()
+                .is_some_and(|since| ready.get(r.key()).is_some_and(|n| n.since == *since));
+            if r.flow.stage == Stage::ReadyForOwner && !recorded {
+                self.post_ready_notice(r.key())?;
             }
         }
         Ok(())
@@ -477,9 +503,28 @@ impl Daemon {
         self.event(&json!({"event": "told", "issue": key}))
     }
 
-    /// Tells the owner the pull request waits for their merge.
-    pub(crate) fn notify_ready(&self, key: &str) -> Result<(), DaemonError> {
-        let record = self.record_of(key)?;
+    /// Tells the owner the pull request waits for their merge, once for the issue's current wait,
+    /// and records the message as the thread its reminders go to. The post carries the wait's
+    /// marker, so a retry after Slack accepted it finds that message instead of posting again. A
+    /// wait without a readable `ready_since` (one that predates it) starts now.
+    pub(crate) fn post_ready_notice(&self, key: &str) -> Result<(), DaemonError> {
+        let mut record = self.record_of(key)?;
+        let readable = record
+            .ready_since
+            .as_deref()
+            .and_then(|text| Some((text.parse::<jiff::Timestamp>().ok()?, text.to_owned())));
+        let (since, ready_since) = if let Some(found) = readable {
+            found
+        } else {
+            let now = jiff::Timestamp::now();
+            let text = now.to_string();
+            record = self.update_issue(key, |r| r.ready_since = Some(text.clone()))?;
+            (now, text)
+        };
+        let mut ready = crate::records::ready_notices(&self.store)?;
+        if ready.get(key).is_some_and(|n| n.since == ready_since) {
+            return Ok(());
+        }
         // Whoever merges reviews it anyway; what the owner named says where to look closely.
         let named: Vec<String> = record
             .flow
@@ -512,10 +557,24 @@ impl Daemon {
                 record.pr_url.as_deref().unwrap_or_default()
             ),
             preview: self.config.app.start.is_some(),
-            marker: None,
+            marker: Some(NoticeMarker {
+                id: format!("ready:{key}@{ready_since}"),
+                recorded: since.as_second(),
+            }),
         };
-        if let Err(e) = self.services.channel.post_notice(&notice) {
-            self.event(&json!({"event": "channel-error", "issue": key, "error": e.0}))?;
+        match self.services.channel.post_notice(&notice) {
+            Ok(message) => {
+                ready.insert(
+                    key.to_owned(),
+                    ReadyNotice {
+                        since: ready_since,
+                        message,
+                    },
+                );
+                self.store.write_isolated(READY_NOTICES, &ready)?;
+            }
+            // `deliver_waits` posts it again on a later tick.
+            Err(e) => self.event(&json!({"event": "channel-error", "issue": key, "error": e.0}))?,
         }
         Ok(())
     }
@@ -962,83 +1021,42 @@ impl Daemon {
         Ok(())
     }
 
-    /// Once every `timing.remind`, while anything delivered waits on the owner, one message lists
-    /// it all with where to answer. An owner who still does not answer leaves the work waiting.
+    /// Replies in each delivered wait's thread once per `timing.remind` since its message was
+    /// delivered, also while the factory is paused. Each check covers the time since the previous
+    /// one, so due times while the daemon was down are not made up for, and a refused reply waits
+    /// for the next due time.
     pub(crate) fn remind_owner(&mut self) -> Result<(), DaemonError> {
-        let now = Instant::now();
-        if now < self.next_reminder_check {
-            return Ok(());
-        }
-        let interval = self.timing.remind;
-        let wall_now = SystemTime::now();
-        let mut next_check = interval;
-        let mut due = |since| {
-            let age = wall_now.duration_since(since).unwrap_or_default();
-            if age >= interval {
-                return true;
-            }
-            next_check = next_check.min(interval.saturating_sub(age));
-            false
-        };
-
-        let mut pending = Vec::new();
-        for decision in self.decisions()? {
-            if decision.status == DecisionStatus::Pending {
-                // Successful delivery writes the pending record; its next write ends the wait.
-                let path = self.store.isolated().join(decision_path(&decision.id));
-                let delivered = path
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .map_err(StoreError::io(&path))?;
-                if due(delivered) {
-                    pending.push(decision);
-                }
-            }
-        }
-        let mut issues = self.issues()?;
-        if issues.iter().any(|r| r.flow.stage == Stage::ReadyForOwner) {
-            let events = crate::records::fact_events(&self.store)?;
-            issues.retain(|r| {
-                r.flow.stage != Stage::ReadyForOwner
-                    || events
-                        .iter()
-                        .rev()
-                        .find(|e| {
-                            e.issue == r.key() && e.to == Stage::ReadyForOwner && e.from != e.to
-                        })
-                        .and_then(|e| e.at.parse::<jiff::Timestamp>().ok())
-                        .and_then(|at| SystemTime::try_from(at).ok())
-                        .is_none_or(&mut due)
-            });
-        }
-        let purpose = self.sprint()?.and_then(|s| s.plan).map(|p| p.purpose);
-        let lines: Vec<String> = crate::overview::waiting(&pending, &issues, purpose.as_deref())
+        let pending: Vec<DecisionRecord> = self
+            .decisions()?
             .into_iter()
-            .filter_map(|w| {
-                let link = w.link?;
-                let what = match w.issue {
-                    Some(key) => format!("{key}: {}", w.title),
-                    None => w.title,
-                };
-                Some(format!("- [{what}]({link})"))
-            })
+            .filter(|d| d.status == DecisionStatus::Pending)
             .collect();
-        if lines.is_empty() {
-            self.next_reminder_check = now + next_check;
-            return Ok(());
+        let issues = self.issues()?;
+        let ready = crate::records::ready_notices(&self.store)?;
+        let now = jiff::Timestamp::now();
+        let last_check = std::mem::replace(&mut self.last_reminder_check, now);
+        let mut reminded = 0;
+        for wait in crate::overview::waits(&pending, &issues, &ready, None) {
+            let Some(message) = wait.message else {
+                continue;
+            };
+            let Some(delivered) = delivered_at(&message) else {
+                continue;
+            };
+            if !reminder_due(delivered, now, last_check, self.timing.remind) {
+                continue;
+            }
+            match self.services.channel.reply(&message, REMINDER) {
+                Ok(_) => reminded += 1,
+                Err(e) => self.event(
+                    &json!({"event": "channel-error", "thread": message.ts, "error": e.0}),
+                )?,
+            }
         }
-        self.next_reminder_check = now + interval;
-        let notice = Notice {
-            kind: NoticeKind::Reminder,
-            issue: None,
-            text: format!("Still waiting for you:\n{}", lines.join("\n")),
-            preview: false,
-            marker: None,
-        };
-        if let Err(e) = self.services.channel.post_notice(&notice) {
-            self.event(&json!({"event": "channel-error", "error": e.0}))?;
+        if reminded > 0 {
+            self.event(&json!({"event": "reminded", "waiting": reminded}))?;
         }
-        self.event(&json!({"event": "reminded", "waiting": lines.len()}))
+        Ok(())
     }
 
     /// Posts M-08 once when the factory has paused itself; an owner's own `!pause` and `!resume`
@@ -1124,9 +1142,78 @@ fn split_details(text: &str) -> (&str, &str) {
     (text.trim(), "")
 }
 
+/// A reminder mentions no one: it sits in the thread of the message the owner has not answered.
+const REMINDER: &str = "Still waiting for you.";
+
+/// When Slack took a message: the whole seconds of its `ts`. `None` when the `ts` is not Slack's
+/// form.
+pub(crate) fn delivered_at(message: &MessageRef) -> Option<jiff::Timestamp> {
+    message
+        .ts
+        .split('.')
+        .next()?
+        .parse::<i64>()
+        .ok()
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+}
+
+/// Whether a wait delivered at `delivered` has a reminder due in the check at `now`: one of its
+/// due times `delivered + k × interval` (k ≥ 1) falls after `last_check` and no later than `now`.
+/// Several due times since the last check make one reminder.
+fn reminder_due(
+    delivered: jiff::Timestamp,
+    now: jiff::Timestamp,
+    last_check: jiff::Timestamp,
+    interval: std::time::Duration,
+) -> bool {
+    let Ok(interval) = i128::try_from(interval.as_nanos()) else {
+        return false;
+    };
+    let delivered = delivered.as_nanosecond();
+    let Some(intervals) = (now.as_nanosecond() - delivered).checked_div(interval) else {
+        return false;
+    };
+    intervals >= 1 && delivered + intervals * interval > last_check.as_nanosecond()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::split_details;
+    use super::{reminder_due, split_details};
+
+    const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+    fn at(seconds: i64) -> jiff::Timestamp {
+        jiff::Timestamp::from_second(seconds).unwrap()
+    }
+
+    #[test]
+    fn no_reminder_is_due_before_one_interval_has_passed() {
+        assert!(!reminder_due(at(0), at(3599), at(0), HOUR));
+    }
+
+    #[test]
+    fn the_first_due_time_after_the_last_check_is_due() {
+        assert!(reminder_due(at(0), at(3600), at(3599), HOUR));
+        assert!(reminder_due(at(0), at(7230), at(7100), HOUR));
+    }
+
+    #[test]
+    fn a_due_time_before_the_last_check_is_not_due_again() {
+        // The daemon started at 4000, after the first due time; the next is at 7200.
+        assert!(!reminder_due(at(0), at(4010), at(4000), HOUR));
+        assert!(!reminder_due(at(0), at(3601), at(3600), HOUR));
+    }
+
+    #[test]
+    fn several_due_times_between_two_checks_are_one_reminder() {
+        assert!(reminder_due(at(0), at(3 * 3600 + 10), at(10), HOUR));
+        assert!(!reminder_due(
+            at(0),
+            at(3 * 3600 + 20),
+            at(3 * 3600 + 10),
+            HOUR
+        ));
+    }
 
     #[test]
     fn the_details_start_at_the_first_heading() {

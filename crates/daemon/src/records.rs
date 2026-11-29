@@ -15,7 +15,7 @@ use ts_rs::TS;
 
 use crate::DaemonError;
 use crate::issues::IssueRecord;
-use crate::owner::DecisionRecord;
+use crate::owner::{DecisionRecord, READY_NOTICES, ReadyNotices};
 use ovenspring_integrations::http::Unanswered;
 
 pub(crate) const SPRINT: &str = "sprint.json";
@@ -298,6 +298,11 @@ pub fn decisions(store: &Store) -> Result<Vec<DecisionRecord>, DaemonError> {
         }
     }
     Ok(out)
+}
+
+/// The ready-to-merge message posted for each issue's latest wait; none before the first.
+pub(crate) fn ready_notices(store: &Store) -> Result<ReadyNotices, DaemonError> {
+    Ok(store.read_isolated(READY_NOTICES)?.unwrap_or_default())
 }
 
 /// The reason the factory is paused, when it is.
