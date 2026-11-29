@@ -35,16 +35,21 @@ fn lock_file(repo: &Path) -> PathBuf {
 /// The running daemon's pid: there is one while its lock is held. A pid file left by a daemon
 /// that ended (a crash, a reboot) names no daemon, whatever process now has that pid.
 fn running_pid(repo: &Path) -> Option<u32> {
-    let lock = File::options()
+    if !lock_held(repo) {
+        return None;
+    }
+    fs::read_to_string(pid_file(repo)).ok()?.trim().parse().ok()
+}
+
+/// Whether a daemon holds this repository's lock. A daemon that is ending removes its pid file
+/// before it lets the lock go, so only the lock says it has ended.
+fn lock_held(repo: &Path) -> bool {
+    File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(lock_file(repo))
-        .ok()?;
-    if lock.try_lock().is_ok() {
-        return None;
-    }
-    fs::read_to_string(pid_file(repo)).ok()?.trim().parse().ok()
+        .is_ok_and(|lock| lock.try_lock().is_err())
 }
 
 /// Where a daemon records how to open its dashboard: `{pid, url}`, in the isolated directory. It
@@ -175,7 +180,7 @@ pub fn stop(repo: &Path) -> Result<String> {
         bail!("could not stop pid {pid}");
     }
     // The daemon finishes its current pass first; wait for it so `start` can follow at once.
-    while running_pid(repo).is_some() {
+    while lock_held(repo) {
         std::thread::sleep(Duration::from_millis(100));
     }
     Ok(format!("Oven Spring stopped (pid {pid})"))
