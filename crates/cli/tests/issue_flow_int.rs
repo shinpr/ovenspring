@@ -893,6 +893,7 @@ fn a_question_that_waits_on_the_owner_is_reminded_in_one_message_per_interval() 
                 | Sent::Reply { .. }
                 | Sent::Attached { .. }
                 | Sent::Resolved { .. }
+                | Sent::Ended { .. }
                 | Sent::Told { .. } => None,
             })
             .collect()
@@ -2207,6 +2208,7 @@ fn a_preparation_that_only_tells_the_owner_goes_on_without_waiting() {
             | Sent::Reply { .. }
             | Sent::Attached { .. }
             | Sent::Resolved { .. }
+            | Sent::Ended { .. }
             | Sent::Told { .. } => None,
         })
         .collect();

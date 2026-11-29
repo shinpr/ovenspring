@@ -195,6 +195,11 @@ impl SlackStub {
         }
     }
 
+    /// Every Web API call, in the order Slack received them.
+    pub fn requests(&self) -> Vec<Call> {
+        self.0.lock().unwrap().calls.clone()
+    }
+
     pub fn calls(&self, method: &str) -> Vec<Value> {
         self.0
             .lock()

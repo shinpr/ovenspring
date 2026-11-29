@@ -58,17 +58,6 @@ pub enum NoticeKind {
     ErrorCleared,
 }
 
-/// What makes a notice one message however often it is posted: a post first looks for the
-/// message carrying `id` and posts only when there is none.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoticeMarker {
-    /// Names what the notice tells, not the attempt to post it.
-    pub id: String,
-    /// When what the notice tells was recorded, in Unix seconds. The message is never older, so
-    /// the search reads back only to shortly before it.
-    pub recorded: i64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub kind: NoticeKind,
@@ -76,8 +65,9 @@ pub struct Notice {
     pub text: String,
     /// A ready-to-merge notice offers Preview when the product has commands to start it.
     pub preview: bool,
-    /// Set when posting the notice again must not post a second message.
-    pub marker: Option<NoticeMarker>,
+    /// The message whose thread this notice goes in, when the channel still posts where that
+    /// message is; otherwise the notice is posted on its own.
+    pub thread: Option<MessageRef>,
 }
 
 /// A button on a decision's message.
@@ -166,6 +156,8 @@ pub trait Channel: Send + Sync {
     fn tell(&self, user: &str, text: &str) -> Result<(), ChannelError>;
     /// Updates a decision's message to show how it was resolved.
     fn mark_resolved(&self, m: &MessageRef, resolution: &str) -> Result<(), ChannelError>;
+    /// Shows on the message that the matter it opened is over, without changing its content.
+    fn mark_ended(&self, m: &MessageRef) -> Result<(), ChannelError>;
     /// Events received since the last call, oldest first.
     fn events(&self) -> Vec<ChannelEvent>;
     /// Whether the owner can be reached at all; false while no Slack tokens are held.
@@ -219,6 +211,12 @@ impl Channel for Unconnected {
 
     fn mark_resolved(&self, _: &MessageRef, _: &str) -> Result<(), ChannelError> {
         Ok(())
+    }
+
+    fn mark_ended(&self, _: &MessageRef) -> Result<(), ChannelError> {
+        Err(ChannelError(
+            "Slack is not connected; connect it in the dashboard's settings".into(),
+        ))
     }
 
     fn events(&self) -> Vec<ChannelEvent> {

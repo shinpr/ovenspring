@@ -399,7 +399,7 @@ setting?: string | null, };
 /**
  * Whether the owner was told of a start or a clear.
  */
-export type NoticeState = { "state": "told", at: string, } | { "state": "waiting" } | { "state": "off" };
+export type NoticeState = { "state": "told", at: string, } | { "state": "waiting" } | { "state": "failed" } | { "state": "off" };
 
 /**
  * What the factory tells the owner in Slack without being asked.

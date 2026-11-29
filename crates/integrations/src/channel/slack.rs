@@ -18,18 +18,12 @@ use serde_json::{Value, json};
 
 use super::{
     Button, Channel, ChannelError, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice,
-    NoticeKind, NoticeMarker,
+    NoticeKind,
 };
 use crate::http::{HttpError, Method, Request, Transport, check};
 
 pub const API: &str = "https://slack.com/api";
 const METADATA_TYPE: &str = "ovenspring_decision";
-const NOTICE_METADATA_TYPE: &str = "ovenspring_notice";
-/// How far before a marked notice's record its message is looked for: an assumed bound on how far
-/// this computer's clock and Slack's can differ.
-const CLOCK_MARGIN_SECONDS: i64 = 3600;
-/// The most messages one history page returns, as Slack allows.
-const HISTORY_PAGE_LIMIT: &str = "200";
 /// Slack's limit for the text of all `markdown` blocks in one message.
 const MARKDOWN_MAX: usize = 12_000;
 
@@ -358,7 +352,7 @@ pub fn app_manifest() -> Value {
         "features": { "bot_user": { "display_name": APP_NAME, "always_online": true } },
         "oauth_config": { "scopes": { "bot": [
             "app_mentions:read", "channels:history", "groups:history",
-            "chat:write", "files:write", "users:read"
+            "chat:write", "files:write", "users:read", "reactions:write"
         ] } },
         "settings": {
             "event_subscriptions": { "bot_events": ["app_mention", "message.channels", "message.groups"] },
@@ -695,43 +689,6 @@ impl<T: Transport> Slack<T> {
         Ok(id)
     }
 
-    /// The channel's message carrying `marker`, searched from shortly before its record on, every
-    /// history page read: Slack may answer a short page that still has a next one.
-    fn marked_message(&self, marker: &NoticeMarker) -> Result<Option<MessageRef>, ChannelError> {
-        let oldest = format!("{}.000000", marker.recorded - CLOCK_MARGIN_SECONDS);
-        let mut cursor: Option<String> = None;
-        loop {
-            let mut query = vec![
-                ("channel", self.channel.as_str()),
-                ("oldest", oldest.as_str()),
-                ("limit", HISTORY_PAGE_LIMIT),
-                ("include_all_metadata", "true"),
-            ];
-            if let Some(c) = cursor.as_deref() {
-                query.push(("cursor", c));
-            }
-            let page = self.call("conversations.history", &query, None)?;
-            let found = page
-                .get("messages")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .find(|m| metadata_id(m, NOTICE_METADATA_TYPE) == Some(marker.id.as_str()))
-                .and_then(|m| str_at(m, "ts"));
-            if let Some(ts) = found {
-                return Ok(Some(self.at(ts.to_owned())));
-            }
-            cursor = page
-                .pointer("/response_metadata/next_cursor")
-                .and_then(Value::as_str)
-                .filter(|c| !c.is_empty())
-                .map(str::to_owned);
-            if cursor.is_none() {
-                return Ok(None);
-            }
-        }
-    }
-
     fn at(&self, ts: String) -> MessageRef {
         MessageRef {
             channel: self.channel.clone(),
@@ -871,20 +828,14 @@ impl<T: Transport> Channel for Slack<T> {
         Ok(m)
     }
 
-    /// A marked notice is posted only when the channel has no message carrying its marker yet,
-    /// so a retry after Slack accepted it, its answer lost, finds that message instead.
+    /// A notice goes in its `thread` only while that message is in this channel: once the owner
+    /// moved the factory, the notice goes where they now read.
     fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError> {
         let mut body = json!({"channel": self.channel, "text": n.text, "blocks": notice_blocks(n)});
-        if let Some(marker) = &n.marker {
-            if let Some(found) = self.marked_message(marker)? {
-                return Ok(found);
-            }
-            if let Some(fields) = body.as_object_mut() {
-                fields.insert(
-                    "metadata".into(),
-                    json!({"event_type": NOTICE_METADATA_TYPE, "event_payload": {"id": marker.id}}),
-                );
-            }
+        if let Some(thread) = n.thread.as_ref().filter(|t| t.channel == self.channel)
+            && let Some(fields) = body.as_object_mut()
+        {
+            fields.insert("thread_ts".into(), json!(thread.ts));
         }
         let m = self.post(&body)?;
         self.reply_rest(&m, &n.text)?;
@@ -983,6 +934,15 @@ impl<T: Transport> Channel for Slack<T> {
                 "text": str_at(&original, "text").unwrap_or(resolution),
                 "blocks": blocks,
             })),
+        )
+        .map(drop)
+    }
+
+    fn mark_ended(&self, m: &MessageRef) -> Result<(), ChannelError> {
+        self.call(
+            "reactions.add",
+            &[],
+            Some(json!({"channel": m.channel, "timestamp": m.ts, "name": "white_check_mark"})),
         )
         .map(drop)
     }

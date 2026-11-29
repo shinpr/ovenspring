@@ -469,7 +469,7 @@ impl Daemon {
             issue: Some(key.into()),
             text: format!("{key}: {}\n\n{message}", record.title),
             preview: false,
-            marker: None,
+            thread: None,
         };
         if let Err(e) = self.services.channel.post_notice(&notice) {
             self.event(&json!({"event": "channel-error", "issue": key, "error": e.0}))?;
@@ -512,7 +512,7 @@ impl Daemon {
                 record.pr_url.as_deref().unwrap_or_default()
             ),
             preview: self.config.app.start.is_some(),
-            marker: None,
+            thread: None,
         };
         if let Err(e) = self.services.channel.post_notice(&notice) {
             self.event(&json!({"event": "channel-error", "issue": key, "error": e.0}))?;
@@ -1033,7 +1033,7 @@ impl Daemon {
             issue: None,
             text: format!("Still waiting for you:\n{}", lines.join("\n")),
             preview: false,
-            marker: None,
+            thread: None,
         };
         if let Err(e) = self.services.channel.post_notice(&notice) {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
@@ -1056,7 +1056,7 @@ impl Daemon {
             issue: None,
             text: pause_text(&reason),
             preview: false,
-            marker: None,
+            thread: None,
         };
         match self.services.channel.post_notice(&notice) {
             Ok(_) => {
