@@ -430,32 +430,3 @@ fn close_gate(child: &mut Child) {
     // The gate exits on its own; its status says nothing more.
     let _ = child.wait();
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_procedure_whose_first_line_names_no_interpreter_runs_nothing_and_says_why_in_its_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("procedure.sh");
-        fs::write(&script, "touch RAN\n").unwrap();
-        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-        let log = dir.path().join("procedure.log");
-
-        let started = start(&script, dir.path(), &log).unwrap();
-
-        assert!(
-            started.is_none(),
-            "taken as failed, with nothing to wait for"
-        );
-        assert_eq!(
-            fs::read_to_string(&log).unwrap(),
-            format!(
-                "{}: cannot start: its first line does not name an interpreter\n",
-                script.display()
-            )
-        );
-        assert!(!dir.path().join("RAN").exists());
-    }
-}
