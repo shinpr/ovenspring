@@ -777,11 +777,12 @@ impl Daemon {
         ended.ended_at = Some(jiff::Timestamp::now().to_string());
         self.store
             .write_record(&Store::sprint_record(&state.id), &ended)?;
-        self.remove_checkout(
-            ("sprint", &state.id),
-            &format!("agreements-{}", state.id),
-            LocalBranch::Delete,
-        )?;
+        let checkout = format!("agreements-{}", state.id);
+        let branch = match crate::worktree::branch_tip(&self.paths.repo, &checkout) {
+            Some(tip) => LocalBranch::Delete { tip },
+            None => LocalBranch::Keep,
+        };
+        self.remove_checkout(("sprint", &state.id), &checkout, branch)?;
         let id = jiff::ZonedDateTime::now()
             .strftime("%Y%m%d-%H%M%S")
             .to_string();

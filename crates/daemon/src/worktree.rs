@@ -447,23 +447,37 @@ pub fn unregister(repo: &Path, store: &Store, name: &str) -> Result<(), GitError
     Ok(())
 }
 
-/// Deletes the local branch of `name`, merged or not; nothing to do when there is none.
-pub fn delete_branch(repo: &Path, name: &str) -> Result<(), GitError> {
-    let branch = branch_for(name);
-    if git(
+/// Where the local branch of `name` points; `None` when there is none.
+pub fn branch_tip(repo: &Path, name: &str) -> Option<String> {
+    git(
         repo,
         &[
             "rev-parse",
             "--verify",
             "--quiet",
-            &format!("refs/heads/{branch}"),
+            &format!("refs/heads/{}", branch_for(name)),
         ],
     )
-    .is_err()
+    .ok()
+}
+
+/// Deletes the local branch of `name` only while it still points at `tip`, the commit the caller
+/// judged; a branch moved since, or checked out in another worktree, is kept and is an error.
+pub fn delete_branch(repo: &Path, name: &str, tip: &str) -> Result<(), GitError> {
+    let reference = format!("refs/heads/{}", branch_for(name));
+    let listed = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    if listed
+        .split('\0')
+        .any(|field| field.strip_prefix("branch ") == Some(reference.as_str()))
     {
-        return Ok(());
+        return Err(GitError {
+            args: format!("update-ref -d {reference}"),
+            message: "kept: another worktree has it checked out".to_owned(),
+            refused_locally: true,
+        });
     }
-    git(repo, &["branch", "-D", &branch]).map(|_| ())
+    // Compared and deleted in one step, so a commit made since the judgment is never lost.
+    git(repo, &["update-ref", "-d", &reference, tip]).map(|_| ())
 }
 
 /// The file at `path` as `commit` holds it, byte for byte; `None` when `commit` has no file

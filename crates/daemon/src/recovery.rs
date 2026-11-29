@@ -45,8 +45,14 @@ struct Process {
 }
 
 impl Process {
-    fn runs(&self) -> bool {
-        app::started(self.pid).is_some_and(|started| started == self.started)
+    /// Whether it may still run: it does, or `ps` could not say. Only a process known to have
+    /// ended, or a pid now naming another one, gives up what it holds.
+    fn may_run(&self) -> bool {
+        match app::started(self.pid) {
+            app::Started::At(started) => started == self.started,
+            app::Started::Ended => false,
+            app::Started::Unknown => true,
+        }
     }
 }
 
@@ -63,6 +69,9 @@ pub(crate) struct Recovered {
     pub key: Option<String>,
     pub decision: String,
     pub succeeded: bool,
+    /// Its process may still run (one an earlier run left): once reported, its marker stays,
+    /// marked reported, to hold its issue's checkout until it ends.
+    pub may_run: bool,
 }
 
 impl Daemon {
@@ -198,13 +207,14 @@ impl Daemon {
             key: key.map(str::to_owned),
             decision: d.id.clone(),
             succeeded: false,
+            may_run: false,
         };
         let Some(mut child) = start(&script, &place, &log)? else {
             let _ = done.send(failed);
             return Ok(());
         };
         let pid = child.id();
-        let Some(started) = app::started(pid) else {
+        let app::Started::At(started) = app::started(pid) else {
             close_gate(&mut child);
             let reason = format!("cannot read when its process {pid} started");
             fs::write(&log, format!("{}: {reason}\n", script.display()))
@@ -262,14 +272,16 @@ impl Daemon {
         self.forget_ended_reported()?;
         while let Ok(r) = self.recoveries.1.try_recv() {
             let marker = format!("{RUNNING}/{}.json", r.decision);
-            // One an earlier run left still running stays until its process ends.
-            if !self
-                .store
-                .read_isolated::<Running>(&marker)?
-                .is_some_and(|m| m.reported)
-            {
-                let running = self.store.isolated().join(&marker);
-                fs::remove_file(&running).map_err(StoreError::io(&running))?;
+            match self.store.read_isolated::<Running>(&marker)? {
+                Some(mut running) if r.may_run => {
+                    running.reported = true;
+                    self.store.write_isolated(&marker, &running)?;
+                }
+                Some(_) => {
+                    let running = self.store.isolated().join(&marker);
+                    fs::remove_file(&running).map_err(StoreError::io(&running))?;
+                }
+                None => {}
             }
             self.event(&json!({"event": "recovery-ended", "issue": r.key, "decision": r.decision, "succeeded": r.succeeded}))?;
             if r.succeeded {
@@ -301,12 +313,12 @@ impl Daemon {
     }
 
     /// Takes in, as failed, each procedure an earlier run left without a result. It is not run
-    /// again: some procedures cannot run twice. One whose process still runs keeps its marker,
-    /// marked reported, so its issue's checkout is kept until it ends.
+    /// again: some procedures cannot run twice. One whose process may still run keeps its marker
+    /// once reported, so its issue's checkout is kept until it ends.
     fn take_unfinished_recoveries(&mut self) -> Result<(), DaemonError> {
         for decision in self.store.isolated_names(RUNNING)? {
             let marker = format!("{RUNNING}/{decision}.json");
-            let Some(mut running) = self.store.read_isolated::<Running>(&marker)? else {
+            let Some(running) = self.store.read_isolated::<Running>(&marker)? else {
                 continue;
             };
             if running.reported {
@@ -322,11 +334,8 @@ impl Daemon {
                 "\n[The factory stopped while this procedure ran, so its result is unknown: it may have finished, failed partway, or still be running.]\n",
             );
             fs::write(&log, printed).map_err(StoreError::io(&log))?;
-            if running.process.as_ref().is_some_and(Process::runs) {
-                running.reported = true;
-                self.store.write_isolated(&marker, &running)?;
-            }
             let _ = self.recoveries.0.send(Recovered {
+                may_run: running.process.as_ref().is_some_and(Process::may_run),
                 key: running.issue,
                 decision,
                 succeeded: false,
@@ -343,7 +352,7 @@ impl Daemon {
             let Some(running) = self.store.read_isolated::<Running>(&marker)? else {
                 continue;
             };
-            if running.reported && !running.process.as_ref().is_some_and(Process::runs) {
+            if running.reported && !running.process.as_ref().is_some_and(Process::may_run) {
                 let path = self.store.isolated().join(&marker);
                 fs::remove_file(&path).map_err(StoreError::io(&path))?;
             }

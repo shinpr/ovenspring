@@ -9,7 +9,8 @@
 //! Proof contract for every test here:
 //! - Entry: a real `ovenspring_daemon::Daemon` driven through `tick` / `run_until` (the
 //!   `support::{Env, daemon, run_until}` harness), so `Daemon::apply` (sets `release_due` in the
-//!   ending save) and `Daemon::reconcile` (runs `end_work` + `release_issue`) are both traversed.
+//!   ending save) and `Daemon::release_owed` (runs `end_work` + `release_issue` after
+//!   `reconcile`) are both traversed.
 //!   Calling `release_issue` or `remove_checkout` directly does not prove the ending reaches them.
 //! - Real: git (the repository, `worktrees/<key>`, `git worktree list`, `refs/heads/...`), the
 //!   state directory, the dashboard HTTP server for `GET /api/v1/issues/<key>/prototype`.
@@ -834,9 +835,8 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
 //     issue (or sprint) with the error, and still carry out the remaining cleanup steps and the
 //     ending's other actions." — Design › AC › Issue ending; NFR Failure visibility.
 // Behavior: a directory inside ACME-123's checkout is made non-writable so deleting it fails ->
-//     the issue ends -> `worktrees/ACME-123` and `apps/ACME-123` are gone from their paths, the
-//     ending's actions happened (FakeGitHub saw the remote branch deletion on merge, or the close
-//     on cancel), the record is not due, and the `tick` that takes in the deletion logs exactly one
+//     the issue merges -> `worktrees/ACME-123` and `apps/ACME-123` are gone from their paths, the
+//     ending's actions happened (FakeGitHub saw the remote branch deletion), the record is not due, and the `tick` that takes in the deletion logs exactly one
 //     `cleanup-error` with `issue: "ACME-123"` and the folder under `removing/`.
 // @dependency: daemon, real git, real filesystem permissions, FakeGitHub
 
@@ -892,21 +892,23 @@ fn a_failed_deletion_after_a_merge_is_logged_once_and_a_restart_deletes_it() {
     assert_eq!(cleanup_errors(&env).len(), 1);
 }
 
-// Case (b): cancel.
+// Behavior: the factory is paused -> the owner cancels ACME-123 -> the cancel's tick, which stops
+//     before the paused work, releases the checkout and app folder all the same.
 #[test]
-fn a_failed_deletion_after_a_cancel_is_logged_once_and_the_pull_request_still_closes() {
+fn an_issue_canceled_while_the_factory_is_paused_is_released() {
     let env = Env::new();
-    let (mut f, _writable) = undeletable_and_waiting(&env);
+    let mut f = factory(&env, "", straight("ACME-123"));
+    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+    leave_app_folder(&env, "ACME-123");
+    let tip = branch_tip(&env, "ACME-123");
+    std::fs::write(f.d.halt_file(), "paused by the owner\n").unwrap();
 
     cancel(&f.d, "ACME-123");
     f.d.tick().unwrap();
 
-    assert_eq!(stage(&f.d, "ACME-123"), Stage::Dropped);
-    assert!(
-        f.gh.calls()
-            .contains(&format!("close_pull {}", pr_of(&f.d, "ACME-123")))
-    );
-    assert_released_with_one_failed_deletion(&env, &mut f.d);
+    assert!(f.d.halt_file().exists());
+    assert_dropped_and_released(&env, &mut f.d, &tip);
 }
 
 // Case (c): `worktrees/ACME-123` is a plain directory git does not know: it is moved aside and
@@ -1616,8 +1618,8 @@ fn stopped_at_the_gate(env: &Env, test: &str) -> (u32, u32) {
         &stall,
         format!(
             "#!/bin/sh\n\
-             if [ \"$1 $2 $3\" = '-o lstart= -p' ] && '{real}' -o command= -p \"$4\" | grep -q '/recoveries/[^ ]*[.]sh'; then\n\
-             echo \"$4 $$\" > '{paused}.tmp' && mv '{paused}.tmp' '{paused}'\n\
+             if [ \"$1 $2 $3 $4 $5\" = '-o stat= -o lstart= -p' ] && '{real}' -o command= -p \"$6\" | grep -q '/recoveries/[^ ]*[.]sh'; then\n\
+             echo \"$6 $$\" > '{paused}.tmp' && mv '{paused}.tmp' '{paused}'\n\
              exec sleep 60\n\
              fi\n\
              exec '{real}' \"$@\"\n",

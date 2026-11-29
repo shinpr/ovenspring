@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use ovenspring_daemon::worktree::{ensure, ensure_detached, unregister};
+use ovenspring_daemon::worktree::{branch_tip, delete_branch, ensure, ensure_detached, unregister};
 use ovenspring_store::Store;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -147,4 +147,61 @@ fn unregistering_a_checkout_git_does_not_know_changes_nothing() {
         std::fs::read_to_string(plain.join("sentinel")).unwrap(),
         "kept"
     );
+}
+
+fn commit_in(dir: &Path, message: &str) {
+    git(
+        dir,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            message,
+        ],
+    );
+}
+
+// Behavior: a branch judged at one tip gets a commit before its deletion -> it is kept, at the new
+//     commit, and the deletion is an error; judged at the tip it still has -> it is deleted.
+// @lane: integration
+#[test]
+fn a_branch_is_deleted_only_while_it_points_at_the_tip_it_was_judged_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo(dir.path());
+    let store = Store::open(dir.path().join("state")).unwrap();
+    let checkout = ensure(&repo, &store, "GH-4", "main").unwrap();
+    let judged = branch_tip(&repo, "GH-4").unwrap();
+    commit_in(&checkout, "made after the judgment");
+    let newer = branch_tip(&repo, "GH-4").unwrap();
+    std::fs::rename(&checkout, dir.path().join("aside")).unwrap();
+    unregister(&repo, &store, "GH-4").unwrap();
+
+    let stale = delete_branch(&repo, "GH-4", &judged);
+
+    assert!(stale.is_err());
+    assert_eq!(branch_tip(&repo, "GH-4").as_deref(), Some(newer.as_str()));
+    delete_branch(&repo, "GH-4", &newer).unwrap();
+    assert_eq!(branch_tip(&repo, "GH-4"), None);
+}
+
+// Behavior: the branch is checked out in a worktree still registered -> it is kept, and the
+//     deletion is an error.
+// @lane: integration
+#[test]
+fn a_branch_another_worktree_has_checked_out_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo(dir.path());
+    let store = Store::open(dir.path().join("state")).unwrap();
+    ensure(&repo, &store, "GH-5", "main").unwrap();
+    let tip = branch_tip(&repo, "GH-5").unwrap();
+
+    let refused = delete_branch(&repo, "GH-5", &tip);
+
+    assert!(refused.is_err());
+    assert_eq!(branch_tip(&repo, "GH-5").as_deref(), Some(tip.as_str()));
 }

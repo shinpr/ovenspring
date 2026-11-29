@@ -448,16 +448,25 @@ pub fn prototype_html(store: &Store, key: &str) -> Result<Option<String>, Daemon
     let Some(path) = prototype_path(&record) else {
         return Ok(None);
     };
-    let Ok(worktree) = store.worktree(key).canonicalize() else {
-        return Ok(fs::read_to_string(store.prototype(key)).ok());
-    };
-    let Ok(file) = worktree.join(path).canonicalize() else {
-        return Ok(None);
-    };
-    if !file.starts_with(&worktree) {
+    let checkout = store.worktree(key);
+    if let Some(html) = read_inside(&checkout, &path) {
+        return Ok(Some(html));
+    }
+    // Read only once the checkout is gone, a release possibly having moved it during the read:
+    // the copy is kept before the checkout leaves its path.
+    if fs::symlink_metadata(&checkout).is_ok() {
         return Ok(None);
     }
-    Ok(fs::read_to_string(file).ok())
+    Ok(fs::read_to_string(store.prototype(key)).ok())
+}
+
+/// The file at `path` inside `dir`, when there is one and it does not lead out of `dir`.
+fn read_inside(dir: &Path, path: &str) -> Option<String> {
+    let dir = dir.canonicalize().ok()?;
+    let file = dir.join(path).canonicalize().ok()?;
+    file.starts_with(&dir)
+        .then(|| fs::read_to_string(file).ok())
+        .flatten()
 }
 
 /// Where the issue's `prototype` output puts its file, relative to the repository's root, with

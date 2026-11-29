@@ -127,10 +127,11 @@ pub struct IssueRecord {
 }
 
 /// What happens to a checkout's local branch when the checkout is removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LocalBranch {
-    /// Its commits are all where they are needed (merged, or nothing to keep).
-    Delete,
+    /// Its commits are all where they are needed (merged, or nothing to keep), judged at `tip`:
+    /// it is deleted only while it still points there.
+    Delete { tip: String },
     /// It holds work that would otherwise be lost, or that may be taken up again.
     Keep,
 }
@@ -1398,12 +1399,20 @@ impl Daemon {
             let key = record.key().to_owned();
             let repaired = self.reconcile_issue(&record, &present);
             self.settle(&key, "filing its step, committing or pushing", repaired)?;
-            // Read again: the repair just made can end the issue.
-            if self.issue(&key)?.is_some_and(|r| r.release_due) {
-                // The issue's launches work in its checkout, so they stop before it goes.
-                let released = self.end_work(&key).and_then(|()| self.release_issue(&key));
-                self.settle(&key, "releasing what it used on disk", released)?;
+        }
+        Ok(())
+    }
+
+    /// Carries out each release an ending saved as owed, including one a stop interrupted.
+    pub(crate) fn release_owed(&mut self) -> Result<(), DaemonError> {
+        for record in self.issues()? {
+            if !record.release_due {
+                continue;
             }
+            let key = record.key();
+            // The issue's launches work in its checkout, so they stop before it goes.
+            let released = self.end_work(key).and_then(|()| self.release_issue(key));
+            self.settle(key, "releasing what it used on disk", released)?;
         }
         Ok(())
     }
@@ -1434,16 +1443,7 @@ impl Daemon {
         } else {
             None
         };
-        let tip = git(
-            &self.paths.repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{}", record.branch()),
-            ],
-        )
-        .ok();
+        let tip = crate::worktree::branch_tip(&self.paths.repo, key);
         let owner = ("issue", key);
         if let Err(e) = self.stop_app(key) {
             self.cleanup_error(owner, &format!("stopping its app: {e}"))?;
@@ -1464,7 +1464,7 @@ impl Daemon {
                 )
                 .is_ok() =>
             {
-                LocalBranch::Delete
+                LocalBranch::Delete { tip: tip.clone() }
             }
             (Some(_), Some(_)) => {
                 self.cleanup_error(
@@ -1580,8 +1580,8 @@ impl Daemon {
             self.cleanup_error(owner, &e.to_string())?;
         }
         match branch {
-            LocalBranch::Delete => {
-                if let Err(e) = crate::worktree::delete_branch(&self.paths.repo, checkout) {
+            LocalBranch::Delete { tip } => {
+                if let Err(e) = crate::worktree::delete_branch(&self.paths.repo, checkout, &tip) {
                     self.cleanup_error(owner, &e.to_string())?;
                 }
             }
@@ -1597,8 +1597,10 @@ impl Daemon {
         let Some(folder) = path.file_name() else {
             return Ok(());
         };
-        if fs::symlink_metadata(path).is_err() {
-            return Ok(());
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+            Ok(_) => {}
         }
         let removing = self.store.removing();
         // A new name each time, so a folder created again at `path` never meets the old files.

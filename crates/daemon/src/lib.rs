@@ -579,7 +579,9 @@ impl Daemon {
         let r = self.check_prerequisites();
         self.settle_part("checking the prerequisites", r)?;
         if self.halt_file().exists() {
-            return Ok(());
+            // An issue canceled while paused has ended all the same.
+            let r = self.release_owed();
+            return self.settle_part("releasing what ended issues used on disk", r);
         }
         let r = self.take_filter_run();
         self.settle_part("taking in a finished tracker filter", r)?;
@@ -616,6 +618,8 @@ impl Daemon {
         }
         let r = self.reconcile();
         self.settle_part("repairing the board", r)?;
+        let r = self.release_owed();
+        self.settle_part("releasing what ended issues used on disk", r)?;
         let r = self.reconcile_sprint();
         self.settle_part("repairing the sprint's item", r)?;
         let r = self.deliver_decisions();
