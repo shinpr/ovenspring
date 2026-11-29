@@ -6,7 +6,7 @@
 // Criteria > Events page and Look, § Client State Design, § Selected Design > Sprints anchor,
 // § Verification Strategy > Visual comparison; docs/ui-spec/oven-spring-ui-spec.md ("UI Spec") S-08,
 // EventsPage, EventFilters, EventLine, ErrorNoticesRow, Keyboard Navigation, Visual Acceptance
-// golden states 9-15; docs/prd/oven-spring-prd.md AC-076, AC-078.
+// golden states 9-15; docs/prd/events-and-error-notices-prd.md AC-076, AC-078.
 //
 // Proof contract shared by every test here: the production bundle in Chromium (playwright.config.ts,
 // 1280x800, UTC), reached through the real router, `Shell` (its `area()`), `AppHeader`, `usePoll`

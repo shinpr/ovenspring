@@ -14,7 +14,7 @@ While something waits on the owner, the factory currently posts "Still waiting f
 
 ### Requirement Convergence
 
-- **Outcome**: N/A — covered by PRD `docs/prd/oven-spring-prd.md` (AC-068, Success Criteria 5).
+- **Outcome**: N/A — covered by PRD `docs/prd/owner-decisions-in-slack-prd.md` (AC-068, Success Criteria 5).
 - **Non-Goals**: N/A — covered by PRD. The owner's answer adds one exclusion: updating the ready-to-merge message when its pull request merges or closes is not part of this issue. The owner was told it stays out unless they ask for it, and they did not ask (`sources/answers/GH-51-spec-35.md`, point 2). A reminder mentions no one ("No mention needed.", same answer).
 - **Left open by the owner**: None.
 
@@ -440,7 +440,7 @@ N/A. There is no database. Records are JSON files written through the real store
 
 ## References
 
-- `docs/prd/oven-spring-prd.md` AC-068, Success Criteria 5
+- `docs/prd/owner-decisions-in-slack-prd.md` AC-068, Success Criteria 5
 - GH-51 issue; `sources/answers/GH-51-spec-35.md`; `sources/answers/GH-51-prd-37.md`
 - `docs/design/owner-interface-design.md` (Channel ACs, decision delivery, `GET /overview`)
 - `docs/ui-spec/oven-spring-ui-spec.md` M-06, M-12

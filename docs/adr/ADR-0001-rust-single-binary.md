@@ -62,5 +62,5 @@ One Cargo workspace produces the `ovenspring` executable. The dashboard's built 
 
 ## Related Information
 
-- PRD: `docs/prd/oven-spring-prd.md` (R1, R11)
+- PRD: `docs/prd/install-and-set-up-prd.md` (R1), `docs/prd/agent-configuration-prd.md` and `docs/prd/dashboard-progress-prd.md` (R11)
 - ADR-0002, ADR-0003, ADR-0004
