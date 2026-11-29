@@ -4746,7 +4746,7 @@ fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_desig
 // GH-51: each wait on the owner is reminded in its own asking message's thread, on its own hourly
 // cadence counted from that message's Slack `ts`, and nothing is posted at the top level.
 // Design: docs/design/owner-reminder-threads-design.md (§ Acceptance Criteria, § Test Boundaries >
-// Integration Verification Points 1-5). PRD AC-068 (docs/prd/oven-spring-prd.md).
+// Integration Verification Points 1-5). PRD AC-068 (docs/prd/owner-decisions-in-slack-prd.md).
 //
 // Shared constraints for every GH-51 test below:
 // - Slack is substituted only at the `Channel` adapter: `RecordingChannel` (a reminder is

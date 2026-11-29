@@ -25,7 +25,7 @@ The requirements output `state/outputs/20261128-203930-requirements-GH-41.json` 
 #### Applicable Standards
 
 - [x] Factory step definitions, their skill references, and the wording of item inputs the code writes for agents are "changes to the instructions Oven Spring gives its agents". A person reviews them before merge. `[explicit]` - Source: the owner's list of changes a person reviews; `factory/`
-- [x] The factory commits work only after the repository's quality checks pass on it. `[explicit]` - Source: `docs/prd/oven-spring-prd.md` AC-020; `docs/design/factory-core-design.md` AC-020
+- [x] The factory commits work only after the repository's quality checks pass on it. `[explicit]` - Source: `docs/prd/issue-design-and-implementation-prd.md` AC-020; `docs/design/factory-core-design.md` AC-020
 - [x] Persisted `IssueState` and `IssueRecord` load through serde defaults. A new field needs a default. `[explicit]` - Source: `crates/core/src/flow.rs` (`SavedIssueState`), `crates/daemon/src/issues.rs` (`IssueRecord`). This design adds no persisted field.
 - [x] The flow is a pure state machine stepped by facts. The daemon translates finished items into facts (`after_done`). `[implicit]` - Evidence: `crates/core/src/flow.rs` (`item_ended`), `crates/daemon/src/issues.rs` (`after_done`, `planned`) - Confirmed: Yes
 
@@ -443,4 +443,4 @@ N/A. No database. The persisted state format is unchanged.
 - Review findings judged: `state/sources/handoffs/20261128-210005-design-GH-41-correction_findings.json` (I001–I007, all applied); `state/sources/handoffs/20261128-210759-design-GH-41-correction_findings.json` (I004, I007 returns, applied); `state/sources/handoffs/20261128-211252-design-GH-41-correction_findings.json` (Conflict-001–004, all applied); work-plan review `state/sources/handoffs/20261128-212257-work-plan-GH-41-correction_findings.json` (I001, I002, I005 applied here; I003 declined; I004 in the test skeleton)
 - `docs/design/correction-under-way-design.md` (AC4, State Transitions)
 - `git-commit(1)` § `--only`, § `<pathspec>`
-- `docs/prd/oven-spring-prd.md` (AC-020); `docs/design/factory-core-design.md` (AC-020, AC-021, § The review round)
+- `docs/prd/issue-design-and-implementation-prd.md` (AC-020); `docs/design/factory-core-design.md` (AC-020, AC-021, § The review round)

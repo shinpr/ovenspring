@@ -1,6 +1,6 @@
 # A `.ovenspring/config.toml` key an issue names says where a value is stored, not how the owner sets it
 
-Applies when an issue names a `.ovenspring/config.toml` key for a value the owner sets and does not say how the owner sets it. Take the key as the value's storage location, and take how the owner sets it from the product's owner-interaction contract (PRD AC-059 in `docs/prd/oven-spring-prd.md`), not from the key.
+Applies when an issue names a `.ovenspring/config.toml` key for a value the owner sets and does not say how the owner sets it. Take the key as the value's storage location, and take how the owner sets it from the product's owner-interaction contract (PRD AC-059 in `docs/prd/install-and-set-up-prd.md`), not from the key.
 
 It stops applying when the issue itself says how the owner sets the value.
 

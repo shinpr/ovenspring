@@ -14,7 +14,7 @@ Five principles decide every dashboard screen below.
 
 ### Requirement Context
 
-- PRD path: `docs/prd/oven-spring-prd.md`
+- Feature PRDs: [setup](../prd/install-and-set-up-prd.md), [agent configuration](../prd/agent-configuration-prd.md), [issue intake](../prd/issue-intake-filter-prd.md), [sprint management](../prd/sprint-management-prd.md), [merging](../prd/merge-gate-prd.md), [owner decisions in Slack](../prd/owner-decisions-in-slack-prd.md), [recovery](../prd/factory-recovery-prd.md), [dashboard progress](../prd/dashboard-progress-prd.md), [record export](../prd/record-export-prd.md), [events and error notices](../prd/events-and-error-notices-prd.md), and [product-wide requirements](../oven-spring-product-context.md#functional-requirements)
 - Feature scope: AC-029 to AC-035 (Slack), AC-002, AC-043 to AC-050, AC-053, AC-056, AC-057, AC-059 and AC-060 (dashboard, setup and goal), AC-076 to AC-078 (the Events page, error notices and their switch), and the owner-facing parts of AC-007 to AC-012, AC-027, AC-031, AC-037, AC-052, AC-058 and AC-072 (the issue filter's drops and failures).
 
 ### Design Source

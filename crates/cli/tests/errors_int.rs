@@ -7,7 +7,8 @@
 //!
 //! Governing sources: `docs/design/events-and-error-notices-design.md` (cited below as "Design"),
 //! § Acceptance Criteria, § Selected Design, § Test Boundaries > Integration Verification Points;
-//! `docs/prd/oven-spring-prd.md` AC-072, AC-076, AC-077, AC-078.
+//! `docs/prd/issue-intake-filter-prd.md` AC-072 and
+//! `docs/prd/events-and-error-notices-prd.md` AC-076, AC-077, AC-078.
 //!
 //! Proof contract shared by every daemon test here (Design § Test Boundaries > Mock Boundary
 //! Decisions):

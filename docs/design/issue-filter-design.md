@@ -21,8 +21,8 @@ The owner names a command in `[tracker] filter`; the daemon runs it on each new 
 
 ### Requirement Convergence
 
-- **Outcome**: N/A — covered by PRD `docs/prd/oven-spring-prd.md` (AC-072 to AC-075, Success Criteria 3)
-- **Non-Goals**: N/A — covered by PRD `docs/prd/oven-spring-prd.md` (Future / Out of Scope rows for the filter)
+- **Outcome**: N/A — covered by PRD `docs/prd/issue-intake-filter-prd.md` (AC-072 to AC-075, Success Criteria 3)
+- **Non-Goals**: N/A — covered by PRD `docs/prd/issue-intake-filter-prd.md` (Future / Out of Scope rows for the filter)
 - **Left open by the owner**: None. The owner settled when intake ends (`sources/answers/NOR-32-spec-2.md`: "An issue leaves intake when the lead includes it in a sprint proposal. From then on, use the content the lead selected.") and approved the PRD (`sources/answers/NOR-32-prd-3.md`).
 
 ### Standards and Assumptions
@@ -158,7 +158,7 @@ PRD AC-072, AC-073, AC-074, AC-075; AC-015 as it names the filter.
 | `crates/daemon/src/download.rs:147-149` | Events with `issue` join that issue's download; no change needed |
 | `crates/daemon/src/download.rs:mask` | Masks held values and token formats; reused unchanged for the reason before it is logged |
 | `crates/cli/src/daemon_cmd.rs:services_for`, `connection_key` | Builds `Services` from the held credentials (and the signed-in `gh` token when none is held) and rebuilds them when the credentials file changes |
-| `docs/prd/oven-spring-prd.md` (Security: "Credentials never enter the repository, logs, downloads, or prompts"); `docs/design/factory-core-design.md` (Logging and Monitoring) | The reason is owner-command text written to `events.jsonl`, a log |
+| `docs/oven-spring-product-context.md` (Security: "Credentials never enter the repository, logs, downloads, or prompts"); `docs/design/factory-core-design.md` (Logging and Monitoring) | The reason is owner-command text written to `events.jsonl`, a log |
 | `crates/server/src/settings.rs:287-293` | Tracker save mutates the read config; it writes `filter` from the Filter command field, and an empty field removes it |
 | `factory/steps/facts.md` (Inputs) | The facts step reads `events.jsonl`, so the drop reason reaches it |
 
@@ -574,7 +574,7 @@ N/A — no database; files under the state directory are asserted directly.
 
 ## References
 
-- `docs/prd/oven-spring-prd.md` (AC-015, AC-072 to AC-075)
+- `docs/prd/sprint-management-prd.md` (AC-015); `docs/prd/issue-intake-filter-prd.md` (AC-072 to AC-075)
 - `docs/design/factory-core-design.md` (Sprint; Data Flow; Tracker; Logging and Monitoring)
 - `docs/design/distribution-design.md` (Configuration)
 - NOR-32 and the owner's answers `NOR-32-spec-2.md`, `NOR-32-prd-3.md`

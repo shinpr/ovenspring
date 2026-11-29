@@ -1,0 +1,29 @@
+# PRD: Set requirements, design, and implement an issue
+
+## Overview
+
+### One-line Summary
+
+Settle what an issue must accomplish, follow the workflow for its scale, and prove the implementation with executable checks.
+
+## Functional Requirements
+
+All requirements below are `desired-future`.
+
+### MVP Requirements
+
+- [ ] **Issue requirements and design**
+  - AC-018: For each issue, the lead reads the issue as its requirement, settles one observable outcome, the non-goals, and each requirement with its source, and judges its scale from repository evidence before anything is designed; when the code already delivers the outcome, the lead closes the issue with the evidence. Each scale runs the implementation workflow the factory's sources define for it: a small change goes to implementation without design documents.
+  - AC-019: An issue that needs design has its design verified against the code and reviewed before code is written, and its design documents and the implementation reach the base branch in the same pull request.
+  - AC-061: When an issue holds several independently valuable outcomes, the lead writes a PRD only from what the issue says and the owner's answers to its questions, the reviewer reviews it, and the owner approves it in Slack before design starts. When a smaller issue alters behavior an existing PRD states, that PRD is updated, reviewed and approved the same way before the work goes on, so no PRD is left stating what the product no longer does.
+
+- [ ] **Implementation checks**
+  - AC-020: Each implementation task ends in an executable check whose result proves the task, and the factory commits work only after the repository's quality checks pass on it.
+
+## Appendix
+
+### References
+
+- [Oven Spring product context](../oven-spring-product-context.md)
+- [Review the implemented change](code-and-pull-request-review-prd.md#mvp-requirements)
+- [Approve product decisions in Slack](owner-decisions-in-slack-prd.md#mvp-requirements)

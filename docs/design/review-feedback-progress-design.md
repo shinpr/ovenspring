@@ -45,7 +45,7 @@ N/A: the change does not depend on any resource outside the repository.
 - [ ] `cargo test` (core, daemon; server type generation). Enforces: flow classification, Position serialization, TS contract drift. Config: `Cargo.toml`, `crates/server/src/types.rs`. Covers: `crates/**`. Status: `adopted`.
 - [ ] clippy / rustfmt. Enforces: Rust lint and format. Config: `clippy.toml`, `rustfmt.toml`, `lefthook.yml`. Covers: `crates/**`. Status: `adopted`.
 - [ ] `npm run check:all` in `dashboard/` (biome, knip, tsc, vitest including Storybook stories, playwright fixture-e2e). Enforces: exhaustive `switch` on `Cause`, unused exports, vocabulary tests, browser behavior on the production bundle. Config: `dashboard/package.json`. Covers: `dashboard/**`. Status: `adopted`.
-- [ ] PRD AC-036. Enforces: a failed, blocked or round-limited step reaches the lead as an exception, and the owner hears only when the way out is theirs. Source: `docs/prd/oven-spring-prd.md:183`. Covers: flow routing. Status: `adopted` (routing is unchanged).
+- [ ] PRD AC-036. Enforces: a failed, blocked or round-limited step reaches the lead as an exception, and the owner hears only when the way out is theirs. Source: `docs/prd/factory-recovery-prd.md:27`. Covers: flow routing. Status: `adopted` (routing is unchanged).
 
 ### Problem to Solve
 
@@ -412,4 +412,4 @@ No migration. Existing records and event lines hold only `Cause::Step` and the o
 ## References
 
 - Issue GH-38; requirements `outputs/20261128-144006-requirements-GH-38.json`; codebase analysis `outputs/20261128-144129-codebase-analysis-GH-38.json`
-- `docs/prd/oven-spring-prd.md` AC-036; `docs/ui-spec/oven-spring-ui-spec.md`; `docs/design/owner-interface-design.md` § Dashboard server
+- `docs/prd/factory-recovery-prd.md` AC-036; `docs/ui-spec/oven-spring-ui-spec.md`; `docs/design/owner-interface-design.md` § Dashboard server
