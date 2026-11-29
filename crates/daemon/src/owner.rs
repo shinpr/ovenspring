@@ -9,7 +9,7 @@ use ovenspring_core::sprint::SprintFact;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{
     Button, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
-    NoticeMarker,
+    NoticeMarker, Origin, Subject,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -27,6 +27,40 @@ const NOTHING_TO_PREVIEW: &str = "has ended, so there is nothing to preview";
 /// Whether an issue has no work left to preview: its record is gone or its stage ended.
 fn ended(record: Option<&IssueRecord>) -> bool {
     record.is_none_or(|r| r.flow.stage.has_ended())
+}
+
+/// Who a text answer to a decision reaches.
+pub(crate) enum ReplyTo {
+    /// The sprint's flow, for a decision about no issue.
+    Sprint,
+    /// The issue's flow, with the fact the answer makes.
+    Issue { key: String, fact: Fact },
+}
+
+/// Who a text answer to decision `d` reaches; none when it is no longer open or takes only its
+/// buttons.
+pub(crate) fn reply_reaches(d: &DecisionRecord) -> Option<ReplyTo> {
+    if !matches!(d.status, DecisionStatus::Pending | DecisionStatus::Unsent) {
+        return None;
+    }
+    let Some(key) = d.issue.clone() else {
+        return Some(ReplyTo::Sprint);
+    };
+    let fact = match d.kind {
+        // A reply to a recovery request or a stop goes to the lead with the reply.
+        DecisionKind::Spec | DecisionKind::Recovery | DecisionKind::Stopped => Fact::OwnerAnswered,
+        DecisionKind::Design | DecisionKind::Prototype | DecisionKind::Prd => Fact::OwnerReplied,
+        // A merge request is decided with its buttons; the sprint's decisions are about no issue.
+        DecisionKind::Merge | DecisionKind::Sprint | DecisionKind::Review => return None,
+    };
+    Some(ReplyTo::Issue { key, fact })
+}
+
+/// An owner's text answer to a decision: the Slack message it came from, when it came from one.
+pub(crate) struct TextAnswer<'a> {
+    pub text: &'a str,
+    pub user: &'a str,
+    pub message: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +89,10 @@ pub struct Answer {
     pub text: Option<String>,
     pub user: String,
     pub at: String,
+    /// The owner's Slack message a text answer came from: what tells that message's effect
+    /// applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -505,6 +543,7 @@ impl Daemon {
             preview: false,
             marker: None,
             thread: None,
+            origin: self.origin(Subject::Issue(key.into())),
         };
         if let Err(e) = self.services.channel.post_notice(&notice) {
             self.event(&json!({"event": "channel-error", "issue": key, "error": e.0}))?;
@@ -571,6 +610,7 @@ impl Daemon {
                 id: format!("ready:{key}@{ready_since}"),
                 recorded: since.as_second(),
             }),
+            origin: self.origin(Subject::Issue(key.into())),
         };
         match self.services.channel.post_notice(&notice) {
             Ok(message) => {
@@ -613,7 +653,19 @@ impl Daemon {
                 decision,
                 text,
                 user,
-            } => self.on_reply(&decision, &text, &user)?,
+                thread,
+                ts,
+            } => self.on_reply(
+                &decision,
+                &Said {
+                    text: &text,
+                    user: &user,
+                    thread: &thread,
+                    ts: &ts,
+                    mentioned: false,
+                    opening: None,
+                },
+            )?,
             ChannelEvent::Command {
                 name,
                 args,
@@ -632,13 +684,20 @@ impl Daemon {
                 text,
                 user,
                 thread,
+                ts,
                 mentioned,
-            } => self.on_said(&Said {
-                text: &text,
-                user: &user,
-                thread: &thread,
-                mentioned,
-            })?,
+                root,
+            } => {
+                let opening = self.opening(root.as_ref());
+                self.on_said(&Said {
+                    text: &text,
+                    user: &user,
+                    thread: &thread,
+                    ts: &ts,
+                    mentioned,
+                    opening: opening.as_ref(),
+                })?;
+            }
         }
         Ok(())
     }
@@ -679,6 +738,15 @@ impl Daemon {
 
     pub(crate) fn is_owner(&self, user: &str) -> bool {
         self.config.slack.owners.iter().any(|u| u == user)
+    }
+
+    /// The origin a message the owner may discuss carries: this factory and its subject. None
+    /// while the factory has no repository identity to tell its messages by.
+    pub(crate) fn origin(&self, subject: Subject) -> Option<Origin> {
+        Some(Origin {
+            factory: self.factory.clone()?,
+            subject,
+        })
     }
 
     fn open_decision(&self, id: &str) -> Result<Option<DecisionRecord>, DaemonError> {
@@ -752,6 +820,7 @@ impl Daemon {
                 text: None,
                 user: user.into(),
                 at: at.clone(),
+                message: None,
             },
             &said,
         )?;
@@ -826,6 +895,7 @@ impl Daemon {
                 text: None,
                 user: user.into(),
                 at: jiff::Timestamp::now().to_string(),
+                message: None,
             },
             &format!("Issue canceled by <@{user}>."),
         )?;
@@ -853,6 +923,7 @@ impl Daemon {
                 text: None,
                 user: user.into(),
                 at: jiff::Timestamp::now().to_string(),
+                message: None,
             },
             &format!("Held for the sprint review by <@{user}>."),
         )?;
@@ -952,46 +1023,77 @@ impl Daemon {
         self.event(&json!({"event": "preview-refused", "issue": key, "why": why}))
     }
 
-    fn on_reply(&mut self, id: &str, text: &str, user: &str) -> Result<(), DaemonError> {
-        if !self.is_owner(user) {
-            return self.event(&json!({"event": "ignored-reply", "decision": id, "user": user}));
+    /// A reply in the thread of decision `id`'s message. A reply to an open question or request
+    /// that takes text answers it. Under a decision answered only with its buttons, or one already
+    /// settled, the owner talks the decision over with the lead in its thread.
+    fn on_reply(&mut self, id: &str, said: &Said<'_>) -> Result<(), DaemonError> {
+        if !self.is_owner(said.user) {
+            return self
+                .event(&json!({"event": "ignored-reply", "decision": id, "user": said.user}));
         }
-        let Some(d) = self.open_decision(id)? else {
+        let Some(d) = self
+            .store
+            .read_isolated::<DecisionRecord>(&decision_path(id))?
+        else {
             return Ok(());
         };
-        let sprint_reply = d.issue.is_none();
-        let fact = match d.kind {
-            _ if sprint_reply => Fact::OwnerAnswered,
-            // A reply to a recovery request or a stop goes to the lead with the reply.
-            DecisionKind::Spec | DecisionKind::Recovery | DecisionKind::Stopped => {
-                Fact::OwnerAnswered
-            }
-            DecisionKind::Design | DecisionKind::Prototype | DecisionKind::Prd => {
-                Fact::OwnerReplied
-            }
-            // A merge request is answered with its buttons.
-            DecisionKind::Merge | DecisionKind::Sprint | DecisionKind::Review => {
-                return self.event(&json!({"event": "decision-reply", "decision": id}));
-            }
+        if let Some(to) = reply_reaches(&d) {
+            return self.answer_by_reply(
+                d,
+                to,
+                &TextAnswer {
+                    text: said.text,
+                    user: said.user,
+                    message: Some(said.ts),
+                },
+            );
+        }
+        let subject = match (&d.issue, &d.sprint) {
+            (Some(key), _) => Subject::Issue(key.clone()),
+            (None, sprint) => Subject::Sprint(sprint.clone().unwrap_or_default()),
         };
-        let source = self.write_answer(&d, text)?;
-        let key = d.issue.clone();
+        let opening = crate::conversation::Opening {
+            subject,
+            text: format!("{}\n\n{}", d.title, d.text),
+        };
+        self.on_said(&Said {
+            opening: Some(&opening),
+            ..*said
+        })
+    }
+
+    /// Answers the open decision with the owner's text, which reaches whoever waits on it. The
+    /// waiting step takes the answer before the decision is recorded answered: a stop between the
+    /// two leaves the decision open, and answering it again gives the issue nothing twice, since
+    /// the issue's answers already hold its source.
+    pub(crate) fn answer_by_reply(
+        &mut self,
+        d: DecisionRecord,
+        to: ReplyTo,
+        answer: &TextAnswer<'_>,
+    ) -> Result<(), DaemonError> {
+        let source = self.write_answer(&d, answer.text)?;
+        match to {
+            // The proposal, review or blocked step runs again with the reply as a source.
+            ReplyTo::Sprint => self.sprint_fact(&SprintFact::Replied)?,
+            ReplyTo::Issue { key, fact } => {
+                if !self.record_of(&key)?.answers.contains(&source) {
+                    self.apply_with(&key, fact, |r| r.answers.push(source))?;
+                }
+            }
+        }
         self.resolve(
             d,
             Answer {
                 kind: AnswerKind::Reply,
-                text: Some(text.into()),
-                user: user.into(),
+                text: Some(answer.text.into()),
+                user: answer.user.into(),
                 at: jiff::Timestamp::now().to_string(),
+                message: answer.message.map(str::to_owned),
             },
             "Answered.",
-        )?;
-        let Some(key) = key.filter(|_| !sprint_reply) else {
-            // The proposal, review or blocked step runs again with the reply as a source.
-            return self.sprint_fact(&SprintFact::Replied);
-        };
-        self.update_issue(&key, |r| r.answers.push(source.clone()))?;
-        self.apply(&key, fact)
+        )
+        .map(drop)
     }
 
     /// `!pause [reason]` and `!resume` from an owner, confirmed in the command's thread; the
@@ -1097,6 +1199,7 @@ impl Daemon {
             preview: false,
             marker: None,
             thread: None,
+            origin: None,
         };
         match self.services.channel.post_notice(&notice) {
             Ok(_) => {

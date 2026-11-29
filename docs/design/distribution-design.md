@@ -410,11 +410,3 @@ None identified.
 
 - PRD, ADR-0001, ADR-0003, ADR-0005
 - Semantic Versioning 2.0.0: https://semver.org/
-
-## Update History
-
-| Date | Version | Changes | Author |
-|------|---------|---------|--------|
-| 2026-11-21 | 1.0 | Initial version | Oven Spring team |
-| 2026-11-25 | 1.1 | Reconciled with the implementation: the full configuration, setup, the dashboard address, CI, validation | Oven Spring team |
-| 2026-11-25 | 1.2 | Version and updates (AC-071): the running, installed and latest versions in the dashboard's header; the daemon reads its executable's path once, at start | Oven Spring team |

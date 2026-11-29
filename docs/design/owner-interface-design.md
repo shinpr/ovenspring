@@ -80,8 +80,8 @@ PRD R6, R9, AC-002, AC-007 to AC-012, AC-053, AC-055 to AC-060.
 - [x] **While** a delivered decision or an issue's ready-to-merge pull request waits on the owner, the system shall reply with a reminder (M-12) in the thread of the Slack message that asked the owner, once an hour counted from that message's delivery, each wait on its own cadence; the reminder mentions no one, no reminder is posted at the top level of the channel, and the working agreements' pull request gets no reminder, since the review thread links it (AC-068; owner-reminder-threads design)
 - [x] **When** an owner presses Approve, the system shall record the approval with the Slack user, the time, the message link and, for a merge, the commit sha shown, and update the message to show who approved (AC-032)
 - [x] **If** someone who is not an owner presses a button, **then** the system shall record nothing and tell that person privately why (AC-032)
-- [x] **When** an owner replies in a decision's thread, the system shall pass the reply to the waiting step as the answer; a merge request is answered only with its buttons (AC-029, AC-017)
-- [x] **When** an owner mentions the bot outside a decision thread with anything but a command, the system shall start or continue a `conversation` with the lead in that thread (AC-033)
+- [x] **When** an owner replies in the thread of an open decision that takes replies, the system shall pass the reply to the waiting step as the answer; a merge request is decided only with its buttons (AC-029, AC-017)
+- [ ] **When** an owner discusses an agent's message or the issue's merge wait, the lead shall answer in that thread. A correction reaches the assignment that can act on it, and the daemon reports the action taken. General mentions can start the same discussion (AC-033, see `docs/design/owner-replies-design.md`).
 - [x] **When** an owner mentions the bot with `!pause [reason]`, `!resume` or `!dashboard` right after the mention, the system shall pause, resume or give the dashboard's address, and confirm in the command's thread; any other command gets no reply (AC-034)
 - [x] **When** the factory pauses itself, the system shall post why and how to resume (UI Spec M-08) (AC-034, AC-037)
 - [x] **When** the core requests a recovery, the system shall post M-09 with the procedure's text as copied to the isolated directory; **when** an owner presses Approve, it shall record the approval and hand the core the decision id, from which the core runs that copy; **when** an owner presses Resolved, it shall record the answer and hand the core the same id (AC-064)
@@ -165,12 +165,14 @@ The channel and the server are inside the daemon. The channel turns Slack events
 ```
 core action AskOwner | RequestApproval ─▶ decisions/<id>.json (unsent) ─▶ Channel::post_decision (id in metadata and buttons) ─▶ decisions/<id>.json (pending, permalink)
 Slack block_action ─▶ ack (<3 s) ─▶ owner? ─▶ approvals/<id>.json ─▶ fact OwnerAnswered | SprintFact::Approved ─▶ core; events.jsonl gains decision-answered
-Slack thread reply ─▶ owner? ─▶ decision thread? ─▶ fact OwnerReplied | SprintFact::Replied | lead conversation
+Slack thread reply ─▶ configured owner ─▶ exact open text-taking decision: waiting step | eligible discussion root: turn for the lead
 Slack app_mention ─▶ `!command` right after the mention? ─▶ command | (decision thread? reply : lead conversation)
 Slack block_action Cancel issue ─▶ owner? ─▶ decision answered `cancel` ─▶ fact Canceled
 Slack block_action Preview ─▶ owner? ─▶ issue ended? ─▶ the issue's app started from its worktree (off the loop, one start at a time; the issue's stage read again before it starts) ─▶ reply in the pressed message's thread with its address, or that the issue has ended
 Slack block_action Hold (merge request) ─▶ owner? ─▶ decision answered `hold` ─▶ issue held for the sprint review
-ConversationMessage ─▶ conversations/<thread ts>.json ─▶ one `conversation` item for the lead at a time ─▶ its `reply` in the thread; messages that arrived meanwhile file the next turn
+Discussion in Slack ─▶ lead turn for one owner message
+  explanation or clarification ─▶ thread reply
+  decision answer or correction ─▶ daemon validates target and applies action ─▶ result in thread
 browser ─▶ /api/v1/* (Host check) ─▶ state directory ─▶ JSON ─▶ React views (poll 5 s)
 ```
 
@@ -447,11 +449,3 @@ N/A — new behavior.
 - PRD, UI Spec, ADR-0002, ADR-0004, ADR-0005, ADR-0007
 - Slack Socket Mode: https://docs.slack.dev/apis/events-api/using-socket-mode/
 - DTCG Format 2025.10: https://www.designtokens.org/tr/2025.10/
-
-## Update History
-
-| Date | Version | Changes | Author |
-|------|---------|---------|--------|
-| 2026-11-21 | 1.0 | Initial version | Oven Spring team |
-| 2026-11-25 | 1.1 | `GET /version` and the header's version (AC-071) | Oven Spring team |
-| 2026-11-25 | 1.2 | Reconciled with the implementation: the channel trait and events, decisions with Cancel issue, the overview and issue detail shapes, the request check, the API routes | Oven Spring team |

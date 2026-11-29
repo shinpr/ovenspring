@@ -105,6 +105,9 @@ fn answer(st: &mut State, method: &str, args: &Value) -> Value {
             let ts = format!("{now}.{:06}", st.next_ts);
             let mut message = args.clone();
             message["ts"] = json!(ts);
+            // Slack names the bot as the author of what the factory posts.
+            message["user"] = json!(BOT);
+            message["bot_id"] = json!("B0BOT00001");
             st.messages.push(message);
             json!({"ok": true, "channel": args["channel"], "ts": ts})
         }
@@ -122,6 +125,7 @@ fn answer(st: &mut State, method: &str, args: &Value) -> Value {
             );
             json!({"ok": true, "messages": found})
         }
+        "auth.test" => json!({"ok": true, "user_id": BOT}),
         "files.getUploadURLExternal" => json!({
             "ok": true,
             "upload_url": "https://files.slack.test/upload/v1/F0FILE0001",

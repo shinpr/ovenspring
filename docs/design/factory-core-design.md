@@ -278,7 +278,7 @@ state/
   sources/recoveries/<id>.log
   sources/config.toml       # the configuration, for the facts step
   plans/<key>.md, plans/tasks/  # an issue's Work Plan and task files
-  conversations/<thread>.json   # lead conversations started by a mention
+  conversations/<thread>.json   # lead conversations in Slack threads
   board/active/*.md
   board/archive/*.md
   outputs/<item>.json
@@ -413,6 +413,8 @@ Each step receives what its source agent's input contract declares, as `field: v
 | `fix-ci`, `merge-base` | executor | quality-fixer, on the failed checks and their logs, or on the conflict | quality-fixer's result | `status` | the daemon commits, then push |
 
 The sprint steps (`sprint-plan`, `facts`, `sprint-review`, `agreements-check`, `conversation`) and `exception` are the factory's own, as is `run-commands` (§ Worktrees and apps). A step that ends `blocked`, or an executor or quality result that is `blocked` or `escalation_needed`, files `exception` (the sources' Specialist Result Acceptance); when `exception` itself ends blocked, the issue asks the owner. `exception` is also filed for a daemon operation that stopped an issue or the sprint, and for a pull request someone closed (§ Exceptions, recovery and resilience). Its item names what could not go on: the step and its result, or the operation and its error. Its actions: `retry` (the step or the operation runs again), `replan`, `redesign` and `drop` (issues only), `recover` with `procedure` (the script the factory is to run, whose first line names its interpreter) and `summary` (what happened, what the procedure changes, whether it can be undone), and `ask` with `question`. The lead chooses `recover` only when the way forward needs what agents may not do; anything an agent may do in the worktree, it does itself or through `retry`.
+
+A conversation turn can deliver an owner's correction to an issue while its assignment runs. The issue flow determines which assignment or revision can take the correction and which checks follow. See [Owner replies during work](owner-replies-design.md).
 
 Medium and Large run every applicable row from `requirements`; Large adds `prd`, `prd-review` and the owner's PRD approval before `codebase-analysis`. Small runs `requirements`, then `codebase-analysis` and `scope-check` only when the Small evidence gate is unresolved, then one `implement` with the direct scope, `quality`, and the review round. Code and security reviews run for every issue: no person reviews the pull request.
 
@@ -764,10 +766,3 @@ N/A — new behavior.
 - When Better Models Make Old Agent Workflows Worse: https://www.norsica.jp/blog/when-better-models-make-old-agent-workflows-worse.md
 - GitHub REST: merge a pull request, rules for a branch, issue dependencies
 - Claude Code headless and hooks; Codex hooks
-
-## Update History
-
-| Date | Version | Changes | Author |
-|------|---------|---------|--------|
-| 2026-11-21 | 1.0 | Initial version | Oven Spring team |
-| 2026-11-25 | 1.1 | Reconciled with the implementation: interfaces, state layout, issue and sprint states, the gate's order, launch commands, prompt context, the launch log | Oven Spring team |

@@ -14,6 +14,7 @@
 
 pub mod app;
 pub mod conversation;
+pub(crate) mod corrections;
 pub mod download;
 pub mod errors;
 pub mod events;
@@ -185,6 +186,7 @@ struct Removed {
 
 pub struct Daemon {
     paths: Paths,
+    pub(crate) factory: Option<String>,
     pub(crate) config: Config,
     pub(crate) store: Store,
     codex_user: CodexUserConfig,
@@ -281,6 +283,10 @@ fn runs_cli(pid: u32, cli: Cli) -> bool {
 /// What the daemon is built from.
 pub struct Parts {
     pub paths: Paths,
+    /// The repository the factory works on, as `owner/name` on GitHub: what the factory's Slack
+    /// messages carry so a reply under them is told from one under another factory's. `None`
+    /// when `origin` is no GitHub repository; replies then reach the lead only by a mention.
+    pub factory: Option<String>,
     pub config: Config,
     pub store: Store,
     pub codex_user: CodexUserConfig,
@@ -296,6 +302,7 @@ impl Daemon {
         let daemon = Daemon {
             services_channel: parts.config.slack.channel.clone(),
             paths: parts.paths,
+            factory: parts.factory,
             config: parts.config,
             store: parts.store,
             codex_user: parts.codex_user,
@@ -574,6 +581,8 @@ impl Daemon {
         // Before the halt check, so notices still go out while the factory is paused.
         let r = self.deliver_error_notices();
         self.settle_part("telling the owner of errors", r)?;
+        let r = self.settle_conversations();
+        self.settle_part("finishing what the owner's messages started", r)?;
         let r = self.take_channel_events();
         self.settle_part("taking in the owner's messages", r)?;
         let r = self.take_cancels();

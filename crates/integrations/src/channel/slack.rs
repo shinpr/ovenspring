@@ -5,6 +5,7 @@
 //!
 //! Each decision's message carries the decision id in its metadata and in every button, so an
 //! answer finds its decision after a restart, and a decision posted twice still counts one answer.
+//! A notice the owner may discuss carries its kind and origin in its metadata the same way.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::{
     Button, Channel, ChannelError, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice,
-    NoticeKind, NoticeMarker,
+    NoticeKind, NoticeMarker, Origin, Subject, ThreadRoot,
 };
 use crate::http::{HttpError, Method, Request, Transport, check};
 
@@ -377,8 +378,10 @@ pub struct Slack<T> {
     bot_token: String,
     channel: String,
     inbox: Arc<Mutex<VecDeque<Raw>>>,
-    /// Message ts → the decision it asks, or none, for replies in its thread.
-    threads: Mutex<BTreeMap<String, Option<String>>>,
+    /// Message ts → what its message tells about replies in its thread.
+    threads: Mutex<BTreeMap<String, Root>>,
+    /// The bot's own user id, once read: what tells this bot's messages from another's.
+    bot_user: Mutex<Option<String>>,
     /// Set when this channel is dropped, so its Socket Mode connection closes.
     stop: Arc<AtomicBool>,
     /// The Slack `ts` of the latest message received, or where to read from after a restart:
@@ -409,6 +412,7 @@ impl<T: Transport> Slack<T> {
             channel,
             inbox: Arc::new(Mutex::new(VecDeque::new())),
             threads: Mutex::new(BTreeMap::new()),
+            bot_user: Mutex::new(None),
             stop: Arc::new(AtomicBool::new(false)),
             seen: Arc::new(Mutex::new(None)),
             trouble: Arc::new(Mutex::new(None)),
@@ -418,10 +422,7 @@ impl<T: Transport> Slack<T> {
 
     /// The bot's name as people in the workspace see it, which they type to mention it.
     fn bot_name(&self) -> Result<String, ChannelError> {
-        let me = self.call("auth.test", &[], Some(json!({})))?;
-        let id = str_at(&me, "user_id")
-            .ok_or_else(|| ChannelError("auth.test: no user_id".into()))?
-            .to_owned();
+        let id = self.bot_user()?;
         let user = self.call("users.info", &[("user", &id)], None)?;
         [
             "/user/profile/display_name",
@@ -658,16 +659,16 @@ impl<T: Transport> Slack<T> {
         Ok(first)
     }
 
-    fn remember(&self, ts: &str, decision: Option<&str>) {
+    fn remember(&self, ts: &str, root: Root) {
         self.threads
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(ts.to_owned(), decision.map(str::to_owned));
+            .insert(ts.to_owned(), root);
     }
 
-    /// The decision a thread's root carries in its metadata, read from Slack once per thread.
-    /// `Err` when Slack could not be asked now; a root Slack no longer has carries none.
-    fn decision_of(&self, ts: &str) -> Result<Option<String>, ChannelError> {
+    /// What a thread's root tells about the replies in it, read from Slack once per thread.
+    /// `Err` when Slack could not be asked now; a root Slack no longer has tells nothing.
+    fn root_of(&self, ts: &str) -> Result<Root, ChannelError> {
         if let Some(known) = self
             .threads
             .lock()
@@ -686,12 +687,44 @@ impl<T: Transport> Slack<T> {
             ],
             None,
         )?;
-        let id = v
+        let root = match v
             .get("messages")
             .and_then(Value::as_array)
             .and_then(|m| m.first())
-            .and_then(decision_id);
-        self.remember(ts, id.as_deref());
+        {
+            Some(m) => Root {
+                decision: metadata_id(m, METADATA_TYPE).map(str::to_owned),
+                posted: self.posted_by_this_bot(m)?,
+            },
+            None => Root::default(),
+        };
+        self.remember(ts, root.clone());
+        Ok(root)
+    }
+
+    /// The message as a thread root, when this bot posted it: another bot's message, or a
+    /// person's, is no factory message to discuss. Only a bot's message needs the bot's own id.
+    fn posted_by_this_bot(&self, message: &Value) -> Result<Option<ThreadRoot>, ChannelError> {
+        if message.get("bot_id").is_none() || str_at(message, "user") != Some(&self.bot_user()?) {
+            return Ok(None);
+        }
+        Ok(Some(ThreadRoot {
+            text: str_at(message, "text").unwrap_or_default().to_owned(),
+            notice: notice_origin(message),
+        }))
+    }
+
+    /// The bot's own user id, read from Slack once.
+    fn bot_user(&self) -> Result<String, ChannelError> {
+        let mut known = self.bot_user.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(id) = known.as_ref() {
+            return Ok(id.clone());
+        }
+        let me = self.call("auth.test", &[], Some(json!({})))?;
+        let id = str_at(&me, "user_id")
+            .ok_or_else(|| ChannelError("auth.test: no user_id".into()))?
+            .to_owned();
+        *known = Some(id.clone());
         Ok(id)
     }
 
@@ -782,8 +815,10 @@ impl<T: Transport> Slack<T> {
             } => Some(ChannelEvent::Said {
                 text,
                 user,
-                thread: self.at(ts),
+                thread: self.at(ts.clone()),
+                ts,
                 mentioned: true,
+                root: None,
             }),
             Raw::Message {
                 thread_ts: None, ..
@@ -791,25 +826,35 @@ impl<T: Transport> Slack<T> {
             Raw::Message {
                 ref user,
                 ref text,
+                ref ts,
                 thread_ts: Some(ref parent),
-                ..
             }
             | Raw::Mention {
                 ref user,
                 ref text,
+                ref ts,
                 thread_ts: Some(ref parent),
-                ..
-            } => match self.decision_of(parent) {
-                Ok(Some(decision)) => Some(ChannelEvent::Reply {
+            } => match self.root_of(parent) {
+                Ok(Root {
+                    decision: Some(decision),
+                    ..
+                }) => Some(ChannelEvent::Reply {
                     decision,
                     text: text.clone(),
                     user: user.clone(),
+                    thread: self.at(parent.clone()),
+                    ts: ts.clone(),
                 }),
-                Ok(None) => Some(ChannelEvent::Said {
+                Ok(Root {
+                    decision: None,
+                    posted,
+                }) => Some(ChannelEvent::Said {
                     text: text.clone(),
                     user: user.clone(),
                     thread: self.at(parent.clone()),
+                    ts: ts.clone(),
                     mentioned: matches!(raw, Raw::Mention { .. }),
+                    root: posted,
                 }),
                 Err(e) => {
                     eprintln!("ovenspring: {e}; the message is read again later");
@@ -820,8 +865,49 @@ impl<T: Transport> Slack<T> {
     }
 }
 
-fn decision_id(message: &Value) -> Option<String> {
-    metadata_id(message, METADATA_TYPE).map(str::to_owned)
+/// What a thread's root tells about the replies in it.
+#[derive(Debug, Clone, Default)]
+struct Root {
+    /// The decision it asks, from its metadata: replies answer it.
+    decision: Option<String>,
+    /// The root itself, when this bot posted it.
+    posted: Option<ThreadRoot>,
+}
+
+/// A notice's metadata: its marker's id, and its kind and origin when the owner may discuss it.
+fn notice_metadata(n: &Notice) -> Option<Value> {
+    let mut payload = serde_json::Map::new();
+    if let Some(marker) = &n.marker {
+        payload.insert("id".into(), json!(marker.id));
+    }
+    if let Some(origin) = &n.origin {
+        payload.insert("kind".into(), json!(n.kind));
+        payload.insert("factory".into(), json!(origin.factory));
+        let (field, value) = match &origin.subject {
+            Subject::Issue(key) => ("issue", key),
+            Subject::Sprint(id) => ("sprint", id),
+        };
+        payload.insert(field.into(), json!(value));
+    }
+    (!payload.is_empty())
+        .then(|| json!({"event_type": NOTICE_METADATA_TYPE, "event_payload": payload}))
+}
+
+/// The kind and origin a notice's metadata carries; none for a notice posted without an origin.
+fn notice_origin(message: &Value) -> Option<(NoticeKind, Origin)> {
+    let meta = message.get("metadata")?;
+    if str_at(meta, "event_type")? != NOTICE_METADATA_TYPE {
+        return None;
+    }
+    let payload = meta.get("event_payload")?;
+    let kind = serde_json::from_value(payload.get("kind")?.clone()).ok()?;
+    let subject = match (str_at(payload, "issue"), str_at(payload, "sprint")) {
+        (Some(key), None) => Subject::Issue(key.to_owned()),
+        (None, Some(id)) => Subject::Sprint(id.to_owned()),
+        _ => return None,
+    };
+    let factory = str_at(payload, "factory")?.to_owned();
+    Some((kind, Origin { factory, subject }))
 }
 
 /// The id a message's metadata carries when the metadata is of `event_type`.
@@ -866,7 +952,13 @@ impl<T: Transport> Channel for Slack<T> {
             "blocks": decision_blocks(d),
             "metadata": {"event_type": METADATA_TYPE, "event_payload": {"id": d.id}},
         }))?;
-        self.remember(&m.ts, Some(&d.id));
+        self.remember(
+            &m.ts,
+            Root {
+                decision: Some(d.id.clone()),
+                posted: None,
+            },
+        );
         self.reply_rest(&m, &d.text)?;
         Ok(m)
     }
@@ -877,16 +969,15 @@ impl<T: Transport> Channel for Slack<T> {
     /// answer lost, finds that message instead.
     fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError> {
         let mut body = json!({"channel": self.channel, "text": n.text, "blocks": notice_blocks(n)});
-        if let Some(marker) = &n.marker {
-            if let Some(found) = self.marked_message(marker)? {
-                return Ok(found);
-            }
-            if let Some(fields) = body.as_object_mut() {
-                fields.insert(
-                    "metadata".into(),
-                    json!({"event_type": NOTICE_METADATA_TYPE, "event_payload": {"id": marker.id}}),
-                );
-            }
+        if let Some(marker) = &n.marker
+            && let Some(found) = self.marked_message(marker)?
+        {
+            return Ok(found);
+        }
+        if let Some(metadata) = notice_metadata(n)
+            && let Some(fields) = body.as_object_mut()
+        {
+            fields.insert("metadata".into(), metadata);
         }
         if let Some(thread) = n.thread.as_ref().filter(|t| t.channel == self.channel)
             && let Some(fields) = body.as_object_mut()
@@ -894,6 +985,18 @@ impl<T: Transport> Channel for Slack<T> {
             fields.insert("thread_ts".into(), json!(thread.ts));
         }
         let m = self.post(&body)?;
+        if let Some(origin) = &n.origin {
+            self.remember(
+                &m.ts,
+                Root {
+                    decision: None,
+                    posted: Some(ThreadRoot {
+                        text: n.text.clone(),
+                        notice: Some((n.kind, origin.clone())),
+                    }),
+                },
+            );
+        }
         self.reply_rest(&m, &n.text)?;
         Ok(m)
     }

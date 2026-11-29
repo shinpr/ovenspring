@@ -43,6 +43,9 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// The repository the tests' factory names itself by in Slack.
+pub const FACTORY: &str = "acme/storefront";
+
 pub const CONFIG: &str = r#"
 [tracker]
 kind = "linear"
@@ -383,6 +386,7 @@ pub fn daemon_deleting(
             codex_home: env.home.join(".codex"),
             dashboard: Some("http://127.0.0.1:7171".to_owned()),
         },
+        factory: Some(FACTORY.to_owned()),
         config,
         store,
         codex_user: ovenspring_agents::backend::CodexUserConfig::default(),

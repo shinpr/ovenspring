@@ -706,6 +706,7 @@ const FACT: Record<string, string> = {
   OwnerAnswered: 'You answered in Slack.',
   OwnerReplied: 'You replied in Slack instead of approving.',
   OwnerHeld: 'You held its merge for the sprint review.',
+  OwnerRevised: 'Your words in Slack sent it back to earlier work.',
   TakenUp: 'The sprint takes it up again.',
   Pushed: 'Its branch is pushed.',
   ChecksPassed: 'CI passed.',
@@ -921,6 +922,7 @@ const SENTENCE: Record<string, Sentence> = {
   'decision-action': said('You answered in Slack.'),
   'decision-reply': said('You answered in Slack.'),
   'decision-superseded': said('A question in Slack no longer needs your answer.'),
+  'item-replaced': said('Stopped its agent work for a run with your words from Slack.'),
   told: said('Told you in Slack what to know or prepare.'),
   reminded: (f) => [
     `Reminded you in Slack of ${numberField(f, 'waiting') ?? 'the'} decisions still waiting.`,

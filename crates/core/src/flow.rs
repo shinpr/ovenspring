@@ -240,6 +240,35 @@ impl Stage {
     pub fn has_ended(&self) -> bool {
         matches!(self, Stage::Merged | Stage::Dropped)
     }
+
+    /// Whether the owner's words can send the issue back to earlier work ([`Fact::OwnerRevised`]):
+    /// its work is under way or waits, and neither the lead nor the owner has it for another
+    /// cause. An issue that has not started or is finished has nothing to revise.
+    pub fn is_revisable(&self) -> bool {
+        match self {
+            Stage::Running { .. }
+            | Stage::Asking { .. }
+            | Stage::AwaitingApproval { .. }
+            | Stage::Reviewing
+            | Stage::Committing { .. }
+            | Stage::Pushing
+            | Stage::Ci
+            | Stage::WaitingBots
+            | Stage::WaitingReview
+            | Stage::Gate
+            | Stage::BlockedOnGitHub
+            | Stage::HeldForOwner
+            | Stage::ReadyForOwner => true,
+            Stage::Queued
+            | Stage::Exception { .. }
+            | Stage::LeadAsking { .. }
+            | Stage::Stopped { .. }
+            | Stage::AwaitingRecovery { .. }
+            | Stage::Held
+            | Stage::Merged
+            | Stage::Dropped => false,
+        }
+    }
 }
 
 /// The correction raised after the build: it decides what follows its quality run, and is kept
@@ -573,6 +602,12 @@ pub enum Fact {
     OwnerReplied,
     /// The owner held the merge the gate asked them to approve, for the sprint review.
     OwnerHeld,
+    /// The owner's words need earlier work of the issue revised: `author`, the step that wrote it
+    /// (a document's, or a small issue's implementation), starts over, and what follows it runs
+    /// again through the ordinary checks and the merge gate.
+    OwnerRevised {
+        author: Step,
+    },
     /// A sprint the owner approved takes the held issue up again.
     TakenUp,
     /// The factory pushed the issue branch at this commit (and opened or updated the pull request).
@@ -922,6 +957,7 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
                 vec![]
             }
         }
+        Fact::OwnerRevised { author } => owner_revised(&mut s, *author),
         Fact::OwnerHeld if s.stage == Stage::HeldForOwner => {
             s.stage = Stage::Held;
             vec![Action::NotifyDependents]
@@ -1010,6 +1046,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
         | Fact::OwnerAnswered
         | Fact::Prepared { .. }
         | Fact::OwnerReplied
+        | Fact::OwnerRevised { .. }
         | Fact::OwnerHeld
         | Fact::TakenUp
         | Fact::Pushed
@@ -1280,6 +1317,7 @@ fn commit_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::Stuck { .. }
         | Fact::OwnerAnswered
         | Fact::OwnerReplied
+        | Fact::OwnerRevised { .. }
         | Fact::OwnerHeld
         | Fact::TakenUp
         | Fact::Pushed
@@ -1824,15 +1862,37 @@ fn redirect_author(s: &mut IssueState, target: Document, failed: &Cause) {
                 })
             || s.review_round > 1
     });
-    s.attempts = 0;
-    s.review_round = 0;
     if keep {
+        s.attempts = 0;
+        s.review_round = 0;
         return;
     }
+    start_over(s);
+}
+
+/// The author starts over: no correction, check or review round of the earlier work carries on.
+fn start_over(s: &mut IssueState) {
+    s.attempts = 0;
+    s.review_round = 0;
     s.correction = None;
     s.change_request_check = None;
     s.check = None;
     s.round = Round::default();
+}
+
+/// The owner's words revise earlier work: its author starts over with them, and everything after
+/// it runs again. Only a document's author, or the implementation of a small issue, which has no
+/// document to revise, writes work the owner's words can send the issue back to.
+fn owner_revised(s: &mut IssueState, author: Step) -> Vec<Action> {
+    let writes_the_work =
+        author.document().is_some() || (author == Step::Implement && s.scale == Some(Scale::Small));
+    if !s.stage.is_revisable() || !writes_the_work {
+        return vec![];
+    }
+    // The refused commit's correction is abandoned with the work it would have committed.
+    s.refused = None;
+    start_over(s);
+    run(s, author)
 }
 
 fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
@@ -1953,6 +2013,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::OwnerAnswered
         | Fact::Prepared { .. }
         | Fact::OwnerReplied
+        | Fact::OwnerRevised { .. }
         | Fact::OwnerHeld
         | Fact::TakenUp
         | Fact::Pushed
@@ -4184,6 +4245,99 @@ mod tests {
                 Action::NotifyDependents
             ]
         );
+    }
+
+    // Behavior: a review round is correcting findings and a refused commit is being corrected ->
+    //     the owner's words revise the plan -> the planner starts over, with neither carried on.
+    #[test]
+    fn an_owner_revision_starts_the_chosen_author_over_without_the_correction_under_way() {
+        let mut s = at(Stage::Reviewing);
+        s.correction = Some(Correction::Round);
+        s.round.number = 2;
+        s.round.pending.insert(Review::SecurityReview);
+        s.refused = Some((CommitPoint::Quality, 1));
+
+        let (n, actions) = next(
+            &s,
+            &Fact::OwnerRevised {
+                author: Step::WorkPlan,
+            },
+            Limits::default(),
+        );
+
+        assert_eq!(names(&actions), ["work-plan"]);
+        assert_eq!(n.stage, running("work-plan"));
+        assert_eq!(
+            (n.correction, n.round, n.refused),
+            (None, Round::default(), None)
+        );
+    }
+
+    // Behavior: a small issue waits for the owner's merge -> the owner's words revise its
+    //     implementation -> the implementation runs again with no task file.
+    #[test]
+    fn an_owner_revision_of_a_small_issue_at_the_merge_wait_runs_its_implementation_again() {
+        let mut s = at(Stage::ReadyForOwner);
+        s.scale = Some(Scale::Small);
+
+        let (n, actions) = next(
+            &s,
+            &Fact::OwnerRevised {
+                author: Step::Implement,
+            },
+            Limits::default(),
+        );
+
+        assert_eq!(names(&actions), ["implement"]);
+        assert_eq!(n.stage, running("implement"));
+    }
+
+    // Behavior: an issue not started, held, ended, or with the lead or the owner for another cause
+    //     -> the owner's words revise its design -> nothing moves; a medium issue waiting for CI
+    //     -> the owner's words name its implementation, or a step that writes no document -> nothing
+    //     moves.
+    #[test]
+    fn an_owner_revision_moves_nothing_without_revisable_work_or_its_author() {
+        let cause = || Cause::Step {
+            step: Step::Quality,
+        };
+        for stage in [
+            Stage::Queued,
+            Stage::Exception {
+                cause: cause(),
+                resume: None,
+            },
+            Stage::LeadAsking {
+                cause: cause(),
+                resume: None,
+            },
+            Stage::Stopped {
+                cause: cause(),
+                resume: None,
+            },
+            Stage::AwaitingRecovery {
+                cause: cause(),
+                resume: None,
+            },
+            Stage::Held,
+            Stage::Merged,
+            Stage::Dropped,
+        ] {
+            let (n, actions) = next(
+                &at(stage.clone()),
+                &Fact::OwnerRevised {
+                    author: Step::Design,
+                },
+                Limits::default(),
+            );
+            assert_eq!((n.stage, actions), (stage.clone(), vec![]), "{stage:?}");
+        }
+        let mut medium = at(Stage::Ci);
+        medium.scale = Some(Scale::Medium);
+        for author in [Step::Implement, Step::CodeReview] {
+            let (n, actions) = next(&medium, &Fact::OwnerRevised { author }, Limits::default());
+            assert_eq!((n.stage, actions), (Stage::Ci, vec![]), "{author}");
+        }
     }
 
     #[test]

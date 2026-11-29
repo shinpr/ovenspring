@@ -711,6 +711,7 @@ impl Daemon {
             preview: false,
             marker: None,
             thread,
+            origin: None,
         }
     }
 

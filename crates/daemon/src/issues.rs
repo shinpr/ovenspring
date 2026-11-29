@@ -383,11 +383,26 @@ impl Daemon {
     /// Applies one fact to an issue and carries out the actions it returns, including the facts
     /// those actions produce, until none is left.
     pub fn apply(&mut self, key: &str, fact: Fact) -> Result<(), DaemonError> {
+        self.apply_with(key, fact, |_| {})
+    }
+
+    /// [`Daemon::apply`], with `also` changing the record in the save that records the fact's
+    /// change of stage: what must be true exactly when the fact took effect.
+    pub(crate) fn apply_with(
+        &mut self,
+        key: &str,
+        fact: Fact,
+        also: impl FnOnce(&mut IssueRecord),
+    ) -> Result<(), DaemonError> {
+        let mut also = Some(also);
         let mut queue = VecDeque::from([fact]);
         while let Some(fact) = queue.pop_front() {
             let Some(mut record) = self.issue(key)? else {
                 return Ok(());
             };
+            if let Some(change) = also.take() {
+                change(&mut record);
+            }
             let (state, actions) = flow::next(&record.flow, &fact, self.flow_limits());
             let from = record.flow.stage.clone();
             record.flow = state;
@@ -672,7 +687,7 @@ impl Daemon {
         }
     }
 
-    fn file_step(&self, key: &str, filing: &Filing) -> Result<PathBuf, DaemonError> {
+    pub(crate) fn file_step(&self, key: &str, filing: &Filing) -> Result<PathBuf, DaemonError> {
         let step = filing.step;
         let record = self.record_of(key)?;
         let name = self.new_item_name(&format!("{step}-{key}"));
@@ -875,11 +890,16 @@ impl Daemon {
         ))
     }
 
-    /// Turns each finished issue item into its fact, archiving the item first.
+    /// Turns each finished issue item into its fact, archiving the item first. An issue whose
+    /// thread has a turn under way keeps its finished items until the turn settles: the owner's
+    /// message may supersede them.
     pub(crate) fn consume_finished(&mut self) -> Result<(), DaemonError> {
+        let held = self.issues_held_by_turns()?;
         for path in self.store.active_items()? {
             let name = item_name(&path);
-            if self.running.contains_key(&name) {
+            // Taking in an earlier item can retire others: an owner's correction in a conversation
+            // replaces the items it supersedes.
+            if self.running.contains_key(&name) || !path.exists() {
                 continue;
             }
             let item = self.store.read_item(&path)?;
@@ -902,7 +922,7 @@ impl Daemon {
                 // An item filed outside the flow (by hand or a probe) ends where it is.
                 continue;
             }
-            if matches!(item.front.status, Status::Open | Status::Doing) {
+            if matches!(item.front.status, Status::Open | Status::Doing) || held.contains(&key) {
                 continue;
             }
             let taken = self.take_finished(&path, &item, &key);
@@ -1010,7 +1030,7 @@ impl Daemon {
     }
 
     /// The session the latest launch of `item` recorded.
-    fn session_of(&self, item: &str) -> Result<Option<String>, DaemonError> {
+    pub(crate) fn session_of(&self, item: &str) -> Result<Option<String>, DaemonError> {
         Ok(crate::records::launch_lines(&self.store)?
             .into_iter()
             .rev()
@@ -1406,9 +1426,10 @@ impl Daemon {
                 present.insert((issue, front.step, front.unit));
             }
         }
+        let held = self.issues_held_by_turns()?;
         for record in self.issues()? {
             let key = record.key().to_owned();
-            let repaired = self.reconcile_issue(&record, &present);
+            let repaired = self.reconcile_issue(&record, &present, held.contains(&key));
             self.settle(&key, "filing its step, committing or pushing", repaired)?;
         }
         Ok(())
@@ -1636,10 +1657,14 @@ impl Daemon {
         self.event(&json!({"event": "cleanup-error", field: name, "error": error}))
     }
 
+    /// Files what the issue's stage calls for and is missing, and finishes a commit or push a stop
+    /// interrupted; not the commit or push of an issue whose thread has a turn under way
+    /// (`held`), which the owner's message may supersede.
     fn reconcile_issue(
         &mut self,
         record: &IssueRecord,
         present: &BTreeSet<(String, Step, Option<usize>)>,
+        held: bool,
     ) -> Result<(), DaemonError> {
         let key = record.key().to_owned();
         for filing in flow::calls_for(&record.flow) {
@@ -1648,6 +1673,9 @@ impl Daemon {
             }
             self.file_step(&key, &filing)?;
             self.event(&json!({"event": "reconciled", "issue": key, "step": filing.step}))?;
+        }
+        if held {
+            return Ok(());
         }
         if record.flow.stage == Stage::Pushing
             && let Some(fact) = self.push(&key)?

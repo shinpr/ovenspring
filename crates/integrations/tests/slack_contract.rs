@@ -20,7 +20,7 @@ use ovenspring_integrations::channel::slack::{
 };
 use ovenspring_integrations::channel::{
     Channel, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
-    NoticeMarker,
+    NoticeMarker, Origin, Subject, ThreadRoot,
 };
 use ovenspring_integrations::http::Method;
 use serde_json::{Value, json};
@@ -275,16 +275,17 @@ fn each_kind_of_decision_gets_its_buttons_and_an_issues_wait_can_cancel_it() {
         [("approve".to_owned(), "ACME-125-merge-4".to_owned())],
         "a prototype opens from its link in the dashboard, not from a running app"
     );
-    let ready = notice_blocks(&Notice {
+    let ready_notice = Notice {
         kind: NoticeKind::ReadyToMerge,
         issue: Some("ACME-125".into()),
         text: "ACME-125 is ready to merge".into(),
         preview: true,
         marker: None,
         thread: None,
-    });
+        origin: None,
+    };
     assert_eq!(
-        buttons(&ready),
+        buttons(&notice_blocks(&ready_notice)),
         [("preview".to_owned(), "ACME-125".to_owned())]
     );
     let no_preview = DecisionRequest {
@@ -299,12 +300,8 @@ fn each_kind_of_decision_gets_its_buttons_and_an_issues_wait_can_cancel_it() {
         ]
     );
     let ready_without = notice_blocks(&Notice {
-        kind: NoticeKind::ReadyToMerge,
-        issue: Some("ACME-125".into()),
-        text: "ACME-125 is ready to merge".into(),
         preview: false,
-        marker: None,
-        thread: None,
+        ..ready_notice
     });
     assert_eq!(buttons(&ready_without), [] as [(String, String); 0]);
     let paused = notice_blocks(&Notice {
@@ -314,6 +311,7 @@ fn each_kind_of_decision_gets_its_buttons_and_an_issues_wait_can_cancel_it() {
         preview: false,
         marker: None,
         thread: None,
+        origin: None,
     });
     assert_eq!(buttons(&paused), [] as [(String, String); 0]);
     assert_eq!(
@@ -498,6 +496,7 @@ fn marked_notice() -> Notice {
             recorded: 1_795_000_000,
         }),
         thread: None,
+        origin: None,
     }
 }
 
@@ -631,6 +630,7 @@ fn an_unmarked_notice_is_posted_without_metadata_and_without_reading_the_channel
             preview: false,
             marker: None,
             thread: None,
+            origin: None,
         })
         .unwrap();
     assert_eq!(m.ts, "1795000001.000100");
@@ -721,7 +721,9 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
             ChannelEvent::Reply {
                 decision: "ACME-123-spec-2".into(),
                 text: "No, active orders only.".into(),
-                user: "U1".into()
+                user: "U1".into(),
+                thread: at("1.0").unwrap(),
+                ts: "2.0".into(),
             },
             ChannelEvent::Command {
                 name: "pause".into(),
@@ -732,7 +734,9 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
             ChannelEvent::Reply {
                 decision: "ACME-123-spec-2".into(),
                 text: "and archived ones too".into(),
-                user: "U1".into()
+                user: "U1".into(),
+                thread: at("1.0").unwrap(),
+                ts: "5.0".into(),
             },
             ChannelEvent::Command {
                 name: "status".into(),
@@ -744,7 +748,9 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
                 text: "what is left?".into(),
                 user: "U1".into(),
                 thread: at("7.0").unwrap(),
+                ts: "7.0".into(),
                 mentioned: true,
+                root: None,
             },
         ]
     );
@@ -804,13 +810,17 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
                 text: "and the export?".into(),
                 user: "U1".into(),
                 thread: thread.clone(),
+                ts: "8.0".into(),
                 mentioned: false,
+                root: None,
             },
             ChannelEvent::Said {
                 text: "one more".into(),
                 user: "U1".into(),
                 thread,
+                ts: "11.0".into(),
                 mentioned: true,
+                root: None,
             },
             ChannelEvent::Said {
                 text: "under a deleted message".into(),
@@ -820,7 +830,9 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
                     ts: "12.0".into(),
                     permalink: None,
                 },
+                ts: "13.0".into(),
                 mentioned: false,
+                root: None,
             },
         ]
     );
@@ -921,6 +933,7 @@ fn clear_in_thread_of(channel: &str) -> Notice {
             ts: "1795000001.000100".into(),
             permalink: None,
         }),
+        origin: None,
     }
 }
 
@@ -949,6 +962,164 @@ fn notice_post(notice: &Notice) -> Value {
         .collect();
     assert_eq!(posts.len(), 1, "{posts:?}");
     posts[0].clone()
+}
+
+/// What `conversations.replies` answers for the root `ts`, read to learn what a thread is about.
+fn root_lookup(ts: &str) -> String {
+    format!(
+        "{API}/conversations.replies?channel={CHANNEL}&ts={ts}&limit=1&include_all_metadata=true"
+    )
+}
+
+/// The owner's reply `ts` under the root `thread`.
+fn owner_reply(ts: &str, thread: &str) -> Raw {
+    Raw::Message {
+        user: "U1".into(),
+        text: "That assumption is wrong.".into(),
+        ts: ts.into(),
+        thread_ts: Some(thread.into()),
+    }
+}
+
+// Behavior: a preparation notice about ACME-130 is posted with its origin -> a channel started
+//     afresh reads a reply under it -> the reply carries the notice's text, kind and origin.
+#[test]
+fn a_notice_open_to_discussion_carries_its_origin_which_a_reply_reads_back_after_a_restart() {
+    let preparation = Notice {
+        kind: NoticeKind::Preparation,
+        issue: Some("ACME-130".into()),
+        text: "ACME-130: Export order history\n\nThe export reads archived orders too.".into(),
+        preview: false,
+        marker: None,
+        thread: None,
+        origin: Some(Origin {
+            factory: "acme/storefront".into(),
+            subject: Subject::Issue("ACME-130".into()),
+        }),
+    };
+    let posted = notice_post(&preparation);
+    assert_eq!(
+        posted["metadata"],
+        json!({"event_type": "ovenspring_notice", "event_payload": {
+            "kind": "preparation", "factory": "acme/storefront", "issue": "ACME-130"}})
+    );
+
+    // Slack keeps what was posted, under the bot that posted it.
+    let mut held = posted.clone();
+    held["ts"] = json!("1795000002.000100");
+    held["bot_id"] = json!("B0BOT00001");
+    held["user"] = json!(BOT);
+    let t = Recorded::new()
+        .on(
+            (Method::Get, &root_lookup("1795000002.000100")),
+            200,
+            &history(&json!([held])),
+        )
+        .on(
+            (Method::Post, &format!("{API}/auth.test")),
+            200,
+            &json!({"ok": true, "user_id": BOT}),
+        );
+    let restarted = slack(&t);
+    restarted
+        .inbox()
+        .lock()
+        .unwrap()
+        .push_back(owner_reply("1795000003.000100", "1795000002.000100"));
+
+    assert_eq!(
+        restarted.events(),
+        [ChannelEvent::Said {
+            text: "That assumption is wrong.".into(),
+            user: "U1".into(),
+            thread: MessageRef {
+                channel: CHANNEL.into(),
+                ts: "1795000002.000100".into(),
+                permalink: None,
+            },
+            ts: "1795000003.000100".into(),
+            mentioned: false,
+            root: Some(ThreadRoot {
+                text: "ACME-130: Export order history\n\nThe export reads archived orders too."
+                    .into(),
+                notice: Some((
+                    NoticeKind::Preparation,
+                    Origin {
+                        factory: "acme/storefront".into(),
+                        subject: Subject::Issue("ACME-130".into()),
+                    }
+                )),
+            }),
+        }]
+    );
+}
+
+// Behavior: replies under this bot's error notice, under another bot's message that carries a
+//     factory origin, and under a person's message -> only the bot's own message is a factory root,
+//     and the error notice has no origin to discuss.
+#[test]
+fn only_this_bots_own_message_is_a_factory_root_and_an_operational_notice_has_no_origin() {
+    let origin_payload = json!({"event_type": "ovenspring_notice", "event_payload": {
+        "kind": "preparation", "factory": "acme/storefront", "issue": "ACME-130"}});
+    let t = Recorded::new()
+        .on(
+            (Method::Get, &root_lookup("30.0")),
+            200,
+            &history(&json!([{"ts": "30.0", "bot_id": "B0BOT00001", "user": BOT,
+                              "text": "**Error: GitHub isn't answering.**"}])),
+        )
+        .on(
+            (Method::Get, &root_lookup("31.0")),
+            200,
+            &history(&json!([{"ts": "31.0", "bot_id": "B0OTHER0001", "user": "U0OTHERBOT",
+                              "text": "ACME-130: Export order history", "metadata": origin_payload}])),
+        )
+        .on(
+            (Method::Get, &root_lookup("32.0")),
+            200,
+            &history(&json!([{"ts": "32.0", "user": "U2",
+                              "text": "ACME-130: Export order history", "metadata": origin_payload}])),
+        )
+        .on(
+            (Method::Post, &format!("{API}/auth.test")),
+            200,
+            &json!({"ok": true, "user_id": BOT}),
+        );
+    let s = slack(&t);
+    s.inbox().lock().unwrap().extend([
+        owner_reply("30.1", "30.0"),
+        owner_reply("31.1", "31.0"),
+        owner_reply("32.1", "32.0"),
+    ]);
+
+    let roots: Vec<Option<ThreadRoot>> = s
+        .events()
+        .into_iter()
+        .map(|e| {
+            let ChannelEvent::Said { root, .. } = e else {
+                panic!("{e:?}")
+            };
+            root
+        })
+        .collect();
+
+    assert_eq!(
+        roots,
+        [
+            Some(ThreadRoot {
+                text: "**Error: GitHub isn't answering.**".into(),
+                notice: None,
+            }),
+            None,
+            None,
+        ]
+    );
+    let asked_who: Vec<_> = t
+        .sent()
+        .into_iter()
+        .filter(|r| r.url.ends_with("/auth.test"))
+        .collect();
+    assert_eq!(asked_who.len(), 1, "the bot's own id is read once");
 }
 
 #[test]

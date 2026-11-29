@@ -75,13 +75,7 @@ pub struct GoalSaved {
 }
 
 async fn get_overview(State(shared): State<Arc<Shared>>) -> Response {
-    // The running factory keeps the settings it last read without an error; the file's error is
-    // what the owner fixes.
-    let config_error = Config::load(&shared.context.repo)
-        .err()
-        .map(|e| e.to_string());
-    let config = Config::read(&shared.context.repo).ok();
-    match overview::overview(&shared.context.store, config_error, config.as_ref()) {
+    match overview::of_repo(&shared.context.store, &shared.context.repo) {
         Ok(o) => Json(o).into_response(),
         Err(e) => internal(&e),
     }

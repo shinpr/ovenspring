@@ -886,11 +886,7 @@ fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_is
 
     // The owner answers in the thread, twice by accident; it counts once.
     for _ in 0..2 {
-        channel.push_event(ChannelEvent::Reply {
-            decision: question.clone(),
-            text: "No, active orders only.".into(),
-            user: OWNER.into(),
-        });
+        channel.push_event(channel.reply_to(&question, "No, active orders only.", OWNER));
     }
     run_until(
         &mut d,
@@ -2100,11 +2096,7 @@ fn a_preparations_question_waits_for_the_answer_and_the_work_resumes_its_session
             .any(|(a, _)| resumed(a))
     );
 
-    channel.push_event(ChannelEvent::Reply {
-        decision: question.id.clone(),
-        text: "Stripe.".into(),
-        user: OWNER.into(),
-    });
+    channel.push_event(channel.reply_to(&question.id, "Stripe.", OWNER));
     run_until(
         &mut d,
         30,

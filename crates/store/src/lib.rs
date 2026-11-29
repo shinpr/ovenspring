@@ -295,7 +295,11 @@ impl Store {
 
     /// The names (without `.json`) of the records in `<state>/<dir>`, sorted.
     pub fn record_names(&self, dir: &str) -> Result<Vec<String>, StoreError> {
-        json_names(&self.root.join(dir))
+        let path = self.root.join(dir);
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        json_names(&path)
     }
 
     /// Writes a new item into `board/active/<name>.md`.

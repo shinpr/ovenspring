@@ -371,18 +371,23 @@ impl Daemon {
             }
             self.errors.github_clear = answered;
         }
+        let held = self.issues_held_by_turns()?;
         for record in self.issues()? {
             let key = record.key().to_owned();
-            let read = self.poll_pull_request(&record);
+            let read = self.poll_pull_request(&record, held.contains(&key));
             self.settle(&key, "reading its pull request", read)?;
         }
         Ok(())
     }
 
-    fn poll_pull_request(&mut self, record: &IssueRecord) -> Result<(), DaemonError> {
+    /// Reads one issue's pull request and takes in what changed. While the issue's thread has a
+    /// turn under way (`held`), only a merge or close by someone else is taken in: checks, bots,
+    /// comments and the gate, with any merge it would make, wait for the turn to settle.
+    fn poll_pull_request(&mut self, record: &IssueRecord, held: bool) -> Result<(), DaemonError> {
         let key = record.key().to_owned();
         let record = match self.observe_pull(record)? {
             Observed::Fact(f) => return self.apply(&key, f),
+            Observed::Waiting(_) if held => return Ok(()),
             Observed::Waiting(r) => *r,
             Observed::Nothing => return Ok(()),
         };
