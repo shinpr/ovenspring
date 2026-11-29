@@ -307,6 +307,8 @@ fn factory(paths: &Paths, store: &Store, credentials: &Path) -> Result<Daemon> {
     let services = services_for(&paths.repo, store, &config, &held);
     let mut daemon = Daemon::new(Parts {
         paths: paths.clone(),
+        factory: crate::setup_checks::repo_id(&paths.repo)
+            .map(|r| format!("{}/{}", r.owner, r.name)),
         config,
         store: Store::open(store.root())?,
         codex_user,

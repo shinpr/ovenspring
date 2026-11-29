@@ -374,6 +374,7 @@ impl Daemon {
                 text: None,
                 user: user.into(),
                 at: jiff::Timestamp::now().to_string(),
+                message: None,
             },
             &format!("Resolved by <@{user}>."),
         )?;

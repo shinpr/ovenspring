@@ -142,12 +142,12 @@ Each review keeps a note that the sprint's work read and found true, rewrites on
 | PRD approval | An issue contains several independently valuable outcomes; the PRD is attached | **Approve**, or reply |
 | Prototype approval | An issue adds a new screen; the message links to the prototype on the dashboard | **Approve**, or reply |
 | Design approval | A design adds an external connection or changes infrastructure, CI, the schema or an external contract; the design is attached | **Approve**, or reply |
-| Merge request | A pull request touches a held category or a change a person reviews | **Preview**, **Approve merge**, or **Hold** |
-| Ready to merge | You merge (`merge.by = "owner"`) and a pull request is ready | **Preview**, then merge on GitHub |
+| Merge request | A pull request touches a held category or a change a person reviews | **Preview**, **Approve merge**, **Hold**, or reply to talk it over |
+| Ready to merge | You merge (`merge.by = "owner"`) and a pull request is ready | **Preview**, then merge on GitHub, or reply to talk it over |
 | Recovery | The way forward needs a command the agents may not run | **Approve**, **Resolved**, **Cancel issue**, or reply |
 | Stopped | An issue or the sprint stopped, and the lead could not be started to find the way forward | **Resolved** once it is fixed, or **Cancel issue** |
 | Paused | The factory paused itself | `!resume` |
-| Preparation | A design step found something you should know or prepare, and the work goes on | Nothing to answer |
+| Preparation | A design step found something you should know or prepare, and the work goes on | Nothing, or reply to ask or correct |
 | Sprint review | Every issue of the sprint has ended | **Close sprint**, or reply |
 | Reminder | Once an hour for items that have waited at least an hour | Follow its links |
 
@@ -157,7 +157,11 @@ A recovery shows the procedure exactly as it will run, what it changes, and whet
 
 ### Talking to the lead
 
-Mention the bot in the channel to talk with the lead about anything; it answers in the thread. The lead is the only agent that speaks to you. Commands work the same way, as a mention followed by the command, and the answer comes in the thread:
+Mention the bot in the channel to talk with the lead about anything; it answers in the thread. A reply in the thread of a preparation message, a merge request, a ready-to-merge message, the note that no issue serves the goal, or a question or approval you already settled reaches the lead too, with no mention needed. A reply to a question or approval still waiting on you is your answer to it.
+
+The lead takes your messages in order, one at a time. When one corrects work under way, the lead passes it to the work that can use it: the step running now starts over with your words, or the issue goes back to the document that needs the change, such as its PRD, design or plan, or for a small issue to its implementation. While the lead decides, the agents on an issue you are talking about keep working, but their results wait and nothing merges, so nothing builds on what you are correcting. The factory then says in the thread what it did, or why it couldn't. Approving and merging still take the buttons.
+
+The lead is the only agent that speaks to you. Commands work the same way, as a mention followed by the command, and the answer comes in the thread:
 
 - `@Oven Spring !pause [reason]`: agents already at work finish their step, and nothing new starts.
 - `@Oven Spring !resume`: work starts again.

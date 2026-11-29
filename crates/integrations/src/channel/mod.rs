@@ -42,7 +42,8 @@ pub struct DecisionRequest {
     pub preview: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum NoticeKind {
     Paused,
     ReadyToMerge,
@@ -79,6 +80,35 @@ pub struct Notice {
     /// The message whose thread this notice goes in, when the channel still posts where that
     /// message is; otherwise the notice is posted on its own.
     pub thread: Option<MessageRef>,
+    /// Set on a notice the owner may discuss in its thread: the message carries it, so a reply
+    /// finds what the notice is about after a restart.
+    pub origin: Option<Origin>,
+}
+
+/// Which factory posted a message the owner may discuss, and what it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// The repository the factory works on, as `owner/name`: one bot may post for several.
+    pub factory: String,
+    pub subject: Subject,
+}
+
+/// What a factory message is about.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Subject {
+    /// An issue, by its key.
+    Issue(String),
+    /// A sprint, by its id.
+    Sprint(String),
+}
+
+/// The message a thread starts from, when this bot posted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadRoot {
+    pub text: String,
+    /// The notice it is and its origin, when it was posted with one.
+    pub notice: Option<(NoticeKind, Origin)>,
 }
 
 /// A button on a decision's message.
@@ -129,18 +159,24 @@ pub enum ChannelEvent {
         at: MessageRef,
     },
     /// A message outside any decision's thread: one that mentions the bot (`mentioned`), or a
-    /// reply in a thread. `thread` is the thread's root, or the message itself when it has none.
+    /// reply in a thread. `thread` is the thread's root, or the message itself when it has none;
+    /// `ts` is the message's own.
     Said {
         text: String,
         user: String,
         thread: MessageRef,
+        ts: String,
         mentioned: bool,
+        /// The thread's root when this bot posted it.
+        root: Option<ThreadRoot>,
     },
-    /// A reply in a decision's thread.
+    /// A reply in a decision's thread: `thread` is the decision's message, `ts` the reply's own.
     Reply {
         decision: String,
         text: String,
         user: String,
+        thread: MessageRef,
+        ts: String,
     },
     /// A command: the bot's mention followed by `!name`.
     Command {

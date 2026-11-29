@@ -793,11 +793,11 @@ fn reply_to_sprint_proposal(daemon: &mut ovenspring_daemon::Daemon, channel: &Re
         .expect("the sprint proposal waits for the owner");
     let halt = daemon.halt_file();
     std::fs::write(&halt, "hold this pass while the reply is taken").unwrap();
-    channel.push_event(ChannelEvent::Reply {
-        decision: decision.id,
-        text: "Revise the proposal without this issue.".into(),
-        user: "U0123456789".into(),
-    });
+    channel.push_event(channel.reply_to(
+        &decision.id,
+        "Revise the proposal without this issue.",
+        "U0123456789",
+    ));
     daemon.tick().unwrap();
     std::fs::remove_file(halt).unwrap();
 }

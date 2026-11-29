@@ -1209,11 +1209,7 @@ fn one_owner_event_that_fails_does_not_drop_the_others_taken_in_with_it() {
     let _ = std::fs::remove_dir_all(&answers);
     std::fs::write(&answers, "not a directory").unwrap();
 
-    channel.push_event(ChannelEvent::Reply {
-        decision: asked.id,
-        text: "Active orders only.".into(),
-        user: OWNER.into(),
-    });
+    channel.push_event(channel.reply_to(&asked.id, "Active orders only.", OWNER));
     channel.push_event(ChannelEvent::Command {
         name: "pause".into(),
         args: String::new(),
@@ -1226,4 +1222,850 @@ fn one_owner_event_that_fails_does_not_drop_the_others_taken_in_with_it() {
         d.halt_file().exists(),
         "the pause was taken in with the failed reply"
     );
+}
+
+/// What ACME-130's requirements tell the owner before their work turn.
+const PREPARATION: &str = "The export reads archived orders too.";
+
+/// The work turn of ACME-130's `step` on the board, by name, with its text.
+fn work_turn(d: &Daemon, step: &str) -> Option<(String, String)> {
+    d.store()
+        .active_items()
+        .unwrap()
+        .into_iter()
+        .map(|p| {
+            let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(p).unwrap())
+        })
+        .find(|(_, t)| {
+            t.contains(&format!("step: {step}\n"))
+                && t.contains("issue: ACME-130\n")
+                && !t.contains("turn: prepare")
+        })
+}
+
+/// The preparation notice as Slack holds it.
+fn preparation(stub: &SlackStub) -> Option<Value> {
+    stub.posted()
+        .into_iter()
+        .find(|m| m["metadata"]["event_payload"]["kind"] == "preparation")
+}
+
+/// What ACME-130's agents do: its requirements tell the owner [`PREPARATION`], their first work
+/// turn waits for the test, and a later one settles a narrower outcome; its implementation then
+/// runs on, so the issue stays where the requirements left it. `more` adds runs.
+fn preparation_script(more: Map<String, Value>) -> Map<String, Value> {
+    let saying = |outcome: &str| {
+        let mut run = support::scripts::requirements("ACME-130", "small");
+        run["output"]["convergence"]["outcome"] = json!(outcome);
+        run
+    };
+    let mut first = saying("Export every order, archived ones too.");
+    first["wait"] = json!(true);
+    let mut script = Map::new();
+    script.insert(
+        "prepare:requirements@ACME-130".into(),
+        json!([{"output": {"message": PREPARATION, "question": false}}]),
+    );
+    script.insert(
+        "requirements@ACME-130".into(),
+        json!([first, saying("Export active orders only.")]),
+    );
+    script.insert("implement@ACME-130".into(), json!([{"hang": true}]));
+    script.extend(more);
+    script
+}
+
+/// ACME-130 has told the owner [`PREPARATION`] and its requirements' work turn is under way.
+/// Returns the daemon, its Slack, and the notice as Slack holds it.
+fn preparation_told(
+    env: &Env,
+    more: Map<String, Value>,
+) -> (Daemon, SlackStub, Arc<Slack<SlackStub>>, Value) {
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&Value::Object(preparation_script(more)));
+    let stub = SlackStub::default();
+    let slack = stub.channel();
+    let mut d = daemon(
+        env,
+        slack_services(
+            Arc::new(always_passing(env, requiring_test())),
+            slack.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.begin_issue("ACME-130", "Export order history", vec![])
+        .unwrap();
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| work_turn(d, "requirements").is_some() && preparation(&stub).is_some(),
+    );
+    let notice = preparation(&stub).unwrap();
+    (d, stub, slack, notice)
+}
+
+/// Lets the fake agent waiting on `issue`'s `step` run on.
+fn release(env: &Env, issue: &str, step: &str) {
+    let root = env.fake_bin.parent().unwrap();
+    std::fs::write(root.join(format!("release-{issue}-{step}")), "").unwrap();
+}
+
+/// How many lead turns have been filed for the owner's messages.
+fn conversation_turns(env: &Env) -> usize {
+    env.events()
+        .iter()
+        .filter(|e| e["event"] == "filed" && e["step"] == "conversation")
+        .count()
+}
+
+/// The texts posted in the thread of `thread` that Slack accepted.
+fn thread_posts(stub: &SlackStub, thread: &str) -> Vec<String> {
+    stub.posted()
+        .into_iter()
+        .filter(|m| m["thread_ts"] == thread)
+        .map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The archived items of `issue`'s `step` that were work turns, oldest first.
+fn archived_work_turns(env: &Env, issue: &str, step: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = std::fs::read_dir(env.state().join("board/archive"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .map(|p| {
+            let name = p.file_stem().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(p).unwrap())
+        })
+        .filter(|(_, t)| {
+            t.contains(&format!("step: {step}\n"))
+                && t.contains(&format!("issue: {issue}\n"))
+                && !t.contains("turn: prepare")
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Where the owner's message `ts` in thread `thread` is kept for `issue`'s work.
+fn owner_source(env: &Env, issue: &str, thread: &str, ts: &str) -> std::path::PathBuf {
+    env.state().join(format!(
+        "sources/answers/{issue}-owner-{}-{}.md",
+        thread.replace('.', "-"),
+        ts.replace('.', "-")
+    ))
+}
+
+// AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When the owner asks about a
+//     Preparation message, the lead answers in its thread. The original assignment can finish and
+//     its result can advance."
+// Behavior: ACME-130's requirements post a preparation notice and their work turn runs -> the
+//     owner asks under the notice -> the work turn finishes while the lead judges the question, and
+//     its result waits -> the lead explains in the thread -> the same result is taken, once.
+// @lane: integration
+// @dependency: Slack channel, daemon, flow, store, fake agent
+#[test]
+fn a_question_under_a_preparation_notice_is_answered_there_and_the_step_under_way_finishes_once() {
+    let env = Env::new();
+    let explanation = "Archived orders are in the export, so your download grows with them.";
+    let mut more = Map::new();
+    more.insert(
+        "conversation".into(),
+        json!([{"wait": true, "output": {"reply": explanation}}]),
+    );
+    let (mut d, stub, slack, notice) = preparation_told(&env, more);
+    let thread = notice["ts"].as_str().unwrap().to_owned();
+
+    deliver(
+        &slack,
+        &[message(
+            OWNER,
+            "What does that mean for me?",
+            "1800000100.000001",
+            Some(&thread),
+        )],
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    release(&env, "ACME-130", "requirements");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| work_turn(d, "requirements").is_some_and(|(_, t)| t.contains("status: done")),
+    );
+    ticks(&mut d, 3);
+    assert_eq!(
+        stage(&d, "ACME-130"),
+        Stage::running(Step::Requirements),
+        "the finished work turn waits while the lead judges the owner's message"
+    );
+
+    release(&env, "none", "conversation");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| stage(d, "ACME-130") == Stage::running(Step::Implement),
+    );
+
+    assert_eq!(thread_posts(&stub, &thread), [explanation]);
+    assert_eq!(
+        support::scripts::filed_steps(&env, "ACME-130"),
+        ["requirements", "implement"]
+    );
+    assert_eq!(
+        d.issue("ACME-130").unwrap().unwrap().answers,
+        [] as [String; 0],
+        "an explanation gives the work no words"
+    );
+}
+
+// AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When the factory receives a
+//     correction in that thread before accepting the assignment's result, subsequent work receives
+//     the owner's correction and uses the corrected result."
+// Behavior: ACME-130's requirements post a preparation notice and their work turn runs -> the
+//     owner corrects the premise under the notice -> the work turn finishes with the obsolete result
+//     while the lead judges -> the lead gives the correction to that work turn -> it is replaced by
+//     a work turn with the owner's words, and only the replacement's result is taken.
+// @lane: integration
+// @dependency: Slack channel, daemon, flow, store, fake agent
+#[test]
+fn a_correction_under_a_preparation_notice_replaces_the_step_and_only_the_replacement_is_taken() {
+    let env = Env::new();
+    let (mut d, stub, slack, notice) = preparation_told(&env, Map::new());
+    let thread = notice["ts"].as_str().unwrap().to_owned();
+    let (first, _) = work_turn(&d, "requirements").unwrap();
+    let mut more = Map::new();
+    more.insert(
+        "conversation".into(),
+        json!([{"wait": true, "output": {"action": "correct", "issue": "ACME-130", "assignment": first}}]),
+    );
+    env.script_agents(&Value::Object(preparation_script(more)));
+    let correction = "That assumption is wrong: archived orders stay out of the export.";
+
+    deliver(
+        &slack,
+        &[message(
+            OWNER,
+            correction,
+            "1800000101.000001",
+            Some(&thread),
+        )],
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    release(&env, "ACME-130", "requirements");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| work_turn(d, "requirements").is_some_and(|(_, t)| t.contains("status: done")),
+    );
+    release(&env, "none", "conversation");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| stage(d, "ACME-130") == Stage::running(Step::Implement),
+    );
+
+    let record = d.issue("ACME-130").unwrap().unwrap();
+    let taken: Value =
+        serde_json::from_str(&std::fs::read_to_string(&record.outputs["requirements"]).unwrap())
+            .unwrap();
+    assert_eq!(
+        taken["convergence"]["outcome"],
+        "Export active orders only."
+    );
+    assert_eq!(
+        support::scripts::filed_steps(&env, "ACME-130"),
+        ["requirements", "requirements", "implement"]
+    );
+    let turns = archived_work_turns(&env, "ACME-130", "requirements");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].0, first);
+    let source = owner_source(&env, "ACME-130", &thread, "1800000101.000001");
+    assert!(
+        turns[1].1.contains(&source.display().to_string()),
+        "{}",
+        turns[1].1
+    );
+    let words = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        words.starts_with(&format!("# The owner's words in Slack\n\n{correction}\n")),
+        "{words}"
+    );
+    assert!(
+        words.contains(&format!(
+            "## The factory's message they replied under\n\nACME-130: Export order history\n\n{PREPARATION}"
+        )),
+        "{words}"
+    );
+    assert_eq!(
+        stub.posted()
+            .iter()
+            .filter(|m| m["metadata"]["event_payload"]["kind"] == "preparation")
+            .count(),
+        1,
+        "the replacement goes on as the work turn, with no second preparation"
+    );
+    assert_eq!(
+        thread_posts(&stub, &thread),
+        [
+            "ACME-130's requirements starts again with your words; the run that was under way was stopped."
+        ]
+    );
+}
+
+// AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When the owner requests a change
+//     at a merge wait, the selected work receives the correction, superseded approvals cannot
+//     merge the change, and the thread identifies the action taken."; "If ... delivery fails, then
+//     ... A response reporting an action agrees with the daemon's recorded outcome."
+// Behavior: ACME-125, a small issue, waits on its merge request -> the owner asks for a change in
+//     its thread -> the lead sends the issue back to its implementation while Slack refuses posts ->
+//     the request is superseded and an Approve press on it merges nothing -> once Slack accepts
+//     posts again, the report of what happened arrives in the thread once.
+// @lane: integration
+// @dependency: Slack channel, decisions store, daemon, flow, gate, fake agent, FakeGitHub
+#[test]
+fn a_change_asked_under_a_merge_request_sends_a_small_issue_back_and_its_report_follows_once_slack_answers()
+ {
+    let env = Env::new();
+    let mut script = Map::new();
+    let mut again = implement_run("db/migrations/0002_add_index.sql");
+    again["wait"] = json!(true);
+    script.insert(
+        "implement@ACME-125".into(),
+        json!([implement_run("db/migrations/0002_add_index.sql"), again]),
+    );
+    script.insert(
+        "conversation".into(),
+        json!([{"wait": true, "output": {"action": "correct", "issue": "ACME-125", "assignment": "implement"}}]),
+    );
+    let (mut d, gh, stub, slack) = held_merge(&env, "", script);
+    let asked = pending_merge_request(&d).unwrap();
+    let request = stub.message_of(&asked.id);
+    let thread = request["ts"].as_str().unwrap().to_owned();
+    let change = "The index must be partial: active orders only.";
+
+    deliver(
+        &slack,
+        &[message(OWNER, change, "1800000200.000001", Some(&thread))],
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    stub.fail("chat.postMessage", true);
+    release(&env, "none", "conversation");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| stage(d, "ACME-125") == Stage::running(Step::Implement),
+    );
+
+    let superseded = merge_requests(&d)
+        .into_iter()
+        .find(|x| x.id == asked.id)
+        .unwrap();
+    assert_eq!(superseded.status, DecisionStatus::Superseded);
+    deliver(&slack, &[press_on(&request, "approve", OWNER)]);
+    ticks(&mut d, 3);
+    assert_nothing_counted(&env, &gh, "the request the change superseded");
+    assert_eq!(thread_posts(&stub, &thread), [] as [String; 0]);
+
+    stub.fail("chat.postMessage", false);
+    ticks(&mut d, 3);
+    assert_eq!(
+        thread_posts(&stub, &thread),
+        [
+            "ACME-125 goes back to its implementation with your words; the work after it runs again, through its checks and the merge gate."
+        ]
+    );
+    assert_eq!(
+        support::scripts::filed_steps(&env, "ACME-125")
+            .iter()
+            .filter(|s| *s == "implement")
+            .count(),
+        2,
+        "sending the report again sends the issue back no second time"
+    );
+    let implementation = d
+        .store()
+        .active_items()
+        .unwrap()
+        .into_iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .find(|t| t.contains("step: implement\n"))
+        .expect("the implementation runs again");
+    let source = owner_source(&env, "ACME-125", &thread, "1800000200.000001");
+    assert!(
+        implementation.contains(&source.display().to_string()),
+        "{implementation}"
+    );
+    assert!(std::fs::read_to_string(source).unwrap().contains(change));
+}
+
+/// ACME-132 asks the owner a question; `conversation` is the lead's turns, given the question.
+/// Returns the daemon, its Slack and the question.
+fn question_asked(
+    env: &Env,
+    conversation: impl FnOnce(&DecisionRecord) -> Value,
+) -> (Daemon, SlackStub, Arc<Slack<SlackStub>>, DecisionRecord) {
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let mut script = Map::new();
+    script.insert(
+        "requirements@ACME-132".into(),
+        json!([{"output": {
+            "decision": "ask", "question": "Should the export include archived orders?",
+            "structuralScale": "small", "convergence": {"outcome": "Orders export as CSV"}, "evidence": "README.md"}},
+            support::scripts::requirements("ACME-132", "small")]),
+    );
+    script.insert("implement@ACME-132".into(), json!([{"hang": true}]));
+    env.script_agents(&Value::Object(script.clone()));
+    let stub = SlackStub::default();
+    let slack = stub.channel();
+    let mut d = daemon(
+        env,
+        slack_services(
+            Arc::new(always_passing(env, requiring_test())),
+            slack.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.begin_issue("ACME-132", "Export order history", vec![])
+        .unwrap();
+    let open = |d: &Daemon| {
+        d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == DecisionKind::Spec && x.status == DecisionStatus::Pending)
+    };
+    run_until(&mut d, 30, |_| {}, |d| open(d).is_some());
+    let question = open(&d).unwrap();
+    script.insert("conversation".into(), conversation(&question));
+    env.script_agents(&Value::Object(script));
+    (d, stub, slack, question)
+}
+
+fn decision(d: &Daemon, id: &str) -> DecisionRecord {
+    d.decisions()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == id)
+        .unwrap()
+}
+
+// AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When an owner replies to an open
+//     decision that takes text, the waiting issue or sprint step receives the reply once."; "If ...
+//     a second owner writes ..., then a judgment can act only on the message and work it covers."
+// Behavior: ACME-132 asks the owner a question -> the owner mentions the bot with its answer, and
+//     writes again while the lead judges it -> the lead answers the question with the first
+//     message -> the question's answer is that message alone, by its author, and the second message
+//     gets its own turn after the factory's report.
+// @lane: integration
+// @dependency: Slack channel, decisions store, daemon, flow, fake agent
+#[test]
+fn a_message_written_while_the_lead_judges_another_waits_its_turn_and_only_the_judged_one_answers()
+{
+    let env = Env::new();
+    let later = "About a day, once its requirements are settled.";
+    let (mut d, stub, slack, question) = question_asked(&env, |q| {
+        json!([{"wait": true, "output": {"action": "answer", "decision": q.id}},
+               {"output": {"reply": later}}])
+    });
+    let thread = "1800000300.000001";
+    let answer = "On ACME-132's question: active orders only.";
+    let second = "And how long will the export take?";
+
+    deliver(&slack, &mention(OWNER, answer, thread, None));
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    deliver(
+        &slack,
+        &[message(OWNER, second, "1800000301.000001", Some(thread))],
+    );
+    ticks(&mut d, 3);
+    assert_eq!(
+        conversation_turns(&env),
+        1,
+        "the second message waits for the first one's turn"
+    );
+    release(&env, "none", "conversation");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| thread_posts(&stub, thread).len() == 2,
+    );
+
+    let answered = decision(&d, &question.id).answer.unwrap();
+    assert_eq!(
+        (
+            answered.text.as_deref(),
+            answered.user.as_str(),
+            answered.message.as_deref()
+        ),
+        (Some(answer), OWNER, Some(thread))
+    );
+    let source = std::fs::read_to_string(
+        env.state()
+            .join(format!("sources/answers/{}.md", question.id)),
+    )
+    .unwrap();
+    assert!(
+        source.contains(answer) && !source.contains(second),
+        "{source}"
+    );
+    assert_eq!(
+        thread_posts(&stub, thread),
+        [
+            "Your message answered “ACME-132: Export order history”.",
+            later
+        ]
+    );
+    let mut turns: Vec<_> = std::fs::read_dir(env.state().join("board/archive"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_string_lossy().contains("-conversation-"))
+        .collect();
+    turns.sort();
+    let next = std::fs::read_to_string(&turns[1]).unwrap();
+    let (context, handled) = next.split_once("## Message").unwrap();
+    assert!(
+        context.contains(answer) && context.contains("Your message answered"),
+        "{next}"
+    );
+    assert!(handled.contains(second), "{next}");
+}
+
+// AC: docs/design/owner-replies-design.md § Applying the judgment: "A closed decision cannot
+//     redirect an answer to a different question."; § Acceptance Criteria: "A response reporting an
+//     action agrees with the daemon's recorded outcome."
+// Behavior: ACME-132 asks the owner a question -> the owner mentions the bot with an answer -> while
+//     the lead judges it, the owner answers the question in its own thread -> the lead chooses to
+//     answer the question -> the question keeps the answer given in its thread, and the thread of
+//     the mention says it was settled before.
+// @lane: integration
+// @dependency: Slack channel, decisions store, daemon, flow, fake agent
+#[test]
+fn an_answer_chosen_for_a_question_settled_meanwhile_changes_nothing_and_says_so() {
+    let env = Env::new();
+    let (mut d, stub, slack, question) = question_asked(
+        &env,
+        |q| json!([{"wait": true, "output": {"action": "answer", "decision": q.id}}]),
+    );
+    let thread = "1800000310.000001";
+    let in_its_thread = stub.message_of(&question.id)["ts"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    deliver(
+        &slack,
+        &mention(OWNER, "Active orders only, for ACME-132.", thread, None),
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    deliver(
+        &slack,
+        &[message(
+            OWNER,
+            "Archived orders too.",
+            "1800000311.000001",
+            Some(&in_its_thread),
+        )],
+    );
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| decision(d, &question.id).status == DecisionStatus::Answered,
+    );
+    release(&env, "none", "conversation");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| !thread_posts(&stub, thread).is_empty(),
+    );
+
+    assert_eq!(
+        decision(&d, &question.id).answer.unwrap().text.as_deref(),
+        Some("Archived orders too.")
+    );
+    assert_eq!(
+        thread_posts(&stub, thread),
+        [
+            "“ACME-132: Export order history” was settled before your message reached it, so nothing changed."
+        ]
+    );
+    assert_eq!(
+        conversation_turns(&env),
+        1,
+        "the message is not judged again toward another question"
+    );
+}
+
+// AC: docs/design/owner-replies-design.md § Test Boundaries, Restart: "Interrupt an action between
+//     source persistence, applying its effect and delivering its receipt. After restart observe one
+//     effective answer or replacement and a recoverable receipt."
+// Behavior: the owner corrects ACME-130's requirements under its preparation notice -> the lead
+//     gives the correction to the work turn -> the words cannot be written, so the chosen action
+//     stops after it was kept -> the factory restarts while Slack refuses posts -> the work turn is
+//     replaced once -> the factory restarts again with Slack answering -> the report arrives once.
+// @lane: integration
+// @dependency: Slack channel, daemon, flow, store, fake agent
+#[test]
+fn an_action_stopped_after_it_was_chosen_is_carried_out_once_after_a_restart() {
+    let env = Env::new();
+    let (mut d, stub, slack, notice) = preparation_told(&env, Map::new());
+    let thread = notice["ts"].as_str().unwrap().to_owned();
+    let (first, _) = work_turn(&d, "requirements").unwrap();
+    let mut more = Map::new();
+    more.insert(
+        "conversation".into(),
+        json!([{"wait": true, "output": {"action": "correct", "issue": "ACME-130", "assignment": first}}]),
+    );
+    env.script_agents(&Value::Object(preparation_script(more)));
+    deliver(
+        &slack,
+        &[message(
+            OWNER,
+            "Archived orders stay out of the export.",
+            "1800000400.000001",
+            Some(&thread),
+        )],
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    let answers = env.state().join("sources/answers");
+    let _ = std::fs::remove_dir_all(&answers);
+    std::fs::write(&answers, "not a directory").unwrap();
+    release(&env, "none", "conversation");
+    let kept = || {
+        let c: Value = serde_json::from_str(
+            &std::fs::read_to_string(env.isolated().join(format!("conversations/{thread}.json")))
+                .unwrap(),
+        )
+        .unwrap();
+        !c["effect"].is_null()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !kept() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the action was not kept"
+        );
+        let _ = d.tick();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(d);
+    std::fs::remove_file(&answers).unwrap();
+    let restarted = || {
+        let mut d = daemon(
+            &env,
+            slack_services(
+                Arc::new(always_passing(&env, requiring_test())),
+                slack.clone(),
+                Arc::new(RecordingTracker::default()),
+            ),
+        );
+        d.recover().unwrap();
+        d
+    };
+
+    stub.fail("chat.postMessage", true);
+    let mut d = restarted();
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| stage(d, "ACME-130") == Stage::running(Step::Implement),
+    );
+    assert_eq!(thread_posts(&stub, &thread), [] as [String; 0]);
+    drop(d);
+    stub.fail("chat.postMessage", false);
+    let mut d = restarted();
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| !thread_posts(&stub, &thread).is_empty(),
+    );
+    ticks(&mut d, 3);
+
+    assert_eq!(
+        support::scripts::filed_steps(&env, "ACME-130"),
+        ["requirements", "requirements", "implement"]
+    );
+    let source = owner_source(&env, "ACME-130", &thread, "1800000400.000001");
+    assert_eq!(
+        d.issue("ACME-130").unwrap().unwrap().answers,
+        [source.display().to_string()]
+    );
+    assert_eq!(
+        thread_posts(&stub, &thread),
+        [
+            "ACME-130's requirements starts again with your words; the run that was under way was stopped."
+        ]
+    );
+}
+
+// AC: docs/design/owner-replies-design.md § Persistence and failure: "The issue transition or
+//     decision answer records that identity in the same write as its effect."; § Test Boundaries,
+//     Restart: "After restart observe one effective answer ... and a recoverable receipt."
+// Behavior: ACME-132 asks the owner a question -> the owner answers it in a mention -> the waiting
+//     step takes the answer, and recording the question answered fails -> the factory restarts ->
+//     the question is recorded answered with no second answer to the step, and the report arrives.
+// @lane: integration
+// @dependency: Slack channel, decisions store, daemon, flow, fake agent
+#[test]
+fn an_answer_stopped_before_its_question_was_recorded_answered_is_finished_once_after_a_restart() {
+    let env = Env::new();
+    let (mut d, stub, slack, question) = question_asked(
+        &env,
+        |q| json!([{"wait": true, "output": {"action": "answer", "decision": q.id}}]),
+    );
+    let thread = "1800000600.000001";
+    let answer = "Active orders only, for ACME-132.";
+    deliver(&slack, &mention(OWNER, answer, thread, None));
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    // The decision is written through a temporary file beside it; a directory there fails the
+    // write while the decision still reads.
+    let blocked = env
+        .isolated()
+        .join(format!("decisions/{}.tmp", question.id));
+    std::fs::create_dir_all(&blocked).unwrap();
+    release(&env, "none", "conversation");
+    let requirements = |env: &Env| {
+        support::scripts::filed_steps(env, "ACME-132")
+            .iter()
+            .filter(|s| *s == "requirements")
+            .count()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while requirements(&env) < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the answer did not reach the step"
+        );
+        let _ = d.tick();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(decision(&d, &question.id).status, DecisionStatus::Pending);
+    drop(d);
+    std::fs::remove_dir(&blocked).unwrap();
+
+    let mut d = daemon(
+        &env,
+        slack_services(
+            Arc::new(always_passing(&env, requiring_test())),
+            slack.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.recover().unwrap();
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| !thread_posts(&stub, thread).is_empty(),
+    );
+    ticks(&mut d, 3);
+
+    let answered = decision(&d, &question.id).answer.unwrap();
+    assert_eq!(
+        (answered.text.as_deref(), answered.message.as_deref()),
+        (Some(answer), Some(thread))
+    );
+    assert_eq!(requirements(&env), 2, "the step took the answer once");
+    let source = env
+        .state()
+        .join(format!("sources/answers/{}.md", question.id))
+        .display()
+        .to_string();
+    assert_eq!(
+        d.issue("ACME-132")
+            .unwrap()
+            .unwrap()
+            .answers
+            .iter()
+            .filter(|a| **a == source)
+            .count(),
+        1
+    );
+    assert_eq!(
+        thread_posts(&stub, thread),
+        ["Your message answered “ACME-132: Export order history”."]
+    );
+}
+
+// AC: docs/design/owner-replies-design.md § Test Boundaries, Slack adapter contract: "A different
+//     repository using the same bot and an operational notice cannot supply that origin."; § Receiving
+//     a reply: "Other roots, including error and pause notices ... A plain reply alone has no work
+//     effect."
+// Behavior: the same bot posts another factory's preparation notice and an error notice -> the
+//     owner replies under each without a mention -> no conversation starts.
+// @lane: integration
+// @dependency: Slack channel, daemon, store
+#[test]
+fn replies_under_another_factorys_notice_or_an_error_notice_start_no_conversation() {
+    use ovenspring_integrations::channel::{Channel, Notice, NoticeKind, Origin, Subject};
+
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.script_agents(&json!({"conversation": [{"output": {"reply": "Not mine to answer."}}]}));
+    let stub = SlackStub::default();
+    let slack = stub.channel();
+    let mut d = daemon(
+        &env,
+        slack_services(
+            Arc::new(always_passing(&env, requiring_test())),
+            slack.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    let notice = |kind, text: &str, origin| Notice {
+        kind,
+        issue: None,
+        text: text.into(),
+        preview: false,
+        marker: None,
+        thread: None,
+        origin,
+    };
+    let other = stub.channel();
+    let foreign = other
+        .post_notice(&notice(
+            NoticeKind::Preparation,
+            "ACME-130: Export order history\n\nArchived orders are included.",
+            Some(Origin {
+                factory: "acme/back-office".into(),
+                subject: Subject::Issue("ACME-130".into()),
+            }),
+        ))
+        .unwrap();
+    let error = other
+        .post_notice(&notice(
+            NoticeKind::ErrorStarted,
+            "**Error: GitHub isn't answering.**",
+            None,
+        ))
+        .unwrap();
+
+    deliver(
+        &slack,
+        &[
+            message(
+                OWNER,
+                "That assumption is wrong.",
+                "1800000500.000001",
+                Some(&foreign.ts),
+            ),
+            message(OWNER, "Is it fixed?", "1800000501.000001", Some(&error.ts)),
+        ],
+    );
+    ticks(&mut d, 5);
+
+    assert_eq!(conversation_turns(&env), 0);
+    assert_eq!(thread_posts(&stub, &foreign.ts), [] as [String; 0]);
+    assert_eq!(thread_posts(&stub, &error.ts), [] as [String; 0]);
 }

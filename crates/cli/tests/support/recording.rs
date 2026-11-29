@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ovenspring_integrations::channel::{
     Channel, ChannelError, ChannelEvent, DecisionRequest, MessageRef, Notice,
@@ -41,7 +42,11 @@ pub enum Sent {
 #[derive(Default)]
 pub struct RecordingChannel {
     sent: Mutex<Vec<Sent>>,
+    /// The message each send was answered with, in the order of `sent`.
+    messages: Mutex<Vec<MessageRef>>,
     queued: Mutex<VecDeque<ChannelEvent>>,
+    /// Owner messages a test has written, which number their `ts`.
+    written: AtomicU32,
 }
 
 impl RecordingChannel {
@@ -55,13 +60,44 @@ impl RecordingChannel {
         }
     }
 
+    /// The message the latest send `matching` was answered with.
+    pub fn message_of(&self, matching: impl Fn(&Sent) -> bool) -> Option<MessageRef> {
+        let sent = self.sent();
+        let messages = self.messages.lock().map(|m| m.clone()).unwrap_or_default();
+        sent.iter()
+            .zip(messages)
+            .filter(|(s, _)| matching(s))
+            .map(|(_, m)| m)
+            .last()
+    }
+
+    /// A `ts` for a message the owner writes, unlike any other in the channel.
+    pub fn owner_ts(&self) -> String {
+        let n = self.written.fetch_add(1, Ordering::Relaxed);
+        format!("{}.{:06}", unix_seconds(), 500_000 + n)
+    }
+
+    /// The owner `user`'s reply `text` in the thread of decision `decision`'s latest message.
+    pub fn reply_to(&self, decision: &str, text: &str, user: &str) -> ChannelEvent {
+        let thread = self
+            .message_of(|s| matches!(s, Sent::Decision(d) if d.id == decision))
+            .unwrap_or_else(|| panic!("{decision} was not delivered"));
+        ChannelEvent::Reply {
+            decision: decision.into(),
+            text: text.into(),
+            user: user.into(),
+            thread,
+            ts: self.owner_ts(),
+        }
+    }
+
     fn record(&self, s: Sent) -> MessageRef {
         let mut sent = self
             .sent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sent.push(s);
-        MessageRef {
+        let message = MessageRef {
             channel: "C-TEST".into(),
             // A Slack `ts` is the Unix time it was taken: reminders count their cadence from it.
             ts: format!("{}.{:06}", unix_seconds(), sent.len()),
@@ -69,7 +105,12 @@ impl RecordingChannel {
                 "https://slack.test/archives/C-TEST/p{}",
                 sent.len()
             )),
-        }
+        };
+        self.messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(message.clone());
+        message
     }
 }
 

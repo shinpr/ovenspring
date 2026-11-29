@@ -738,10 +738,107 @@ pub struct SprintReviewOutput {
     pub message: String,
 }
 
+/// `conversation`: the lead's turn on one owner message. A reply is all the owner reads from the
+/// lead; an action is carried out by the daemon, which then tells the owner what it did.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConversationOutput {
+    Reply(ConversationReply),
+    Act(ConversationAction),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ConversationOutput {
+pub struct ConversationReply {
     pub reply: String,
+}
+
+/// What the owner's message does, as the lead judged it. Every reference is one the daemon
+/// exposed for the turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawConversationAction", into = "RawConversationAction")]
+pub enum ConversationAction {
+    /// The owner answered an open question or request, named by its decision id.
+    Answer { decision: String },
+    /// The owner corrected an issue's work.
+    Correct {
+        issue: String,
+        target: CorrectionTarget,
+    },
+}
+
+/// What takes an owner's correction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorrectionTarget {
+    /// The assignment, by its reference, that can incorporate it.
+    Assignment(String),
+    /// The plan or design to revise, when no current assignment can absorb it.
+    Work(Revision),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Revision {
+    Replan,
+    Redesign,
+}
+
+/// A conversation action as the lead writes it: `correct` gives exactly one of `assignment` and
+/// `work`.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+enum RawConversationAction {
+    Answer {
+        decision: String,
+    },
+    Correct {
+        issue: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assignment: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work: Option<Revision>,
+    },
+}
+
+impl TryFrom<RawConversationAction> for ConversationAction {
+    type Error = &'static str;
+
+    fn try_from(raw: RawConversationAction) -> Result<Self, Self::Error> {
+        Ok(match raw {
+            RawConversationAction::Answer { decision } => ConversationAction::Answer { decision },
+            RawConversationAction::Correct {
+                issue,
+                assignment,
+                work,
+            } => ConversationAction::Correct {
+                issue,
+                target: match (assignment, work) {
+                    (Some(a), None) => CorrectionTarget::Assignment(a),
+                    (None, Some(w)) => CorrectionTarget::Work(w),
+                    _ => return Err("correct gives exactly one of assignment and work"),
+                },
+            },
+        })
+    }
+}
+
+impl From<ConversationAction> for RawConversationAction {
+    fn from(action: ConversationAction) -> Self {
+        match action {
+            ConversationAction::Answer { decision } => RawConversationAction::Answer { decision },
+            ConversationAction::Correct { issue, target } => {
+                let (assignment, work) = match target {
+                    CorrectionTarget::Assignment(a) => (Some(a), None),
+                    CorrectionTarget::Work(w) => (None, Some(w)),
+                };
+                RawConversationAction::Correct {
+                    issue,
+                    assignment,
+                    work,
+                }
+            }
+        }
+    }
 }
 
 /// How the lead found the product runs.
@@ -912,7 +1009,12 @@ impl StepOutput {
             Step::SprintPlan => StepOutput::SprintPlan(read(step, value)?),
             Step::Facts => StepOutput::Facts(read(step, value)?),
             Step::SprintReview => StepOutput::SprintReview(read(step, value)?),
-            Step::Conversation => StepOutput::Conversation(read(step, value)?),
+            // Read by its shape, so a refusal names what the chosen shape lacks.
+            Step::Conversation => StepOutput::Conversation(if value.get("action").is_some() {
+                ConversationOutput::Act(read(step, value)?)
+            } else {
+                ConversationOutput::Reply(read(step, value)?)
+            }),
             Step::RunCommands => StepOutput::RunCommands(read(step, value)?),
         })
     }
@@ -987,7 +1089,20 @@ impl StepOutput {
                 }
                 filled("message", &r.message)
             }
-            StepOutput::Conversation(c) => filled("reply", &c.reply),
+            StepOutput::Conversation(ConversationOutput::Reply(r)) => filled("reply", &r.reply),
+            StepOutput::Conversation(ConversationOutput::Act(ConversationAction::Answer {
+                decision,
+            })) => filled("decision", decision),
+            StepOutput::Conversation(ConversationOutput::Act(ConversationAction::Correct {
+                issue,
+                target,
+            })) => {
+                filled("issue", issue)?;
+                match target {
+                    CorrectionTarget::Assignment(a) => filled("assignment", a),
+                    CorrectionTarget::Work(_) => Ok(()),
+                }
+            }
             StepOutput::RunCommands(r) => check_run_commands(r),
             StepOutput::Analysis(_)
             | StepOutput::DocumentReview(_)

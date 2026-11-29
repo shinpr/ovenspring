@@ -279,6 +279,7 @@ fn write_records(store: &Store, secret: &str) {
                 text: Some(secret.into()),
                 user: "U0123456789".into(),
                 at: at(4),
+                message: None,
             }),
             procedure: None,
             asked_by: None,

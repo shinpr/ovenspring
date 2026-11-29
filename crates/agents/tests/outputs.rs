@@ -78,8 +78,27 @@ fn sprint_samples() -> Samples {
         ),
         (
             "conversation",
-            vec![json!({"reply": "r"})],
-            vec![json!({"reply": ""})],
+            vec![
+                json!({"reply": "r"}),
+                json!({"action": "answer", "decision": "ACME-1-spec-3"}),
+                json!({"action": "correct", "issue": "ACME-1", "assignment": "20261129-101500-design-ACME-1"}),
+                json!({"action": "correct", "issue": "ACME-1", "work": "replan"}),
+                json!({"action": "correct", "issue": "ACME-1", "work": "redesign"}),
+            ],
+            vec![
+                json!({"reply": ""}),
+                // A reply and an action are separate turns.
+                json!({"reply": "r", "action": "answer", "decision": "ACME-1-spec-3"}),
+                json!({"reply": "r", "issue": "ACME-1"}),
+                json!({"action": "answer", "decision": " "}),
+                json!({"action": "answer"}),
+                json!({"action": "correct", "issue": "ACME-1"}),
+                json!({"action": "correct", "issue": "ACME-1", "assignment": "a", "work": "replan"}),
+                json!({"action": "correct", "issue": "ACME-1", "work": "drop"}),
+                json!({"action": "correct", "issue": "", "work": "replan"}),
+                json!({"action": "correct", "issue": "ACME-1", "assignment": ""}),
+                json!({"action": "retry", "issue": "ACME-1"}),
+            ],
         ),
         (
             "run-commands",

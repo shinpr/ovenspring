@@ -322,7 +322,7 @@ impl Daemon {
     /// Tells the owner that no open issue serves the goal, in the lead's words, so the wait is not
     /// silent.
     fn post_waiting(&self) -> Result<(), DaemonError> {
-        let Some(plan) = self.sprint()?.and_then(|s| s.plan) else {
+        let Some((sprint, plan)) = self.sprint()?.and_then(|s| Some((s.id, s.plan?))) else {
             return Ok(());
         };
         let notice = ovenspring_integrations::channel::Notice {
@@ -332,6 +332,7 @@ impl Daemon {
             preview: false,
             marker: None,
             thread: None,
+            origin: self.origin(ovenspring_integrations::channel::Subject::Sprint(sprint)),
         };
         match self.services.channel.post_notice(&notice) {
             Ok(message) => crate::records::set_told_waiting(

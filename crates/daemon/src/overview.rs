@@ -255,6 +255,14 @@ pub enum Ending {
     Held,
 }
 
+/// The overview as the dashboard shows it, reading the repository's settings file: its error is
+/// what the owner fixes, while the running factory keeps the settings it last read without one.
+pub fn of_repo(store: &Store, repo: &std::path::Path) -> Result<Overview, DaemonError> {
+    let config_error = Config::load(repo).err().map(|e| e.to_string());
+    let config = Config::read(repo).ok();
+    overview(store, config_error, config.as_ref())
+}
+
 /// What the overview reads besides the store: why the configuration file cannot be used, which
 /// only the caller that loads it knows.
 pub fn overview(
