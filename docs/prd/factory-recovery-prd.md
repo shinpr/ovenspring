@@ -10,8 +10,6 @@ Pause or resume the factory, recover blocked work, or cancel an issue.
 
 The factory tells the owner when getting unstuck needs their decision. Unrelated work keeps going.
 
-When the owner has the factory work on an issue, the work can keep going back and forth without the owner hearing of it (source: GH-88 as the owner corrected it). Reaching a limit the owner set under Round limits is an escalation to the owner (source: the owner's answers on GH-88).
-
 ## User Stories
 
 ### Use Cases
