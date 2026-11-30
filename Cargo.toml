@@ -34,3 +34,7 @@ missing_errors_doc = { level = "allow", priority = -1 }
 missing_panics_doc = { level = "allow", priority = -1 }
 # Reason: internal docs use ordinary prose.
 doc_markdown = { level = "allow", priority = -1 }
+
+# Reason: backtraces keep file and line locations while build output stays a fraction of full debug info.
+[profile.dev]
+debug = "line-tables-only"
