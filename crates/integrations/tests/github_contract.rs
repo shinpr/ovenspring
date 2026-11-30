@@ -77,37 +77,58 @@ fn every_request_carries_the_token_and_api_version() {
     assert!(headers.contains(&("x-github-api-version".into(), "2022-11-28".into())));
 }
 
+/// Only an open pull request is asked for, so a newer closed one cannot hide an older one that was
+/// reopened.
 #[test]
-fn finds_the_pull_request_of_a_branch_and_reads_its_state() {
+fn finds_the_open_pull_request_of_a_branch() {
     let t = Recorded::new()
         .on(
             (
                 Method::Get,
-                &format!("{REPO}/pulls?state=all&head=acme:ovenspring/ACME-1"),
+                &format!("{REPO}/pulls?state=open&head=acme:ovenspring/ACME-1"),
             ),
             200,
-            &json!([pull_json("closed", Some("2026-11-21T10:00:00Z"))]),
+            &json!([pull_json("open", None)]),
         )
         .on(
             (
                 Method::Get,
-                &format!("{REPO}/pulls?state=all&head=acme:ovenspring/ACME-2"),
+                &format!("{REPO}/pulls?state=open&head=acme:ovenspring/ACME-2"),
             ),
             200,
             &json!([]),
         );
     let gh = client(&t);
-    let pull = gh.pull_for_branch("ovenspring/ACME-1").unwrap().unwrap();
+    let pull = gh
+        .open_pull_for_branch("ovenspring/ACME-1")
+        .unwrap()
+        .unwrap();
     assert_eq!(pull.number, 7);
-    assert_eq!(pull.state, PullState::Merged);
+    assert_eq!(pull.state, PullState::Open);
     assert_eq!(pull.head_sha, "1111111111111111111111111111111111111111");
+    assert_eq!(
+        pull.base.as_deref(),
+        Some("main"),
+        "the pull request's target"
+    );
+    assert_eq!(gh.open_pull_for_branch("ovenspring/ACME-2").unwrap(), None);
+}
+
+#[test]
+fn reads_a_merged_pull_requests_state_and_merge_commit() {
+    let t = Recorded::new().on(
+        (Method::Get, &format!("{REPO}/pulls/7")),
+        200,
+        &pull_json("closed", Some("2026-11-21T10:00:00Z")),
+    );
+    let pull = client(&t).pull(7).unwrap();
+    assert_eq!(pull.state, PullState::Merged);
     assert_eq!(pull.base.as_deref(), Some("main"), "the merge line's base");
     assert_eq!(
         pull.merge_commit_sha.as_deref(),
         Some("3333333333333333333333333333333333333333"),
         "the commit the merge produced on the base"
     );
-    assert_eq!(gh.pull_for_branch("ovenspring/ACME-2").unwrap(), None);
 }
 
 #[test]
@@ -258,6 +279,12 @@ fn reads_what_github_says_of_the_pull_request_against_every_rule_on_its_base() {
             "UNKNOWN",
             ReviewDecision::NotRequired,
             MergeState::Computing,
+        ),
+        (
+            json!("APPROVED"),
+            "BEHIND",
+            ReviewDecision::Approved,
+            MergeState::Behind,
         ),
     ];
     for (raw, merge, review, state) in cases {

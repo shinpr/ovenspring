@@ -596,17 +596,21 @@ impl Daemon {
             )?;
         }
         let branch = crate::worktree::branch_for(&key);
-        if !self.push_agreements(&worktree, &branch)? {
-            return Ok(());
-        }
         let gh = self
             .services
             .github
             .clone()
             .ok_or_else(|| DaemonError::Launch("no GitHub connection is configured".into()))?;
-        let pull = match gh.pull_for_branch(&branch)? {
-            Some(p) if p.state == PullState::Open => p,
-            _ => gh.open_pull(&NewPull {
+        // A retry after an interrupted opening finds the pull request already open: it is pushed
+        // with only its own head, as an issue's push with an open pull request is.
+        let open = gh.open_pull_for_branch(&branch)?;
+        let target = open.is_none().then_some(base.as_str());
+        if !self.push_agreements(&worktree, &branch, target)? {
+            return Ok(());
+        }
+        let pull = match open {
+            Some(p) => p,
+            None => gh.open_pull(&NewPull {
                 head: &branch,
                 base: &base,
                 title: &format!("Working agreements and knowledge after sprint {}", state.id),
@@ -761,7 +765,8 @@ impl Daemon {
                 self.sprint_fact(&SprintFact::AgreementsMerged)
             }
             Some(Gated::Waiting(Wait::Return(Return::Push))) => {
-                if self.push_agreements(&subject.worktree, &branch)? {
+                let target = self.target_of(Some(&pull));
+                if self.push_agreements(&subject.worktree, &branch, Some(&target))? {
                     let mut next = state.clone();
                     next.agreements_pushed_at = Some(jiff::Timestamp::now().to_string());
                     self.save_sprint(&next)?;
@@ -791,15 +796,16 @@ impl Daemon {
         }
     }
 
-    /// Pushes the agreements branch after bringing in its current head and the base, as an
-    /// issue's push does. A conflict, which no agent resolves in an agreements file, goes to the
-    /// lead; `Ok(false)` then.
+    /// Pushes the agreements branch after bringing in its current head and `target` when a base
+    /// is due, as an issue's push does. A conflict, which no agent resolves in an agreements
+    /// file, goes to the lead; `Ok(false)` then.
     fn push_agreements(
         &mut self,
         worktree: &std::path::Path,
         branch: &str,
+        target: Option<&str>,
     ) -> Result<bool, DaemonError> {
-        if !self.bring_in(worktree, branch)? {
+        if !self.bring_in(worktree, branch, target)? {
             self.sprint_fact(&SprintFact::Stopped {
                 operation: "bringing the base into the agreements".into(),
                 error: "the merge conflicted".into(),

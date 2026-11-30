@@ -2,7 +2,7 @@
 //! checks follow a per-test script by the order commits are pushed, and `merge(pr, sha)` refuses
 //! any sha but the head and otherwise merges into the base branch for real.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
@@ -73,8 +73,15 @@ pub struct FakeGitHub {
     pub reviews_on_open: Vec<PlannedReview>,
     /// Approvals given on an earlier head are dismissed, as the branch rule does.
     pub dismiss_stale: bool,
-    /// Runs once, at the first read of a branch head (the factory's last look before merging).
-    pub before_merge_look: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Runs once, when the next merge call arrives, before GitHub answers it.
+    pub before_merge: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The base's up-to-date rule: while set, `standing` reports a head that lacks its pull
+    /// request's target head as `Behind`, and `merge` refuses it.
+    pub up_to_date: std::sync::atomic::AtomicBool,
+    /// What `standing` reports for these heads, whatever else holds.
+    pub forced_merge_state: Mutex<BTreeMap<String, MergeState>>,
+    /// Heads whose every check reports pending, whatever the check script says.
+    pub pending_heads: Mutex<BTreeSet<String>>,
     /// Runs once, right after a read of a pull request answers it merged: what GitHub does next,
     /// once the factory has seen the merge.
     pub after_merge_read: Mutex<Option<AfterMergeRead>>,
@@ -131,7 +138,10 @@ impl FakeGitHub {
             on_open: Vec::new(),
             reviews_on_open: Vec::new(),
             dismiss_stale: false,
-            before_merge_look: Mutex::new(None),
+            before_merge: Mutex::new(None),
+            up_to_date: std::sync::atomic::AtomicBool::new(false),
+            forced_merge_state: Mutex::new(BTreeMap::new()),
+            pending_heads: Mutex::new(BTreeSet::new()),
             after_merge_read: Mutex::new(None),
             fail_next_open: std::sync::atomic::AtomicBool::new(false),
             unreachable: std::sync::atomic::AtomicBool::new(false),
@@ -268,6 +278,33 @@ impl FakeGitHub {
         st.pulls
             .push((number, head.into(), base.into(), PullState::Open));
         number
+    }
+
+    /// Someone changes the pull request's target branch on GitHub.
+    pub fn retarget(&self, number: u64, base: &str) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(p) = st.pulls.iter_mut().find(|p| p.0 == number) {
+            p.2 = base.into();
+        }
+    }
+
+    /// Someone reopens a closed pull request on GitHub.
+    pub fn reopen(&self, number: u64) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(p) = st.pulls.iter_mut().find(|p| p.0 == number) {
+            p.3 = PullState::Open;
+        }
+    }
+
+    /// Whether `head` lacks the head of the pull request's target, under the up-to-date rule.
+    fn out_of_date(&self, pull: &Pull) -> bool {
+        let base = self.head(pull.base.as_deref().unwrap_or_default());
+        self.up_to_date.load(std::sync::atomic::Ordering::SeqCst)
+            && bare(
+                &self.origin,
+                &["merge-base", "--is-ancestor", &base, &pull.head_sha],
+            )
+            .is_err()
     }
 
     /// The owner merges the pull request on GitHub, outside the factory.
@@ -433,15 +470,15 @@ impl GitHub for FakeGitHub {
         }
     }
 
-    fn pull_for_branch(&self, branch: &str) -> Result<Option<Pull>, HttpError> {
-        self.call(format!("pull_for_branch {branch}"));
+    fn open_pull_for_branch(&self, branch: &str) -> Result<Option<Pull>, HttpError> {
+        self.call(format!("open_pull_for_branch {branch}"));
         let n = self
             .state
             .lock()
             .unwrap()
             .pulls
             .iter()
-            .find(|p| p.1 == branch)
+            .find(|p| p.1 == branch && p.3 == PullState::Open)
             .map(|p| p.0);
         n.map(|n| self.pull_of(n)).transpose()
     }
@@ -522,10 +559,6 @@ impl GitHub for FakeGitHub {
     }
 
     fn branch_head(&self, branch: &str) -> Result<String, HttpError> {
-        let hook = self.before_merge_look.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook();
-        }
         Ok(self.head(branch))
     }
 
@@ -539,11 +572,12 @@ impl GitHub for FakeGitHub {
                 st.shas.len() - 1
             }
         };
+        let pending = self.pending_heads.lock().unwrap().contains(sha);
         Ok((self.checks)(nth)
             .into_iter()
             .map(|(name, state)| Check {
                 name,
-                state,
+                state: if pending { CheckState::Pending } else { state },
                 url: Some(format!("https://ci.test/{sha}")),
             })
             .collect())
@@ -575,15 +609,25 @@ impl GitHub for FakeGitHub {
 
     fn standing(&self, number: u64) -> Result<Standing, HttpError> {
         let review = self.decision(number)?;
-        let head = self.pull_of(number)?.head_sha;
+        let pull = self.pull_of(number)?;
+        let head = pull.head_sha.clone();
+        if let Some(forced) = self.forced_merge_state.lock().unwrap().get(&head) {
+            return Ok(Standing {
+                review,
+                merge: *forced,
+            });
+        }
         let checks = self.checks(&head)?;
         let checks_missing = self.unreadable_required.iter().any(|name| {
             !checks
                 .iter()
                 .any(|c| &c.name == name && c.state == CheckState::Success)
         });
+        // As observed on GitHub, another blocker is reported as `Blocked` before staleness.
         let merge = if review == ReviewDecision::Required || checks_missing {
             MergeState::Blocked
+        } else if self.out_of_date(&pull) {
+            MergeState::Behind
         } else {
             MergeState::Allowed
         };
@@ -673,10 +717,19 @@ impl GitHub for FakeGitHub {
 
     fn merge(&self, number: u64, sha: &str) -> Result<MergeOutcome, HttpError> {
         self.call(format!("merge {number} {sha}"));
+        let hook = self.before_merge.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let pull = self.pull_of(number)?;
         if pull.head_sha != sha {
             return Ok(MergeOutcome::Refused {
                 reason: "Head branch was modified. Review and try the merge again.".into(),
+            });
+        }
+        if self.out_of_date(&pull) {
+            return Ok(MergeOutcome::Refused {
+                reason: "Head branch is out of date.".into(),
             });
         }
         let base_ref = self

@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use support::fake_github::FakeGitHub;
 use support::recording::{RecordingChannel, RecordingTracker};
 use support::scripts::{
-    always_passing, filed_steps, quality_pass, requiring_test, stage, straight,
+    always_passing, filed_items, filed_steps, quality_pass, requiring_test, stage, straight,
 };
 use support::{Env, daemon, git, push_as_person, run_until, services};
 
@@ -176,12 +176,14 @@ fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
         .position(|e| e["event"] == "pushed" && e["issue"] == "ACME-123")
         .unwrap();
     assert!(conflict < first_push);
-    assert_eq!(
-        filed_steps(&env, "ACME-123")
-            .iter()
-            .filter(|s| *s == "merge-base")
-            .count(),
-        1
+    // The branch was never pushed, so the request names only the base the push merged.
+    let requests = filed_items(&env, "ACME-123", "merge-base");
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains("`origin/develop`"), "{}", requests[0]);
+    assert!(
+        !requests[0].contains("origin/ovenspring/ACME-123"),
+        "{}",
+        requests[0]
     );
     let all = merges(&gh);
     assert_eq!(all.len(), 1);
