@@ -10,6 +10,8 @@ Pause or resume the factory, recover blocked work, or cancel an issue.
 
 The factory tells the owner when getting unstuck needs their decision. Unrelated work keeps going.
 
+When the owner has the factory work on an issue, the work can keep going back and forth without the owner hearing of it (source: GH-88 as the owner corrected it). Reaching a limit the owner set under Round limits is an escalation to the owner (source: the owner's answers on GH-88).
+
 ## User Stories
 
 ### Use Cases
@@ -24,7 +26,7 @@ All requirements below are `desired-future`.
 
 - [ ] **Pause, resume, and retry**
   - AC-034: The owner can pause and resume the factory from Slack, and learns there why the factory paused itself.
-  - AC-036: When a step fails, is blocked, or reaches a review or CI round limit the owner set (none by default), then it reaches the lead as an exception, and the owner hears of it only when the way out is the owner's decision.
+  - AC-036: When a step fails or is blocked, then it reaches the lead as an exception, and the owner hears of it only when the way out is the owner's decision. When an issue needs another review round or CI fix that a limit the owner set under Round limits in Settings does not allow (none by default), the way out is always the owner's decision: it reaches them as a decision they can answer in Slack (AC-029, AC-062), and the issue waits for their answer (source: the owner's answers on GH-88).
   - AC-037: When an agent CLI fails because its provider is overloaded, the factory retries it a bounded number of times; any other failure pauses the factory and tells the owner the cause and how to resume.
   - AC-039: When the factory restarts, steps that were running run again, and an implementation step first checks whether its done condition already holds; the factory keeps track of the pull requests it opened.
 
@@ -43,6 +45,12 @@ All requirements below are `desired-future`.
 ### Security
 
 - What the factory trusts and runs (decisions, approvals, recovery procedures) is kept where agents' launches are not given access, and the launch hook denies any agent action that names it (AC-064).
+
+## Success Criteria
+
+### Qualitative Metrics
+
+8. When an issue needs another review round or CI fix that the existing Round limits in Settings do not allow, the owner gets a decision they can answer in Slack, and the issue waits for their answer (AC-036; source: the owner's answers on GH-88).
 
 ## Appendix
 
