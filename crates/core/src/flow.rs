@@ -1880,7 +1880,6 @@ fn redirect_author(s: &mut IssueState, target: Document, failed: &Cause) {
     });
     if keep {
         s.attempts = 0;
-        s.review_round = 0;
         return;
     }
     start_over(s);
