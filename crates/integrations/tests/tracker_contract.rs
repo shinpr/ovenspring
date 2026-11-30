@@ -73,15 +73,7 @@ fn linear_reads_open_issues_across_pages_with_their_open_blockers() {
     assert_eq!(issues[0].key, "ACME-1");
     assert_eq!(issues[0].author, "Creator of ACME-1");
     assert_eq!(issues[1].author, "");
-    assert_eq!(
-        (
-            issues[0].started,
-            issues[1].started,
-            issues[1].state.as_str()
-        ),
-        (false, true, "In Progress"),
-        "a started issue is marked as one someone already works on"
-    );
+    assert_eq!(issues[1].state, "In Progress");
     assert_eq!(issues[0].depends_on, [] as [String; 0]);
     assert_eq!(
         issues[1].depends_on,
@@ -115,6 +107,57 @@ fn linear_reads_open_issues_across_pages_with_their_open_blockers() {
         rendered.contains("# ACME-2: Title of ACME-2")
             && rendered.contains("- Blocked by: ACME-1")
             && rendered.contains("As written.")
+    );
+}
+
+#[test]
+fn linear_marks_an_issue_held_only_when_someone_other_than_the_keys_user_is_assigned() {
+    let issue = |key: &str, assignee: serde_json::Value| {
+        let mut issue = linear_issue(key, &json!([]));
+        issue["state"] = json!({"name": "In Progress", "type": "started"});
+        issue["assignee"] = assignee;
+        issue
+    };
+    let t = Recorded::new()
+        .on_body(
+            LINEAR,
+            "query OpenIssues",
+            &json!({"data": {"issues": {
+                "nodes": [
+                    issue("ACME-1", json!({"id": "user-1"})),
+                    issue("ACME-2", json!({"id": "user-2"})),
+                    issue("ACME-3", serde_json::Value::Null)
+                ],
+                "pageInfo": {"hasNextPage": false, "endCursor": null}
+            }}}),
+        )
+        .on_body(
+            LINEAR,
+            "query Viewer",
+            &json!({"data": {"viewer": {"id": "user-1"}}}),
+        );
+    let issues = linear(&t).open_issues().unwrap();
+    let held: Vec<(&str, bool)> = issues.iter().map(|i| (i.key.as_str(), i.held)).collect();
+    assert_eq!(
+        held,
+        [("ACME-1", false), ("ACME-2", true), ("ACME-3", false)],
+        "a started issue assigned to the key's user or to no one is free; to anyone else, held"
+    );
+    let viewer_asks = t
+        .sent()
+        .iter()
+        .filter(|r| r.body.as_ref().unwrap()["query"] == "query Viewer { viewer { id } }")
+        .count();
+    assert_eq!(viewer_asks, 1, "the key's user is asked for once per read");
+    let read = t
+        .sent()
+        .into_iter()
+        .map(|r| r.body.unwrap())
+        .find(|b| b["query"].as_str().unwrap().contains("query OpenIssues"))
+        .unwrap();
+    assert!(
+        read["query"].as_str().unwrap().contains("assignee { id }"),
+        "the read asks Linear for each issue's assignee"
     );
 }
 
@@ -246,9 +289,16 @@ fn github_issues_reads_open_issues_without_pull_requests_and_with_open_blockers(
         .on((Method::Get, &format!("{REPO}/issues?state=open&per_page=100")), 200, &json!([
             {"number": 12, "title": "Export", "body": "CSV please", "html_url": "https://github.com/acme/storefront/issues/12",
              "user": {"login": "octocat"}, "state": "open", "labels": [{"name": "feature"}], "comments": 1,
+             "assignees": [{"login": "shin", "id": 7}],
              "issue_dependencies_summary": {"blocked_by": 1, "blocking": 0}},
             {"number": 13, "title": "Import", "body": null, "html_url": "https://github.com/acme/storefront/issues/13",
              "state": "open", "labels": [], "comments": 0, "issue_dependencies_summary": {"blocked_by": 0, "blocking": 1}},
+            {"number": 15, "title": "Search", "body": "", "html_url": "https://github.com/acme/storefront/issues/15",
+             "state": "open", "labels": [], "comments": 0, "assignees": [{"login": "shin", "id": 7}, {"login": "dana", "id": 8}],
+             "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0}},
+            {"number": 16, "title": "Billing", "body": "", "html_url": "https://github.com/acme/storefront/issues/16",
+             "state": "open", "labels": [], "comments": 0, "assignees": [{"login": "dana", "id": 8}],
+             "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0}},
             {"number": 14, "title": "A pull request", "html_url": "https://github.com/acme/storefront/pull/14",
              "state": "open", "pull_request": {"url": "x"}}
         ]))
@@ -257,10 +307,22 @@ fn github_issues_reads_open_issues_without_pull_requests_and_with_open_blockers(
         ]))
         .on((Method::Get, &format!("{REPO}/issues/12/dependencies/blocked_by")), 200, &json!([
             {"number": 13, "state": "open"}, {"number": 9, "state": "closed"}
-        ]));
+        ]))
+        .on((Method::Get, "https://api.test/user"), 200, &json!({"login": "shin", "id": 7}));
     let issues = github(&t).open_issues().unwrap();
     let keys: Vec<&str> = issues.iter().map(|i| i.key.as_str()).collect();
-    assert_eq!(keys, ["GH-12", "GH-13"]);
+    assert_eq!(keys, ["GH-12", "GH-13", "GH-15", "GH-16"]);
+    let held: Vec<bool> = issues.iter().map(|i| i.held).collect();
+    assert_eq!(
+        held,
+        [false, false, true, true],
+        "assigned only to the token's account or to no one is free; to a person, alone or alongside it, held"
+    );
+    assert_eq!(
+        t.sent().iter().filter(|r| r.url.ends_with("/user")).count(),
+        1,
+        "the token's account is asked for once per read"
+    );
     assert_eq!(issues[0].depends_on, ["GH-13"]);
     assert_eq!(issues[0].author, "octocat");
     assert_eq!(issues[1].author, "");
@@ -305,7 +367,7 @@ fn github_issues_closes_as_completed_or_not_planned_and_comments() {
 }
 
 #[test]
-fn linear_starts_an_issue_in_the_teams_first_started_state_assigned_to_the_key_owner() {
+fn linear_starts_an_issue_by_moving_it_to_the_teams_first_started_state_and_writing_no_assignee() {
     let t = Recorded::new()
         .on_body(
             LINEAR,
@@ -316,28 +378,37 @@ fn linear_starts_an_issue_in_the_teams_first_started_state_assigned_to_the_key_o
         )
         .on_body(
             LINEAR,
-            "query Viewer",
-            &json!({"data": {"viewer": {"id": "user-1"}}}),
-        )
-        .on_body(
-            LINEAR,
             "query IssueId",
             &json!({"data": {"issue": {"id": "uuid-1"}}}),
         )
         .on_body(
             LINEAR,
-            "mutation Start",
+            "mutation UpdateState",
             &json!({"data": {"issueUpdate": {"success": true}}}),
         );
     linear(&t).start("ACME-1").unwrap();
-    let bodies: Vec<serde_json::Value> = t.sent().into_iter().map(|r| r.body.unwrap()).collect();
+    let sent: Vec<serde_json::Value> = t.sent().into_iter().map(|r| r.body.unwrap()).collect();
+    let query = |b: &serde_json::Value| b["query"].as_str().unwrap().to_owned();
     assert_eq!(
-        bodies[0]["variables"],
+        sent[0]["variables"],
         json!({"team": "ACME", "type": "started"})
     );
+    // A person may assign themselves between any read and the update; an update that carries
+    // no assignee cannot replace them (AC-081).
+    let updates: Vec<&serde_json::Value> = sent
+        .iter()
+        .filter(|b| query(b).starts_with("mutation"))
+        .collect();
+    assert_eq!(updates.len(), 1, "one update: {sent:?}");
+    assert!(query(updates[0]).contains("mutation UpdateState"));
+    assert!(
+        !query(updates[0]).contains("assignee"),
+        "the update sends no assignee field: {}",
+        query(updates[0])
+    );
     assert_eq!(
-        bodies[3]["variables"],
-        json!({"id": "uuid-1", "state": "st-progress", "assignee": "user-1"})
+        updates[0]["variables"],
+        json!({"id": "uuid-1", "state": "st-progress"})
     );
 }
 

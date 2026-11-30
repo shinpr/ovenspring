@@ -1243,25 +1243,31 @@ fn a_proposal_with_no_issue_tells_the_owner_what_is_missing_and_proposes_again_w
     );
 }
 
-// AC: PRD AC-015: the lead proposes a sprint "from the product goal and every open issue"; an issue
-//     someone is already working on (Linear's `started` states) is theirs, not open work.
-// Behavior: the tracker lists ACME-130, started by a person, and ACME-131, not started -> only
-//     ACME-131 reaches the lead's sources and the sprint -> the factory starts ACME-131 and the
-//     tracker then reports it started -> it stays among the factory's issues; ACME-130 never enters.
+// AC: issue intake PRD AC-080, AC-081: an issue a person is assigned to is held by them and is not
+//     a candidate; a person who assigns themselves to an issue the factory works on leaves its
+//     work going on.
+// Behavior: the tracker lists ACME-130, held by a person, and ACME-131, free -> only ACME-131
+//     reaches the lead's sources and the sprint -> while its requirements run, a person assigns
+//     themselves to ACME-131 -> the requirements finish and the issue moves on to its next step,
+//     its snapshot stays and nothing ends its work on the tracker; ACME-130 is freed -> it enters
+//     intake like any other open issue.
 // @lane: integration
 // @dependency: daemon, sprint flow, store, fake agent, RecordingTracker, RecordingChannel
 #[test]
-fn an_issue_someone_else_started_is_left_to_them_and_the_factorys_own_stay() {
+fn an_issue_a_person_holds_is_left_to_them_and_the_factorys_own_work_goes_on() {
     let env = Env::new();
     let mut script = Map::new();
     script.insert(
         "sprint-plan".into(),
         json!([{"output": plan(&[("ACME-131", &[])])}]),
     );
-    script.insert("requirements@ACME-131".into(), json!([{"hang": true}]));
+    script.insert(
+        "requirements@ACME-131".into(),
+        json!([{"wait": true, "output": support::scripts::requirements("ACME-131", "medium")["output"]}]),
+    );
+    script.insert("codebase-analysis@ACME-131".into(), json!([{"hang": true}]));
     let theirs = TrackerIssue {
-        state: "In Progress".into(),
-        started: true,
+        held: true,
         ..issue("ACME-130", &[])
     };
     let (mut d, _, channel, tracker) =
@@ -1275,11 +1281,31 @@ fn an_issue_someone_else_started_is_left_to_them_and_the_factorys_own_stay() {
     assert!(!env.state().join("sources/issues/ACME-130.md").exists());
 
     for i in tracker.issues.lock().unwrap().iter_mut() {
-        i.started = true;
+        i.held = i.key == "ACME-131";
     }
     d.tick().unwrap();
-    let open: Vec<&str> = d.open_issues().iter().map(|i| i.key.as_str()).collect();
-    assert_eq!(open, ["ACME-131"]);
+    let root = env.fake_bin.parent().unwrap().to_path_buf();
+    std::fs::write(root.join("release-ACME-131-requirements"), "").unwrap();
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| support::scripts::filed_steps(&env, "ACME-131").len() == 2,
+    );
+    assert!(env.state().join("sources/issues/ACME-131.md").exists());
+    assert!(env.state().join("sources/issues/ACME-130.md").exists());
+    assert!(
+        !tracker
+            .calls()
+            .iter()
+            .any(|(key, what)| key == "ACME-131" && what.starts_with("state:")),
+        "the factory's work on ACME-131 is not ended: {:?}",
+        tracker.calls()
+    );
+    assert_eq!(
+        support::scripts::filed_steps(&env, "ACME-131"),
+        ["requirements", "codebase-analysis"]
+    );
 }
 
 // AC: PRD AC-015: the lead proposes "from the product goal and every open issue".

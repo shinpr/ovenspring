@@ -218,7 +218,7 @@ No Ripple Effect:
 
 ```
 tick ──(after halt check)──► take_filter_run: run finished? → keep or discard result → pass
-   └─(every tracker_poll)──► poll_tracker: tracker.open_issues() → retain (started by others out)
+   └─(every tracker_poll)──► poll_tracker: tracker.open_issues() → retain (issues a person holds out)
                                          → hash each; forget verdicts/provisional of keys not open;
                                            void the run if its key is gone → pass
 reload_config ──(filter differs)──► clear verdicts, void the run, set provisional → pass
@@ -261,7 +261,7 @@ sources/issues/<key>.md (selected) → TrackerIssue::heading → IssueRecord.tit
 #### State on `Daemon`
 
 ```rust
-/// The open issues the tracker last reported, after issues started by others are left out,
+/// The open issues the tracker last reported, after issues a person holds are left out,
 /// each with the hash of its filter input.
 tracker_issues: Vec<(TrackerIssue, [u8; 32])>,
 /// The last verdict per key, for the content hash it judged, under the filter configured now.
@@ -278,7 +278,7 @@ filter_run: Option<FilterRun>,          // FilterRun { key, hash, command /* the
 
 ### Selected Design
 
-**Selection.** `selected(key)` is true when the working record `records::issue(key)` exists, or `records::proposed_unbegun(key)`: the current sprint state (`records::sprint`) has a plan whose issues include `key`, and the key has no record of the current sprint, neither a working record of it nor a history entry under `history/<sprint>/` (`docs/design/issue-record-lifetime-design.md`). A revised proposal replaces `state.plan` on `PlanDone`, so a left-out key without a record becomes a candidate again with no extra code. A candidate is an issue the tracker reports open (after the existing "started by someone else" filter) that is not selected.
+**Selection.** `selected(key)` is true when the working record `records::issue(key)` exists, or `records::proposed_unbegun(key)`: the current sprint state (`records::sprint`) has a plan whose issues include `key`, and the key has no record of the current sprint, neither a working record of it nor a history entry under `history/<sprint>/` (`docs/design/issue-record-lifetime-design.md`). A revised proposal replaces `state.plan` on `PlanDone`, so a left-out key without a record becomes a candidate again with no extra code. A candidate is an issue the tracker reports open (after issues a person holds are left out, `TrackerIssue::held`, issue intake PRD AC-080) that is not selected.
 
 **Content hash.** At each tracker read the daemon serializes each issue's `FilterInput` (Data Contracts) with `serde_json::to_string` and hashes it with SHA-256. The same bytes go to the command's stdin, so "unchanged" means exactly "the command would read the same input".
 
@@ -413,7 +413,7 @@ Each is logged once per verdict, by the pass that applies it. The `issue` field 
 | `author` | GitHub API → `TrackerIssue` | transformed | `user.login` string | `Option`, `""` when absent | Same as comment authors |
 | `author` | Linear API → `TrackerIssue` | transformed | `creator.name` string, `creator` nullable | `Option<Named>`, `""` when null | Same as comment authors |
 | `filter` | `config.toml` → `TrackerConfig` | preserved | `[tracker] filter = "<command>"` | serde `Option<String>`; absent = no filter | Unknown keys still refused; listed as optional in `docs/design/distribution-design.md` (Configuration) |
-| `key,title,body,url,labels,author,comments` | `TrackerIssue` → command stdin | preserved | JSON object above via `serde_json::to_string` | owner's script | `state`, `started`, `depends_on` not sent |
+| `key,title,body,url,labels,author,comments` | `TrackerIssue` → command stdin | preserved | JSON object above via `serde_json::to_string` | owner's script | `state`, `held`, `depends_on` not sent |
 | first stdout line | command → `filter-dropped.reason` | transformed | bytes before the first `\n`, one trailing `\r` removed only when an `\n` followed it, UTF-8 with invalid bytes replaced, then, at the take, `download::mask` with the run's `secrets` (every set held from the run's start to the take) | — | No trimming or length cut; `reason\r` then end of stdout keeps the `\r`; only credential values and token-format words change |
 | `title`, `url` | snapshot → `IssueRecord` | preserved | `# <key>: <title>`, `- URL: <url>` lines of `render()` | `TrackerIssue::heading` | Replaces the read from `open_issues` |
 

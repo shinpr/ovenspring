@@ -280,10 +280,9 @@ impl Daemon {
         let kind = tracker.kind;
         match tracker.client.open_issues() {
             Ok(mut issues) => {
-                // An issue someone else already started is theirs; the factory's own stay.
-                issues.retain(|issue| {
-                    !issue.started || self.issue(&issue.key).is_ok_and(|record| record.is_some())
-                });
+                // An issue a person holds is theirs: not a candidate. One the factory already
+                // works on keeps its snapshot (`forget_closed_sources`), so its work goes on.
+                issues.retain(|issue| !issue.held);
                 let keys: HashSet<String> = issues.iter().map(|issue| issue.key.clone()).collect();
                 self.verdicts.retain(|key, _| keys.contains(key));
                 self.provisional.retain(|key| keys.contains(key));
