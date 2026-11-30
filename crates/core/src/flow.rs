@@ -1706,7 +1706,7 @@ fn judged(s: &mut IssueState, dispositions: &[FindingDisposition], limits: Limit
         JudgmentRoute::Quality => run(s, Step::Quality),
         JudgmentRoute::DesignChecks => check(s, Check::DesignReview, limits),
         JudgmentRoute::Rechecks => recheck_round(s, limits),
-        JudgmentRoute::Converged => round_converged(s),
+        JudgmentRoute::Converged => round_settled(s, limits),
         JudgmentRoute::ReviewCorrection => {
             if applies_change_request(s, dispositions) {
                 s.change_request_check = Some(ChangeRequestCheck::Filed);
@@ -1748,6 +1748,9 @@ fn corrected_by_executor(
         }
         if s.correction == Some(Correction::Round) {
             s.round.correcting = owning_reviews(&s.round, &e.dispositions);
+            // A review whose maintained finding the executor declined owes no reconciliation.
+            s.unreconciled
+                .retain(|review| s.round.correcting.contains(review));
             s.round.findings.clear();
             s.round.maintained.clear();
         }
@@ -1947,19 +1950,23 @@ fn round_progress(s: &mut IssueState, limits: Limits) -> Vec<Action> {
         }
         return [vec![ended], run(s, Step::ReviewResponse)].concat();
     }
+    [vec![ended], round_settled(s, limits)].concat()
+}
+
+/// The round has nothing left to correct: a settled reconciliation of a rebuilt change goes on to
+/// that change's full round, which must review it before anything is pushed; a full round converged.
+fn round_settled(s: &mut IssueState, limits: Limits) -> Vec<Action> {
+    s.review_counts.entry(Counted::Round).or_default().kept = 0;
+    s.unreconciled.clear();
     if s.round.reconciling {
-        s.review_counts.entry(Counted::Round).or_default().kept = 0;
-        return [vec![ended], start_round(s, limits)].concat();
+        return start_round(s, limits);
     }
-    [vec![ended], round_converged(s)].concat()
+    round_converged(s)
 }
 
 fn round_converged(s: &mut IssueState) -> Vec<Action> {
     s.correction = None;
     s.round = Round::default();
-    s.review_counts.entry(Counted::Round).or_default().kept = 0;
-    // A review left here by a finding its receiver declined owes nothing once the round settles.
-    s.unreconciled.clear();
     s.stage = Stage::Pushing;
     vec![Action::Push]
 }
@@ -2151,9 +2158,13 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
             step: step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview),
         } => {
             // A run the limit refused holds the reviews it would have filed, and is filed as the
-            // next round; a refiled maintained stop keeps its number.
+            // next round with the maintained count it carried; any other retry keeps its number
+            // and starts the maintained count again.
+            let count = s.review_counts.entry(Counted::Round).or_default();
             if matches!(failed, Cause::Unsettled { .. }) && !s.round.correcting.is_empty() {
-                s.review_counts.entry(Counted::Round).or_default().rounds += 1;
+                count.rounds += 1;
+            } else {
+                count.kept = 0;
             }
             s.round.rerun_check |= *step == Step::RerunCheck;
             if s.round.correcting.is_empty() && *step != Step::RerunCheck {
@@ -2171,7 +2182,6 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
                         .collect();
                 }
             }
-            s.review_counts.entry(Counted::Round).or_default().kept = 0;
             file_rechecks(s)
         }
         Cause::Step { step } | Cause::Unsettled { step } => {
@@ -5962,6 +5972,166 @@ mod tests {
             )],
             Limits::default(),
         );
+    }
+
+    /// The round maintained F001 once, the quality run of its correction failed, the lead
+    /// redesigned, and the rebuilt change passed quality: what follows that commit.
+    fn redesigned_after_a_round_maintain(
+        after_quality: &[&'static str],
+    ) -> Vec<(Fact, Vec<&'static str>)> {
+        [
+            round_maintained_once(),
+            vec![
+                (
+                    answered(&json!([apply("F001", Some("code-review/1"))])),
+                    vec!["quality"],
+                ),
+                (quality("blocked"), vec!["exception"]),
+                (redesign(), vec!["design"]),
+            ],
+            rebuilt_from_the_design(after_quality),
+        ]
+        .concat()
+    }
+
+    // AC: GH-87 Maintained-twice stop over the whole issue: a carried reconciliation the round
+    //     limit refused keeps its maintained count through the lead's retry, so its maintain
+    //     still stops the issue.
+    #[test]
+    fn a_carried_reconciliation_refused_by_the_limit_and_retried_still_stops_when_maintained() {
+        let two = limit(Some(2));
+        let s = drive(
+            at(running("quality")),
+            redesigned_after_a_round_maintain(&["exception"]),
+            two,
+        );
+        assert_unsettled(&s, "code-review", &["code-review"]);
+        let (s, filed) = drive_filing(s, vec![(retry(), vec!["code-review/1"])], two);
+        assert_eq!(filed, [("code-review/1".to_owned(), Some(3))]);
+        assert_eq!(round_count(&s), ReviewCount { rounds: 3, kept: 1 });
+        let s = drive(
+            s,
+            vec![(
+                reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                vec!["exception"],
+            )],
+            two,
+        );
+        assert_unsettled(&s, "code-review", &["code-review"]);
+    }
+
+    // AC: GH-87 Maintained-twice stop "When that reconciliation resolves A": a carried finding
+    //     the executor declines after a retried maintained stop settles the reconciliation, and
+    //     the rebuilt change gets its full round instead of being pushed.
+    #[test]
+    fn a_carried_finding_declined_after_a_retried_stop_goes_on_to_the_full_round() {
+        let (s, filed) = drive_filing(
+            at(running("quality")),
+            [
+                redesigned_after_a_round_maintain(&["code-review/1"]),
+                vec![
+                    (
+                        reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                        vec!["exception"],
+                    ),
+                    (retry(), vec!["code-review/1"]),
+                    (
+                        reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                        vec!["round 3 ended", "review-response"],
+                    ),
+                    (
+                        answered(&json!([decline("F001", "code-review/1")])),
+                        vec!["code-review/1", "security-review"],
+                    ),
+                ],
+            ]
+            .concat(),
+            Limits::default(),
+        );
+        assert_eq!(
+            filed,
+            [
+                ("code-review/1".to_owned(), Some(4)),
+                ("security-review".to_owned(), Some(4)),
+            ]
+        );
+        assert!(s.first_review(Step::CodeReview));
+        assert!(s.unreconciled.is_empty());
+    }
+
+    // Design: GH-87 Selected Design: a review whose maintained finding the executor declined owes
+    //     no reconciliation, so a later send-back carries only the reviews whose maintained
+    //     finding the executor's latest judgment applied.
+    #[test]
+    fn a_maintained_finding_the_executor_declines_leaves_its_review_owing_no_reconciliation() {
+        let s = drive(
+            at(running("quality")),
+            vec![
+                (quality("pass"), ROUND.to_vec()),
+                (reviewed("code-review/1", code_findings()), vec![]),
+                (
+                    reviewed("security-review", security_pass()),
+                    vec!["round 1 ended", "review-response"],
+                ),
+                (
+                    answered(&json!([apply("F001", Some("code-review/1"))])),
+                    vec!["quality"],
+                ),
+                (
+                    quality("pass"),
+                    vec!["commit after quality", "code-review/1", "rerun-check"],
+                ),
+                (
+                    done(
+                        "rerun-check",
+                        json!({"rerun": [{"review": "security-review"}]}),
+                    ),
+                    vec!["security-review"],
+                ),
+                (
+                    reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                    vec![],
+                ),
+                (
+                    reviewed("security-review", security_findings()),
+                    vec!["round 2 ended", "review-response"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(s.unreconciled, code_review_1());
+        let s = drive(
+            s,
+            vec![(
+                answered(&json!([
+                    decline("F001", "code-review/1"),
+                    apply("S001", Some("security-review"))
+                ])),
+                vec!["quality"],
+            )],
+            Limits::default(),
+        );
+        assert!(s.unreconciled.is_empty());
+        let s = drive(
+            s,
+            vec![
+                (
+                    quality("pass"),
+                    vec!["commit after quality", "security-review"],
+                ),
+                (
+                    reviewed(
+                        "security-review",
+                        json!({"status": "pass", "summary": "s", "findings": [],
+                               "prior_feedback_reconciliation":
+                               [{"id": "S001", "prior_disposition": "apply", "status": "maintained", "evidence": "e"}]}),
+                    ),
+                    vec!["round 3 ended", "review-response"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(s.unreconciled, [Review::SecurityReview].into());
     }
 
     // Design: GH-87 Data Contracts: the counts, the reviews owing a reconciliation and the

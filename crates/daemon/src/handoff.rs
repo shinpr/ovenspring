@@ -868,7 +868,7 @@ fn changed_between(worktree: &Path, before: &str, after: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use ovenspring_core::flow::{Correction, Round};
+    use ovenspring_core::flow::Correction;
     use ovenspring_core::output::Review;
     use serde_json::json;
 
@@ -1030,88 +1030,6 @@ mod tests {
             .expect("a recheck receives prior_feedback");
         assert_eq!(feedback[0]["id"], "F001");
         assert_eq!(feedback[0]["disposition"], "apply");
-    }
-
-    // AC: GH-87 Maintained-twice stop "When the round's re-review maintains applied finding A
-    //     once and the work is sent back …" and "When that reconciliation resolves A …": after a
-    //     rebuild, the round's carried reconciliation receives A with the executor's disposition,
-    //     and the full round that follows reviews the rebuilt change without it, whatever round
-    //     number either carries.
-    #[test]
-    fn a_rebuilt_changes_carried_reconciliation_gets_the_dispositions_and_its_full_round_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |name: &str, value: serde_json::Value| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, value.to_string()).unwrap();
-            path.display().to_string()
-        };
-        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
-        // The run that maintained F001 before the send-back, and the executor's last judgment.
-        let review = write(
-            "code-review.json",
-            json!({"verdict": "pass", "findings": [], "limitations": [],
-                   "prior_feedback_reconciliation": [{"id": "F001", "prior_disposition": "apply",
-                                                      "status": "maintained", "evidence": "e"}]}),
-        );
-        let response = write(
-            "review-response.json",
-            json!({"status": "completed", "taskName": "t", "changeSummary": "Escape commas",
-                   "requiresTestReview": false,
-                   "dispositions": [{"id": "F001", "disposition": "apply", "reason": "a.ts:1 breaks AC-1",
-                                     "review": "code-review/1"}]}),
-        );
-        record.outputs.insert("code-review/1".into(), review);
-        record.outputs.insert("review-response".into(), response);
-        record
-            .findings
-            .insert("code-review/1".into(), vec![json!({"id": "F001"})]);
-        record.flow.correction = Some(Correction::Round);
-        let inputs = |record: &IssueRecord, round: u32| {
-            let filing = Filing {
-                step: Step::CodeReview,
-                role: Role::Reviewer,
-                round: Some(round),
-                unit: Some(1),
-                task: None,
-            };
-            Ctx {
-                record,
-                filing: &filing,
-                issue: "issues/ACME-1.md",
-                base: "main",
-                worktree: dir.path(),
-                prior_runs: &[],
-            }
-            .inputs()
-        };
-
-        record.flow.round = Round {
-            reconciling: true,
-            ..Round::default()
-        };
-        assert!(!record.flow.first_review(Step::CodeReview));
-        let feedback = inputs(&record, 3)
-            .into_iter()
-            .find_map(|(field, entry)| match (field, entry) {
-                ("prior_feedback", Entry::Json(v)) => Some(v),
-                _ => None,
-            })
-            .expect("the carried reconciliation receives prior_feedback");
-        assert_eq!(feedback.as_array().map(Vec::len), Some(1));
-        assert_eq!(feedback[0]["id"], "F001");
-        assert_eq!(feedback[0]["disposition"], "apply");
-        assert_eq!(feedback[0]["reason"], "a.ts:1 breaks AC-1");
-
-        record.flow.round = Round {
-            number: 1,
-            ..Round::default()
-        };
-        assert!(record.flow.first_review(Step::CodeReview));
-        let full: Vec<&str> = inputs(&record, 4)
-            .into_iter()
-            .map(|(field, _)| field)
-            .collect();
-        assert_eq!(full, ["governingDocuments", "implementationFiles"]);
     }
 
     // AC: GH-87 Maintained-twice stop "When a small issue's test review maintains applied finding
