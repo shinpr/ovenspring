@@ -11,7 +11,8 @@ use ovenspring_core::config::Role;
 use ovenspring_core::flow::{self, Action, Cause, CommitPoint, Fact, Filing, IssueState, Stage};
 use ovenspring_core::item::{Front, Item, Status};
 use ovenspring_core::output::{
-    Disposition, DocumentStatus, ExecutorStatus, PrepareOutput, QualityStatus, Scale, StepOutput,
+    Disposition, DocumentOutput, DocumentStatus, ExecutorStatus, PrepareOutput, QualityStatus,
+    Scale, StepOutput,
 };
 use ovenspring_core::plan;
 use ovenspring_core::step::{Document, Step};
@@ -135,6 +136,11 @@ pub struct IssueRecord {
     /// that ended before releases existed has none.
     #[serde(default)]
     pub release_due: bool,
+    /// The PRDs this issue writes or updates: every path an accepted PRD output reported, then
+    /// each `prdUpdates` path, each once. A path is never removed, so a rerun that omits one
+    /// leaves it here.
+    #[serde(default)]
+    pub prds: Vec<String>,
 }
 
 /// What happens to a checkout's local branch when the checkout is removed.
@@ -223,6 +229,7 @@ impl IssueRecord {
             canceled: None,
             release_due: false,
             change: None,
+            prds: Vec::new(),
         }
     }
 
@@ -265,6 +272,25 @@ impl IssueRecord {
         match self.output(Step::Design) {
             Some(StepOutput::Document(d)) => d.path,
             _ => None,
+        }
+    }
+
+    /// The issue's PRD batch: empty until a PRD output is accepted.
+    pub fn prds(&self) -> &[String] {
+        &self.prds
+    }
+
+    /// Adds to the batch the PRDs an accepted PRD output reports, then the PRDs the requirements
+    /// named to update, keeping every path already there.
+    pub(crate) fn keep_prds(&mut self, written: &DocumentOutput) {
+        let named = match self.output(Step::Requirements) {
+            Some(StepOutput::Requirements(r)) => r.prd_updates,
+            _ => Vec::new(),
+        };
+        for path in written.documents().into_iter().chain(named) {
+            if !self.prds.contains(&path) {
+                self.prds.push(path);
+            }
         }
     }
 
@@ -903,13 +929,7 @@ impl Daemon {
         }
         Ok(match filing.step {
             Step::Requirements => format!("Settle the requirements of {key}: {}.", record.title),
-            Step::Prd => match record.output(Step::Requirements) {
-                Some(StepOutput::Requirements(r)) if r.prd_update.is_some() => format!(
-                    "Update the PRD {} (update mode) for what {key} changes in the behavior it states.",
-                    r.prd_update.unwrap_or_default()
-                ),
-                _ => format!("Write the PRD of {key}."),
-            },
+            Step::Prd => prd_request(key, record.output(Step::Requirements)),
             Step::PrdReview => format!("Review the PRD of {key}{round}."),
             Step::CodebaseAnalysis => format!("Analyze the code {key} concerns."),
             Step::ScopeCheck => format!("Settle {key}'s scope with its codebase analysis."),
@@ -1101,6 +1121,16 @@ impl Daemon {
                     && r.flow.corrected() == Some(ovenspring_core::flow::Corrected::PrComments)
                     && key == Step::ReviewResponse.as_str();
                 r.outputs.insert(key, item.front.out.clone());
+                if let Fact::Done {
+                    step: Step::Prd,
+                    output: StepOutput::Document(written),
+                    ..
+                } = &fact
+                    && written.status == DocumentStatus::Completed
+                    && written.question.is_none()
+                {
+                    r.keep_prds(written);
+                }
                 if batch_judgment {
                     r.owe_replies();
                 }
@@ -1996,6 +2026,26 @@ fn commit_message(record: &IssueRecord, after: CommitPoint) -> String {
     message
 }
 
+/// The PRD step's first request: a Large issue writes its PRD, and every scale updates each PRD
+/// the requirements output names in `prdUpdates`.
+fn prd_request(key: &str, requirements: Option<StepOutput>) -> String {
+    let Some(StepOutput::Requirements(r)) = requirements else {
+        return format!("Write the PRD of {key}.");
+    };
+    if r.prd_updates.is_empty() {
+        return format!("Write the PRD of {key}.");
+    }
+    let update = format!(
+        "these existing PRDs for what {key} changes in the behavior they state: {}.",
+        r.prd_updates.join(", ")
+    );
+    if r.structural_scale == Scale::Large {
+        format!("Write the PRD of {key}, and update {update}")
+    } else {
+        format!("Update {update}")
+    }
+}
+
 /// What the lead's `exception` is asked: the failure it takes, in the words that name it.
 fn exception_request(record: &IssueRecord) -> String {
     let key = record.key();
@@ -2207,7 +2257,79 @@ mod tests {
     use ovenspring_core::step::Step;
     use serde_json::json;
 
-    use super::{TreeIndex, answers_each_filed_finding, remove_in_own_folder};
+    use super::{TreeIndex, answers_each_filed_finding, prd_request, remove_in_own_folder};
+
+    fn requirements(scale: &str, prd_updates: &[&str]) -> ovenspring_core::output::StepOutput {
+        let output = json!({
+            "scopeEvidence": {}, "costEvidence": {},
+            "convergence": {"outcome": "o", "requirements": [], "nonGoals": []},
+            "structuralScale": scale, "decision": "proceed", "prdUpdates": prd_updates
+        });
+        ovenspring_core::output::StepOutput::parse(Step::Requirements, output).unwrap()
+    }
+
+    fn prd_output(paths: &[&str]) -> ovenspring_core::output::DocumentOutput {
+        serde_json::from_value(
+            json!({"status": "completed", "documentType": "PRD", "paths": paths}),
+        )
+        .unwrap()
+    }
+
+    // Behavior: the requirements name two PRDs to update -> a PRD output reports the issue's new
+    //     PRD and one of them -> a correction reports only the other -> the batch holds all three,
+    //     each once, in the order first reported.
+    #[test]
+    fn the_prd_batch_keeps_every_prd_an_output_omits() {
+        let dir = tempfile::tempdir().unwrap();
+        let requirements_out = dir.path().join("requirements.json");
+        let named = ["docs/prd/export-prd.md", "docs/prd/oven-spring-prd.md"];
+        let output = json!({
+            "scopeEvidence": {}, "costEvidence": {},
+            "convergence": {"outcome": "o", "requirements": [], "nonGoals": []},
+            "structuralScale": "large", "decision": "proceed", "prdUpdates": named
+        });
+        std::fs::write(&requirements_out, output.to_string()).unwrap();
+        let mut record =
+            super::IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        record.outputs.insert(
+            Step::Requirements.as_str().into(),
+            requirements_out.display().to_string(),
+        );
+
+        record.keep_prds(&prd_output(&[
+            "docs/prd/ACME-1-prd.md",
+            "docs/prd/export-prd.md",
+        ]));
+        record.keep_prds(&prd_output(&["docs/prd/oven-spring-prd.md"]));
+
+        assert_eq!(
+            record.prds(),
+            [
+                "docs/prd/ACME-1-prd.md",
+                "docs/prd/export-prd.md",
+                "docs/prd/oven-spring-prd.md"
+            ]
+        );
+    }
+
+    // Behavior: the PRD request names every `prdUpdates` path; a Large issue also writes its own
+    //     PRD, and with no update it only writes it.
+    #[test]
+    fn prd_request_text_names_every_prd_to_update() {
+        let two = ["docs/prd/export-prd.md", "docs/prd/oven-spring-prd.md"];
+        assert_eq!(
+            prd_request("ACME-1", Some(requirements("large", &two))),
+            "Write the PRD of ACME-1, and update these existing PRDs for what ACME-1 changes in the behavior they state: docs/prd/export-prd.md, docs/prd/oven-spring-prd.md."
+        );
+        assert_eq!(
+            prd_request("ACME-1", Some(requirements("medium", &two))),
+            "Update these existing PRDs for what ACME-1 changes in the behavior they state: docs/prd/export-prd.md, docs/prd/oven-spring-prd.md."
+        );
+        assert_eq!(
+            prd_request("ACME-1", Some(requirements("large", &[]))),
+            "Write the PRD of ACME-1."
+        );
+    }
 
     // Security review S002: the task folder can be swapped for a link after the daemon listed it.
     // Behavior: the folder's path is a link to an outside folder holding the named file -> the

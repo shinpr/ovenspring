@@ -1143,8 +1143,8 @@ fn requirements_done(s: &mut IssueState, r: &crate::output::RequirementsOutput) 
             s.scale = Some(r.structural_scale);
             match r.structural_scale {
                 Scale::Large => run(s, Step::Prd),
-                // A change that alters what an existing PRD states updates it first.
-                Scale::Small | Scale::Medium | Scale::Unresolved if r.prd_update.is_some() => {
+                // A change that alters what existing PRDs state updates them first.
+                Scale::Small | Scale::Medium | Scale::Unresolved if !r.prd_updates.is_empty() => {
                     run(s, Step::Prd)
                 }
                 Scale::Small => run(s, Step::Implement),
@@ -2480,7 +2480,7 @@ mod tests {
                     "requirements": [], "nonGoals": []},
                 "structuralScale": "small",
                 "decision": "proceed",
-                "prdUpdate": "docs/prd/export-prd.md"
+                "prdUpdates": ["docs/prd/export-prd.md"]
             }),
         );
         let s = drive(
@@ -2497,6 +2497,28 @@ mod tests {
             Limits::default(),
         );
         assert!(s.documents.prd_approved);
+    }
+
+    #[test]
+    fn a_medium_change_to_what_two_prds_state_updates_them_first() {
+        let updating = done(
+            "requirements",
+            json!({
+                "scopeEvidence": {"affectedFiles": ["src/export.ts", "src/report.ts"],
+                    "affectedLayers": ["backend"], "executionRoute": {"status": "evident"}},
+                "costEvidence": {"drivers": [], "unknowns": []},
+                "convergence": {"outcome": "Exports and reports include archived orders.",
+                    "requirements": [], "nonGoals": []},
+                "structuralScale": "medium",
+                "decision": "proceed",
+                "prdUpdates": ["docs/prd/export-prd.md", "docs/prd/oven-spring-prd.md"]
+            }),
+        );
+        drive(
+            at(running("requirements")),
+            vec![(updating, vec!["prd"])],
+            Limits::default(),
+        );
     }
 
     #[test]

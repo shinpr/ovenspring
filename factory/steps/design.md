@@ -19,7 +19,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 ## Inputs
 
 - **Operation Mode**: `create` (default) or `update`
-- **requirement_context**: Exact PRD path, or the orchestrator's unchanged convergence record only when there is no PRD
+- **requirement_context**: The issue's approved PRDs, comma-separated: the PRDs it writes or updates, approved together. The applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD). The orchestrator's unchanged convergence record only when there is no approved PRD.
 - **structural_scale**: Orchestrator-selected `Medium` or `Large` scale for a Design Doc
 - **codebase_analysis**: Applicable focus areas and existing-behavior safeguards for a Design Doc
 - Existing document path or paths in update mode

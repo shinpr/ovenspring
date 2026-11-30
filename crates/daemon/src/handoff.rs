@@ -95,13 +95,14 @@ fn prototype(record: &IssueRecord) -> Option<PrototypeOutput> {
     }
 }
 
+/// The documents a step's output reports, comma-separated; for the PRD, the issue's whole batch.
 fn document(record: &IssueRecord, step: Step) -> Option<String> {
-    match record.output(step) {
-        Some(StepOutput::Document(d)) => d
-            .path
-            .or_else(|| (!d.paths.is_empty()).then(|| d.paths.join(", "))),
-        _ => None,
-    }
+    let documents = match (step, record.output(step)) {
+        (Step::Prd, _) => record.prds().to_vec(),
+        (_, Some(StepOutput::Document(d))) => d.documents(),
+        _ => return None,
+    };
+    (!documents.is_empty()).then(|| documents.join(", "))
 }
 
 /// The source the design and its reviews take the requirements from: the approved PRD, or the
@@ -390,7 +391,11 @@ fn executor_scope(
         if let Some(r) = output(record, Step::Requirements) {
             v.push(("direct_scope", r));
         }
-        v.push(("governing_sources", text(issue.to_owned())));
+        let mut sources = vec![issue.to_owned()];
+        if record.flow.documents.prd_approved {
+            sources.extend(record.prds().iter().cloned());
+        }
+        v.push(("governing_sources", text(sources.join(", "))));
         return v;
     }
     let mut sources: Vec<String> = document(record, Step::WorkPlan).into_iter().collect();
@@ -496,7 +501,7 @@ impl Ctx<'_> {
                     output(r, Step::Requirements),
                 ),
                 ("Convergence Result", output(r, Step::Requirements)),
-                ("Existing PRD", document(r, Step::Prd).map(text)),
+                ("Existing PRDs", document(r, Step::Prd).map(text)),
                 ("correction_findings", self.author_findings()),
             ],
             Document::UiSpec => vec![

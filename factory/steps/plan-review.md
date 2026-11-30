@@ -15,7 +15,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **doc_type**: `WorkPlan`
 - **target**: Exact artifact path for one document
 - **requirements_verbatim**: Original user requirements when they govern the target
-- **requirement_context**: Exact PRD path, or the orchestrator's unchanged convergence record only when there is no PRD
+- **requirement_context**: The issue's approved PRDs, comma-separated: the PRDs it writes or updates, approved together. The applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD). The orchestrator's unchanged convergence record only when there is no approved PRD.
 - **codebase_analysis**: Compact codebase analysis JSON used by the author, when supplied
 - **ui_analysis**: UI analysis JSON used by the author, when supplied
 - **priorExecution**: present once implementation of the issue has begun, as the Work Plan author received it: the earlier runs, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the target is a replacement plan. A run that did not finish `done` may have no output; its archived item and the worktree are its record, and it supplies no verification result

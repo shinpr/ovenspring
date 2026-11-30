@@ -58,10 +58,10 @@ pub struct RequirementsOutput {
     pub evidence: Option<String>,
     #[serde(default)]
     pub question: Option<String>,
-    /// An existing PRD whose stated behavior a Small or Medium change alters: it is updated, and
-    /// approved by the owner, before the work goes on.
+    /// The existing PRDs whose stated behavior the change alters, at any scale: each is updated,
+    /// and approved by the owner, before the work goes on.
     #[serde(default)]
-    pub prd_update: Option<String>,
+    pub prd_updates: Vec<String>,
 }
 
 /// `scope-check`: the orchestrator's decisions after the first codebase analysis.
@@ -181,6 +181,16 @@ pub struct DocumentOutput {
     /// The author's judgment of each finding it was handed, in update mode.
     #[serde(default)]
     pub dispositions: Vec<FindingDisposition>,
+}
+
+impl DocumentOutput {
+    /// The documents the output reports: its `path`, else its `paths`.
+    pub fn documents(&self) -> Vec<String> {
+        match &self.path {
+            Some(path) => vec![path.clone()],
+            None => self.paths.clone(),
+        }
+    }
 }
 
 /// How far the implementation follows a prototype, as the UI Spec records it: `binding`, its

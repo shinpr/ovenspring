@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::conversation::{Conversation, Turn, turn_text};
 use crate::issues::{IssueRecord, Resume, record_path};
-use crate::owner::{DecisionStatus, TextAnswer, decision_path, reply_reaches};
+use crate::owner::{TextAnswer, decision_path, reply_reaches};
 use crate::{Daemon, DaemonError};
 
 /// What a failure to carry out an owner's action is recorded as.
@@ -667,9 +667,9 @@ impl Daemon {
                 self.event(&json!({"event": "item-replaced", "issue": key, "item": name}))?;
             }
             for mut d in self.decisions()? {
-                let open = matches!(d.status, DecisionStatus::Pending | DecisionStatus::Unsent);
+                let open = d.status.is_open();
                 if open && d.issue.as_deref() == Some(key) {
-                    self.supersede(&mut d)?;
+                    self.supersede(&mut d, crate::owner::SETTLED_ANOTHER_WAY)?;
                 }
             }
             let source = source.to_owned();

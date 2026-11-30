@@ -19,7 +19,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use ovenspring_core::item::{Item, Status};
-use ovenspring_core::output::StepOutput;
+use ovenspring_core::output::{Decision, DocumentStatus, StepOutput};
+use ovenspring_core::step::Step;
 use sha2::{Digest, Sha256};
 
 pub mod credentials;
@@ -210,6 +211,26 @@ impl Store {
         self.root.join("worktrees").join(name)
     }
 
+    /// The PRD at `path` (relative to the issue's worktree), refused unless it is an existing file
+    /// under the worktree's `docs/prd/` once links are followed. The prefix is the canonical
+    /// worktree joined with the literal `docs/prd`, so a `docs/prd` that is itself a link out of
+    /// the worktree refuses every file through it.
+    pub fn prd_file(&self, issue: &str, path: &str) -> Result<PathBuf, StoreError> {
+        let refused = || {
+            StoreError::Refused(format!(
+                "{path} is not an existing file under docs/prd/ in the worktree of {issue}"
+            ))
+        };
+        let worktree = self.worktree(issue);
+        let root = fs::canonicalize(&worktree).map_err(|_| refused())?;
+        let file = fs::canonicalize(worktree.join(path)).map_err(|_| refused())?;
+        if file.starts_with(root.join("docs").join("prd")) && file.is_file() {
+            Ok(file)
+        } else {
+            Err(refused())
+        }
+    }
+
     /// Where folders the factory no longer uses wait while their files are deleted.
     pub fn removing(&self) -> PathBuf {
         self.root.join("removing")
@@ -393,14 +414,23 @@ impl Store {
             let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
                 StoreError::Refused(format!("{} is not valid JSON: {e}", out.display()))
             })?;
-            let parsed = if current.front.prepare {
-                ovenspring_core::output::PrepareOutput::parse(value).map(|_| ())
-            } else {
-                StepOutput::parse(current.front.step, value).map(|_| ())
-            };
-            parsed.map_err(|e| {
+            let invalid = |e: String| {
                 StoreError::Refused(format!("{} is not a valid output: {e}", out.display()))
-            })?;
+            };
+            if current.front.prepare {
+                ovenspring_core::output::PrepareOutput::parse(value).map_err(invalid)?;
+            } else {
+                let output = StepOutput::parse(current.front.step, value).map_err(invalid)?;
+                let prds = prd_paths(current.front.step, &output);
+                if !prds.is_empty() {
+                    let issue = current.front.issue.as_deref().ok_or_else(|| {
+                        StoreError::Refused(format!("{name} names PRDs but no issue"))
+                    })?;
+                    for prd in prds {
+                        self.prd_file(issue, prd)?;
+                    }
+                }
+            }
         }
 
         self.update_item(path, |item| {
@@ -441,6 +471,24 @@ impl Store {
         line.push('\n');
         f.write_all(line.as_bytes()).map_err(StoreError::io(&path))
     }
+}
+
+/// The PRD paths an accepted output commits the issue to: every path a completed PRD output
+/// reports, and every `prdUpdates` path of a proceeding requirements output.
+fn prd_paths(step: Step, output: &StepOutput) -> Vec<&str> {
+    if let StepOutput::Document(d) = output
+        && step == Step::Prd
+        && d.status == DocumentStatus::Completed
+        && d.question.is_none()
+    {
+        return d.path.iter().chain(&d.paths).map(String::as_str).collect();
+    }
+    if let StepOutput::Requirements(r) = output
+        && r.decision == Decision::Proceed
+    {
+        return r.prd_updates.iter().map(String::as_str).collect();
+    }
+    Vec::new()
 }
 
 /// Whether `f` holds something and its last byte is not a newline.

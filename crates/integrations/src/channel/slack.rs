@@ -611,6 +611,37 @@ impl<T: Transport> Slack<T> {
         }
     }
 
+    /// Sends one file's bytes to the upload address Slack hands out for it; its file ID, not yet
+    /// shared anywhere.
+    fn upload(&self, name: &str, content: &str) -> Result<String, ChannelError> {
+        let length = content.len().to_string();
+        let upload = self.call(
+            "files.getUploadURLExternal",
+            &[("filename", name), ("length", &length)],
+            None,
+        )?;
+        let (Some(url), Some(file)) = (
+            upload.get("upload_url").and_then(Value::as_str),
+            upload.get("file_id").and_then(Value::as_str),
+        ) else {
+            return Err(ChannelError(
+                "Slack files.getUploadURLExternal: no upload address in its answer".into(),
+            ));
+        };
+        let request = Request {
+            method: Method::Post,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: None,
+            raw: Some(content.as_bytes().to_vec()),
+        };
+        self.transport
+            .send(&request)
+            .and_then(|r| check(&request, r))
+            .map_err(|e| ChannelError(format!("Slack file upload: {e}")))?;
+        Ok(file.to_owned())
+    }
+
     fn post(&self, body: &Value) -> Result<MessageRef, ChannelError> {
         // A preview for every pull request link would bury the line that says what to do.
         let mut body = body.clone();
@@ -1007,39 +1038,20 @@ impl<T: Transport> Channel for Slack<T> {
             .ok_or_else(|| ChannelError("an empty reply was not posted".into()))
     }
 
-    /// Slack's external upload: an upload address for the file, its bytes sent there, then the
-    /// file shared into the thread.
-    fn attach(&self, thread: &MessageRef, name: &str, content: &str) -> Result<(), ChannelError> {
-        let length = content.len().to_string();
-        let upload = self.call(
-            "files.getUploadURLExternal",
-            &[("filename", name), ("length", &length)],
-            None,
-        )?;
-        let (Some(url), Some(file)) = (
-            upload.get("upload_url").and_then(Value::as_str),
-            upload.get("file_id").and_then(Value::as_str),
-        ) else {
-            return Err(ChannelError(
-                "Slack files.getUploadURLExternal: no upload address in its answer".into(),
-            ));
-        };
-        let request = Request {
-            method: Method::Post,
-            url: url.to_owned(),
-            headers: Vec::new(),
-            body: None,
-            raw: Some(content.as_bytes().to_vec()),
-        };
-        self.transport
-            .send(&request)
-            .and_then(|r| check(&request, r))
-            .map_err(|e| ChannelError(format!("Slack file upload: {e}")))?;
+    /// Slack's external upload: each file's bytes sent to its own upload address, then every
+    /// uploaded file shared into the thread by one `files.completeUploadExternal`. An uploaded
+    /// file shows nothing until it is shared, so a failed upload shares nothing.
+    fn attach(&self, thread: &MessageRef, files: &[(String, String)]) -> Result<(), ChannelError> {
+        let mut uploaded = Vec::with_capacity(files.len());
+        for (name, content) in files {
+            let id = self.upload(name, content)?;
+            uploaded.push(json!({"id": id, "title": name}));
+        }
         self.call(
             "files.completeUploadExternal",
             &[],
             Some(json!({
-                "files": [{"id": file, "title": name}],
+                "files": uploaded,
                 "channel_id": thread.channel,
                 "thread_ts": thread.ts,
             })),

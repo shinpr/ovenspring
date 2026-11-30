@@ -31,7 +31,11 @@ struct State {
     losing: BTreeSet<String>,
     /// The latest `ts` given, in microseconds since the epoch.
     last_ts: u64,
+    /// What runs as each request of a method arrives, before Slack carries it out.
+    on_receipt: Vec<(String, Receipt)>,
 }
+
+type Receipt = Arc<dyn Fn(&Value) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct SlackStub(Arc<Mutex<State>>);
@@ -66,6 +70,18 @@ impl Transport for SlackStub {
                     .map(|b| Value::String(String::from_utf8_lossy(b).into_owned()))
             })
             .unwrap_or_else(|| query(&request.url));
+        let receipts: Vec<Receipt> = self
+            .0
+            .lock()
+            .unwrap()
+            .on_receipt
+            .iter()
+            .filter(|(m, _)| *m == method)
+            .map(|(_, f)| f.clone())
+            .collect();
+        for f in receipts {
+            f(&args);
+        }
         let mut st = self.0.lock().unwrap();
         st.calls.push(Call {
             method: method.clone(),
@@ -205,6 +221,16 @@ impl SlackStub {
         } else {
             st.losing.remove(method);
         }
+    }
+
+    /// Runs `f` with the body of each `method` request as it arrives, while its sender waits for
+    /// the answer, so a test sees what the sender had done before Slack received the request.
+    pub fn on_receipt(&self, method: &str, f: impl Fn(&Value) + Send + Sync + 'static) {
+        self.0
+            .lock()
+            .unwrap()
+            .on_receipt
+            .push((method.into(), Arc::new(f)));
     }
 
     /// Every Web API call, in the order Slack received them.

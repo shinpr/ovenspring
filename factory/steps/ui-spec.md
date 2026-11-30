@@ -29,7 +29,7 @@ Before decomposing screens into components, read `references/frontend.md` in the
 
 ## Input Parameters
 
-- **requirement_context**: Exact PRD path, or the unchanged convergence record only when there is no PRD (required)
+- **requirement_context** (required): The issue's approved PRDs, comma-separated: the PRDs it writes or updates, approved together. The applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD). The unchanged convergence record only when there is no approved PRD.
 - **ui_analysis**: UI analysis JSON for existing UI behavior and external evidence (required)
 - **codebase_analysis**: Applicable codebase analysis evidence (optional)
 - **prototype_path**: The prototype page the owner passed, in `docs/ui-spec/assets/{feature-name}/` (optional)

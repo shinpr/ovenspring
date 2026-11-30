@@ -13,6 +13,7 @@ use ovenspring_integrations::channel::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 
 use crate::app::{App, READY_WAIT};
@@ -50,7 +51,7 @@ pub(crate) enum ReplyTo {
 /// Who a text answer to decision `d` reaches; none when it is no longer open or takes only its
 /// buttons.
 pub(crate) fn reply_reaches(d: &DecisionRecord) -> Option<ReplyTo> {
-    if !matches!(d.status, DecisionStatus::Pending | DecisionStatus::Unsent) {
+    if !d.status.is_answerable() {
         return None;
     }
     let Some(key) = d.issue.clone() else {
@@ -77,10 +78,40 @@ pub(crate) struct TextAnswer<'a> {
 #[serde(rename_all = "lowercase")]
 pub enum DecisionStatus {
     Unsent,
+    /// A PRD approval whose post has been attempted and whose files are not yet all shared: open,
+    /// but never answered, since its message may not show every document.
+    Attaching,
     Pending,
     Answered,
     Superseded,
 }
+
+impl DecisionStatus {
+    /// Whether the decision is still outstanding: not answered and not superseded.
+    pub fn is_open(self) -> bool {
+        match self {
+            DecisionStatus::Unsent | DecisionStatus::Attaching | DecisionStatus::Pending => true,
+            DecisionStatus::Answered | DecisionStatus::Superseded => false,
+        }
+    }
+
+    /// Whether a press or a reply may answer the decision.
+    pub fn is_answerable(self) -> bool {
+        match self {
+            DecisionStatus::Unsent | DecisionStatus::Pending => true,
+            DecisionStatus::Attaching | DecisionStatus::Answered | DecisionStatus::Superseded => {
+                false
+            }
+        }
+    }
+}
+
+/// What a decision superseded because its subject was settled another way says on its message.
+pub(crate) const SETTLED_ANOTHER_WAY: &str = "Settled another way; nothing is needed here.";
+
+/// What a PRD approval whose documents were not all shared says on its message, once it is sent
+/// again under a new ID.
+const SENT_AGAIN: &str = "The documents could not all be attached; this request is sent again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -263,20 +294,27 @@ impl Daemon {
         self.send_decision(d)
     }
 
-    /// Posts the decision with its conclusion and points; its details, from the first heading on,
-    /// follow as a reply in its thread, where the owner opens them when a point needs them.
-    fn send_decision(&self, mut d: DecisionRecord) -> Result<(), DaemonError> {
-        let (summary, details) = split_details(&d.text);
-        let request = DecisionRequest {
+    /// What Slack is asked to post for `d`: its conclusion and points, without its details.
+    fn request_of(&self, d: &DecisionRecord) -> DecisionRequest {
+        DecisionRequest {
             id: d.id.clone(),
             kind: d.kind,
             issue: d.issue.clone(),
             sha: d.sha.clone(),
             title: d.title.clone(),
-            text: summary.to_owned(),
+            text: split_details(&d.text).0.to_owned(),
             preview: self.config.app.start.is_some(),
-        };
-        match self.services.channel.post_decision(&request) {
+        }
+    }
+
+    /// Posts the decision with its conclusion and points; its details, from the first heading on,
+    /// follow as a reply in its thread, where the owner opens them when a point needs them.
+    fn send_decision(&self, mut d: DecisionRecord) -> Result<(), DaemonError> {
+        if d.kind == DecisionKind::Prd {
+            return self.send_prd_approval(d);
+        }
+        let details = split_details(&d.text).1;
+        match self.services.channel.post_decision(&self.request_of(&d)) {
             Ok(m) => {
                 d.status = DecisionStatus::Pending;
                 d.message = Some(m.clone());
@@ -290,12 +328,8 @@ impl Daemon {
                     self.event(&json!({"event": "channel-error", "decision": d.id, "error": e.0}))?;
                 }
                 let attached = match self.document_of(&d) {
-                    Ok(Some((name, content))) => self
-                        .services
-                        .channel
-                        .attach(&m, &name, &content)
-                        .map_err(|e| e.0),
-                    Ok(None) => Ok(()),
+                    Ok(files) if files.is_empty() => Ok(()),
+                    Ok(files) => self.services.channel.attach(&m, &files).map_err(|e| e.0),
                     Err(e) => Err(e.to_string()),
                 };
                 if let Err(e) = attached {
@@ -309,43 +343,134 @@ impl Daemon {
         }
     }
 
-    /// The document a PRD or design approval asks about, as its file name and content
-    /// in the issue's worktree, so the owner reads what they approve.
-    fn document_of(&self, d: &DecisionRecord) -> Result<Option<(String, String)>, DaemonError> {
+    /// Sends a PRD approval so that its ID is answerable only on a message showing every PRD of
+    /// the batch: nothing is posted until each file reads or while Slack is not connected, and the
+    /// decision is held `Attaching` from before its post until one `attach` call shares every file.
+    /// A post or share that fails leaves it `Attaching`, which `deliver_waits` sends again under a
+    /// new ID once `resend_wait` has passed.
+    fn send_prd_approval(&self, mut d: DecisionRecord) -> Result<(), DaemonError> {
+        let channel = &self.services.channel;
+        if !channel.connected() {
+            return Ok(());
+        }
+        let files = match self.document_of(&d) {
+            Ok(files) => files,
+            Err(e) => {
+                return self.event(
+                    &json!({"event": "channel-error", "decision": d.id, "error": e.to_string()}),
+                );
+            }
+        };
+        // Saved before the post, so a message Slack posts with this ID, also one the daemon never
+        // learns of, can never be answered unless its files are shared.
+        d.status = DecisionStatus::Attaching;
+        self.save_decision(&d)?;
+        let id = d.id.clone();
+        let failed = |e: String| -> Result<(), DaemonError> {
+            self.next_resend
+                .set(Some(std::time::Instant::now() + self.timing.resend_wait));
+            self.event(&json!({"event": "channel-error", "decision": id, "error": e}))
+        };
+        let m = match channel.post_decision(&self.request_of(&d)) {
+            Ok(m) => m,
+            Err(e) => return failed(e.0),
+        };
+        d.message = Some(m.clone());
+        self.save_decision(&d)?;
+        let details = split_details(&d.text).1;
+        if !details.is_empty()
+            && let Err(e) = channel.reply(&m, details)
+        {
+            self.event(&json!({"event": "channel-error", "decision": d.id, "error": e.0}))?;
+        }
+        if !files.is_empty()
+            && let Err(e) = channel.attach(&m, &files)
+        {
+            return failed(e.0);
+        }
+        d.status = DecisionStatus::Pending;
+        self.save_decision(&d)?;
+        self.event(&posted_line(&d))
+    }
+
+    /// Closes each PRD approval left `Attaching`, once the next-resend instant has passed or none
+    /// is set (as after a start), and saves its copy under a new ID for the `Unsent` loop to send.
+    /// The copy is saved before the close, so a stop between them leaves the copy, which a later
+    /// pass finds instead of saving another.
+    fn resend_incomplete(&self) -> Result<(), DaemonError> {
+        if self
+            .next_resend
+            .get()
+            .is_some_and(|t| std::time::Instant::now() < t)
+        {
+            return Ok(());
+        }
+        let decisions = self.decisions()?;
+        for d in decisions
+            .iter()
+            .filter(|d| d.status == DecisionStatus::Attaching)
+        {
+            let copied = decisions
+                .iter()
+                .any(|o| o.kind == d.kind && o.issue == d.issue && o.status.is_answerable());
+            if !copied {
+                self.save_decision(&DecisionRecord {
+                    sha: d.sha.clone(),
+                    categories: d.categories.clone(),
+                    text: d.text.clone(),
+                    ..self.new_decision(d.kind, d.issue.as_deref(), d.title.clone())?
+                })?;
+            }
+            self.supersede(&mut d.clone(), SENT_AGAIN)?;
+        }
+        Ok(())
+    }
+
+    /// The documents a PRD or design approval asks about, each as its file name and content in
+    /// the issue's worktree, so the owner reads what they approve: every PRD of the batch, or the
+    /// Design Doc. A PRD path is read only once it is confirmed under the worktree's `docs/prd/`.
+    fn document_of(&self, d: &DecisionRecord) -> Result<Vec<(String, String)>, DaemonError> {
         let Some(key) = d.issue.as_deref() else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let Some(record) = self.issue(key)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let path = match d.kind {
-            DecisionKind::Prd => match record.output(Step::Prd) {
-                Some(StepOutput::Document(doc)) => doc.path,
-                _ => None,
-            },
-            DecisionKind::Design => record.design_path(),
+        let files: Vec<(String, PathBuf)> = match d.kind {
+            DecisionKind::Prd => record
+                .prds()
+                .iter()
+                .map(|path| Ok((path.clone(), self.store.prd_file(key, path)?)))
+                .collect::<Result<_, StoreError>>()?,
+            DecisionKind::Design => record
+                .design_path()
+                .map(|path| (path.clone(), self.worktree_of(key).join(path)))
+                .into_iter()
+                .collect(),
             DecisionKind::Sprint
             | DecisionKind::Spec
             | DecisionKind::Prototype
             | DecisionKind::Merge
             | DecisionKind::Review
             | DecisionKind::Recovery
-            | DecisionKind::Stopped => None,
+            | DecisionKind::Stopped => Vec::new(),
         };
-        let Some(path) = path else {
-            return Ok(None);
-        };
-        let file = self.worktree_of(key).join(&path);
-        let content = std::fs::read_to_string(&file).map_err(StoreError::io(&file))?;
-        let name = std::path::Path::new(&path)
-            .file_name()
-            .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-        Ok(Some((name, content)))
+        files
+            .into_iter()
+            .map(|(path, file)| {
+                let content = std::fs::read_to_string(&file).map_err(StoreError::io(&file))?;
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                Ok((name, content))
+            })
+            .collect()
     }
 
     /// Sends each decision not yet delivered, and posts the ready-to-merge message of each wait
     /// for a merge that has none recorded, so every wait has the message it is reminded in.
     pub(crate) fn deliver_waits(&self) -> Result<(), DaemonError> {
+        self.resend_incomplete()?;
         for d in self.decisions()? {
             if d.status == DecisionStatus::Unsent {
                 self.send_decision(d)?;
@@ -372,11 +497,7 @@ impl Daemon {
         Ok(self
             .decisions()?
             .into_iter()
-            .filter(|d| {
-                d.issue.as_deref() == Some(issue)
-                    && d.kind == kind
-                    && matches!(d.status, DecisionStatus::Unsent | DecisionStatus::Pending)
-            })
+            .filter(|d| d.issue.as_deref() == Some(issue) && d.kind == kind && d.status.is_open())
             .collect())
     }
 
@@ -452,7 +573,7 @@ impl Daemon {
                 DecisionKind::Prd,
                 None,
                 vec![],
-                "The requirements of this issue are written down and reviewed; the PRD is attached in this thread. Approve them for the work to go on, or reply with what to change.".to_owned(),
+                "The requirements of this issue are written down and reviewed; each PRD it writes or updates is attached in this thread. Approve them for the work to go on, or reply with what to change.".to_owned(),
             ),
             Stage::AwaitingApproval {
                 of: Approve::Prototype,
@@ -737,27 +858,25 @@ impl Daemon {
     pub(crate) fn supersede_open_decisions(&self, key: &str) -> Result<(), DaemonError> {
         let ended = self.issue(key)?.is_none_or(|r| r.flow.stage.is_finished());
         for mut d in self.decisions()? {
-            let open = matches!(d.status, DecisionStatus::Pending | DecisionStatus::Unsent);
             let about_the_stop = matches!(
                 d.kind,
                 DecisionKind::Spec | DecisionKind::Recovery | DecisionKind::Stopped
             );
-            if !open || d.issue.as_deref() != Some(key) || !(ended || about_the_stop) {
+            if !d.status.is_open() || d.issue.as_deref() != Some(key) || !(ended || about_the_stop)
+            {
                 continue;
             }
-            self.supersede(&mut d)?;
+            self.supersede(&mut d, SETTLED_ANOTHER_WAY)?;
         }
         Ok(())
     }
 
-    /// Marks an open decision superseded and says so on its message, so a later press does nothing.
-    pub(crate) fn supersede(&self, d: &mut DecisionRecord) -> Result<(), DaemonError> {
+    /// Marks an open decision superseded and says `note` on its message, when it has one, so a
+    /// later press does nothing.
+    pub(crate) fn supersede(&self, d: &mut DecisionRecord, note: &str) -> Result<(), DaemonError> {
         d.status = DecisionStatus::Superseded;
         if let Some(m) = &d.message
-            && let Err(e) = self
-                .services
-                .channel
-                .mark_resolved(m, "Settled another way; nothing is needed here.")
+            && let Err(e) = self.services.channel.mark_resolved(m, note)
         {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
@@ -783,7 +902,7 @@ impl Daemon {
 
     fn open_decision(&self, id: &str) -> Result<Option<DecisionRecord>, DaemonError> {
         let d: Option<DecisionRecord> = self.store.read_isolated(&decision_path(id))?;
-        Ok(d.filter(|d| matches!(d.status, DecisionStatus::Pending | DecisionStatus::Unsent)))
+        Ok(d.filter(|d| d.status.is_answerable()))
     }
 
     pub(crate) fn resolve(

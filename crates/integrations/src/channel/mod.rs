@@ -196,9 +196,11 @@ pub trait Channel: Send + Sync {
     fn post_decision(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError>;
     fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError>;
     fn reply(&self, thread: &MessageRef, text: &str) -> Result<MessageRef, ChannelError>;
-    /// Attaches a document to a message's thread as a file named `name`, so the owner reads what
-    /// they are asked to approve.
-    fn attach(&self, thread: &MessageRef, name: &str, content: &str) -> Result<(), ChannelError>;
+    /// Attaches the documents to a message's thread, each `(file name, content)`, all shared in
+    /// one step so the owner reads every document they are asked to approve. An error before the
+    /// share leaves nothing shared; an error from the share itself leaves the outcome unknown, so
+    /// callers read every error as not shared.
+    fn attach(&self, thread: &MessageRef, files: &[(String, String)]) -> Result<(), ChannelError>;
     /// Tells one person something only they see, such as why their press did nothing.
     fn tell(&self, user: &str, text: &str) -> Result<(), ChannelError>;
     /// Updates a decision's message to show how it was resolved.
@@ -244,7 +246,7 @@ impl Channel for Unconnected {
         ))
     }
 
-    fn attach(&self, _: &MessageRef, _: &str, _: &str) -> Result<(), ChannelError> {
+    fn attach(&self, _: &MessageRef, _: &[(String, String)]) -> Result<(), ChannelError> {
         Err(ChannelError(
             "Slack is not connected; connect it in the dashboard's settings".into(),
         ))

@@ -24,7 +24,7 @@ use ts_rs::TS;
 use crate::DaemonError;
 use crate::issues::IssueRecord;
 use crate::overview::{Around, Ending, Position, Section, Times, Waiting, position, waits};
-use crate::owner::{DecisionRecord, DecisionStatus};
+use crate::owner::DecisionRecord;
 use crate::records::{self, FactEvent, LaunchLine};
 
 /// One launch: its start, and its end once it ended.
@@ -409,7 +409,7 @@ pub fn issue_detail(
     };
     let pending: Vec<DecisionRecord> = records::decisions(store)?
         .into_iter()
-        .filter(|d| matches!(d.status, DecisionStatus::Unsent | DecisionStatus::Pending))
+        .filter(|d| d.status.is_open())
         .collect();
     let now = position(
         &record,

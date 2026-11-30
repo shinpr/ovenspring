@@ -1336,3 +1336,119 @@ fn what_arrived_while_no_connection_was_open_is_read_when_one_opens() {
         ]
     );
 }
+
+const PRD_A: (&str, &str) = ("ACME-130-prd.md", "# ACME-130 PRD\n");
+const PRD_B: (&str, &str) = ("product-wide-prd.md", "# Product-wide PRD\n");
+
+/// Slack's routes for uploading the two PRDs: each file gets its own upload address and ID, and
+/// the second upload answers `second_upload`.
+fn two_uploads(second_upload: u16) -> Recorded {
+    let address = |(name, content): (&str, &str)| {
+        format!(
+            "{API}/files.getUploadURLExternal?filename={name}&length={}",
+            content.len()
+        )
+    };
+    Recorded::new()
+        .on(
+            (Method::Get, &address(PRD_A)),
+            200,
+            &json!({"ok": true, "upload_url": "https://files.slack.test/upload/a", "file_id": "F0A"}),
+        )
+        .on(
+            (Method::Get, &address(PRD_B)),
+            200,
+            &json!({"ok": true, "upload_url": "https://files.slack.test/upload/b", "file_id": "F0B"}),
+        )
+        .on((Method::Post, "https://files.slack.test/upload/a"), 200, &json!({}))
+        .on(
+            (Method::Post, "https://files.slack.test/upload/b"),
+            second_upload,
+            &json!({}),
+        )
+        .on(
+            (Method::Post, &format!("{API}/files.completeUploadExternal")),
+            200,
+            &json!({"ok": true}),
+        )
+}
+
+fn files() -> Vec<(String, String)> {
+    [PRD_A, PRD_B]
+        .iter()
+        .map(|(n, c)| ((*n).to_owned(), (*c).to_owned()))
+        .collect()
+}
+
+fn thread() -> MessageRef {
+    MessageRef {
+        channel: CHANNEL.into(),
+        ts: "1.0".into(),
+        permalink: None,
+    }
+}
+
+/// Each request as its method and the URL without its query, in the order sent.
+fn calls(t: &Recorded) -> Vec<String> {
+    t.sent()
+        .iter()
+        .map(|r| {
+            let url = r.url.split('?').next().unwrap_or_default();
+            format!("{} {url}", r.method.as_str())
+        })
+        .collect()
+}
+
+// Behavior: two files -> each is uploaded to its own address, then one share lists both files'
+//     IDs with their titles in the thread.
+#[test]
+fn every_attached_file_is_uploaded_then_all_are_shared_in_one_call() {
+    let t = two_uploads(200);
+
+    slack(&t).attach(&thread(), &files()).unwrap();
+
+    assert_eq!(
+        calls(&t),
+        [
+            format!("GET {API}/files.getUploadURLExternal"),
+            "POST https://files.slack.test/upload/a".to_owned(),
+            format!("GET {API}/files.getUploadURLExternal"),
+            "POST https://files.slack.test/upload/b".to_owned(),
+            format!("POST {API}/files.completeUploadExternal"),
+        ]
+    );
+    let sent = t.sent();
+    assert_eq!(sent[1].raw.as_deref(), Some(PRD_A.1.as_bytes()));
+    assert_eq!(sent[3].raw.as_deref(), Some(PRD_B.1.as_bytes()));
+    assert_eq!(
+        sent[4].body,
+        Some(json!({
+            "files": [
+                {"id": "F0A", "title": "ACME-130-prd.md"},
+                {"id": "F0B", "title": "product-wide-prd.md"},
+            ],
+            "channel_id": CHANNEL,
+            "thread_ts": "1.0",
+        }))
+    );
+}
+
+// Behavior: the first file uploads, the second upload fails -> the error is returned and nothing
+//     is shared.
+#[test]
+fn a_failed_upload_shares_none_of_the_files() {
+    let t = two_uploads(500);
+
+    let attached = slack(&t).attach(&thread(), &files());
+
+    assert!(attached.is_err(), "{attached:?}");
+    assert_eq!(
+        calls(&t),
+        [
+            format!("GET {API}/files.getUploadURLExternal"),
+            "POST https://files.slack.test/upload/a".to_owned(),
+            format!("GET {API}/files.getUploadURLExternal"),
+            "POST https://files.slack.test/upload/b".to_owned(),
+        ]
+    );
+}
