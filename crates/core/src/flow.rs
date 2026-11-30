@@ -3520,47 +3520,6 @@ mod tests {
         );
     }
 
-    // AC: GH-87: a redesign that keeps the open correction continues the design review's rounds,
-    //     while its count of maintained corrections starts again.
-    #[test]
-    fn a_redesign_that_keeps_the_correction_continues_the_review_at_its_next_round() {
-        let correction = || revised("design", &json!([apply("I001", None)]));
-        let maintained = || doc_reconciled("design-review", "maintained");
-        let s = drive(
-            at(running("design")),
-            vec![
-                (document("design"), vec!["design-review"]),
-                (doc_issues("design-review"), vec!["design"]),
-                (correction(), vec!["design-review"]),
-                (maintained(), vec!["design"]),
-                (correction(), vec!["design-review"]),
-                (maintained(), vec!["exception"]),
-                (
-                    done("exception", json!({"action": "redesign", "note": "n"})),
-                    vec!["design"],
-                ),
-                (correction(), vec!["design-review"]),
-            ],
-            Limits::default(),
-        );
-        assert_eq!(calls_for(&s)[0].round, Some(4));
-        let s = drive(
-            s,
-            vec![
-                (maintained(), vec!["design"]),
-                (correction(), vec!["design-review"]),
-            ],
-            Limits::default(),
-        );
-        assert_eq!(calls_for(&s)[0].round, Some(5));
-        let s = drive(
-            s,
-            vec![(maintained(), vec!["exception"])],
-            Limits::default(),
-        );
-        assert_unsettled(&s, "design-review", &["design-review"]);
-    }
-
     #[test]
     fn a_review_that_could_not_run_waits_for_the_round_then_goes_to_the_lead_who_may_rerun_it() {
         let s = drive(

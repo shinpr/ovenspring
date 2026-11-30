@@ -211,13 +211,11 @@ impl Env {
         std::fs::create_dir_all(&self.fake_bin).unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake-agent");
         for name in ["claude", "codex", "opencode"] {
-            // Moved in whole, since a test can reinstall while an agent is starting from the file.
-            let draft = self.fake_bin.join(format!("{name}.new"));
-            std::fs::copy(&source, &draft).unwrap();
-            let mut perms = std::fs::metadata(&draft).unwrap().permissions();
+            let target = self.fake_bin.join(name);
+            std::fs::copy(&source, &target).unwrap();
+            let mut perms = std::fs::metadata(&target).unwrap().permissions();
             std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-            std::fs::set_permissions(&draft, perms).unwrap();
-            std::fs::rename(draft, self.fake_bin.join(name)).unwrap();
+            std::fs::set_permissions(&target, perms).unwrap();
         }
     }
 
