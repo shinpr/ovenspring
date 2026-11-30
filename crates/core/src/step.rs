@@ -347,7 +347,7 @@ impl Document {
 
 /// A check whose applied findings its corrector takes before the check runs again. Serialized by
 /// its step's name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Check {
     PrdReview,

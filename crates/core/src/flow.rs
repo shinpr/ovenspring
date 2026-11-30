@@ -5,7 +5,7 @@
 //! The steps and their order are the sources' implementation workflow by Structural Scale:
 //! routing that an output fixes is decided here, judgment is a lead launch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -311,7 +311,9 @@ pub enum Corrected {
 /// The post-implementation review round.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Round {
-    /// The round's number: 1, then one more for each recheck after a correction.
+    /// The build's run of the round: 1, then one more for each recheck after a correction. It
+    /// tells a review whether it reviews this build for the first time; the round the owner's
+    /// limit counts is the issue-wide `review_counts` entry.
     pub number: u32,
     /// Reviews filed and not yet ended.
     pub pending: BTreeSet<Review>,
@@ -332,8 +334,71 @@ pub struct Round {
     pub author_follows: bool,
     /// A step of the round that could not finish: a review, or `rerun-check`.
     pub stuck: Option<Step>,
-    /// Consecutive corrections whose applied finding a re-review maintained.
-    #[serde(default)]
+    /// This build's round first rechecks the reviews in `IssueState.unreconciled`; its full
+    /// review of the build follows once they resolve what they maintained.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reconciling: bool,
+}
+
+/// A review whose runs the owner's round limit counts over the whole issue: every check but
+/// design sync, and the post-implementation round. Serialized by its step name, the round as
+/// `review-round`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Counted {
+    Check(Check),
+    Round,
+}
+
+const ROUND_COUNT_KEY: &str = "review-round";
+
+impl Counted {
+    /// The count `check` runs under; design sync, bounded by its author's judgment, has none.
+    pub fn of(check: Check) -> Option<Counted> {
+        match check {
+            Check::PrdReview
+            | Check::UiSpecReview
+            | Check::AdrReview
+            | Check::DesignVerify
+            | Check::DesignReview
+            | Check::PlanReview
+            | Check::TestReview => Some(Counted::Check(check)),
+            Check::DesignSync => None,
+        }
+    }
+}
+
+impl From<Counted> for String {
+    fn from(c: Counted) -> String {
+        match c {
+            Counted::Check(check) => check.step().to_string(),
+            Counted::Round => ROUND_COUNT_KEY.to_owned(),
+        }
+    }
+}
+
+impl TryFrom<String> for Counted {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Counted, String> {
+        if text == ROUND_COUNT_KEY {
+            return Ok(Counted::Round);
+        }
+        text.parse::<Step>()
+            .ok()
+            .and_then(Step::check)
+            .and_then(Counted::of)
+            .ok_or_else(|| format!("{text:?} is not a counted review"))
+    }
+}
+
+/// A counted review's runs over the whole issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReviewCount {
+    /// Runs filed.
+    pub rounds: u32,
+    /// Consecutive corrections whose applied finding a reconciling run maintained. A send-back
+    /// keeps at most one, so the carried finding stops the issue at its next maintain.
     pub kept: u32,
 }
 
@@ -375,8 +440,16 @@ pub struct IssueState {
     pub change_request_check: Option<ChangeRequestCheck>,
     /// The check whose findings are being corrected (a document check or `test-review`).
     pub check: Option<Check>,
-    /// Consecutive corrections of `check` whose applied finding its re-review maintained.
-    pub attempts: u32,
+    /// Each counted review's runs over the whole issue: no send-back restarts them.
+    pub review_counts: BTreeMap<Counted, ReviewCount>,
+    /// The round reviews whose last accepted result maintained an applied finding: after a
+    /// send-back, the rebuilt change's round rechecks them before its full review.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unreconciled: BTreeSet<Review>,
+    /// The open test review reconciles a maintained finding carried across the owner's revision
+    /// of its task; its full review follows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_review_carried: bool,
     /// A refused commit or push being corrected: the commit point it returns to, and how many
     /// quality runs it has had.
     pub refused: Option<(CommitPoint, u32)>,
@@ -410,7 +483,12 @@ struct SavedIssueState {
     origin: Option<SavedOrigin>,
     after: Option<SavedAfter>,
     check: Option<Check>,
-    attempts: u32,
+    #[serde(default)]
+    review_counts: BTreeMap<Counted, ReviewCount>,
+    #[serde(default)]
+    unreconciled: BTreeSet<Review>,
+    #[serde(default)]
+    test_review_carried: bool,
     refused: Option<(CommitPoint, u32)>,
     round: Round,
     review_round: u32,
@@ -476,7 +554,9 @@ impl From<SavedIssueState> for IssueState {
             correction,
             change_request_check: saved.change_request_check,
             check: saved.check,
-            attempts: saved.attempts,
+            review_counts: saved.review_counts,
+            unreconciled: saved.unreconciled,
+            test_review_carried: saved.test_review_carried,
             refused: saved.refused,
             round: saved.round,
             review_round: saved.review_round,
@@ -501,6 +581,42 @@ impl IssueState {
             (None, Some(Correction::Round)) => Some(Corrected::Round),
             (None, Some(Correction::PrComments)) => Some(Corrected::PrComments),
             (None, None) => None,
+        }
+    }
+
+    /// The issue-wide runs of `review`.
+    pub fn count(&self, review: Counted) -> ReviewCount {
+        self.review_counts.get(&review).copied().unwrap_or_default()
+    }
+
+    /// The check of the document `step` writes that carries a maintained finding across a
+    /// send-back, when no correction is open: the author's rerun judges that check's maintained
+    /// findings again, so the check's next run can reconcile them from that judgment.
+    pub fn carried_check(&self, step: Step) -> Option<Check> {
+        if self.correcting() {
+            return None;
+        }
+        let document = step.document()?;
+        self.review_counts
+            .iter()
+            .find_map(|(counted, count)| match counted {
+                Counted::Check(check) if check.document() == Some(document) && count.kept >= 1 => {
+                    Some(*check)
+                }
+                Counted::Check(_) | Counted::Round => None,
+            })
+    }
+
+    /// Whether the test, code or security review `step` runs is the first review of its subject
+    /// (a task, or the change as built), which no earlier judgment of the same review applies
+    /// to. A carried reconciliation is not: it rechecks what an earlier run maintained.
+    pub fn first_review(&self, step: Step) -> bool {
+        if step == Step::TestReview {
+            self.review_round <= 1 && !self.test_review_carried
+        } else if matches!(step, Step::CodeReview | Step::SecurityReview) {
+            !self.round.reconciling && self.round.number <= 1
+        } else {
+            false
         }
     }
 
@@ -529,7 +645,9 @@ impl IssueState {
             correction: None,
             change_request_check: None,
             check: None,
-            attempts: 0,
+            review_counts: BTreeMap::new(),
+            unreconciled: BTreeSet::new(),
+            test_review_carried: false,
             refused: None,
             round: Round::default(),
             review_round: 0,
@@ -743,9 +861,17 @@ pub fn filing(s: &IssueState, step: Step, unit: Option<usize>) -> Filing {
         step,
         role: step.role(),
         round: if matches!(step, Step::CodeReview | Step::SecurityReview) {
-            Some(s.round.number.max(1))
+            // Outside the round, a code review is the comment correction's once-only check.
+            Some(if s.correction == Some(Correction::Round) {
+                s.count(Counted::Round).rounds.max(1)
+            } else {
+                1
+            })
         } else {
-            step.is_check().then_some(s.review_round.max(1))
+            step.check().map(|check| match Counted::of(check) {
+                Some(counted) => s.count(counted).rounds.max(1),
+                None => s.review_round.max(1),
+            })
         },
         unit,
         task,
@@ -912,12 +1038,39 @@ fn await_approval(s: &mut IssueState, of: Approve) -> Vec<Action> {
     vec![Action::RequestApproval]
 }
 
-/// The first round of a check.
-fn check(s: &mut IssueState, check: Check) -> Vec<Action> {
+/// The first round of a check on its subject, unless the owner's round limit is reached. A test
+/// review that kept a maintained finding across the owner's revision of its task reconciles it
+/// first.
+fn check(s: &mut IssueState, check: Check, limits: Limits) -> Vec<Action> {
     s.review_round = 1;
-    s.attempts = 0;
     s.check = Some(check);
+    if check == Check::TestReview && s.count(Counted::Check(check)).kept >= 1 {
+        s.test_review_carried = true;
+    }
+    if let Some(counted) = Counted::of(check)
+        && !admit(s, counted, limits)
+    {
+        return exception(s, Cause::Unsettled { step: check.step() });
+    }
     run(s, check.step())
+}
+
+/// Counts a run of `review` against the owner's round limit. The review's first run on the issue
+/// always runs; a refused run is not counted.
+fn admit(s: &mut IssueState, review: Counted, limits: Limits) -> bool {
+    let count = s.review_counts.entry(review).or_default();
+    if count.rounds > 0 && limits.review_rounds.is_some_and(|l| count.rounds + 1 > l) {
+        return false;
+    }
+    count.rounds += 1;
+    true
+}
+
+/// Counts a correction whose applied finding `review` maintained: the second in a row stops it.
+fn maintained(s: &mut IssueState, review: Counted) -> bool {
+    let count = s.review_counts.entry(review).or_default();
+    count.kept += 1;
+    count.kept >= 2
 }
 
 /// The next state and actions for one fact. Facts that do not apply to the current stage change
@@ -1008,8 +1161,8 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
     let in_exception = matches!(s.stage, Stage::Exception { .. });
     match fact {
         Fact::Done { step, unit, output } if reviewing => match (step, Review::of(*step, *unit)) {
-            (Step::RerunCheck, _) => rerun_checked(s, output),
-            (_, Some(review)) => reviewed(s, review, output),
+            (Step::RerunCheck, _) => rerun_checked(s, output, limits),
+            (_, Some(review)) => reviewed(s, review, output, limits),
             _ => vec![],
         },
         Fact::Done { step, output, .. }
@@ -1025,6 +1178,9 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
             s.task = 0;
             s.redo.clear();
             s.redoing = false;
+            // A test review's count belongs to its task, and the new list is new work.
+            s.review_counts.remove(&Counted::Check(Check::TestReview));
+            s.test_review_carried = false;
             if s.tasks.is_empty() {
                 run(s, Step::Quality)
             } else {
@@ -1048,7 +1204,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
                 s.round.stuck = Some(*step);
             }
             s.round.stuck.get_or_insert(*step);
-            round_progress(s)
+            round_progress(s, limits)
         }
         // The lead could not find a way forward either: the way out is the owner's.
         Fact::Stuck { .. } if in_exception => lead_asks(s),
@@ -1087,7 +1243,16 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
 
 fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> Vec<Action> {
     if let Some(result) = output.check_result() {
-        return checked(s, step, output, result);
+        return match step.check() {
+            Some(check) => checked(s, check, result, limits),
+            None if step == Step::CodeReview
+                && s.change_request_check == Some(ChangeRequestCheck::Filed) =>
+            {
+                join_approvals(s, output);
+                correction_reviewed(s, result)
+            }
+            None => vec![],
+        };
     }
     match output {
         StepOutput::Requirements(r) => requirements_done(s, r),
@@ -1189,7 +1354,7 @@ fn document_done(
     }
     // `decompose` writes no document: it ends through `Fact::Planned`, built from its task files.
     match step.document() {
-        Some(document) => check(s, document.first_check()),
+        Some(document) => check(s, document.first_check(), limits),
         None => vec![],
     }
 }
@@ -1207,16 +1372,18 @@ fn executed(
         return corrected_by_executor(s, e, limits);
     }
     if test_review_follows(s, e) {
-        return check(s, Check::TestReview);
+        return check(s, Check::TestReview, limits);
     }
     next_task_or_redo(s)
 }
 
-/// Whether the executor's work passes the test review: when it asks for one, outside a review
-/// round. A round's reviews recheck the tests of its correction themselves, the completion of
-/// what that correction left incomplete included.
+/// Whether the executor's work passes the test review, outside a review round: when it asks for
+/// one, or when the task's test review carries a maintained finding across the owner's revision,
+/// which it reconciles whatever the revision changed. A round's reviews recheck the tests of its
+/// correction themselves, the completion of what that correction left incomplete included.
 fn test_review_follows(s: &IssueState, e: &crate::output::ExecutorOutput) -> bool {
-    e.requires_test_review && s.correction != Some(Correction::Round)
+    let carried = s.count(Counted::Check(Check::TestReview)).kept >= 1;
+    (e.requires_test_review || carried) && s.correction != Some(Correction::Round)
 }
 
 /// After the scope check, or after the PRD's analysis: the UI Spec, ADR and design documents.
@@ -1389,7 +1556,7 @@ fn after_commit(s: &mut IssueState, after: CommitPoint, limits: Limits) -> Vec<A
                 s.stage = Stage::Pushing;
                 vec![Action::Push]
             }
-            QualityRoute::Round => start_round(s),
+            QualityRoute::Round => start_round(s, limits),
         },
         CommitPoint::FixCi | CommitPoint::MergeBase | CommitPoint::Push => {
             s.stage = Stage::Pushing;
@@ -1400,30 +1567,18 @@ fn after_commit(s: &mut IssueState, after: CommitPoint, limits: Limits) -> Vec<A
 
 /// A check's result. Findings, and a maintained applied finding, go to the step that wrote what
 /// the check reviewed; a clear check moves on.
-fn checked(
-    s: &mut IssueState,
-    step: Step,
-    output: &StepOutput,
-    result: CheckResult,
-) -> Vec<Action> {
-    let Some(check) = step.check() else {
-        if step == Step::CodeReview && s.change_request_check == Some(ChangeRequestCheck::Filed) {
-            join_approvals(s, output);
-            return correction_reviewed(s, result);
-        }
-        return vec![];
-    };
+fn checked(s: &mut IssueState, check: Check, result: CheckResult, limits: Limits) -> Vec<Action> {
+    let step = check.step();
     match result {
         CheckResult::Blocked => step_failed(s, step),
         CheckResult::Findings => correct(s, check),
         CheckResult::MaintainedApply => {
-            s.attempts += 1;
-            if s.attempts >= 2 {
+            if Counted::of(check).is_some_and(|counted| maintained(s, counted)) {
                 return exception(s, Cause::Unsettled { step });
             }
             correct(s, check)
         }
-        CheckResult::Clear => check_cleared(s, check),
+        CheckResult::Clear => check_cleared(s, check, limits),
     }
 }
 
@@ -1451,9 +1606,11 @@ fn correct(s: &mut IssueState, check: Check) -> Vec<Action> {
 }
 
 /// The step after a check that found nothing more to correct.
-fn check_cleared(s: &mut IssueState, cleared: Check) -> Vec<Action> {
+fn check_cleared(s: &mut IssueState, cleared: Check, limits: Limits) -> Vec<Action> {
     s.check = None;
-    s.attempts = 0;
+    if let Some(counted) = Counted::of(cleared) {
+        s.review_counts.entry(counted).or_default().kept = 0;
+    }
     match cleared {
         // A document is committed once its checks pass.
         Check::PrdReview => commit_then(s, CommitPoint::PrdReview),
@@ -1461,9 +1618,18 @@ fn check_cleared(s: &mut IssueState, cleared: Check) -> Vec<Action> {
         Check::AdrReview => commit_then(s, CommitPoint::AdrReview),
         Check::DesignSync => commit_then(s, CommitPoint::DesignSync),
         // DesignVerify is retained for issues saved by earlier versions.
-        Check::DesignReview | Check::DesignVerify => check(s, Check::DesignSync),
+        Check::DesignReview | Check::DesignVerify => check(s, Check::DesignSync, limits),
         Check::PlanReview => run(s, Step::Decompose),
-        Check::TestReview => next_task_or_redo(s),
+        // The carried finding is resolved: the revised implementation gets its full review.
+        Check::TestReview if s.test_review_carried => {
+            s.test_review_carried = false;
+            check(s, Check::TestReview, limits)
+        }
+        // The task's test review is done, and its count with it.
+        Check::TestReview => {
+            s.review_counts.remove(&Counted::Check(Check::TestReview));
+            next_task_or_redo(s)
+        }
     }
 }
 
@@ -1473,7 +1639,9 @@ fn recheck(s: &mut IssueState, limits: Limits) -> Vec<Action> {
         return vec![];
     };
     s.review_round += 1;
-    if limits.review_rounds.is_some_and(|l| s.review_round > l) {
+    if let Some(counted) = Counted::of(check)
+        && !admit(s, counted, limits)
+    {
         return exception(s, Cause::Unsettled { step: check.step() });
     }
     run(s, check.step())
@@ -1533,10 +1701,10 @@ fn judged(s: &mut IssueState, dispositions: &[FindingDisposition], limits: Limit
     };
     match route {
         JudgmentRoute::Recheck(_) => recheck(s, limits),
-        JudgmentRoute::Cleared(check) => check_cleared(s, check),
+        JudgmentRoute::Cleared(check) => check_cleared(s, check, limits),
         // Whoever raised the findings reviews the correction again, its tests included.
         JudgmentRoute::Quality => run(s, Step::Quality),
-        JudgmentRoute::DesignChecks => check(s, Check::DesignReview),
+        JudgmentRoute::DesignChecks => check(s, Check::DesignReview, limits),
         JudgmentRoute::Rechecks => recheck_round(s, limits),
         JudgmentRoute::Converged => round_converged(s),
         JudgmentRoute::ReviewCorrection => {
@@ -1606,19 +1774,36 @@ fn owning_reviews(round: &Round, dispositions: &[FindingDisposition]) -> BTreeSe
     owning
 }
 
-/// Files every review of a fresh round: a code review per unit (three at once) and the security
-/// review.
-fn start_round(s: &mut IssueState) -> Vec<Action> {
+/// The round of the change as built, unless the owner's round limit is reached. Reviews that
+/// maintained an applied finding before a send-back recheck it first; otherwise every review of a
+/// fresh round is filed: a code review per unit (three at once) and the security review.
+fn start_round(s: &mut IssueState, limits: Limits) -> Vec<Action> {
     s.correction = Some(Correction::Round);
-    s.round = Round {
-        number: 1,
-        ..Round::default()
-    };
-    let reviews: Vec<Review> = (1..=s.units.max(1))
-        .map(|unit| Review::CodeReview { unit })
-        .chain([Review::SecurityReview])
-        .collect();
-    file_reviews(s, reviews)
+    if s.unreconciled.is_empty() {
+        s.round = Round {
+            number: 1,
+            ..Round::default()
+        };
+        s.round.correcting = (1..=s.units.max(1))
+            .map(|unit| Review::CodeReview { unit })
+            .chain([Review::SecurityReview])
+            .collect();
+    } else {
+        s.round = Round {
+            reconciling: true,
+            correcting: s.unreconciled.clone(),
+            ..Round::default()
+        };
+    }
+    if !admit(s, Counted::Round, limits) {
+        return exception(
+            s,
+            Cause::Unsettled {
+                step: Step::CodeReview,
+            },
+        );
+    }
+    file_rechecks(s)
 }
 
 fn file_reviews(s: &mut IssueState, reviews: Vec<Review>) -> Vec<Action> {
@@ -1646,7 +1831,7 @@ fn file_reviews(s: &mut IssueState, reviews: Vec<Review>) -> Vec<Action> {
 fn recheck_round(s: &mut IssueState, limits: Limits) -> Vec<Action> {
     s.round.number += 1;
     s.round.rerun_check = !s.round.passed.is_empty();
-    if limits.review_rounds.is_some_and(|l| s.round.number > l) {
+    if !admit(s, Counted::Round, limits) {
         return exception(
             s,
             Cause::Unsettled {
@@ -1668,20 +1853,28 @@ fn file_rechecks(s: &mut IssueState) -> Vec<Action> {
     actions
 }
 
-fn reviewed(s: &mut IssueState, review: Review, output: &StepOutput) -> Vec<Action> {
+fn reviewed(
+    s: &mut IssueState,
+    review: Review,
+    output: &StepOutput,
+    limits: Limits,
+) -> Vec<Action> {
     if !s.round.pending.remove(&review) {
         return vec![];
     }
     join_approvals(s, output);
     match output.check_result() {
         Some(CheckResult::Clear) => {
+            s.unreconciled.remove(&review);
             s.round.passed.insert(review);
         }
         Some(CheckResult::Findings) => {
+            s.unreconciled.remove(&review);
             s.round.passed.remove(&review);
             s.round.findings.insert(review);
         }
         Some(CheckResult::MaintainedApply) => {
+            s.unreconciled.insert(review);
             s.round.maintained.insert(review);
         }
         Some(CheckResult::Blocked) | None => {
@@ -1694,7 +1887,7 @@ fn reviewed(s: &mut IssueState, review: Review, output: &StepOutput) -> Vec<Acti
         let waiting = s.round.queued.remove(0);
         actions.extend(file_reviews(s, vec![waiting]));
     }
-    actions.extend(round_progress(s));
+    actions.extend(round_progress(s, limits));
     actions
 }
 
@@ -1709,7 +1902,7 @@ fn join_approvals(s: &mut IssueState, output: &StepOutput) {
     }
 }
 
-fn rerun_checked(s: &mut IssueState, output: &StepOutput) -> Vec<Action> {
+fn rerun_checked(s: &mut IssueState, output: &StepOutput, limits: Limits) -> Vec<Action> {
     if !s.round.rerun_check {
         return vec![];
     }
@@ -1724,13 +1917,13 @@ fn rerun_checked(s: &mut IssueState, output: &StepOutput) -> Vec<Action> {
         .filter(|review| s.round.passed.remove(review))
         .collect();
     let mut actions = file_reviews(s, reviews);
-    actions.extend(round_progress(s));
+    actions.extend(round_progress(s, limits));
     actions
 }
 
 /// When every review of the round has ended: findings, and a maintained applied finding, to the
-/// executor, or the round is complete.
-fn round_progress(s: &mut IssueState) -> Vec<Action> {
+/// executor; a settled reconciliation, to the full round; or the round is complete.
+fn round_progress(s: &mut IssueState, limits: Limits) -> Vec<Action> {
     if !s.round.pending.is_empty() || !s.round.queued.is_empty() || s.round.rerun_check {
         return vec![];
     }
@@ -1738,14 +1931,13 @@ fn round_progress(s: &mut IssueState) -> Vec<Action> {
         return step_failed(s, step);
     }
     let ended = Action::RecordReviewRound {
-        number: s.round.number.max(1),
+        number: s.count(Counted::Round).rounds.max(1),
     };
     if !s.round.findings.is_empty() {
         return [vec![ended], run(s, Step::ReviewResponse)].concat();
     }
     if !s.round.maintained.is_empty() {
-        s.round.kept += 1;
-        if s.round.kept >= 2 {
+        if maintained(s, Counted::Round) {
             return exception(
                 s,
                 Cause::Unsettled {
@@ -1755,12 +1947,19 @@ fn round_progress(s: &mut IssueState) -> Vec<Action> {
         }
         return [vec![ended], run(s, Step::ReviewResponse)].concat();
     }
+    if s.round.reconciling {
+        s.review_counts.entry(Counted::Round).or_default().kept = 0;
+        return [vec![ended], start_round(s, limits)].concat();
+    }
     [vec![ended], round_converged(s)].concat()
 }
 
 fn round_converged(s: &mut IssueState) -> Vec<Action> {
     s.correction = None;
     s.round = Round::default();
+    s.review_counts.entry(Counted::Round).or_default().kept = 0;
+    // A review left here by a finding its receiver declined owes nothing once the round settles.
+    s.unreconciled.clear();
     s.stage = Stage::Pushing;
     vec![Action::Push]
 }
@@ -1879,21 +2078,35 @@ fn redirect_author(s: &mut IssueState, target: Document, failed: &Cause) {
             || s.review_round > 1
     });
     if keep {
-        s.attempts = 0;
         s.review_round = 0;
+        carry_maintained(s);
         return;
     }
     start_over(s);
 }
 
 /// The author starts over: no correction, check or review round of the earlier work carries on.
+/// Only the reviews in `unreconciled` carry their maintained finding into the rebuilt change.
 fn start_over(s: &mut IssueState) {
-    s.attempts = 0;
     s.review_round = 0;
     s.correction = None;
     s.change_request_check = None;
     s.check = None;
     s.round = Round::default();
+    s.review_counts.entry(Counted::Round).or_default().kept = 0;
+    carry_maintained(s);
+}
+
+/// A send-back keeps one maintained correction per review, so a carried finding stops the issue at
+/// its next maintain. The round counts a maintain only once all of its re-review has ended, so a
+/// review in `unreconciled` counts here, whether or not the round had counted it.
+fn carry_maintained(s: &mut IssueState) {
+    for count in s.review_counts.values_mut() {
+        count.kept = count.kept.min(1);
+    }
+    if !s.unreconciled.is_empty() {
+        s.review_counts.entry(Counted::Round).or_default().kept = 1;
+    }
 }
 
 /// The owner's words revise earlier work: its author starts over with them, and everything after
@@ -1937,6 +2150,11 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
         | Cause::Unsettled {
             step: step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview),
         } => {
+            // A run the limit refused holds the reviews it would have filed, and is filed as the
+            // next round; a refiled maintained stop keeps its number.
+            if matches!(failed, Cause::Unsettled { .. }) && !s.round.correcting.is_empty() {
+                s.review_counts.entry(Counted::Round).or_default().rounds += 1;
+            }
             s.round.rerun_check |= *step == Step::RerunCheck;
             if s.round.correcting.is_empty() && *step != Step::RerunCheck {
                 s.round.correcting = std::mem::take(&mut s.round.maintained);
@@ -1953,12 +2171,22 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
                         .collect();
                 }
             }
-            s.round.kept = 0;
+            s.review_counts.entry(Counted::Round).or_default().kept = 0;
             file_rechecks(s)
         }
         Cause::Step { step } | Cause::Unsettled { step } => {
             if *step == Step::FixCi {
                 s.fix_ci_round = 0;
+            }
+            if let Cause::Unsettled { .. } = failed
+                && let Some(counted) = step.check().and_then(Counted::of)
+            {
+                // A run the limit refused is filed as the next round; a maintained stop's rerun
+                // keeps its number.
+                let count = s.review_counts.entry(counted).or_default();
+                if count.kept < 2 {
+                    count.rounds += 1;
+                }
             }
             run(s, *step)
         }
@@ -3850,6 +4078,7 @@ mod tests {
                 correcting: [Review::CodeReview { unit: 1 }].into(),
                 ..Round::default()
             },
+            review_counts: [(Counted::Round, ReviewCount { rounds: 2, kept: 0 })].into(),
             ..at(running("quality"))
         };
         let (_, actions) = step(&corrected, &quality("pass"), Limits::default());
@@ -3890,6 +4119,7 @@ mod tests {
                     correcting: correcting.into_iter().collect(),
                     ..Round::default()
                 },
+                review_counts: [(Counted::Round, ReviewCount { rounds: 2, kept: 0 })].into(),
                 ..at(running("quality"))
             };
             let (s, _) = step(&corrected, &quality("pass"), limit);
@@ -5025,5 +5255,989 @@ mod tests {
         assert_eq!(written["base_due"], json!(true));
         let read: IssueState = serde_json::from_value(written).unwrap();
         assert_eq!(read, s);
+    }
+
+    // Issue-wide review counts (GH-87): sending work back to its author restarts no count.
+
+    fn limit(review_rounds: Option<u32>) -> Limits {
+        Limits {
+            review_rounds,
+            fix_ci_rounds: None,
+        }
+    }
+
+    fn redesign() -> Fact {
+        done("exception", json!({"action": "redesign", "note": "n"}))
+    }
+
+    fn replan() -> Fact {
+        done("exception", json!({"action": "replan", "note": "n"}))
+    }
+
+    fn retry() -> Fact {
+        done("exception", json!({"action": "retry", "note": "n"}))
+    }
+
+    fn code_reconciled(id: &str, status: &str) -> Value {
+        json!({"verdict": "pass", "findings": [], "limitations": [],
+               "prior_feedback_reconciliation":
+               [{"id": id, "prior_disposition": "apply", "status": status, "evidence": "e"}]})
+    }
+
+    fn test_review_findings() -> Fact {
+        done(
+            "test-review",
+            json!({"status": "needs_revision", "testFiles": ["a.int.test.ts"],
+                   "reviewBasis": "skeleton", "qualityIssues": [{"id": "T001"}]}),
+        )
+    }
+
+    fn test_review_pass() -> Fact {
+        done(
+            "test-review",
+            json!({"status": "pass", "testFiles": ["a.int.test.ts"], "reviewBasis": "skeleton"}),
+        )
+    }
+
+    /// The round each item filed by `actions` carries, by the item's short name.
+    fn filed_rounds(actions: &[Action]) -> Vec<(String, Option<u32>)> {
+        actions
+            .iter()
+            .filter_map(|a| {
+                if let Action::File(f) = a {
+                    Some((names(std::slice::from_ref(a)).remove(0), f.round))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Like `drive`, also returning the rounds the items filed by the last fact carry.
+    fn drive_filing(
+        s: IssueState,
+        mut steps: Vec<(Fact, Vec<&str>)>,
+        limits: Limits,
+    ) -> (IssueState, Vec<(String, Option<u32>)>) {
+        let (fact, expected) = steps.pop().expect("a last fact");
+        let s = drive(s, steps, limits);
+        let (n, actions) = step(&s, &fact, limits);
+        assert_eq!(names(&actions), expected, "last fact: {fact:?}");
+        (n, filed_rounds(&actions))
+    }
+
+    fn round_count(s: &IssueState) -> ReviewCount {
+        s.count(Counted::Round)
+    }
+
+    /// The design rewritten and the work built again from it, up to the passing quality run and
+    /// what follows its commit.
+    fn rebuilt_from_the_design(after_quality: &[&'static str]) -> Vec<(Fact, Vec<&'static str>)> {
+        [
+            vec![
+                (document("design"), vec!["design-review"]),
+                (doc_pass("design-review"), vec!["design-sync"]),
+                (
+                    synced("SKIPPED"),
+                    vec!["commit after design-sync", "test-design"],
+                ),
+                (
+                    done(
+                        "test-design",
+                        json!({"status": "completed", "feature": "f",
+                        "generatedFiles": {"integration": "tests/export.int.test.ts", "fixtureE2e": null, "serviceE2e": null}}),
+                    ),
+                    vec!["work-plan"],
+                ),
+            ],
+            rebuilt_from_the_plan(after_quality),
+        ]
+        .concat()
+    }
+
+    /// The plan rewritten and the work built again from it, up to the passing quality run and
+    /// what follows its commit.
+    fn rebuilt_from_the_plan(after_quality: &[&'static str]) -> Vec<(Fact, Vec<&'static str>)> {
+        vec![
+            (document("work-plan"), vec!["plan-review"]),
+            (doc_pass("plan-review"), vec!["decompose"]),
+            (planned(1, 1), vec!["implement"]),
+            (implemented(false), vec!["quality"]),
+            (
+                quality("pass"),
+                [&["commit after quality"], after_quality].concat(),
+            ),
+        ]
+    }
+
+    /// A round whose code review raised F001, the executor applied it, and the round's re-review
+    /// maintained it once; the executor is handed it again.
+    fn round_maintained_once() -> Vec<(Fact, Vec<&'static str>)> {
+        vec![
+            (quality("pass"), ROUND.to_vec()),
+            (reviewed("code-review/1", code_findings()), vec![]),
+            (
+                reviewed("security-review", security_pass()),
+                vec!["round 1 ended", "review-response"],
+            ),
+            (
+                answered(&json!([apply("F001", Some("code-review/1"))])),
+                vec!["quality"],
+            ),
+            (
+                quality("pass"),
+                vec!["commit after quality", "code-review/1", "rerun-check"],
+            ),
+            (done("rerun-check", json!({"rerun": []})), vec![]),
+            (
+                reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                vec!["round 2 ended", "review-response"],
+            ),
+        ]
+    }
+
+    fn code_review_1() -> BTreeSet<Review> {
+        [Review::CodeReview { unit: 1 }].into()
+    }
+
+    // AC: GH-87 Round limit "If limits.review_rounds is Some(0)": a review's first run on the
+    //     issue runs, and its run after a send-back is refused without advancing its count.
+    #[test]
+    fn at_a_round_limit_of_zero_each_reviews_first_run_runs_and_its_run_after_a_send_back_stops() {
+        let zero = limit(Some(0));
+        let (s, filed) = drive_filing(
+            at(running("design")),
+            vec![(document("design"), vec!["design-review"])],
+            zero,
+        );
+        assert_eq!(filed, [("design-review".to_owned(), Some(1))]);
+        let s = drive(
+            s,
+            vec![
+                (doc_issues("design-review"), vec!["design"]),
+                (
+                    Fact::OwnerRevised {
+                        author: Step::Design,
+                    },
+                    vec!["design"],
+                ),
+                (document("design"), vec!["exception"]),
+            ],
+            zero,
+        );
+        assert_unsettled(&s, "design-review", &["design-review"]);
+        assert_eq!(s.count(Counted::Check(Check::DesignReview)).rounds, 1);
+
+        let s = drive(
+            at(running("quality")),
+            [
+                vec![
+                    (quality("pass"), ROUND.to_vec()),
+                    (reviewed("code-review/1", code_findings()), vec![]),
+                    (
+                        reviewed("security-review", security_pass()),
+                        vec!["round 1 ended", "review-response"],
+                    ),
+                    (
+                        answered(&json!([apply("F001", Some("code-review/1"))])),
+                        vec!["quality"],
+                    ),
+                    (quality("blocked"), vec!["exception"]),
+                    (replan(), vec!["work-plan"]),
+                ],
+                rebuilt_from_the_plan(&["exception"]),
+            ]
+            .concat(),
+            zero,
+        );
+        assert_unsettled(&s, "code-review", &["code-review", "security-review"]);
+        assert_eq!(round_count(&s).rounds, 1);
+    }
+
+    // AC: GH-87 Round limit "When a document check's recheck is refused … redesign" and Shown
+    //     round "When, with limits.review_rounds = Some(1), a design review runs round 1, its
+    //     recheck is refused, the lead redesigns, the run after the rewrite is refused, and the
+    //     lead retries, the design review shall be filed as round 2".
+    #[test]
+    fn a_design_review_refused_before_and_after_a_redesign_is_retried_as_its_next_round() {
+        let one = limit(Some(1));
+        let (s, filed) = drive_filing(
+            at(running("design")),
+            vec![
+                (document("design"), vec!["design-review"]),
+                (doc_issues("design-review"), vec!["design"]),
+                (
+                    revised("design", &json!([apply("I001", None)])),
+                    vec!["exception"],
+                ),
+                (redesign(), vec!["design"]),
+                (
+                    revised("design", &json!([apply("I001", None)])),
+                    vec!["exception"],
+                ),
+                (retry(), vec!["design-review"]),
+            ],
+            one,
+        );
+        assert_eq!(filed, [("design-review".to_owned(), Some(2))]);
+        assert_eq!(s.count(Counted::Check(Check::DesignReview)).rounds, 2);
+    }
+
+    // AC: GH-87 Round limit "When the code/security round's recheck is refused … then the lead
+    //     sends the work back and the rebuild's quality run passes": the rebuilt change's round is
+    //     refused too, `feedback` names the reviews it would have filed, and the lead's retry
+    //     files them as the next round, reviewing the rebuilt change in full.
+    #[test]
+    fn a_round_refused_before_a_replan_is_refused_after_the_rebuild_and_retried_as_the_next_round()
+    {
+        let one = limit(Some(1));
+        let s = drive(
+            at(running("quality")),
+            vec![
+                (quality("pass"), ROUND.to_vec()),
+                (reviewed("code-review/1", code_findings()), vec![]),
+                (
+                    reviewed("security-review", security_pass()),
+                    vec!["round 1 ended", "review-response"],
+                ),
+                (
+                    answered(&json!([apply("F001", Some("code-review/1"))])),
+                    vec!["quality"],
+                ),
+                (quality("pass"), vec!["commit after quality", "exception"]),
+            ],
+            one,
+        );
+        assert_unsettled(&s, "code-review", &["code-review"]);
+        let s = drive(
+            s,
+            [
+                vec![(replan(), vec!["work-plan"])],
+                rebuilt_from_the_plan(&["exception"]),
+            ]
+            .concat(),
+            one,
+        );
+        assert_unsettled(&s, "code-review", &["code-review", "security-review"]);
+        assert_eq!(round_count(&s).rounds, 1);
+
+        let (s, filed) = drive_filing(
+            s,
+            vec![(retry(), vec!["code-review/1", "security-review"])],
+            one,
+        );
+        assert_eq!(
+            filed,
+            [
+                ("code-review/1".to_owned(), Some(2)),
+                ("security-review".to_owned(), Some(2)),
+            ]
+        );
+        assert!(s.first_review(Step::CodeReview));
+    }
+
+    // AC: GH-87 Round limit "When the round's Design Doc correction runs design sync with
+    //     limits.review_rounds = Some(1), design sync shall run": the design review it re-enters
+    //     is counted, design sync is not.
+    #[test]
+    fn design_sync_under_the_rounds_design_doc_correction_runs_at_a_round_limit_of_one() {
+        let one = limit(Some(1));
+        let state = IssueState {
+            correction: Some(Correction::Round),
+            round: Round {
+                number: 1,
+                correcting: code_review_1(),
+                ..Round::default()
+            },
+            review_counts: [
+                (
+                    Counted::Check(Check::DesignReview),
+                    ReviewCount { rounds: 1, kept: 0 },
+                ),
+                (Counted::Round, ReviewCount { rounds: 1, kept: 0 }),
+            ]
+            .into(),
+            ..at(running("design"))
+        };
+        let (s, filed) = drive_filing(
+            state,
+            vec![
+                (
+                    revised("design", &json!([apply("C001", None)])),
+                    vec!["exception"],
+                ),
+                (retry(), vec!["design-review"]),
+                (doc_pass("design-review"), vec!["design-sync"]),
+            ],
+            one,
+        );
+        assert_eq!(filed, [("design-sync".to_owned(), Some(1))]);
+        assert_eq!(
+            s.review_counts.keys().copied().collect::<Vec<_>>(),
+            [Counted::Check(Check::DesignReview), Counted::Round]
+        );
+    }
+
+    // AC: GH-87 Maintained-twice stop "When a document check's re-review maintains an applied
+    //     finding once, the lead sends the document back, and the check's run after the rewrite
+    //     maintains a received finding": the issue goes to the lead.
+    #[test]
+    fn a_document_finding_maintained_before_a_redesign_stops_the_issue_when_maintained_again() {
+        let s = drive(
+            at(running("design")),
+            vec![
+                (document("design"), vec!["design-review"]),
+                (doc_issues("design-review"), vec!["design"]),
+                (
+                    revised("design", &json!([apply("I001", None)])),
+                    vec!["design-review"],
+                ),
+                (
+                    doc_reconciled("design-review", "maintained"),
+                    vec!["design"],
+                ),
+                (
+                    Fact::Stuck {
+                        step: Step::Design,
+                        unit: None,
+                    },
+                    vec!["exception"],
+                ),
+                (redesign(), vec!["design"]),
+                (
+                    revised("design", &json!([apply("I001", None)])),
+                    vec!["design-review"],
+                ),
+                (
+                    doc_reconciled("design-review", "maintained"),
+                    vec!["exception"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_unsettled(&s, "design-review", &["design-review"]);
+    }
+
+    // AC: GH-87 Shown round "a design review that ran rounds 1 and 2 and then went back to its
+    //     author is filed as round 3", and Round limit "If no limit is set, a review continues
+    //     its count without any stop".
+    #[test]
+    fn without_a_limit_a_design_review_sent_back_after_two_rounds_continues_from_round_three() {
+        let s = drive(
+            at(running("design")),
+            vec![
+                (document("design"), vec!["design-review"]),
+                (doc_issues("design-review"), vec!["design"]),
+                (
+                    revised("design", &json!([apply("I001", None)])),
+                    vec!["design-review"],
+                ),
+                (doc_issues("design-review"), vec!["design"]),
+                (
+                    Fact::Stuck {
+                        step: Step::Design,
+                        unit: None,
+                    },
+                    vec!["exception"],
+                ),
+                (redesign(), vec!["design"]),
+            ],
+            Limits::default(),
+        );
+        let (s, filed) = drive_filing(
+            s,
+            vec![(
+                revised("design", &json!([apply("I001", None)])),
+                vec!["design-review"],
+            )],
+            Limits::default(),
+        );
+        assert_eq!(filed, [("design-review".to_owned(), Some(3))]);
+        let (_, filed) = drive_filing(
+            s,
+            vec![
+                (doc_issues("design-review"), vec!["design"]),
+                (
+                    revised("design", &json!([apply("I001", None)])),
+                    vec!["design-review"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(filed, [("design-review".to_owned(), Some(4))]);
+    }
+
+    // AC: GH-87 Test reviews "When a replacement plan's first task reaches its test review, with
+    //     limits.review_rounds = Some(1) and the earlier plan's first task's test review having
+    //     run, the test review shall be filed as round 1 with no prior_feedback".
+    #[test]
+    fn a_replacement_plans_first_task_gets_a_first_test_review_at_a_round_limit_of_one() {
+        let one = limit(Some(1));
+        let s = drive(
+            at(running("decompose")),
+            vec![
+                (planned(2, 1), vec!["implement"]),
+                (implemented(true), vec!["test-review"]),
+                (test_review_findings(), vec!["review-response"]),
+                (answered(&json!([apply("T001", None)])), vec!["exception"]),
+            ],
+            one,
+        );
+        assert_unsettled(&s, "test-review", &["test-review"]);
+        let (s, filed) = drive_filing(
+            s,
+            vec![
+                (replan(), vec!["work-plan"]),
+                (document("work-plan"), vec!["plan-review"]),
+                (doc_pass("plan-review"), vec!["decompose"]),
+                (planned(1, 1), vec!["implement"]),
+                (implemented(true), vec!["test-review"]),
+            ],
+            one,
+        );
+        assert_eq!(filed, [("test-review".to_owned(), Some(1))]);
+        assert!(s.first_review(Step::TestReview));
+    }
+
+    // AC: GH-87 Test reviews "When the work moves to the next task, that task's test review shall
+    //     be filed as round 1": the count ended with the earlier task's, so the limit does not
+    //     stop it.
+    #[test]
+    fn the_next_tasks_test_review_is_its_first_round_at_a_round_limit_of_one() {
+        let (s, filed) = drive_filing(
+            at(running("decompose")),
+            vec![
+                (planned(2, 1), vec!["implement"]),
+                (implemented(true), vec!["test-review"]),
+                (test_review_pass(), vec!["implement"]),
+                (implemented(true), vec!["test-review"]),
+            ],
+            limit(Some(1)),
+        );
+        assert_eq!(filed, [("test-review".to_owned(), Some(1))]);
+        assert_eq!(s.task, 1);
+        assert!(s.first_review(Step::TestReview));
+    }
+
+    // AC: GH-87 Maintained-twice stop "When the round's re-review maintains applied finding A
+    //     once and the work is sent back …" and "When that reconciliation resolves A …", and
+    //     Shown round "When the round's carried reconciliation filed as issue-wide round n
+    //     resolves A": the rebuilt change's round first rechecks only the review that maintained
+    //     A; a second maintain stops the issue, a resolve ends round n with no findings and the
+    //     full round follows as n+1, whose new finding starts its own count.
+    #[test]
+    fn a_round_finding_maintained_before_a_redesign_is_reconciled_first_after_the_rebuild() {
+        let (rebuilt, filed) = drive_filing(
+            at(running("quality")),
+            [
+                round_maintained_once(),
+                vec![
+                    (
+                        answered(&json!([apply("F001", Some("code-review/1"))])),
+                        vec!["quality"],
+                    ),
+                    (quality("blocked"), vec!["exception"]),
+                    (redesign(), vec!["design"]),
+                ],
+                rebuilt_from_the_design(&["code-review/1"]),
+            ]
+            .concat(),
+            Limits::default(),
+        );
+        assert_eq!(filed, [("code-review/1".to_owned(), Some(3))]);
+        assert!(rebuilt.round.reconciling);
+        assert_eq!(rebuilt.unreconciled, code_review_1());
+        assert_eq!(round_count(&rebuilt), ReviewCount { rounds: 3, kept: 1 });
+        assert!(!rebuilt.first_review(Step::CodeReview));
+
+        let maintained = drive(
+            rebuilt.clone(),
+            vec![(
+                reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                vec!["exception"],
+            )],
+            Limits::default(),
+        );
+        assert_unsettled(&maintained, "code-review", &["code-review"]);
+
+        let (full, filed) = drive_filing(
+            rebuilt,
+            vec![(
+                reviewed("code-review/1", code_reconciled("F001", "resolved")),
+                vec!["round 3 ended", "code-review/1", "security-review"],
+            )],
+            Limits::default(),
+        );
+        assert_eq!(
+            filed,
+            [
+                ("code-review/1".to_owned(), Some(4)),
+                ("security-review".to_owned(), Some(4)),
+            ]
+        );
+        assert!(full.first_review(Step::CodeReview));
+        assert!(full.unreconciled.is_empty());
+        assert_eq!(round_count(&full), ReviewCount { rounds: 4, kept: 0 });
+        drive(
+            full,
+            vec![
+                (
+                    reviewed(
+                        "code-review/1",
+                        json!({"verdict": "needs-improvement",
+                               "findings": [{"id": "F002", "location": "b.ts:1"}]}),
+                    ),
+                    vec![],
+                ),
+                (
+                    reviewed("security-review", security_pass()),
+                    vec!["round 4 ended", "review-response"],
+                ),
+                (
+                    answered(&json!([apply("F002", Some("code-review/1"))])),
+                    vec!["quality"],
+                ),
+                (
+                    quality("pass"),
+                    vec!["commit after quality", "code-review/1", "rerun-check"],
+                ),
+                (done("rerun-check", json!({"rerun": []})), vec![]),
+                (
+                    reviewed("code-review/1", code_reconciled("F002", "maintained")),
+                    vec!["round 5 ended", "review-response"],
+                ),
+            ],
+            Limits::default(),
+        );
+    }
+
+    // AC: GH-87 Maintained-twice stop "When the round's re-review maintains applied finding A
+    //     once, the executor applies A again, and the owner revises the work while the recheck of
+    //     A is filed": the rebuilt change's round rechecks A first and its maintain stops.
+    #[test]
+    fn a_round_finding_maintained_once_carries_across_an_owner_revision_during_its_recheck() {
+        let (s, filed) = drive_filing(
+            at(running("quality")),
+            [
+                round_maintained_once(),
+                vec![
+                    (
+                        answered(&json!([apply("F001", Some("code-review/1"))])),
+                        vec!["quality"],
+                    ),
+                    (
+                        quality("pass"),
+                        vec!["commit after quality", "code-review/1", "rerun-check"],
+                    ),
+                    (
+                        Fact::OwnerRevised {
+                            author: Step::Design,
+                        },
+                        vec!["design"],
+                    ),
+                ],
+                rebuilt_from_the_design(&["code-review/1"]),
+            ]
+            .concat(),
+            Limits::default(),
+        );
+        assert_eq!(filed, [("code-review/1".to_owned(), Some(4))]);
+        assert!(!s.first_review(Step::CodeReview));
+        let s = drive(
+            s,
+            vec![(
+                reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                vec!["exception"],
+            )],
+            Limits::default(),
+        );
+        assert_unsettled(&s, "code-review", &["code-review"]);
+    }
+
+    // AC: GH-87 Maintained-twice stop "When the round's first re-review has review R1 maintain
+    //     applied finding A while review R2 of the same re-review is still running, and the owner
+    //     revises the work before R2 ends": R1's maintain, accepted but not yet counted by the
+    //     round, carries; after the rebuild only R1 is filed, and its maintain stops.
+    #[test]
+    fn a_maintain_accepted_before_the_rest_of_its_re_review_ends_carries_across_an_owner_revision()
+    {
+        let s = drive(
+            at(running("quality")),
+            vec![
+                (quality("pass"), ROUND.to_vec()),
+                (reviewed("code-review/1", code_findings()), vec![]),
+                (
+                    reviewed("security-review", security_findings()),
+                    vec!["round 1 ended", "review-response"],
+                ),
+                (
+                    answered(&json!([
+                        apply("F001", Some("code-review/1")),
+                        apply("S001", Some("security-review"))
+                    ])),
+                    vec!["quality"],
+                ),
+                (
+                    quality("pass"),
+                    vec!["commit after quality", "code-review/1", "security-review"],
+                ),
+                (
+                    reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                    vec![],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(s.unreconciled, code_review_1());
+        assert_eq!(round_count(&s).kept, 0);
+
+        let s = drive(
+            s,
+            vec![(
+                Fact::OwnerRevised {
+                    author: Step::Design,
+                },
+                vec!["design"],
+            )],
+            Limits::default(),
+        );
+        assert_eq!(s.unreconciled, code_review_1());
+        assert_eq!(round_count(&s).kept, 1);
+
+        let (s, filed) = drive_filing(
+            s,
+            rebuilt_from_the_design(&["code-review/1"]),
+            Limits::default(),
+        );
+        assert_eq!(filed, [("code-review/1".to_owned(), Some(3))]);
+        assert!(!s.first_review(Step::CodeReview));
+        let s = drive(
+            s,
+            vec![(
+                reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                vec!["exception"],
+            )],
+            Limits::default(),
+        );
+        assert_unsettled(&s, "code-review", &["code-review"]);
+    }
+
+    // AC: GH-87 Test reviews "When the lead's retry answers a round stopped by a maintained
+    //     finding, the round's maintained count shall start again from zero, and the refiled
+    //     reviews shall not advance the round's count".
+    #[test]
+    fn the_leads_retry_of_a_maintained_round_stop_refiles_it_under_the_same_round() {
+        let s = drive(
+            at(running("quality")),
+            [
+                round_maintained_once(),
+                vec![
+                    (
+                        answered(&json!([apply("F001", Some("code-review/1"))])),
+                        vec!["quality"],
+                    ),
+                    (
+                        quality("pass"),
+                        vec!["commit after quality", "code-review/1", "rerun-check"],
+                    ),
+                    (done("rerun-check", json!({"rerun": []})), vec![]),
+                    (
+                        reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                        vec!["exception"],
+                    ),
+                ],
+            ]
+            .concat(),
+            Limits::default(),
+        );
+        assert_eq!(round_count(&s), ReviewCount { rounds: 3, kept: 2 });
+        let (s, filed) = drive_filing(s, vec![(retry(), vec!["code-review/1"])], Limits::default());
+        assert_eq!(filed, [("code-review/1".to_owned(), Some(3))]);
+        assert_eq!(round_count(&s), ReviewCount { rounds: 3, kept: 0 });
+        drive(
+            s,
+            vec![(
+                reviewed("code-review/1", code_reconciled("F001", "maintained")),
+                vec!["round 3 ended", "review-response"],
+            )],
+            Limits::default(),
+        );
+    }
+
+    // Design: GH-87 Data Contracts: the counts, the reviews owing a reconciliation and the
+    //     reconciling round are written under their persisted names and read back; a key that is
+    //     not a counted review fails to load.
+    #[test]
+    fn issue_wide_counts_are_written_and_read_back_and_an_uncounted_key_fails_to_load() {
+        let s = IssueState {
+            correction: Some(Correction::Round),
+            review_counts: [
+                (
+                    Counted::Check(Check::TestReview),
+                    ReviewCount { rounds: 1, kept: 0 },
+                ),
+                (Counted::Round, ReviewCount { rounds: 2, kept: 1 }),
+                (
+                    Counted::Check(Check::PlanReview),
+                    ReviewCount { rounds: 3, kept: 1 },
+                ),
+            ]
+            .into(),
+            unreconciled: code_review_1(),
+            round: Round {
+                reconciling: true,
+                correcting: code_review_1(),
+                ..Round::default()
+            },
+            ..at(Stage::Reviewing)
+        };
+        let written = serde_json::to_value(&s).unwrap();
+        assert_eq!(
+            written["review_counts"],
+            json!({"test-review": {"rounds": 1, "kept": 0},
+                   "review-round": {"rounds": 2, "kept": 1},
+                   "plan-review": {"rounds": 3, "kept": 1}})
+        );
+        assert_eq!(written["unreconciled"], json!(["code-review/1"]));
+        assert_eq!(written["round"]["reconciling"], json!(true));
+        let read: IssueState = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(read, s);
+
+        for key in ["design-sync", "code-review"] {
+            let mut unknown = written.clone();
+            unknown["review_counts"] = json!({key: {"rounds": 1, "kept": 0}});
+            assert!(
+                serde_json::from_value::<IssueState>(unknown).is_err(),
+                "{key} loaded as a counted review"
+            );
+        }
+    }
+
+    // AC: GH-87 Maintained-twice stop "When a document check maintains applied finding A once and
+    //     the owner revises that document while its correction or recheck runs": the author's
+    //     rerun is handed the check's maintained finding, and the check's next run maintaining
+    //     it stops the issue.
+    #[test]
+    fn a_design_finding_maintained_once_carries_across_the_owners_revision_of_the_design() {
+        let s = drive(
+            at(running("design")),
+            vec![
+                (document("design"), vec!["design-review"]),
+                (doc_issues("design-review"), vec!["design"]),
+                (
+                    revised("design", &json!([apply("I001", None)])),
+                    vec!["design-review"],
+                ),
+                (
+                    doc_reconciled("design-review", "maintained"),
+                    vec!["design"],
+                ),
+                (
+                    Fact::OwnerRevised {
+                        author: Step::Design,
+                    },
+                    vec!["design"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(s.check, None);
+        assert_eq!(s.carried_check(Step::Design), Some(Check::DesignReview));
+        let (s, filed) = drive_filing(
+            s,
+            vec![(
+                revised("design", &json!([apply("I001", None)])),
+                vec!["design-review"],
+            )],
+            Limits::default(),
+        );
+        assert_eq!(filed, [("design-review".to_owned(), Some(3))]);
+        let s = drive(
+            s,
+            vec![(
+                doc_reconciled("design-review", "maintained"),
+                vec!["exception"],
+            )],
+            Limits::default(),
+        );
+        assert_unsettled(&s, "design-review", &["design-review"]);
+    }
+
+    // AC: GH-87 Maintained-twice stop "The same holds when the lead's redesign sends the issue to
+    //     an earlier document while that check is open": the plan review's maintained finding is
+    //     the plan author's to judge again, not the design author's.
+    #[test]
+    fn a_redesign_while_the_plan_review_carries_a_maintained_finding_hands_it_to_the_plan_author() {
+        let s = drive(
+            at(running("work-plan")),
+            vec![
+                (document("work-plan"), vec!["plan-review"]),
+                (doc_issues("plan-review"), vec!["work-plan"]),
+                (
+                    revised("work-plan", &json!([apply("I001", None)])),
+                    vec!["plan-review"],
+                ),
+                (
+                    doc_reconciled("plan-review", "maintained"),
+                    vec!["work-plan"],
+                ),
+                (
+                    Fact::Stuck {
+                        step: Step::WorkPlan,
+                        unit: None,
+                    },
+                    vec!["exception"],
+                ),
+                (redesign(), vec!["design"]),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(s.carried_check(Step::Design), None);
+        assert_eq!(s.carried_check(Step::WorkPlan), Some(Check::PlanReview));
+        let s = drive(
+            s,
+            vec![
+                (document("design"), vec!["design-review"]),
+                (doc_pass("design-review"), vec!["design-sync"]),
+                (
+                    synced("SKIPPED"),
+                    vec!["commit after design-sync", "test-design"],
+                ),
+                (
+                    done(
+                        "test-design",
+                        json!({"status": "completed", "feature": "f",
+                        "generatedFiles": {"integration": "tests/export.int.test.ts", "fixtureE2e": null, "serviceE2e": null}}),
+                    ),
+                    vec!["work-plan"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_eq!(s.carried_check(Step::WorkPlan), Some(Check::PlanReview));
+        let s = drive(
+            s,
+            vec![
+                (
+                    revised("work-plan", &json!([apply("I001", None)])),
+                    vec!["plan-review"],
+                ),
+                (
+                    doc_reconciled("plan-review", "maintained"),
+                    vec!["exception"],
+                ),
+            ],
+            Limits::default(),
+        );
+        assert_unsettled(&s, "plan-review", &["plan-review"]);
+    }
+
+    fn test_review_reconciled(status: &str) -> Fact {
+        done(
+            "test-review",
+            json!({"status": "pass", "testFiles": [], "reviewBasis": "skeleton",
+                   "prior_feedback_reconciliation":
+                   [{"id": "T001", "prior_disposition": "apply", "status": status, "evidence": "e"}]}),
+        )
+    }
+
+    /// A small issue whose test review raised T001, the executor applied it, and the test review's
+    /// recheck (round 2) maintained it once; the executor is handed it again.
+    fn small_issue_test_review_maintained_once() -> IssueState {
+        drive(
+            IssueState {
+                scale: Some(Scale::Small),
+                ..at(running("implement"))
+            },
+            vec![
+                (implemented(true), vec!["test-review"]),
+                (test_review_findings(), vec!["review-response"]),
+                (answered(&json!([apply("T001", None)])), vec!["test-review"]),
+                (
+                    test_review_reconciled("maintained"),
+                    vec!["review-response"],
+                ),
+            ],
+            Limits::default(),
+        )
+    }
+
+    fn revise_the_implementation() -> Fact {
+        Fact::OwnerRevised {
+            author: Step::Implement,
+        }
+    }
+
+    // AC: GH-87 Maintained-twice stop "When a small issue's test review maintains applied finding
+    //     A once and the owner revises the implementation while the test review's correction or
+    //     recheck runs": the test review follows the rerun even when it reports
+    //     `requiresTestReview: false`, filed as the previous count plus one, reconciling A; a
+    //     maintain stops the issue, a resolve files the full review as the next round, and once
+    //     that clears the small issue goes to quality.
+    #[test]
+    fn a_small_issues_test_review_carries_its_maintained_finding_across_the_owners_revision() {
+        let none = Limits::default();
+        // Revised while the executor corrects T001 again: the test review's count stood at 2.
+        let during_correction = drive(
+            small_issue_test_review_maintained_once(),
+            vec![(revise_the_implementation(), vec!["implement"])],
+            none,
+        );
+        // Revised while the recheck of that correction runs: the count stood at 3.
+        let during_recheck = drive(
+            small_issue_test_review_maintained_once(),
+            vec![
+                (answered(&json!([apply("T001", None)])), vec!["test-review"]),
+                (revise_the_implementation(), vec!["implement"]),
+            ],
+            none,
+        );
+        for (revised_at, before, reconciliation) in
+            [(during_correction, 2, 3), (during_recheck, 3, 4)]
+        {
+            assert_eq!(
+                revised_at.count(Counted::Check(Check::TestReview)).rounds,
+                before
+            );
+            let (s, filed) = drive_filing(
+                revised_at,
+                vec![(implemented(false), vec!["test-review"])],
+                none,
+            );
+            assert_eq!(filed, [("test-review".to_owned(), Some(reconciliation))]);
+            assert!(s.test_review_carried);
+            assert!(!s.first_review(Step::TestReview));
+
+            let maintained = drive(
+                s.clone(),
+                vec![(test_review_reconciled("maintained"), vec!["exception"])],
+                none,
+            );
+            assert_unsettled(&maintained, "test-review", &["test-review"]);
+
+            let (resolved, filed) = drive_filing(
+                s,
+                vec![(test_review_reconciled("resolved"), vec!["test-review"])],
+                none,
+            );
+            assert_eq!(
+                filed,
+                [("test-review".to_owned(), Some(reconciliation + 1))]
+            );
+            assert!(!resolved.test_review_carried);
+            assert!(resolved.first_review(Step::TestReview));
+            assert_eq!(
+                resolved.count(Counted::Check(Check::TestReview)),
+                ReviewCount {
+                    rounds: reconciliation + 1,
+                    kept: 0
+                }
+            );
+            let s = drive(resolved, vec![(test_review_pass(), vec!["quality"])], none);
+            assert_eq!(
+                s.count(Counted::Check(Check::TestReview)),
+                ReviewCount::default()
+            );
+        }
     }
 }

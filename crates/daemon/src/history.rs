@@ -856,13 +856,11 @@ fn result_of(l: &Launch, all: &[Launch], item: Option<&Item>) -> RunResult {
     }
 }
 
-/// The findings handed to the step under way: a check's, the round's reviews', or the pull
-/// request's new comments.
-fn judging(record: &IssueRecord) -> Option<usize> {
-    record
-        .flow
-        .correcting()
-        .then(|| crate::handoff::handed(record).len())
+/// The findings handed to `step` under way: a check's, the round's reviews', the pull request's
+/// new comments, or the maintained findings its document's check carries.
+fn judging(record: &IssueRecord, step: Step) -> Option<usize> {
+    (record.flow.correcting() || record.flow.carried_check(step).is_some())
+        .then(|| crate::handoff::handed(record, step).len())
 }
 
 /// The findings a check left open: what it raised and, on a re-review, the applied findings it
@@ -1060,10 +1058,9 @@ fn detail(item: Option<&Item>, record: Option<&IssueRecord>, view: TaskView) -> 
         }
         _ => {}
     }
-    let receiving = item.front.step == Step::ReviewResponse
-        || (item.front.step.document().is_some() && record.is_some_and(|r| r.flow.correcting()));
+    let receiving = item.front.step == Step::ReviewResponse || item.front.step.document().is_some();
     if receiving && matches!(item.front.status, Status::Open | Status::Doing) {
-        d.judging = record.and_then(judging);
+        d.judging = record.and_then(|r| judging(r, item.front.step));
     }
     let tasks = record.map_or(&[][..], |r| r.flow.tasks.as_slice());
     if item.front.step == Step::Decompose && view.installed && !tasks.is_empty() {
@@ -1257,17 +1254,17 @@ mod tests {
             Review::CodeReview { unit: 2 },
         ]
         .into();
-        assert_eq!(judging(&round), Some(4));
+        assert_eq!(judging(&round, Step::ReviewResponse), Some(4));
 
         let mut document = with_findings(None, &[("design-review", 2), ("prd-review", 5)]);
         document.flow.check = Some(Check::DesignReview);
-        assert_eq!(judging(&document), Some(2));
+        assert_eq!(judging(&document, Step::Design), Some(2));
 
         let comments = with_findings(
             Some(Correction::PrComments),
             &[("comments", 3), ("code-review/1", 1)],
         );
-        assert_eq!(judging(&comments), Some(3));
+        assert_eq!(judging(&comments, Step::ReviewResponse), Some(3));
     }
 
     // Behavior: a judgment the factory rejected (its item failed) settles no comment; the

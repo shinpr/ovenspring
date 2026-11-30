@@ -157,9 +157,13 @@ fn belongs_to(d: &FindingDisposition, key: &str) -> bool {
     review.is_none() || d.review.is_none() || d.review == review
 }
 
-/// The findings handed to a step that it leaves without a disposition.
-pub(crate) fn undisposed(record: &IssueRecord, dispositions: &[FindingDisposition]) -> Vec<String> {
-    handed(record)
+/// The findings handed to `step` that it leaves without a disposition.
+pub(crate) fn undisposed(
+    record: &IssueRecord,
+    step: Step,
+    dispositions: &[FindingDisposition],
+) -> Vec<String> {
+    handed(record, step)
         .into_iter()
         .filter_map(|(key, f)| {
             let id = f.get("id").and_then(Value::as_str)?.to_owned();
@@ -269,8 +273,9 @@ fn correction_ref(record: &IssueRecord) -> String {
     }
 }
 
-/// The checks whose findings the current correction answers, by output key.
-fn corrected_checks(record: &IssueRecord) -> Vec<String> {
+/// The checks whose findings `step` answers, by output key: the current correction's, or with no
+/// correction open, the check of the document `step` writes that carries a maintained finding.
+fn corrected_checks(record: &IssueRecord, step: Step) -> Vec<String> {
     let flow = &record.flow;
     match flow.corrected() {
         Some(Corrected::Round) => flow
@@ -282,7 +287,11 @@ fn corrected_checks(record: &IssueRecord) -> Vec<String> {
         Some(Corrected::PrComments) if comments_checked(flow) => vec![COMMENTS_CHECK.to_owned()],
         Some(Corrected::PrComments) => vec![COMMENTS.to_owned()],
         Some(Corrected::Check(check)) => vec![check.step().to_string()],
-        None => vec![],
+        None => flow
+            .carried_check(step)
+            .map(|check| check.step().to_string())
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -306,14 +315,14 @@ fn maintained_findings(record: &IssueRecord, key: &str) -> Option<Vec<Value>> {
     )
 }
 
-/// The findings handed to the step that judges them, each as its check returned it, by output
+/// The findings handed to `step`, which judges them, each as its check returned it, by output
 /// key: a check's new findings, or the findings its correction re-review maintained with the
 /// reconciliation entry. A round's findings name their review, since its code reviews number
 /// their findings alike.
-pub(crate) fn handed(record: &IssueRecord) -> Vec<(String, Value)> {
+pub(crate) fn handed(record: &IssueRecord, step: Step) -> Vec<(String, Value)> {
     let round = record.flow.corrected() == Some(Corrected::Round);
     let mut out = Vec::new();
-    for key in corrected_checks(record) {
+    for key in corrected_checks(record, step) {
         let found = maintained_findings(record, &key)
             .unwrap_or_else(|| record.findings.get(&key).cloned().unwrap_or_default());
         for mut f in found {
@@ -367,9 +376,9 @@ fn executor_applied(record: &IssueRecord, owner: CorrectionOwner) -> Value {
     Value::Array(out)
 }
 
-/// `correction_findings`: the findings a step judges and corrects.
-fn correction_findings(record: &IssueRecord) -> Value {
-    Value::Array(handed(record).into_iter().map(|(_, f)| f).collect())
+/// `correction_findings`: the findings `step` judges and corrects.
+fn correction_findings(record: &IssueRecord, step: Step) -> Value {
+    Value::Array(handed(record, step).into_iter().map(|(_, f)| f).collect())
 }
 
 /// The work an executor's scope is: the task file, or a small issue's direct scope.
@@ -460,11 +469,12 @@ impl Ctx<'_> {
 
     fn author_findings(&self) -> Option<Entry> {
         let r = self.record;
-        r.flow.correcting().then(|| {
+        let step = self.filing.step;
+        (r.flow.correcting() || r.flow.carried_check(step).is_some()).then(|| {
             Entry::Json(if r.flow.corrected() == Some(Corrected::Round) {
                 executor_applied(r, CorrectionOwner::Author)
             } else {
-                correction_findings(r)
+                correction_findings(r, step)
             })
         })
     }
@@ -589,7 +599,7 @@ impl Ctx<'_> {
         } else if step == Step::ReviewResponse {
             v.push((
                 "correction_findings",
-                Some(Entry::Json(correction_findings(r))),
+                Some(Entry::Json(correction_findings(r, step))),
             ));
         } else if step == Step::Quality && r.flow.correction.is_some() {
             v.push((
@@ -685,14 +695,9 @@ impl Ctx<'_> {
     fn review_scope(&self, v: &mut Entries) {
         let step = self.filing.step;
         let r = self.record;
-        // A test review's first run has a new subject: a task or a correction. A review round's
-        // first reviews review the change as built; an earlier round's output kept under the same
-        // key judged an earlier change.
-        let initial = matches!(
-            step,
-            Step::TestReview | Step::CodeReview | Step::SecurityReview
-        ) && self.filing.round <= Some(1);
-        if initial {
+        // A first review has a new subject: a task, or the change as built. An earlier output kept
+        // under the same key judged earlier work.
+        if r.flow.first_review(step) {
             return;
         }
         if step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments) {
@@ -863,7 +868,7 @@ fn changed_between(worktree: &Path, before: &str, after: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use ovenspring_core::flow::Correction;
+    use ovenspring_core::flow::{Correction, Round};
     use ovenspring_core::output::Review;
     use serde_json::json;
 
@@ -910,7 +915,7 @@ mod tests {
             .outputs
             .insert("security-review".into(), output.display().to_string());
 
-        let handed: Vec<(String, String)> = handed(&record)
+        let handed: Vec<(String, String)> = handed(&record, Step::ReviewResponse)
             .into_iter()
             .map(|(key, f)| (key, f["id"].as_str().unwrap().to_owned()))
             .collect();
@@ -988,16 +993,17 @@ mod tests {
         record
             .findings
             .insert("code-review/1".into(), vec![json!({"id": "F001"})]);
-        let inputs = |round: u32| {
+        // The build's first run of its round, then its recheck after a correction.
+        let inputs = |record: &IssueRecord| {
             let filing = Filing {
                 step: Step::CodeReview,
                 role: Role::Reviewer,
-                round: Some(round),
+                round: Some(record.flow.round.number),
                 unit: Some(1),
                 task: None,
             };
             Ctx {
-                record: &record,
+                record,
                 filing: &filing,
                 issue: "issues/ACME-1.md",
                 base: "main",
@@ -1007,10 +1013,15 @@ mod tests {
             .inputs()
         };
 
-        let first: Vec<&str> = inputs(1).into_iter().map(|(field, _)| field).collect();
+        record.flow.round.number = 1;
+        let first: Vec<&str> = inputs(&record)
+            .into_iter()
+            .map(|(field, _)| field)
+            .collect();
         assert_eq!(first, ["governingDocuments", "implementationFiles"]);
 
-        let feedback = inputs(2)
+        record.flow.round.number = 2;
+        let feedback = inputs(&record)
             .into_iter()
             .find_map(|(field, entry)| match (field, entry) {
                 ("prior_feedback", Entry::Json(v)) => Some(v),
@@ -1019,5 +1030,170 @@ mod tests {
             .expect("a recheck receives prior_feedback");
         assert_eq!(feedback[0]["id"], "F001");
         assert_eq!(feedback[0]["disposition"], "apply");
+    }
+
+    // AC: GH-87 Maintained-twice stop "When the round's re-review maintains applied finding A
+    //     once and the work is sent back …" and "When that reconciliation resolves A …": after a
+    //     rebuild, the round's carried reconciliation receives A with the executor's disposition,
+    //     and the full round that follows reviews the rebuilt change without it, whatever round
+    //     number either carries.
+    #[test]
+    fn a_rebuilt_changes_carried_reconciliation_gets_the_dispositions_and_its_full_round_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, value: serde_json::Value| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, value.to_string()).unwrap();
+            path.display().to_string()
+        };
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        // The run that maintained F001 before the send-back, and the executor's last judgment.
+        let review = write(
+            "code-review.json",
+            json!({"verdict": "pass", "findings": [], "limitations": [],
+                   "prior_feedback_reconciliation": [{"id": "F001", "prior_disposition": "apply",
+                                                      "status": "maintained", "evidence": "e"}]}),
+        );
+        let response = write(
+            "review-response.json",
+            json!({"status": "completed", "taskName": "t", "changeSummary": "Escape commas",
+                   "requiresTestReview": false,
+                   "dispositions": [{"id": "F001", "disposition": "apply", "reason": "a.ts:1 breaks AC-1",
+                                     "review": "code-review/1"}]}),
+        );
+        record.outputs.insert("code-review/1".into(), review);
+        record.outputs.insert("review-response".into(), response);
+        record
+            .findings
+            .insert("code-review/1".into(), vec![json!({"id": "F001"})]);
+        record.flow.correction = Some(Correction::Round);
+        let inputs = |record: &IssueRecord, round: u32| {
+            let filing = Filing {
+                step: Step::CodeReview,
+                role: Role::Reviewer,
+                round: Some(round),
+                unit: Some(1),
+                task: None,
+            };
+            Ctx {
+                record,
+                filing: &filing,
+                issue: "issues/ACME-1.md",
+                base: "main",
+                worktree: dir.path(),
+                prior_runs: &[],
+            }
+            .inputs()
+        };
+
+        record.flow.round = Round {
+            reconciling: true,
+            ..Round::default()
+        };
+        assert!(!record.flow.first_review(Step::CodeReview));
+        let feedback = inputs(&record, 3)
+            .into_iter()
+            .find_map(|(field, entry)| match (field, entry) {
+                ("prior_feedback", Entry::Json(v)) => Some(v),
+                _ => None,
+            })
+            .expect("the carried reconciliation receives prior_feedback");
+        assert_eq!(feedback.as_array().map(Vec::len), Some(1));
+        assert_eq!(feedback[0]["id"], "F001");
+        assert_eq!(feedback[0]["disposition"], "apply");
+        assert_eq!(feedback[0]["reason"], "a.ts:1 breaks AC-1");
+
+        record.flow.round = Round {
+            number: 1,
+            ..Round::default()
+        };
+        assert!(record.flow.first_review(Step::CodeReview));
+        let full: Vec<&str> = inputs(&record, 4)
+            .into_iter()
+            .map(|(field, _)| field)
+            .collect();
+        assert_eq!(full, ["governingDocuments", "implementationFiles"]);
+    }
+
+    // AC: GH-87 Maintained-twice stop "When a small issue's test review maintains applied finding
+    //     A once and the owner revises the implementation …": the test review's carried
+    //     reconciliation receives A with the executor's judgment kept apart under
+    //     `test-review-judgment`, and the full review that follows it receives none.
+    #[test]
+    fn a_test_reviews_carried_reconciliation_gets_the_executors_judgment_and_its_full_review_none()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, value: serde_json::Value| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, value.to_string()).unwrap();
+            path.display().to_string()
+        };
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        // The recheck that maintained T001 before the owner's revision, and the executor's last
+        // judgment of it; the rerun implementation wrote neither.
+        let review = write(
+            "test-review.json",
+            json!({"status": "pass", "testFiles": [], "reviewBasis": "skeleton",
+                   "prior_feedback_reconciliation": [{"id": "T001", "prior_disposition": "apply",
+                                                      "status": "maintained", "evidence": "e"}]}),
+        );
+        let judgment = write(
+            "test-review-judgment.json",
+            json!({"status": "completed", "taskName": "t", "changeSummary": "Assert the CSV header",
+                   "requiresTestReview": false,
+                   "dispositions": [{"id": "T001", "disposition": "apply",
+                                     "reason": "the test never reads the header"}]}),
+        );
+        record.outputs.insert("test-review".into(), review);
+        record
+            .outputs
+            .insert("test-review-judgment".into(), judgment);
+        record
+            .findings
+            .insert("test-review".into(), vec![json!({"id": "T001"})]);
+        record.flow.check = Some(ovenspring_core::step::Check::TestReview);
+        record.flow.review_round = 1;
+        let inputs = |record: &IssueRecord, round: u32| {
+            let filing = Filing {
+                step: Step::TestReview,
+                role: Role::Reviewer,
+                round: Some(round),
+                unit: None,
+                task: None,
+            };
+            Ctx {
+                record,
+                filing: &filing,
+                issue: "issues/ACME-1.md",
+                base: "main",
+                worktree: dir.path(),
+                prior_runs: &[],
+            }
+            .inputs()
+        };
+
+        record.flow.test_review_carried = true;
+        let feedback = inputs(&record, 3)
+            .into_iter()
+            .find_map(|(field, entry)| match (field, entry) {
+                ("prior_feedback", Entry::Json(v)) => Some(v),
+                _ => None,
+            })
+            .expect("the carried reconciliation receives prior_feedback");
+        assert_eq!(feedback.as_array().map(Vec::len), Some(1));
+        assert_eq!(feedback[0]["id"], "T001");
+        assert_eq!(feedback[0]["disposition"], "apply");
+        assert_eq!(feedback[0]["reason"], "the test never reads the header");
+
+        record.flow.test_review_carried = false;
+        let full: Vec<&str> = inputs(&record, 4)
+            .into_iter()
+            .map(|(field, _)| field)
+            .collect();
+        assert!(
+            !full
+                .iter()
+                .any(|f| ["prior_feedback", "previous_review", "change_to_review"].contains(f)),
+            "the full review is handed an earlier judgment: {full:?}"
+        );
     }
 }
