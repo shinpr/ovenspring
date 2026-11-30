@@ -10,12 +10,11 @@
 
 ## Background and Context
 
-### Prerequisite ADRs
+### Prerequisite Documents
 
-List the accepted ADRs that govern the changed responsibility, including accepted common (cross-cutting) ADRs, and verify this design aligns with each recorded decision.
+List the merged PRDs and ADRs that govern the changed responsibility, including the PRDs the requirement context names and the PRDs and accepted ADRs that apply across the product, and the merged Design Docs that describe it. Verify this design aligns with each PRD and ADR.
 
-- [docs/adr/ADR-XXXX.md]: [Related decision items]
-- Reference common technical ADRs when applicable
+- [docs/prd/..., docs/adr/..., or docs/design/... path]: [what this design takes from it]
 
 ### External Resources Used
 
