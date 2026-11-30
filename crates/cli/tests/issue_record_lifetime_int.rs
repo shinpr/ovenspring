@@ -950,6 +950,13 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
     );
     f.d.stop_launches();
     complete_sprint_plan(&mut f, &[KEY]);
+    let earlier_calls = filter_calls(&env).len();
+    let judged_since = |key: &str| {
+        filter_calls(&env)
+            .iter()
+            .skip(earlier_calls)
+            .any(|(judged, _)| judged == key)
+    };
     // Filter runs go one at a time in the tracker's order, so a run for the key, listed first,
     // would be logged before the later candidate's.
     report(
@@ -960,18 +967,14 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
             (LATER, BODY),
         ],
     );
-    run_until(&mut f.d, 30, |_| {}, |_| filter_calls(&env).len() == 4);
+    run_until(&mut f.d, 30, |_| {}, |_| judged_since(LATER));
 
     assert_eq!(
         std::fs::read_to_string(snapshot(&env, KEY)).unwrap(),
         rendered(KEY, CHANGED),
         "a proposed key's snapshot is frozen"
     );
-    assert_eq!(
-        filter_calls(&env)[3],
-        (LATER.to_owned(), BODY.to_owned()),
-        "a proposed key is not judged"
-    );
+    assert!(!judged_since(KEY), "a proposed key is not judged");
 }
 
 // AC: same AC as above, "or is still due".
