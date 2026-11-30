@@ -673,14 +673,14 @@ fn enter_proposing(f: &mut Factory, env: &Env) {
     );
 }
 
-/// The lead's open `sprint-plan` item finishes proposing `keys`; one tick takes it in.
-fn complete_sprint_plan(f: &mut Factory, keys: &[&str]) {
+/// The lead's hanging `sprint-plan` launch finishes proposing `keys`, and the daemon takes it in.
+fn complete_sprint_plan(f: &mut Factory, env: &Env, keys: &[&str]) {
     let issues: Vec<(&str, &[&str])> = keys.iter().map(|key| (*key, &[][..])).collect();
-    complete_sprint_plan_with(f, &issues);
+    complete_sprint_plan_with(f, env, &issues);
 }
 
 /// [`complete_sprint_plan`] with each key's dependencies.
-fn complete_sprint_plan_with(f: &mut Factory, issues: &[(&str, &[&str])]) {
+fn complete_sprint_plan_with(f: &mut Factory, env: &Env, issues: &[(&str, &[&str])]) {
     let store = f.d.store();
     let path = store
         .active_items()
@@ -701,7 +701,16 @@ fn complete_sprint_plan_with(f: &mut Factory, issues: &[(&str, &[&str])]) {
     store
         .update_item(&path, |item| item.front.status = Status::Done)
         .unwrap();
-    f.d.tick().unwrap();
+    // Ending only this launch, not every launch, leaves a filter run under way to finish.
+    let release = env
+        .fake_bin
+        .parent()
+        .unwrap()
+        .join("release-none-sprint-plan");
+    std::fs::write(&release, "").unwrap();
+    run_until(&mut f.d, 30, |_| {}, |_| !path.exists());
+    // The next proposal's launch hangs again.
+    std::fs::remove_file(&release).unwrap();
 }
 
 /// A recovery procedure that works in the checkout and waits for `go`, for at most a minute, so a
@@ -933,8 +942,7 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
     );
     assert_eq!(filter_calls(&env)[2].0, OTHER);
 
-    f.d.stop_launches();
-    complete_sprint_plan(&mut f, &[]);
+    complete_sprint_plan(&mut f, &env, &[]);
 
     assert_eq!(
         std::fs::read_to_string(snapshot(&env, KEY)).unwrap(),
@@ -948,8 +956,7 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
         |_| {},
         |d| d.sprint().unwrap().unwrap().stage == SprintStage::Proposing,
     );
-    f.d.stop_launches();
-    complete_sprint_plan(&mut f, &[KEY]);
+    complete_sprint_plan(&mut f, &env, &[KEY]);
     let earlier_calls = filter_calls(&env).len();
     let judged_since = |key: &str| {
         filter_calls(&env)
@@ -1245,8 +1252,7 @@ fn a_held_issue_merged_after_plan_done_is_filed_in_the_new_sprint_without_a_new_
     let env = Env::new();
     let mut f = held_in_sprint(&env);
     enter_proposing(&mut f, &env);
-    f.d.stop_launches();
-    complete_sprint_plan(&mut f, &[KEY, OTHER]);
+    complete_sprint_plan(&mut f, &env, &[KEY, OTHER]);
     assert_eq!(
         f.d.sprint().unwrap().unwrap().stage,
         SprintStage::AwaitingApproval
@@ -1266,8 +1272,7 @@ fn a_held_issue_merged_during_the_planners_run_is_filed_in_the_new_sprint_withou
 
     merge_as_owner(&mut f, &env, KEY);
     assert_eq!(f.d.sprint().unwrap().unwrap().stage, SprintStage::Proposing);
-    f.d.stop_launches();
-    complete_sprint_plan(&mut f, &[KEY, OTHER]);
+    complete_sprint_plan(&mut f, &env, &[KEY, OTHER]);
     report(&f, &[(KEY, CHANGED), (OTHER, BODY), (LATER, BODY)]);
 
     assert_filed_as_merged_once_approved(&mut f, &env);
@@ -1288,8 +1293,7 @@ fn the_dependent_of_a_held_issue_canceled_before_approval_learns_of_it_and_the_s
     let env = Env::new();
     let mut f = held_in_sprint(&env);
     enter_proposing(&mut f, &env);
-    f.d.stop_launches();
-    complete_sprint_plan_with(&mut f, &[(KEY, &[]), (OTHER, &[KEY])]);
+    complete_sprint_plan_with(&mut f, &env, &[(KEY, &[]), (OTHER, &[KEY])]);
     assert_eq!(
         f.d.sprint().unwrap().unwrap().stage,
         SprintStage::AwaitingApproval
@@ -1641,8 +1645,7 @@ fn an_unremovable_run_file_holds_only_its_key_and_stops_the_sprint_on_the_second
         })
     };
     enter_proposing(&mut f, &env);
-    f.d.stop_launches();
-    complete_sprint_plan(&mut f, &[KEY, OTHER]);
+    complete_sprint_plan(&mut f, &env, &[KEY, OTHER]);
     let proposal =
         f.d.decisions()
             .unwrap()
