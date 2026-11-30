@@ -6,7 +6,8 @@
 //! Governing design: `docs/design/issue-record-lifetime-design.md` (cited below as "Design"),
 //! sections Acceptance Criteria, Test Boundaries › Integration Verification Points, and Verification
 //! Strategy. The design's ACs have no IDs; each test quotes the AC's opening words under its heading.
-//! Requirement context: `docs/prd/oven-spring-prd.md` AC-074, AC-079, SC-6.
+//! Requirement context: `docs/prd/issue-intake-filter-prd.md` AC-074, SC-6;
+//! `docs/prd/dashboard-progress-prd.md` AC-079.
 //!
 //! Proof contract for every test here:
 //! - Entry: a real `ovenspring_daemon::Daemon` driven through `tick` / `run_until` (the

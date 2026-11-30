@@ -5,7 +5,7 @@
 //
 // Governing sources: docs/design/issue-record-lifetime-design.md ("Design"), § Acceptance Criteria >
 // Past work on the dashboard, § Data Contracts > Dashboard API, § Integration Verification Points;
-// docs/prd/oven-spring-prd.md AC-079.
+// docs/prd/dashboard-progress-prd.md AC-079.
 //
 // Proof contract shared by every test here: the production bundle in Chromium (playwright.config.ts),
 // reached through the real router (App.tsx `issues/:key`, `issues/:key/prototype`, `sprints`),

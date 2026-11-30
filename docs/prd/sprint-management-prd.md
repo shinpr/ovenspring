@@ -1,0 +1,74 @@
+# PRD: Plan, run, and review sprints
+
+## Overview
+
+### One-line Summary
+
+Set a product goal, approve a sprint that serves it, and review the results before closing the sprint.
+
+### Background
+
+The product goal guides which issues the factory chooses and what state of the product or its users the sprint aims to reach.
+
+## User Stories
+
+### Use Cases
+
+6. At the end of the sprint the owner receives the sprint review in Slack: key results judged and the retrospective's agreement changes. The owner replies with what they think of the result, or closes the sprint; closing lets the review's agreement and knowledge changes merge and approves nothing else, the next sprint least of all. The next sprint is proposed on its own, from what the sprint showed and what the owner said about it, and starts when the owner approves that proposal.
+
+### User Journey Diagram
+
+```mermaid
+journey
+    title Owner journey through one sprint
+    section Set up
+      Install the binary and start it in a repository: 3: Owner
+      Connect tracker and Slack, choose roles: 3: Owner
+    section Sprint
+      Approve the proposed sprint in Slack: 4: Owner
+      Answer a spec question in Slack: 4: Owner
+      Approve a held merge after a preview: 4: Owner
+      Glance at the dashboard: 5: Owner
+    section Review
+      Read the sprint review and close the sprint: 4: Owner
+      Download the sprint records: 4: Owner
+```
+
+## Functional Requirements
+
+All requirements below are `desired-future`.
+
+### MVP Requirements
+
+- [ ] **Set the product goal and plan a sprint**
+  - AC-015: When no sprint is running and the product goal is set, then the lead proposes a sprint from the product goal and every open issue intake admits (AC-072): one purpose, stated as the state of the product or its users it reaches, the issues it needs, their dependencies, and key results that judge that state, never the work; what each issue requires is settled in that issue's own steps. The proposal reaches the owner in Slack. A proposal with no issue starts no sprint; the owner is told what is missing, and the lead proposes again once intake admits an open issue.
+  - AC-056: The product goal is shown in the same place on every dashboard screen after setup, whose last step sets it first, and the owner rewrites it there; the next sprint proposal uses the goal as it stands, and the running sprint continues.
+  - AC-057: Every agent launch receives the product goal and the current sprint's purpose, and every message that proposes or reviews a sprint states the product goal it serves.
+  - AC-016: When the owner approves a sprint proposal in Slack, then the sprint starts and its independent issues run in parallel, each on its own branch and worktree.
+  - AC-017: When the owner answers a sprint proposal with anything other than approval, then the lead revises the proposal from that answer.
+
+- [ ] **Review and close a sprint**
+  - AC-041: When every issue of the sprint has merged, been held for the owner, or been dropped, then the analyzer collects the facts, the lead judges each key result, and reviews the working agreements; the owner receives it as one review in Slack. The owner replies or closes the sprint: a reply about how the factory works revises the review's agreement changes, a reply about what to build next reaches the next sprint's proposal, and closing ends the sprint; the next sprint starts as AC-015 describes.
+  - AC-042: When the owner closes the sprint, then the changed working agreements reach the base branch before the next sprint starts.
+  - AC-070: The sprint review keeps the factory's knowledge, as it keeps the working agreements: facts about the product, its code or its environment that change how the factory acts there and that the code and documents do not show, learned from the sprint's failures, from what the owner told the factory, and from research. Each sprint it keeps, rewrites or drops each file by what the sprint showed of it (whether the work there read it, whether it held, whether what it describes still exists) and by the owner's reply to the review, and adds only what later work needs. Every launch reads the knowledge that bears on a choice before making it. Its changes reach the base branch through the same pull request as the working agreements, each in the folder the owner set to fit the repository's layout (`.ovenspring/knowledge` and `.ovenspring/agreements` when none is set), and the next sprint is proposed once it merges.
+
+## Non-Functional Requirements
+
+### Scalability
+
+- Issues run in parallel up to the limits the owner configures, each with its own worktree, port and local data.
+
+## Appendix
+
+### References
+
+- [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
+- [Install the factory and start a repository](install-and-set-up-prd.md#mvp-requirements)
+- [Filter the issues available for a proposal](issue-intake-filter-prd.md#mvp-requirements)
+- [Track the sprint from the dashboard](dashboard-progress-prd.md#mvp-requirements)
+- [Owner approvals in Slack](owner-decisions-in-slack-prd.md#mvp-requirements)
+- [Hold changes to working agreements and knowledge](merge-gate-prd.md#mvp-requirements)
+
+### Glossary
+
+- **Working agreements**: what the team learned about its own work, reviewed at every retrospective.

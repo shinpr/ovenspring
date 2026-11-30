@@ -15,8 +15,8 @@ Because one key can now have several runs, everything that used to find an issue
 
 ### Requirement Convergence
 
-- **Outcome**: N/A, covered by PRD `docs/prd/oven-spring-prd.md` (AC-074, AC-079, Success Criterion 6).
-- **Non-Goals**: N/A, covered by PRD `docs/prd/oven-spring-prd.md` (Future / Out of Scope: "Migrating, or staying compatible with, state written by earlier versions").
+- **Outcome**: N/A, covered by PRDs `docs/prd/issue-intake-filter-prd.md` (AC-074, Success Criterion 6) and `docs/prd/dashboard-progress-prd.md` (AC-079).
+- **Non-Goals**: N/A, covered by PRD `docs/prd/oven-spring-product-wide-prd.md` (Future / Out of Scope: "Migrating, or staying compatible with, state written by earlier versions").
 - **Left open by the owner**: None. The owner approved the PRD with no message (`sources/answers/GH-81-prd-46.md`).
 - **Owner's authorization for a factory file**: asked whether this issue's work may change the facts step's Inputs (`factory/steps/facts.md`) so that it reads ended issues' records from the sprint's history, the owner answered: "Yes, go ahead with the change. But the proposed wording is wrong, so leave it out of the design doc." (`sources/answers/GH-81-spec-47.md`). The design therefore authorizes the change and states only what the step must make the agent read (Selected Design §8). It gives no wording.
 
@@ -621,7 +621,7 @@ None. The owner's words: "State written by earlier versions needs no migration a
 
 ## References
 
-- `docs/prd/oven-spring-prd.md` AC-044, AC-046, AC-067, AC-074, AC-079, SC-6
+- `docs/prd/issue-intake-filter-prd.md` AC-074, SC-6; `docs/prd/dashboard-progress-prd.md` AC-044, AC-079; `docs/prd/record-export-prd.md` AC-046; `docs/prd/factory-recovery-prd.md` AC-067
 - `docs/design/issue-cleanup-design.md`, `docs/design/issue-filter-design.md`, `docs/design/factory-core-design.md`, `docs/design/replacement-work-plan-design.md`, `docs/design/owner-interface-design.md`, `docs/design/owner-replies-design.md` (updated with this design, Selected Design §12)
 - Review findings I001–I009 (`state/sources/handoffs/20261130-010022-design-GH-81-correction_findings.json`) and their remaining questions (`state/sources/handoffs/20261130-070141-design-GH-81-correction_findings.json`, `state/sources/handoffs/20261130-071226-design-GH-81-correction_findings.json`, `state/sources/handoffs/20261130-071815-design-GH-81-correction_findings.json`, `state/sources/handoffs/20261130-073101-design-GH-81-correction_findings.json`, `state/sources/handoffs/20261130-073609-design-GH-81-correction_findings.json`)
 - Cross-document findings Conflict-001 to Conflict-011 and Candidate-001 (`state/sources/handoffs/20261130-074426-design-GH-81-correction_findings.json`)

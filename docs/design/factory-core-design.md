@@ -29,8 +29,8 @@ The factory core takes a sprint from proposal to review and each issue from its 
 
 ### Requirement Convergence
 
-- **Outcome**: N/A — covered by PRD `docs/prd/oven-spring-prd.md`
-- **Non-Goals**: N/A — covered by PRD `docs/prd/oven-spring-prd.md`
+- **Outcome**: N/A — covered by `docs/prd/sprint-management-prd.md`, `docs/prd/issue-design-and-implementation-prd.md`, `docs/prd/code-and-pull-request-review-prd.md`, `docs/prd/merge-gate-prd.md`, `docs/prd/factory-recovery-prd.md`, `docs/prd/agent-configuration-prd.md`
+- **Non-Goals**: N/A — covered by `docs/prd/oven-spring-product-wide-prd.md`, `docs/prd/agent-configuration-prd.md`, `docs/prd/merge-gate-prd.md` (Future / Out of Scope)
 - **Open questions**: None
 
 ### Standards and Assumptions
@@ -762,7 +762,7 @@ N/A — new behavior.
 
 ## References
 
-- PRD `docs/prd/oven-spring-prd.md`; UI Spec `docs/ui-spec/oven-spring-ui-spec.md`; ADR-0001 to ADR-0007
+- [Feature PRD index](../prd/oven-spring-product-wide-prd.md#feature-prds); UI Spec `docs/ui-spec/oven-spring-ui-spec.md`; ADR-0001 to ADR-0007
 - Strict Boundaries, Free Path: https://www.norsica.jp/blog/how-i-design-a-software-factory.md
 - When Better Models Make Old Agent Workflows Worse: https://www.norsica.jp/blog/when-better-models-make-old-agent-workflows-worse.md
 - GitHub REST: merge a pull request, rules for a branch, issue dependencies
