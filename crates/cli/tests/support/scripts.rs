@@ -188,6 +188,23 @@ pub fn history_entry(
     })
 }
 
+/// The text of each item filed for the issue's `step`, oldest first.
+pub fn filed_items(env: &Env, issue: &str, step: &str) -> Vec<String> {
+    env.events()
+        .iter()
+        .filter(|e| e["event"] == "filed" && e["issue"] == issue && e["step"] == step)
+        .filter(|e| e["turn"] != "prepare")
+        .map(|e| {
+            let name = e["item"].as_str().unwrap();
+            let archived = env.state().join(format!("board/archive/{name}.md"));
+            let active = env.state().join(format!("board/active/{name}.md"));
+            std::fs::read_to_string(archived)
+                .or_else(|_| std::fs::read_to_string(active))
+                .unwrap()
+        })
+        .collect()
+}
+
 /// The steps filed for an issue, in order.
 pub fn filed_steps(env: &Env, issue: &str) -> Vec<String> {
     env.events()

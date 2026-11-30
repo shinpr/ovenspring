@@ -33,8 +33,8 @@ use support::fake_github::{ChangeRequest, FakeGitHub, Planned, PlannedReview, fa
 use support::recording::RecordingTracker;
 use support::recording::{RecordingChannel, Sent};
 use support::scripts::{
-    always_passing, designed, filed_steps, implement_run, quality_pass, requiring_test, stage,
-    straight,
+    always_passing, designed, filed_items, filed_steps, implement_run, quality_pass,
+    requiring_test, stage, straight,
 };
 use support::slack_stub::{CHANNEL, SlackStub};
 use support::{Env, QUICK, daemon, daemon_timed, git, push_as_person, run_until, services};
@@ -942,7 +942,7 @@ fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_is
 }
 
 /// ACME-123 and ACME-124 pass every step, except that ACME-123's review response applies its
-/// comment and the fix is committed; the merged base comes in with the next push.
+/// comment and the fix is committed and pushed.
 fn approval_script() -> Value {
     let mut script = straight("ACME-123");
     script.extend(straight("ACME-124"));
@@ -988,22 +988,16 @@ fn github_requiring_one_approval(env: &Env) -> FakeGitHub {
     gh
 }
 
-/// Reviews of `pr` were requested again from both reviewers after each push but the first, and
-/// never before it; `pr` was not merged without an approval.
-/// ACME-123's last push came after ACME-124's merge, so its head already holds the new base.
-fn pushed_after_base_merge(env: &Env) -> bool {
-    let events = env.events();
-    let last = |event: &str, issue: &str| {
-        events
-            .iter()
-            .rposition(|e| e["event"] == event && e["issue"] == issue)
-    };
-    matches!(
-        (last("pushed", "ACME-123"), last("merged", "ACME-124")),
-        (Some(push), Some(merge)) if push > merge
-    )
+/// How many times ACME-123 was pushed.
+fn pushes_of_acme_123(env: &Env) -> usize {
+    env.events()
+        .iter()
+        .filter(|e| e["event"] == "pushed" && e["issue"] == "ACME-123")
+        .count()
 }
 
+/// Reviews of `pr` were requested again from both reviewers after the review response's push and
+/// never before the first push; `pr` was not merged without an approval.
 fn assert_reviews_rerequested_after_pushes_and_no_merge(env: &Env, gh: &FakeGitHub, pr: u64) {
     let events = env.events();
     let pushes: Vec<usize> = events
@@ -1018,13 +1012,12 @@ fn assert_reviews_rerequested_after_pushes_and_no_merge(env: &Env, gh: &FakeGitH
         .filter(|(_, e)| e["event"] == "review-requested" && e["issue"] == "ACME-123")
         .map(|(i, _)| i)
         .collect();
-    // The first push, then the review response's, which brings in the base ACME-124's merge moved;
-    // when that merge lands after the push, the gate sends it back to push once more for the base.
-    assert!(pushes.len() >= 2, "{pushes:?}");
+    // The first push, then the review response's; ACME-124's merge brings no push of its own.
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
     assert_eq!(
         requested.len(),
-        pushes.len() - 1,
-        "asked again on each push after the first"
+        1,
+        "asked again on the push after the first"
     );
     assert!(
         !filed_steps(env, "ACME-123").contains(&"merge-base".to_string()),
@@ -1085,8 +1078,8 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
     .unwrap();
     d.begin_issue(&support::new_issue("ACME-124", "Import orders", vec![]))
         .unwrap();
-    // ACME-123 waits on a head that already holds ACME-124's merge; otherwise the push bringing the
-    // base in would still come and dismiss the approvals given below.
+    // Whichever order the two land in, ACME-124's merge does not push ACME-123 again, so the
+    // approvals given below stay on the head they were given for.
     run_until(
         &mut d,
         60,
@@ -1094,7 +1087,7 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
         |d| {
             stage(d, "ACME-123") == Stage::WaitingReview
                 && stage(d, "ACME-124") == Stage::Merged
-                && pushed_after_base_merge(&env)
+                && pushes_of_acme_123(&env) == 2
         },
     );
 
@@ -4125,24 +4118,6 @@ fn archived_paths(env: &Env, issue: &str, step: &str) -> Vec<std::path::PathBuf>
         .map(|e| {
             env.state()
                 .join(format!("board/archive/{}.md", e["item"].as_str().unwrap()))
-        })
-        .collect()
-}
-
-/// The items filed for the issue's `step`, as the archive holds them, in the order they were
-/// filed.
-fn filed_items(env: &Env, issue: &str, step: &str) -> Vec<String> {
-    env.events()
-        .iter()
-        .filter(|e| e["event"] == "filed" && e["issue"] == issue && e["step"] == step)
-        .filter(|e| e["turn"] != "prepare")
-        .map(|e| {
-            let name = e["item"].as_str().unwrap();
-            let archived = env.state().join(format!("board/archive/{name}.md"));
-            let active = env.state().join(format!("board/active/{name}.md"));
-            std::fs::read_to_string(archived)
-                .or_else(|_| std::fs::read_to_string(active))
-                .unwrap()
         })
         .collect()
 }

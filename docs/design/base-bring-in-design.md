@@ -138,7 +138,7 @@ Each time another issue merges, every pull request waiting to merge is pushed ag
 | docs/design/factory-core-design.md (AC-026 push and gate, Gate `View`, `GitHub` trait, Commits, Issue states, Merge gate steps 1/2/4, Integration Verification Points) | The design specified the behavior AC-082 replaces | transform | Rewritten in this design change (design sync Conflict-001–005): `View` has `behind` and no `contains_base`; the trait names `open_pull_for_branch`; pushes bring in a base only at the opening or after the gate's return for GitHub's conflict or `BEHIND`; the gate and merge call no longer require the base; the two-issue and intervention scenarios follow AC-082. The implementation needs no further edit there. | docs/design/factory-core-design.md § Acceptance Criteria > Issue, § Main Components (Gate; GitHub and tracker clients), § Commits, § Issue states, § Merge gate, § Integration Verification Points |
 | crates/cli/tests/merge_gate_int.rs (base-move tests) | Tests that assert the replaced behavior | transform | Rewritten to the AC-082 behavior, as listed in Test Boundaries. | crates/cli/tests/merge_gate_int.rs:70-138, :152-209 |
 | crates/daemon/src/pulls.rs:poll_pull_request (ReadyForOwner) | merge.by = owner | preserve | `ReadyForOwner` is not gated again: the owner merges or updates the branch on GitHub. Before that point, the gate's `Return::Push` follows GitHub's answer in either setting, because AC-082 applies to every issue branch. | crates/daemon/src/pulls.rs:357-380 |
-| crates/daemon/src/pulls.rs:gate_view, failed_checks (rules and held diff read for `config.repo.base_branch`) | Required checks and held categories of a pull request whose target changed | preserve | Unchanged by AC-082. These reads decide what the factory checks, not when it brings in the base, and this design leaves them as they are. | crates/daemon/src/pulls.rs:277-282, :713-753 |
+| crates/daemon/src/pulls.rs:gate_view, failed_checks (rules read for `config.repo.base_branch`; held diff) | Required checks and held categories of a pull request whose target changed | preserve rules; held diff follows the target | Required-check rules are unchanged by AC-082. The held diff is taken from the target GitHub names (`target_of`), in the gate and in the owner's approval request, because once a retargeted pull request is supported the configured-base diff omits what merging into that target changes (AC-014, AC-028). | crates/daemon/src/pulls.rs `gate_view`, `changed_paths`; crates/daemon/src/owner.rs `merge_request_content` |
 
 ## Design
 
@@ -189,9 +189,9 @@ Every other push brings in `[branch]` only (the `bring_in_pushed` shape). That k
 
 The base brought in is GitHub's `base.ref` because GitHub computes `mergeable` and `BEHIND` against that branch (Assumed Behaviors). If someone changes the target on GitHub, merging the configured base would leave GitHub's answer unchanged and send the issue back to push again. Merging the target GitHub names resolves the answer the gate acted on. The pull request has already been read at that point, and `issues.rs:1722` already prefers `pull.base` this way, so this adds no read and no state. One helper names the target: the open pull request's `base`, else the configured base. The push and the `merge-base` request both use it.
 
-**Conflicts.** A push whose bring-in conflicts returns `Fact::PushConflict { base }`, where `base` says whether a target was among the refs. Flow sets `base_due = base` with the transition to `Step::MergeBase`. `merge-base`'s request names `origin/<branch>`, and names `origin/<target>` from the same helper only when `base_due` is set. The helper reads the open pull request as `fix_ci_request` reads checks. When none is open (an opening that conflicted), it names the configured base, the same branch the push merged. So a correction that conflicts with a person's pushed commit is resolved without the base. The next push after `merge-base` brings in the same refs (merging the base again is then a no-op) and clears `base_due` (I002).
+**Conflicts.** A push whose bring-in conflicts returns `Fact::PushConflict { base }`, where `base` says whether a target was among the refs. Flow sets `base_due = base` with the transition to `Step::MergeBase`. `merge-base`'s request names `origin/<branch>` when the branch exists on `origin` (an opening's branch was never pushed), and names `origin/<target>` from the same helper only when `base_due` is set. The helper reads the open pull request as `fix_ci_request` reads checks. When none is open (an opening that conflicted), it names the configured base, the same branch the push merged. So a correction that conflicts with a person's pushed commit is resolved without the base. The next push after `merge-base` brings in the same refs (merging the base again is then a no-op) and clears `base_due` (I002).
 
-**Gate.** `View.behind` is `standing.merge == MergeState::Behind`. `View.contains_base` and its `merge-base --is-ancestor` check are removed, because no row reads them. `gate_view` still fetches the base for the held-category diff. Order:
+**Gate.** `View.behind` is `standing.merge == MergeState::Behind`. `View.contains_base` and its `merge-base --is-ancestor` check are removed, because no row reads them. `gate_view` fetches the pull request's target (`target_of`) and takes the held-category diff from it; the merge call proceeds only while the pull request still names that target and head. Fetches name each branch as `refs/heads/<name>` into `refs/remotes/origin/<name>`, and merges and diffs use that full ref, so no same-named tag or local branch is taken for it. Order:
 
 1. `!mergeable || behind` → `Return::Push`: GitHub reports a conflict with the target or an out-of-date head.
 2. checks → `Ci`.
@@ -259,7 +259,7 @@ Invariants:
 ```yaml
 Contract: request text for Step::MergeBase
 Input: record.flow.base_due, record.branch(), the target helper (open pull request's base, else config.repo.base_branch)
-Output: asks the executor to merge origin/<branch>, plus origin/<target> when base_due, and to resolve each conflict within the issue's outcome
+Output: asks the executor to merge origin/<branch> when the branch exists on origin, plus origin/<target> when base_due, and to resolve each conflict within the issue's outcome
 On Error: a GitHub read error while naming the target propagates, as fix_ci_request's does
 ```
 
@@ -383,7 +383,7 @@ N/A — no database. A unit test in `flow.rs` covers the saved field's default b
 - **Intentional limitations**:
   - A push that is neither the opening nor requested by the gate does not bring the base in, even if GitHub would report a conflict at that moment. The gate catches it after CI (one extra CI run), which keeps a single decision point.
   - `merge.by = owner` after `ReadyForOwner` is not gated again (unchanged; the owner updates the branch on GitHub).
-  - For a pull request whose target someone changed on GitHub, the factory still reads required checks and held categories for the configured base (unchanged). This design changes only which branch is brought in.
+  - For a pull request whose target someone changed on GitHub, the factory still reads required checks for the configured base (unchanged). Held categories follow the target, as the merge lands there.
 - **Existing extension points used**:
   - The `merge_from_origin` ref list (consumers: `bring_in`, `bring_in_pushed`).
   - `Wait::Return(Return::Push)` (consumers: flow `gate`, agreements gate).

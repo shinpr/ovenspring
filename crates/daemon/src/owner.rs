@@ -520,8 +520,11 @@ impl Daemon {
         };
         let head = sha.clone().unwrap_or_else(|| "HEAD".into());
         let declared: BTreeSet<Approval> = record.flow.approvals.iter().cloned().collect();
+        // Held against the branch the merge lands in, as the gate holds it.
+        let target = self.target_of(self.open_pull_of(record)?.as_ref());
+        let changed = crate::pulls::changed_paths(&self.worktree_of(record.key()), &target, &head)?;
         let to_approve: Vec<Approval> = self
-            .held_categories(&self.worktree_of(record.key()), &head, &declared)?
+            .held_categories(&changed, &declared)
             .difference(&approved)
             .cloned()
             .collect();

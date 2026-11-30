@@ -978,9 +978,14 @@ impl Daemon {
     }
 
     /// What the conflicting push merged, for `merge-base` to bring in: the branch's head on
-    /// `origin`, and the pull request's target only when the push brought a base in.
+    /// `origin` once the branch is there, and the pull request's target only when the push
+    /// brought a base in.
     fn merge_base_refs(&self, record: &IssueRecord) -> Result<Vec<String>, DaemonError> {
-        let mut refs = vec![format!("origin/{}", record.branch())];
+        let branch = record.branch();
+        let mut refs = Vec::new();
+        if self.on_origin(&self.worktree_of(record.key()), &branch)? {
+            refs.push(format!("origin/{branch}"));
+        }
         if record.flow.base_due {
             let open = self.open_pull_of(record)?;
             refs.push(format!("origin/{}", self.target_of(open.as_ref())));
@@ -1449,12 +1454,7 @@ impl Daemon {
             }
             Ok(_) => {
                 let account = self.github()?.viewer()?;
-                let merged = if after == CommitPoint::MergeBase {
-                    self.merge_base_refs(&record)?
-                } else {
-                    vec![]
-                };
-                let message = commit_message(&record, after, &merged);
+                let message = commit_message(&record, after);
                 let commit = [&["commit", "-q", "-m", message.as_str()][..], &scope].concat();
                 git_as(&worktree, &account, &commit)
                     .and_then(|_| git(&worktree, &["rev-parse", "HEAD"]))
@@ -1945,7 +1945,7 @@ pub(crate) fn prepared(item: &Item) -> Option<PrepareOutput> {
 
 /// A commit message for one of the flow's fixed points: what passed, and for an implementation
 /// the summaries of its changes and the verification limits it carries.
-fn commit_message(record: &IssueRecord, after: CommitPoint, merged: &[String]) -> String {
+fn commit_message(record: &IssueRecord, after: CommitPoint) -> String {
     let key = record.key();
     let subject = match after {
         CommitPoint::PrdReview => format!("{key}: add the PRD"),
@@ -1953,12 +1953,7 @@ fn commit_message(record: &IssueRecord, after: CommitPoint, merged: &[String]) -
         CommitPoint::AdrReview => format!("{key}: record the technical decisions"),
         CommitPoint::DesignSync => format!("{key}: add the design"),
         CommitPoint::FixCi => format!("{key}: make the checks pass"),
-        CommitPoint::MergeBase => {
-            format!(
-                "{key}: resolve the conflict merging {}",
-                merged.join(" and ")
-            )
-        }
+        CommitPoint::MergeBase => format!("{key}: resolve the conflict merging before the push"),
         CommitPoint::Quality | CommitPoint::Push => format!("{key}: {}", record.title),
     };
     let mut message = subject;

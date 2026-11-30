@@ -25,7 +25,6 @@
 //! - `outside_change_int.rs` `a_persons_commit_pushed_while_the_issue_waits_is_judged_by_the_gate_and_merged`
 //!   and `a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree`: a person's commit is
 //!   carried (AC-063).
-//! - `sprint_int.rs` agreements tests: the agreements opening brings in the configured base.
 //!
 //! Proved below the integration lane (owned by the plan's unit and contract tasks, not here):
 //! `github_contract.rs` (`"BEHIND"` -> `MergeState::Behind`; branch lookup sends `state=open`),
@@ -59,7 +58,8 @@ use serde_json::{Value, json};
 use support::fake_github::FakeGitHub;
 use support::recording::{RecordingChannel, RecordingTracker};
 use support::scripts::{
-    always_passing, filed_steps, implement_run, quality_pass, requiring_test, stage, straight,
+    always_passing, filed_items, filed_steps, implement_run, quality_pass, requiring_test, stage,
+    straight,
 };
 use support::{Env, daemon, git, push_as_person, run_until, services};
 
@@ -149,23 +149,6 @@ fn contains(env: &Env, head: &str, commit: &str) -> bool {
         .status()
         .unwrap()
         .success()
-}
-
-/// The text of each item filed for the issue's `step`, oldest first.
-fn filed_items(env: &Env, issue: &str, step: &str) -> Vec<String> {
-    env.events()
-        .iter()
-        .filter(|e| e["event"] == "filed" && e["issue"] == issue && e["step"] == step)
-        .filter(|e| e["turn"] != "prepare")
-        .map(|e| {
-            let name = e["item"].as_str().unwrap();
-            let archived = env.state().join(format!("board/archive/{name}.md"));
-            let active = env.state().join(format!("board/active/{name}.md"));
-            std::fs::read_to_string(archived)
-                .or_else(|_| std::fs::read_to_string(active))
-                .unwrap()
-        })
-        .collect()
 }
 
 /// A person commits `path` on `branch` from `repo`, a clone of origin, and pushes it.
@@ -801,6 +784,86 @@ fn a_pull_request_retargeted_on_github_brings_in_the_branch_github_names() {
     assert!(!contains(&env, head, &develop));
 }
 
+// AC: AC-082 "When the factory opens the working agreements' pull request, the system shall bring
+//     the configured base into its branch before pushing".
+// Behavior: the agreements worktree was made from `develop` before `develop` got a commit; the
+//     sprint applies the review's agreement with no pull request, and the branch is not on origin
+//     -> the daemon opens the agreements pull request.
+// Assert: one `open_pull` call; the agreements branch on origin contains the `develop` commit its
+//     worktree lacked.
+// @dependency: daemon (sprint flow, `open_agreements_pr`, `push_agreements`), store, FakeGitHub
+#[test]
+fn an_agreements_opening_brings_in_the_configured_base() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    let key = format!("agreements-{AGREEMENTS_SPRINT}");
+    ovenspring_daemon::worktree::ensure(&env.repo, &store, &key, "develop").unwrap();
+    applying_agreements(&store, true);
+    let base = push_as_person(&env, "develop", "docs/BASE.md", "the base moved\n");
+    let gh = Arc::new(always_passing(&env, requiring_test()));
+    let mut d = in_daemon(&env, &gh);
+
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| d.sprint().unwrap().unwrap().agreements_pr.is_some(),
+    );
+    assert_eq!(opened(&gh), 1);
+    let branch = ovenspring_daemon::worktree::branch_for(&key);
+    let head = git(&env.origin, &["rev-parse", &format!("refs/heads/{branch}")]);
+    assert!(contains(&env, &head, &base));
+}
+
+// AC: AC-082 retargeting with AC-014 and AC-028: what the owner approves before the factory merges
+//     is judged on what merging into the target GitHub names changes.
+// Behavior: `develop` has an agent-instructions commit that `release` lacks; ACME-123 starts from
+//     `develop` with an ordinary change and its pull request targets `develop`; while its checks
+//     are pending, its target on FakeGitHub is changed to `release` -> checks pass -> the gate.
+// Assert: the issue is held for the owner with an approval request naming the factory's
+//     configuration, and no merge call is made.
+// @dependency: daemon, gate, owner approval, FakeGitHub (retargeting)
+#[test]
+fn a_pull_request_retargeted_on_github_is_held_for_what_merging_into_that_target_changes() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.add_branch("release");
+    push_as_person(
+        &env,
+        "develop",
+        "AGENTS.md",
+        "# Agents\n- Run the e2e lane.\n",
+    );
+    env.script_agents(&Value::Object(straight("ACME-123")));
+    let (gh, release_checks) = checks_held_until_released(&env);
+    let mut d = in_daemon(&env, &gh);
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    run_until(&mut d, 60, |_| {}, |d| stage(d, "ACME-123") == Stage::Ci);
+    gh.retarget(pr_of(&d, "ACME-123"), "release");
+    release_checks.store(true, Ordering::SeqCst);
+
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::HeldForOwner,
+    );
+    assert_eq!(merges(&gh), Vec::<String>::new());
+    let requests = merge_requests(&d, "ACME-123");
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .categories
+            .contains(&ovenspring_core::output::Approval::FactoryConfiguration),
+        "{:?}",
+        requests[0].categories
+    );
+}
+
 // 8.
 // AC: AC-082 "... when a retry finds the agreements branch's pull request already open, it shall
 //     bring in only the branch's head on `origin`"; design I003 (agreements).
@@ -885,19 +948,19 @@ fn an_agreements_pull_request_github_reports_out_of_date_brings_in_its_target_an
 }
 
 const AGREEMENTS_SPRINT: &str = "20261127-0900";
+const AGREEMENT_TEXT: &str = "# Working agreements\n- Run migrations in the e2e lane.\n";
 
 /// The sprint's agreements branch as an earlier opening left it: its worktree from `develop`
 /// with the review's agreement committed and pushed to origin, and the sprint applying the
 /// agreements with no pull request recorded. `with_review` keeps the review on the record, which
 /// a retried opening writes again. Returns the branch.
 fn seed_agreements(env: &Env, with_review: bool) -> String {
-    const AGREEMENT: &str = "# Working agreements\n- Run migrations in the e2e lane.\n";
     let key = format!("agreements-{AGREEMENTS_SPRINT}");
     let store = ovenspring_store::Store::open(env.state()).unwrap();
     let worktree = ovenspring_daemon::worktree::ensure(&env.repo, &store, &key, "develop").unwrap();
     let agreements = worktree.join(".ovenspring/agreements");
     std::fs::create_dir_all(&agreements).unwrap();
-    std::fs::write(agreements.join("common.md"), AGREEMENT).unwrap();
+    std::fs::write(agreements.join("common.md"), AGREEMENT_TEXT).unwrap();
     git(&worktree, &["add", "-A"]);
     git(
         &worktree,
@@ -917,10 +980,17 @@ fn seed_agreements(env: &Env, with_review: bool) -> String {
         &worktree,
         &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")],
     );
+    applying_agreements(&store, with_review);
+    branch
+}
+
+/// The sprint applying the review's agreements with no pull request recorded. `with_review` keeps
+/// the review on the record, which an opening writes.
+fn applying_agreements(store: &ovenspring_store::Store, with_review: bool) {
     let review = with_review.then(|| {
         serde_json::from_value(json!({
             "key_results": [{"text": "Saved addresses fill in at checkout", "met": true, "evidence": "ACME-123 merged"}],
-            "agreements": [{"file": "common.md", "content": AGREEMENT}],
+            "agreements": [{"file": "common.md", "content": AGREEMENT_TEXT}],
             "message": "Review: the key result is met."
         }))
         .unwrap()
@@ -941,5 +1011,4 @@ fn seed_agreements(env: &Env, with_review: bool) -> String {
         resume: None,
     };
     store.write_record("sprint.json", &sprint).unwrap();
-    branch
 }
