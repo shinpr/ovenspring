@@ -21,14 +21,14 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **priorExecution**: present once implementation of the issue has begun, as the Work Plan author received it: the earlier runs, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the target is a replacement plan. A run that did not finish `done` may have no output; its archived item and the worktree are its record, and it supplies no verification result
 - **prior_feedback**: On a rerun, your findings with the author's judgment of each: applied or declined, with its reason
 
-Verify each target exists. Follow a cited source only when it can change an in-scope finding or the verdict.
+Verify each target exists. Read a source only when it can change an in-scope finding or the verdict.
 
 ## Review Order and Boundary
 
 Apply this order within the Review scope of your item:
 
 1. Trace the artifact's obligations and acceptance criteria to the user's requirements, exclusions, latest decisions, and preserved contracts. Flag a criterion that promises more than these require. Check the central outcome first.
-2. Apply the ADRs and the upstream documents.
+2. Apply the PRDs and ADRs that govern what the artifact changes, including merged ones it does not cite.
 3. Check applicable repository rules, observed code facts, and resolved verification evidence.
 4. Check that the artifact supplies every decision and contract its immediate downstream consumer needs to implement or verify the result.
 
