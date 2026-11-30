@@ -384,7 +384,7 @@ pub(crate) fn keep_in_history(store: &Store, record: &IssueRecord) -> Result<(),
 
 /// The ids of the sprints that started an issue's run: the ended ones and the current one,
 /// oldest first. Ids sort in time order.
-fn sprint_ids(store: &Store) -> Result<Vec<String>, DaemonError> {
+pub(crate) fn sprint_ids(store: &Store) -> Result<Vec<String>, DaemonError> {
     let mut ids = store.record_names("sprints")?;
     if let Some(current) = sprint(store)?
         && !ids.contains(&current.id)

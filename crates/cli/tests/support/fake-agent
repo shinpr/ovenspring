@@ -14,7 +14,8 @@ both, as an agent stages what it wrote), or
 `{"fail": "overloaded" | "fatal"}` to exit as the CLI does on those errors, or `{"crash": true}` to exit
 with an error and record nothing (as a CLI does when it cannot continue a session), recording the error
 in the session where the real CLI keeps it (under `home/` next to its directory), or `{"hang": true,
-"app": bool}` to start a child process (and the worktree app) and wait to be killed, or
+"app": bool}` to start a child process (and the worktree app) and wait to be killed or for
+`release-<issue>-<step>` next to its directory, then end without doing its work, or
 `{"leave": true, ...}` to leave a background process running when it finishes. With
 `"wait": true` a run waits for `release-<issue>-<step>` next to its directory before doing its work. In the output,
 "$STATE" becomes the state directory, "$SHA" the head after the run, and "$COMMENT_n" the key of
@@ -137,7 +138,10 @@ if prepare or os.path.exists(script_path):
             subprocess.run(["ovenspring", "app", "run", "--", "true"], check=True)
         with open(os.path.join(root, f"pids-{issue}-{step}.json"), "w") as f:
             json.dump({"agent": os.getpid(), "child": child.pid}, f)
-        time.sleep(600)
+        release = os.path.join(root, f"release-{issue}-{step}")
+        deadline = time.time() + 600
+        while not os.path.exists(release) and time.time() < deadline:
+            time.sleep(0.05)
         sys.exit(0)
     if run.get("leave"):
         # A background process the agent starts and leaves running when it finishes.
