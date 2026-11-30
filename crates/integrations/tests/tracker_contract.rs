@@ -367,7 +367,7 @@ fn github_issues_closes_as_completed_or_not_planned_and_comments() {
 }
 
 #[test]
-fn linear_starts_an_issue_in_the_teams_first_started_state_assigned_to_the_key_owner() {
+fn linear_starts_an_issue_by_moving_it_to_the_teams_first_started_state_and_writing_no_assignee() {
     let t = Recorded::new()
         .on_body(
             LINEAR,
@@ -378,43 +378,8 @@ fn linear_starts_an_issue_in_the_teams_first_started_state_assigned_to_the_key_o
         )
         .on_body(
             LINEAR,
-            "query Viewer",
-            &json!({"data": {"viewer": {"id": "user-1"}}}),
-        )
-        .on_body(
-            LINEAR,
             "query IssueId",
             &json!({"data": {"issue": {"id": "uuid-1"}}}),
-        )
-        .on_body(
-            LINEAR,
-            "mutation Start",
-            &json!({"data": {"issueUpdate": {"success": true}}}),
-        );
-    linear(&t).start("ACME-1").unwrap();
-    let bodies: Vec<serde_json::Value> = t.sent().into_iter().map(|r| r.body.unwrap()).collect();
-    assert_eq!(
-        bodies[0]["variables"],
-        json!({"team": "ACME", "type": "started"})
-    );
-    assert_eq!(
-        bodies[3]["variables"],
-        json!({"id": "uuid-1", "state": "st-progress", "assignee": "user-1"})
-    );
-}
-
-#[test]
-fn linear_starts_an_issue_a_person_is_assigned_to_without_replacing_their_assignment() {
-    let t = Recorded::new()
-        .on_body(
-            LINEAR,
-            "query States",
-            &json!({"data": {"workflowStates": {"nodes": [{"id": "st-progress", "position": 1.0}]}}}),
-        )
-        .on_body(
-            LINEAR,
-            "query IssueId",
-            &json!({"data": {"issue": {"id": "uuid-1", "assignee": {"id": "user-2"}}}}),
         )
         .on_body(
             LINEAR,
@@ -424,25 +389,26 @@ fn linear_starts_an_issue_a_person_is_assigned_to_without_replacing_their_assign
     linear(&t).start("ACME-1").unwrap();
     let sent: Vec<serde_json::Value> = t.sent().into_iter().map(|r| r.body.unwrap()).collect();
     let query = |b: &serde_json::Value| b["query"].as_str().unwrap().to_owned();
-    let lookup = sent
-        .iter()
-        .find(|b| query(b).contains("query IssueId"))
-        .unwrap();
-    assert!(
-        query(lookup).contains("assignee { id }"),
-        "the start asks Linear who is assigned before changing the issue"
+    assert_eq!(
+        sent[0]["variables"],
+        json!({"team": "ACME", "type": "started"})
     );
-    let last = sent.last().unwrap();
-    assert!(query(last).contains("mutation UpdateState"));
+    // A person may assign themselves between any read and the update; an update that carries
+    // no assignee cannot replace them (AC-081).
+    let updates: Vec<&serde_json::Value> = sent
+        .iter()
+        .filter(|b| query(b).starts_with("mutation"))
+        .collect();
+    assert_eq!(updates.len(), 1, "one update: {sent:?}");
+    assert!(query(updates[0]).contains("mutation UpdateState"));
     assert!(
-        !query(last).contains("assignee"),
+        !query(updates[0]).contains("assignee"),
         "the update sends no assignee field: {}",
-        query(last)
+        query(updates[0])
     );
     assert_eq!(
-        last["variables"],
-        json!({"id": "uuid-1", "state": "st-progress"}),
-        "only the state changes; the person stays the assignee"
+        updates[0]["variables"],
+        json!({"id": "uuid-1", "state": "st-progress"})
     );
 }
 

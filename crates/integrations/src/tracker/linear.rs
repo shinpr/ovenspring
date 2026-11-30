@@ -25,7 +25,7 @@ const OPEN_ISSUES: &str = r#"query OpenIssues($team: String!, $after: String) {
   }
 }"#;
 
-const ISSUE_ID: &str = r"query IssueId($key: String!) { issue(id: $key) { id assignee { id } } }";
+const ISSUE_ID: &str = r"query IssueId($key: String!) { issue(id: $key) { id } }";
 
 const STATES: &str = r"query States($team: String!, $type: String!) {
   workflowStates(filter: {team: {key: {eq: $team}}, type: {eq: $type}}) { nodes { id position } }
@@ -39,10 +39,6 @@ const VIEWER: &str = r"query Viewer { viewer { id } }";
 
 const TEAM: &str = r"query Team($team: String!) {
   teams(filter: {key: {eq: $team}}) { nodes { name } }
-}";
-
-const START: &str = r"mutation Start($id: String!, $state: String!, $assignee: String!) {
-  issueUpdate(id: $id, input: {stateId: $state, assigneeId: $assignee}) { success }
 }";
 
 const COMMENT: &str = r"mutation Comment($id: String!, $body: String!) {
@@ -131,12 +127,6 @@ struct State {
 #[derive(Deserialize)]
 struct Id {
     id: String,
-}
-
-#[derive(Deserialize)]
-struct AssignedIssue {
-    id: String,
-    assignee: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -329,20 +319,13 @@ impl<T: Transport> Tracker for Linear<T> {
     }
 
     fn start(&self, key: &str) -> Result<(), HttpError> {
+        // Only the state changes. Linear has one assignee and no conditional update, so any
+        // assignee write could replace a person who assigned themselves since a lookup.
         let state = self.first_state("started")?;
-        let issue: AssignedIssue = self.query(ISSUE_ID, &json!({"key": key}), "issue")?;
-        // Linear has one assignee: a person already assigned keeps the issue's assignment.
-        if issue.assignee.is_some() {
-            return self.mutate(
-                UPDATE_STATE,
-                &json!({"id": issue.id, "state": state}),
-                "issueUpdate",
-            );
-        }
-        let me = self.viewer()?;
+        let id = self.issue_id(key)?;
         self.mutate(
-            START,
-            &json!({"id": issue.id, "state": state, "assignee": me}),
+            UPDATE_STATE,
+            &json!({"id": id, "state": state}),
             "issueUpdate",
         )
     }
