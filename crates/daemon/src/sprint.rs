@@ -493,8 +493,8 @@ impl Daemon {
         self.save_issue(&record)
     }
 
-    /// Starts queued issues whose dependencies are merged, while fewer than
-    /// `limits.issues_at_once` are under way.
+    /// Starts queued issues whose dependencies are merged, and sends to the lead those with a
+    /// dependency that will not merge, while fewer than `limits.issues_at_once` are under way.
     pub(crate) fn schedule(&mut self) -> Result<(), DaemonError> {
         let records = self.issues()?;
         let sprint = self.sprint()?;
@@ -503,6 +503,10 @@ impl Daemon {
         // Every issue ends in a push: none starts while GitHub is not connected.
         let startable = self.services.github.is_some();
         for r in records.iter().filter(|r| r.flow.stage == Stage::Queued) {
+            // Either way the issue leaves the queue for a stage that holds a slot.
+            if active >= limit {
+                break;
+            }
             let theirs = match r.sprint.as_deref() {
                 Some(id) => records::sprint_issues(&self.store, id)?,
                 None => Vec::new(),
@@ -516,9 +520,10 @@ impl Daemon {
                     "telling it an issue it depends on will not merge",
                     told,
                 )?;
+                active += 1;
                 continue;
             }
-            if startable && active < limit && unmerged_dependencies(r, &theirs).is_empty() {
+            if startable && unmerged_dependencies(r, &theirs).is_empty() {
                 let started = self.apply(r.key(), Fact::DependenciesMerged);
                 self.settle(r.key(), "starting it", started)?;
                 active += 1;

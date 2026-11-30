@@ -322,6 +322,12 @@ pub fn issue(store: &Store, key: &str) -> Result<Option<IssueRecord>, DaemonErro
     read_issue(store, &crate::issues::record_path(key), key)
 }
 
+/// The working record of `key` while its run goes on. A run that has ended is no longer worked
+/// on, though its record stays the working record until its release finishes.
+pub fn live_issue(store: &Store, key: &str) -> Result<Option<IssueRecord>, DaemonError> {
+    Ok(issue(store, key)?.filter(|r| !r.flow.stage.has_ended()))
+}
+
 /// The record of `key` at `path`, refused as corrupt when its key is not `key`.
 fn read_issue(store: &Store, path: &str, key: &str) -> Result<Option<IssueRecord>, DaemonError> {
     let record: Option<IssueRecord> = store.read_record(path)?;

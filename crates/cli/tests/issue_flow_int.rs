@@ -990,6 +990,20 @@ fn github_requiring_one_approval(env: &Env) -> FakeGitHub {
 
 /// Reviews of `pr` were requested again from both reviewers after each push but the first, and
 /// never before it; `pr` was not merged without an approval.
+/// ACME-123's last push came after ACME-124's merge, so its head already holds the new base.
+fn pushed_after_base_merge(env: &Env) -> bool {
+    let events = env.events();
+    let last = |event: &str, issue: &str| {
+        events
+            .iter()
+            .rposition(|e| e["event"] == event && e["issue"] == issue)
+    };
+    matches!(
+        (last("pushed", "ACME-123"), last("merged", "ACME-124")),
+        (Some(push), Some(merge)) if push > merge
+    )
+}
+
 fn assert_reviews_rerequested_after_pushes_and_no_merge(env: &Env, gh: &FakeGitHub, pr: u64) {
     let events = env.events();
     let pushes: Vec<usize> = events
@@ -1071,11 +1085,17 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
     .unwrap();
     d.begin_issue(&support::new_issue("ACME-124", "Import orders", vec![]))
         .unwrap();
+    // ACME-123 waits on a head that already holds ACME-124's merge; otherwise the push bringing the
+    // base in would still come and dismiss the approvals given below.
     run_until(
         &mut d,
         60,
         |_| {},
-        |d| stage(d, "ACME-123") == Stage::WaitingReview && stage(d, "ACME-124") == Stage::Merged,
+        |d| {
+            stage(d, "ACME-123") == Stage::WaitingReview
+                && stage(d, "ACME-124") == Stage::Merged
+                && pushed_after_base_merge(&env)
+        },
     );
 
     let pr = d.issue("ACME-123").unwrap().unwrap().flow.pr.unwrap();

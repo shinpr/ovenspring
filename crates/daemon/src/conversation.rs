@@ -219,7 +219,11 @@ impl Daemon {
             &format!("sources/conversations/{name}-now.json"),
             &crate::overview::of_repo(&self.store, &self.paths.repo)?,
         )?;
-        let exposed = self.expose(c.subject.as_ref(), &c.thread)?;
+        let exposed = self.expose(
+            c.subject.as_ref(),
+            &c.thread,
+            message.ts.as_deref().unwrap_or_default(),
+        )?;
         let targets = self.write_source(
             &format!("conversations/{name}-targets.json"),
             &serde_json::to_string_pretty(&exposed.shown()).unwrap_or_default(),

@@ -2118,6 +2118,112 @@ fn an_answer_chosen_for_a_question_settled_meanwhile_changes_nothing_and_says_so
 // @dependency: Slack channel, daemon, store, fake agent
 #[test]
 fn a_kept_correction_does_not_reach_a_later_run_of_its_issue() {
+    a_kept_correction_finds_its_run_ended(|later| {
+        later.begun_at = "2099-01-01T00:00:00Z".into();
+        later.answers.clear();
+    });
+}
+
+// AC: docs/design/owner-replies-design.md § The lead's turn: an issue that has ended is reported
+//     as ended; docs/design/issue-record-lifetime-design.md § 9: the kept action acts only on the
+//     run it was shown.
+// Behavior: as above, but the run the turn was shown ends as merged and its release has not yet
+//     removed its working record (same `begun_at`) when the words can be written again -> the
+//     thread is told ACME-130 has ended, no item is filed or replaced, and the ended run gains none
+//     of the owner's words.
+// @lane: integration
+// @dependency: Slack channel, daemon, store, fake agent
+#[test]
+fn a_kept_correction_does_not_reach_its_run_once_it_ended_before_its_release() {
+    a_kept_correction_finds_its_run_ended(|ended| {
+        ended.flow.stage = Stage::Merged;
+        ended.answers.clear();
+    });
+}
+
+// AC: docs/design/issue-record-lifetime-design.md § 9: "a message posted for one run acts only on
+//     that run"; security review S004: a general mention judged again after its run ends.
+// Behavior: the owner mentions the factory outside any thread to correct ACME-130's requirements
+//     -> while the lead's turn runs, another run of ACME-130 replaces the one the turn was shown ->
+//     the lead's choice no longer matches, so the message is judged again -> that turn is not shown
+//     the later run, so the lead's same choice changes nothing: no item is filed or replaced and
+//     the later run holds none of the owner's words.
+// @lane: integration
+// @dependency: Slack channel, daemon, store, fake agent
+#[test]
+fn a_mention_judged_again_after_its_run_ended_does_not_reach_the_later_run() {
+    let env = Env::new();
+    let (mut d, stub, slack, _) = preparation_told(&env, Map::new());
+    let (first, _) = work_turn(&d, "requirements").unwrap();
+    let choice = json!({"action": "correct", "issue": "ACME-130", "assignment": first});
+    let mut more = Map::new();
+    more.insert(
+        "conversation".into(),
+        json!([{"wait": true, "output": choice}, {"output": choice}]),
+    );
+    env.script_agents(&Value::Object(preparation_script(more)));
+    let said = "1800000400.000001";
+    deliver(
+        &slack,
+        &mention(
+            OWNER,
+            "ACME-130: archived orders stay out of the export.",
+            said,
+            None,
+        ),
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    let mut later = d.issue("ACME-130").unwrap().unwrap();
+    later.begun_at = "2099-01-01T00:00:00Z".into();
+    later.answers.clear();
+    d.store()
+        .write_record("issues/ACME-130.json", &later)
+        .unwrap();
+    let filed = support::scripts::filed_steps(&env, "ACME-130");
+
+    release(&env, "none", "conversation");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| !thread_posts(&stub, said).is_empty(),
+    );
+    ticks(&mut d, 3);
+
+    assert_eq!(conversation_turns(&env), 2, "judged again");
+    // The first turn was shown the run the owner wrote about, the second is shown no ACME-130.
+    let dir = env.state().join("sources/conversations");
+    let showing: Vec<bool> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_string_lossy().ends_with("-targets.json"))
+        .map(|p| {
+            let targets: Value =
+                serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+            targets["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["issue"] == "ACME-130")
+        })
+        .collect();
+    assert_eq!(showing.len(), 2);
+    assert_eq!(showing.iter().filter(|shows| **shows).count(), 1);
+    assert_eq!(
+        thread_posts(&stub, said),
+        ["Nothing was done: ACME-130 is not an issue this thread can change."]
+    );
+    assert_eq!(support::scripts::filed_steps(&env, "ACME-130"), filed);
+    assert_eq!(
+        d.issue("ACME-130").unwrap().unwrap().answers,
+        [] as [String; 0]
+    );
+}
+
+/// The owner's correction for ACME-130 is kept because its words cannot be written; `change`
+/// then ends the run the turn was shown; once the words can be written, nothing reaches the
+/// working record.
+fn a_kept_correction_finds_its_run_ended(change: impl FnOnce(&mut IssueRecord)) {
     let env = Env::new();
     let (mut d, stub, slack, notice) = preparation_told(&env, Map::new());
     let thread = notice["ts"].as_str().unwrap().to_owned();
@@ -2151,11 +2257,10 @@ fn a_kept_correction_does_not_reach_a_later_run_of_its_issue() {
         !c["effect"].is_null()
     };
     run_until(&mut d, 30, |_| {}, |_| kept());
-    let mut later = d.issue("ACME-130").unwrap().unwrap();
-    later.begun_at = "2099-01-01T00:00:00Z".into();
-    later.answers.clear();
+    let mut record = d.issue("ACME-130").unwrap().unwrap();
+    change(&mut record);
     d.store()
-        .write_record("issues/ACME-130.json", &later)
+        .write_record("issues/ACME-130.json", &record)
         .unwrap();
     let filed = support::scripts::filed_steps(&env, "ACME-130");
 

@@ -442,7 +442,7 @@ pub fn issue_detail(
         pull_request: record.pr_url.clone(),
         // A past run's prototype is only its kept copy, which a release can fail to keep.
         prototype: match record.output(Step::Prototype) {
-            Some(StepOutput::Prototype(p)) if live || kept_prototype(store, &record) => {
+            Some(StepOutput::Prototype(p)) if live || kept_prototype(store, &record).is_some() => {
                 Some(p.reference_strength)
             }
             _ => None,
@@ -517,12 +517,9 @@ pub fn prototype_html(
     let Some(path) = prototype_path(&record) else {
         return Ok(None);
     };
-    let Some(kept) = kept_prototype_path(store, &record) else {
-        return Ok(None);
-    };
     let working = records::issue(store, key)?.is_some_and(|w| w.sprint == record.sprint);
     if !working {
-        return Ok(fs::read_to_string(kept).ok());
+        return Ok(kept_prototype(store, &record));
     }
     let checkout = store.worktree(key);
     if let Some(html) = read_inside(&checkout, &path) {
@@ -533,7 +530,7 @@ pub fn prototype_html(
     if fs::symlink_metadata(&checkout).is_ok() {
         return Ok(None);
     }
-    Ok(fs::read_to_string(kept).ok())
+    Ok(kept_prototype(store, &record))
 }
 
 /// Where the copy of `record`'s prototype is kept in its sprint's history.
@@ -546,8 +543,10 @@ fn kept_prototype_path(store: &Store, record: &IssueRecord) -> Option<PathBuf> {
     )
 }
 
-fn kept_prototype(store: &Store, record: &IssueRecord) -> bool {
-    kept_prototype_path(store, record).is_some_and(|p| p.is_file())
+/// The kept copy of `record`'s prototype as it is served, so a page offers the copy only when
+/// it can be read: the copy holds the committed bytes, which need not be UTF-8 text.
+fn kept_prototype(store: &Store, record: &IssueRecord) -> Option<String> {
+    fs::read_to_string(kept_prototype_path(store, record)?).ok()
 }
 
 /// The file at `path` inside `dir`, when there is one and it does not lead out of `dir`.
@@ -941,7 +940,7 @@ fn installation(record: &IssueRecord, all: &[Launch], facts: &[FactEvent]) -> Op
 struct LaunchContext {
     record: Option<IssueRecord>,
     installation: Option<Installation>,
-    /// The run is the working record.
+    /// The run is the working record and has not ended.
     working: bool,
 }
 
@@ -957,7 +956,7 @@ fn launch_context(
     let record = records::run(store, key, l.sprint.as_deref())?;
     let installation = record.as_ref().and_then(|r| installation(r, all, facts));
     let working = match &record {
-        Some(r) => records::issue(store, key)?
+        Some(r) => records::live_issue(store, key)?
             .is_some_and(|w| w.sprint == r.sprint && w.begun_at == r.begun_at),
         None => false,
     };
@@ -1861,6 +1860,16 @@ mod tests {
             fs::remove_file(self.store.root().join(crate::issues::record_path("ACME-1"))).unwrap();
         }
 
+        /// Ends the issue's work as merged, its release not yet done: the record and the task
+        /// files stay where they are.
+        fn end_before_release(&self) {
+            let mut record = records::issue(&self.store, "ACME-1").unwrap().unwrap();
+            record.flow.stage = Stage::Merged;
+            self.store
+                .write_record(&crate::issues::record_path("ACME-1"), &record)
+                .unwrap();
+        }
+
         /// Each run's task count and task reference, by item.
         fn rows(&self) -> BTreeMap<String, (Option<usize>, Option<TaskRef>)> {
             launch_rows(&self.store, None, Some("ACME-1"))
@@ -1982,5 +1991,23 @@ mod tests {
         let rows = plan.rows();
         assert_eq!(rows["decompose-1"], (Some(2), None));
         assert_eq!(rows["implement-1"], (None, Some(task(2, None))));
+    }
+
+    #[test]
+    fn an_ended_run_shows_no_task_names_while_its_release_waits() {
+        let plan = Plan::new();
+        plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.planned("2026-11-27T09:00:30Z");
+        plan.implement("implement-1", "2026-11-27T09:01:00Z", 2);
+        plan.end_before_release();
+
+        let detail = launch_detail(&plan.store, "implement-1.1")
+            .unwrap()
+            .unwrap()
+            .row
+            .detail;
+
+        assert_eq!((detail.tasks, detail.task), (None, Some(task(2, None))));
+        assert_eq!(plan.rows()["implement-1"], (None, Some(task(2, None))));
     }
 }

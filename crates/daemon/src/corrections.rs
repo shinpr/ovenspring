@@ -275,16 +275,18 @@ fn owner_words(c: &Conversation, message: &Turn) -> String {
 }
 
 impl Daemon {
-    /// What a turn may act on: every open question that takes a text answer, and every issue
-    /// that has not ended, since the owner can name another issue than the thread's. The thread's
-    /// own issue is shown as the run its root, posted at `root_ts`, was about, even when that run
-    /// has ended, so the turn can tell the owner so, with that run's record. Words written about
-    /// one run do not reach another: when that run is not the working record, neither the later run
-    /// of the key nor a question it asks is shown.
+    /// What a turn on the owner's message `said_ts` may act on: every open question that takes a
+    /// text answer, and every issue that has not ended, since the owner can name another issue
+    /// than the thread's. The thread's own issue is shown as the run its root, posted at
+    /// `root_ts`, was about, even when that run has ended, so the turn can tell the owner so, with
+    /// that run's record. Words written about one run do not reach another: a run that began after
+    /// the message, or after the root for the thread's own issue, is not shown, nor is a question
+    /// it asks.
     pub(crate) fn expose(
         &self,
         subject: Option<&Subject>,
         root_ts: &str,
+        said_ts: &str,
     ) -> Result<Exposed, DaemonError> {
         let own = match subject {
             Some(Subject::Issue(key)) => {
@@ -293,33 +295,39 @@ impl Daemon {
             }
             _ => None,
         };
+        let said = crate::owner::delivered_at(said_ts);
         let items = self.issue_items()?;
-        let mut issues: Vec<IssueView> = self
-            .issues()?
-            .iter()
-            .filter(|r| {
-                !r.flow.stage.has_ended() && own.as_ref().is_none_or(|(key, _)| r.key() != *key)
-            })
-            .map(|r| self.view_of(r, &record_path(r.key()), &items))
-            .collect();
-        // The key whose later run this thread does not reach.
-        let mut earlier_run = None;
+        // The keys whose working run this turn does not reach: it began after the words.
+        let mut later_runs: Vec<String> = Vec::new();
+        let mut issues = Vec::new();
+        for r in self.issues()? {
+            if r.flow.stage.has_ended() || own.as_ref().is_some_and(|(key, _)| r.key() == *key) {
+                continue;
+            }
+            if let (Some(said), Some(began)) = (said, r.began()?)
+                && began > said
+            {
+                later_runs.push(r.key().to_owned());
+                continue;
+            }
+            issues.push(self.view_of(&r, &record_path(r.key()), &items));
+        }
         if let Some((key, run)) = &own {
             match run {
                 Some((path, record)) => {
                     if *path != record_path(key) {
-                        earlier_run = Some(key.as_str());
+                        later_runs.push((*key).clone());
                     }
                     issues.push(self.view_of(record, path, &items));
                 }
-                None => earlier_run = Some(key.as_str()),
+                None => later_runs.push((*key).clone()),
             }
         }
         let decisions = self
             .decisions()?
             .into_iter()
             .filter(|d| reply_reaches(d).is_some())
-            .filter(|d| earlier_run.is_none() || d.issue.as_deref() != earlier_run)
+            .filter(|d| d.issue.as_ref().is_none_or(|key| !later_runs.contains(key)))
             .map(|d| ShownDecision {
                 decision: d.id,
                 issue: d.issue,
@@ -473,9 +481,9 @@ impl Daemon {
             return Ok(());
         };
         // Checked when it was judged, and again each time it is carried out: a retry can come
-        // after the run it was shown ended and another run of the key began.
+        // after the run it was shown ended, before or after another run of the key began.
         if let Some((key, begun_at)) = effect.target.run()
-            && self.issue(key)?.is_none_or(|r| r.begun_at != begun_at)
+            && crate::records::live_issue(&self.store, key)?.is_none_or(|r| r.begun_at != begun_at)
         {
             c.effect = None;
             c.report(&format!("{key} has ended, so nothing was changed."));

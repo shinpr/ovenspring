@@ -402,6 +402,21 @@ fn own_folder(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Removes the file `name` from the folder `dir`. An agent can put a link at `dir`'s path at any
+/// moment, so the folder is opened without following a link, and the file is removed through
+/// that open folder: no later swap can lead the removal outside it.
+fn remove_in_own_folder(dir: &Path, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, CWD, Mode, OFlags, openat, unlinkat};
+    let folder = openat(
+        CWD,
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    unlinkat(&folder, name, AtFlags::empty())?;
+    Ok(())
+}
+
 impl Daemon {
     pub fn issue(&self, key: &str) -> Result<Option<IssueRecord>, DaemonError> {
         crate::records::issue(&self.store, key)
@@ -1656,11 +1671,10 @@ impl Daemon {
             }
         }
         for path in paths {
-            // Checked again just before each removal, since an agent can write there meanwhile.
-            let removed = path
-                .parent()
-                .map_or(Ok(()), own_folder)
-                .and_then(|()| fs::remove_file(&path));
+            let removed = match (path.parent(), path.file_name()) {
+                (Some(dir), Some(name)) => remove_in_own_folder(dir, name),
+                _ => fs::remove_file(&path),
+            };
             match removed {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     failures.push(StoreError::io(&path)(e));
@@ -2171,7 +2185,27 @@ mod tests {
     use ovenspring_core::step::Step;
     use serde_json::json;
 
-    use super::{TreeIndex, answers_each_filed_finding};
+    use super::{TreeIndex, answers_each_filed_finding, remove_in_own_folder};
+
+    // Security review S002: the task folder can be swapped for a link after the daemon listed it.
+    // Behavior: the folder's path is a link to an outside folder holding the named file -> the
+    //     removal through it fails, and the outside file stays; through a real folder the file is
+    //     removed.
+    #[test]
+    fn a_removal_through_a_folder_swapped_for_a_link_deletes_nothing_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let name = std::ffi::OsStr::new("ACME-1-task-01.md");
+        fs::write(outside.join(name), "# Task 1: Not the factory's\n").unwrap();
+        let tasks = dir.path().join("tasks");
+        std::os::unix::fs::symlink(&outside, &tasks).unwrap();
+
+        assert!(remove_in_own_folder(&tasks, name).is_err());
+        assert!(outside.join(name).exists());
+        assert!(remove_in_own_folder(&outside, name).is_ok());
+        assert!(!outside.join(name).exists());
+    }
 
     // Behavior: a recheck given two applied findings -> an output with no reconciliation, one
     //     answering only one of them, or one withdrawing an applied finding from code-review is

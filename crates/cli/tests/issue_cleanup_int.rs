@@ -1032,6 +1032,55 @@ fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released()
     assert_eq!(page.json()["prototype"], Value::Null, "{}", page.body);
 }
 
+// AC: `docs/design/issue-record-lifetime-design.md` › Data Contracts › Dashboard API: "prototype
+//     is set for a history entry only while its copy exists" — a page offers only a copy its
+//     prototype route serves.
+// Behavior: ACME-123 commits a prototype that is not UTF-8 text -> the owner cancels -> the release
+//     keeps the committed bytes in history, the issue's page advertises no prototype, and the
+//     prototype route answers 404, so no link leads to a page that cannot be served.
+// @dependency: daemon, dashboard server, real git
+#[test]
+fn a_kept_prototype_the_dashboard_cannot_serve_is_not_offered_on_the_page() {
+    let env = Env::new();
+    let mut f = factory(&env, "", straight("ACME-123"));
+    let dash = Dashboard::start(&env);
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+    let worktree = checkout(&env, "ACME-123");
+    let latin1: &[u8] = b"<!doctype html>\n<p>Export \xe9t\xe9</p>\n";
+    std::fs::create_dir_all(worktree.join(PAGE).parent().unwrap()).unwrap();
+    std::fs::write(worktree.join(PAGE), latin1).unwrap();
+    git(&worktree, &["add", PAGE]);
+    git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=agent",
+            "-c",
+            "user.email=agent@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "A prototype in Latin-1",
+        ],
+    );
+    name_the_prototype(&env, &f.d);
+
+    cancel(&f.d, "ACME-123");
+    f.d.tick().unwrap();
+
+    assert_released(&env, &f.d, "ACME-123");
+    assert_eq!(
+        std::fs::read(env.state().join(format!("history/{SPRINT}/ACME-123.html"))).unwrap(),
+        latin1
+    );
+    let page = dash.get(&format!("/api/v1/issues/ACME-123?sprint={SPRINT}"));
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.json()["prototype"], Value::Null, "{}", page.body);
+    assert_eq!(prototype_page(&dash).status, 404);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Merged endings: branch decision and the merged prototype
 // ---------------------------------------------------------------------------------------------

@@ -665,6 +665,55 @@ fn dependency_closed_as_already_delivered_files_exception_for_its_queued_depende
     );
 }
 
+// AC: docs/design/factory-core-design.md § Issue states: "Issues at once never exceed
+//     limits.issues_at_once"; "queued -> a dependency held or dropped -> exception".
+// Behavior: one issue at once; ACME-123 runs and closes as already delivered while ACME-124
+//     (blocked by ACME-123) and the independent ACME-125 wait -> the pass that frees the slot moves
+//     ACME-124 to exception, which holds the slot -> ACME-125 stays queued while that exception runs.
+// @lane: integration
+// @dependency: daemon, schedule, flow, store, fake agent
+#[test]
+fn a_dependent_sent_to_the_lead_holds_the_one_slot_and_no_other_issue_starts_beside_it() {
+    let env = Env::new();
+    let mut script = Map::new();
+    script.insert(
+        "sprint-plan".into(),
+        json!([{"output": plan(&[("ACME-123", &[]), ("ACME-124", &["ACME-123"]), ("ACME-125", &[])])}]),
+    );
+    script.insert(
+        "requirements@ACME-123".into(),
+        json!([{"output": {"decision": "close", "structuralScale": "small",
+                           "convergence": {"outcome": "Checkout retries a failed payment"},
+                           "evidence": "Already delivered by src/checkout/retry.rs"}}]),
+    );
+    script.insert("exception@ACME-124".into(), json!([{"hang": true}]));
+    env.configure(&CONFIG.replace("issues_at_once = 3", "issues_at_once = 1"));
+    env.add_branch("develop");
+    env.script_agents(&Value::Object(script));
+    let channel = Arc::new(RecordingChannel::default());
+    let (mut d, _, _) = start(
+        &env,
+        vec![
+            issue("ACME-123", &[]),
+            issue("ACME-124", &["ACME-123"]),
+            issue("ACME-125", &[]),
+        ],
+        channel.clone(),
+    );
+    run_until(&mut d, 60, owner(channel, approve), |d| {
+        matches!(stage(d, "ACME-124"), Stage::Exception { .. })
+    });
+    for _ in 0..5 {
+        d.tick().unwrap();
+    }
+
+    assert_eq!(stage(&d, "ACME-125"), Stage::Queued);
+    assert_eq!(
+        support::scripts::filed_steps(&env, "ACME-125"),
+        [] as [String; 0]
+    );
+}
+
 // AC: docs/design/owner-interface-design.md § Data Contracts > Goal: "goal.md replaced; events.jsonl
 //     gains {event: goal-set, at, old, new}"; "Guarantees: next sprint-plan and every later launch
 //     read the new text". docs/design/factory-core-design.md § Sprint: "Every launch's prompt shall
