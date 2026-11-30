@@ -966,6 +966,7 @@ name = "ovenspring-store"
 version = "0.4.6"
 dependencies = [
  "ovenspring-core",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

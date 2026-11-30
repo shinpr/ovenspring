@@ -194,6 +194,10 @@ pub struct ChannelError(pub String);
 
 pub trait Channel: Send + Sync {
     fn post_decision(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError>;
+    /// Posts the decision without its buttons, so nothing can be pressed until `show_buttons`.
+    fn post_without_buttons(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError>;
+    /// Shows the decision's buttons on its message `m`, posted without them.
+    fn show_buttons(&self, m: &MessageRef, d: &DecisionRequest) -> Result<(), ChannelError>;
     fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError>;
     fn reply(&self, thread: &MessageRef, text: &str) -> Result<MessageRef, ChannelError>;
     /// Attaches the documents to a message's thread, each `(file name, content)`, all shared in
@@ -229,6 +233,16 @@ pub struct Unconnected;
 
 impl Channel for Unconnected {
     fn post_decision(&self, _: &DecisionRequest) -> Result<MessageRef, ChannelError> {
+        Err(ChannelError(
+            "Slack is not connected; connect it in the dashboard's settings".into(),
+        ))
+    }
+
+    fn post_without_buttons(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError> {
+        self.post_decision(d)
+    }
+
+    fn show_buttons(&self, _: &MessageRef, _: &DecisionRequest) -> Result<(), ChannelError> {
         Err(ChannelError(
             "Slack is not connected; connect it in the dashboard's settings".into(),
         ))

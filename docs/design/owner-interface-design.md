@@ -192,6 +192,8 @@ browser ─▶ /api/v1/* (Host check) ─▶ state directory ─▶ JSON ─▶ 
   ```rust
   trait Channel: Send + Sync {
       fn post_decision(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError>;
+      fn post_without_buttons(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError>;
+      fn show_buttons(&self, m: &MessageRef, d: &DecisionRequest) -> Result<(), ChannelError>; // on a message posted without them
       fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError>;
       fn reply(&self, thread: &MessageRef, text: &str) -> Result<MessageRef, ChannelError>;
       fn attach(&self, thread: &MessageRef, files: &[(String, String)]) -> Result<(), ChannelError>; // (name, content) each; shared in one call
@@ -211,7 +213,7 @@ browser ─▶ /api/v1/* (Host check) ─▶ state directory ─▶ JSON ─▶ 
 
 - **Responsibility**: the record of what the owner was asked and what they answered.
 - `<isolated>/decisions/<id>.json`: `{id, kind: sprint|spec|design|prototype|prd|merge|review|recovery|stopped, issue?, sprint? (the sprint the decision belongs to: for an issue decision, the issue record's sprint when it is made; a decision with no `issue` is about the sprint itself), sha?, categories, title, text, status: unsent|attaching|pending|answered|superseded, message?: {channel, ts, permalink}, answer?: {kind: approve|hold|resolved|reply|cancel, text?, user, at}, procedure?, asked_by?}`. `procedure` names the copied file under `<isolated>/recoveries/` for a `recovery`; a `stopped` decision is M-09 without a procedure, for a stop the lead could not be launched to take, and offers Resolved. A question, a recovery or a stop about an issue also offers Cancel issue, which ends the issue (AC-067). Decisions and approvals live in the isolated directory, which no launch is given (factory core design, Store).
-- A decision is written `unsent`, with its content, before anything is posted. Each Slack message carries the decision id in its message metadata and in every button's value. Posting succeeds → `pending` with the message reference. Posting fails → it stays `unsent` and is retried on every loop until delivered. If a post reached Slack but its reference was not saved, the decision is posted again; both messages carry the same id, and an action or reply resolves a decision by that id, so the answer counts once. A PRD approval (M-11) is the exception, because its message is answerable only once every PRD is shared in its thread: while Slack is connected it is saved `attaching` before the post, saved `pending` only after its files are shared, and an `attaching` one (post or share failed, or the daemon stopped in between, its reference saved or not) is `superseded` and sent again under a new id; an `attaching` decision takes no press or text answer (every-prd-of-an-issue design, Selected Design § 8). An issue's ready-to-merge message (M-06) is retried on every loop the same way until its reference is saved, under a marker that finds an already accepted copy in the configured channel instead of posting it again (owner-reminder-threads design).
+- A decision is written `unsent`, with its content, before anything is posted. Each Slack message carries the decision id in its message metadata and in every button's value. Posting succeeds → `pending` with the message reference. Posting fails → it stays `unsent` and is retried on every loop until delivered. If a post reached Slack but its reference was not saved, the decision is posted again; both messages carry the same id, and an action or reply resolves a decision by that id, so the answer counts once. A PRD approval (M-11) is the exception, because its message is answerable only once every PRD is shared in its thread: while Slack is connected it is saved `attaching` before the post, posted without its buttons, saved `pending` only after its files are shared and then its buttons shown, and an `attaching` one (post, share or showing the buttons failed, or the daemon stopped in between, its reference saved or not) is `superseded` and sent again under a new id; an `attaching` decision takes no press or text answer (every-prd-of-an-issue design, Selected Design § 8). An issue's ready-to-merge message (M-06) is retried on every loop the same way until its reference is saved, under a marker that finds an already accepted copy in the configured channel instead of posting it again (owner-reminder-threads design).
 - `<isolated>/approvals/<id>.json`: `{decision, kind, issue?, sha?, categories, user, at, permalink}`; append-only; `events.jsonl` gains `decision-answered` with the decision id.
 - A decision is `superseded` when its basis changes (a new push for a merge request); its message is updated to say so and a new request is posted.
 
@@ -320,7 +322,7 @@ Output:
 
 ```yaml
 Decision: unsent → pending → answered (approve | hold | resolved | reply) | superseded
-PRD approval: unsent → attaching → pending (every PRD shared) → answered | superseded; attaching → superseded, then a copy under a new id (every-prd-of-an-issue design)
+PRD approval: unsent → attaching → pending (every PRD shared, then the buttons shown) → answered | superseded; attaching → superseded, then a copy under a new id (every-prd-of-an-issue design)
 System Invariants:
   - At most one pending decision per issue and kind.
   - A merge approval is valid only for its sha.

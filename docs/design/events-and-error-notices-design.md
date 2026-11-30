@@ -580,7 +580,7 @@ State Transitions:
   Open → failure (repeat line appended) → Open (count+1; nothing waits)
   Open → success of the failed way | filter absent (error-cleared appended) → Clear (Waiting M-14 when on, else Off)
   Decision Unsent → confirmed post and Pending saved → append posted decision event (initial send or retry)
-  PRD approval Attaching → every PRD shared and Pending saved → append posted decision event
+  PRD approval Attaching → every PRD shared, buttons shown and Pending saved → append posted decision event
   Waiting → one post accepted → Told (error-notice told appended)
   Waiting → post refused or unanswered → Failed (error-notice failed appended; never attempted again)
   Waiting M-13/M-14 → notices off → Dropped (error-notice dropped appended)

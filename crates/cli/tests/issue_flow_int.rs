@@ -5960,7 +5960,7 @@ fn notices(channel: &RecordingChannel) -> Vec<Sent> {
 //
 // Proof contract shared by the blocks below:
 // - Real: `Daemon` built with `support::daemon` / `support::daemon_timed` and driven by `tick()` /
-//   `run_until`; flow, handoff, owner (decision delivery), store (`agent_set`, `Store::prd_file`),
+//   `run_until`; flow, handoff, owner (decision delivery), store (`agent_set`, `Store::open_prd`),
 //   the issue record (`IssueRecord::prds()`) and `events.jsonl` in the `Env` state directory; a
 //   restart is a new `Daemon` over the same `Env` followed by `recover()`.
 // - PRD files are real files inside the issue worktree's `docs/prd/`: the existing PRD a
@@ -6167,15 +6167,15 @@ fn a_large_issues_prd_batch_survives_a_correction_that_drops_a_prd() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 2. A Small issue that updates a PRD goes through the PRD route, and its implementation is handed
-//    the approved PRD.
+// 2. A Small issue that updates two PRDs goes through the PRD route, and its implementation is
+//    handed both approved PRDs.
 // AC: "When a Small or Medium requirements output proceeds with `prdUpdates` naming one or more
 //     PRDs, the system shall run `prd`"; "While the PRD of a Small issue is approved, the first
 //     `implement` item's `governing_sources` shall name the issue and every path of the batch".
 //     (Design § Acceptance Criteria; FR-1, FR-4)
-// Behavior: ACME-131 (small) with `prdUpdates: ["docs/prd/product-wide-prd.md"]` -> `prd` updates
-//     it and reports it in `paths` -> `prd-review` passes -> the owner approves the PRD ->
-//     `implement` is filed directly (no Design Doc, no tasks).
+// Behavior: ACME-131 (small) with `prdUpdates` naming a feature PRD and the product-wide one ->
+//     `prd` updates both and reports them in `paths` -> `prd-review` passes -> the owner approves
+//     the PRDs -> `implement` is filed directly (no Design Doc, no tasks).
 // The no-PRD routes (empty or absent `prdUpdates`) stay proven by the existing tests of this file
 //     passing unchanged (Design § Verification Strategy > Output Comparison); the Medium routing
 //     case is owned by the flow unit test in `crates/core/src/flow.rs`.
@@ -6183,20 +6183,20 @@ fn a_large_issues_prd_batch_survives_a_correction_that_drops_a_prd() {
 // @dependency: daemon, flow, handoff, issue record, store, decisions store, launcher, fake agent,
 //     FakeGitHub, RecordingChannel
 #[test]
-fn a_small_issue_that_updates_a_prd_hands_its_implementation_the_approved_prd() {
+fn a_small_issue_that_updates_two_prds_hands_its_implementation_both() {
     const KEY: &str = "ACME-131";
+    const FEATURE_PRD: &str = "docs/prd/orders-prd.md";
     let env = Env::new();
     let mut script = straight(KEY);
-    script.insert(
-        format!("requirements@{KEY}"),
-        json!([updating_the_product_wide_prd(KEY, "small")]),
-    );
+    let mut requirements = updating_the_product_wide_prd(KEY, "small");
+    requirements["output"]["prdUpdates"] = json!([FEATURE_PRD, PRODUCT_WIDE_PRD]);
+    script.insert(format!("requirements@{KEY}"), json!([requirements]));
     script.insert(
         format!("prd@{KEY}"),
         json!([prd_run(
-            &[PRODUCT_WIDE_PRD],
+            &[FEATURE_PRD, PRODUCT_WIDE_PRD],
             "Archived orders stay.\n",
-            &[PRODUCT_WIDE_PRD]
+            &[FEATURE_PRD, PRODUCT_WIDE_PRD]
         )]),
     );
     script.insert(
@@ -6206,6 +6206,7 @@ fn a_small_issue_that_updates_a_prd_hands_its_implementation_the_approved_prd() 
     env.script_agents(&Value::Object(script));
     let channel = Arc::new(RecordingChannel::default());
     let mut d = prd_daemon(&env, channel.clone());
+    push_as_person(&env, "develop", FEATURE_PRD, "# Orders PRD\n");
 
     d.begin_issue(&support::new_issue(KEY, "Order archive", vec![]))
         .unwrap();
@@ -6219,7 +6220,7 @@ fn a_small_issue_that_updates_a_prd_hands_its_implementation_the_approved_prd() 
     assert_eq!(
         field_of(&implement[0], "governing_sources"),
         Some(format!(
-            "{}, {PRODUCT_WIDE_PRD}",
+            "{}, {FEATURE_PRD}, {PRODUCT_WIDE_PRD}",
             env.state()
                 .join(format!("sources/issues/{KEY}.md"))
                 .display()
@@ -6230,6 +6231,41 @@ fn a_small_issue_that_updates_a_prd_hands_its_implementation_the_approved_prd() 
         field_of(&implement[0], "direct_scope"),
         field_of(&requirements[0], "out")
     );
+}
+
+// Security review S002: an agent can rewrite its output after `ovenspring item set` checked it.
+// Behavior: the requirements output accepted by `item set` names the product-wide PRD -> it is
+//     rewritten to name a path outside `docs/prd/` -> the daemon does not accept it: the reason is
+//     logged with the path, no PRD path is kept, and no `prd` item is filed.
+// @lane: integration
+// @dependency: daemon, store, issue record, launcher, fake agent
+#[test]
+fn a_prd_path_rewritten_after_item_set_is_refused_when_the_daemon_reads_it() {
+    const KEY: &str = "ACME-131";
+    let env = Env::new();
+    let mut requirements = updating_the_product_wide_prd(KEY, "small");
+    let mut rewritten = requirements["output"].clone();
+    rewritten["prdUpdates"] = json!(["README.md"]);
+    requirements["rewrite"] = rewritten;
+    let mut script = straight(KEY);
+    script.insert(format!("requirements@{KEY}"), json!([requirements]));
+    env.script_agents(&Value::Object(script));
+    let mut d = prd_daemon(&env, Arc::new(RecordingChannel::default()));
+    d.begin_issue(&support::new_issue(KEY, "Order archive", vec![]))
+        .unwrap();
+
+    let refused = || {
+        env.events()
+            .into_iter()
+            .find(|e| e["event"] == "unreadable-output" && e["step"] == "requirements")
+    };
+    run_until(&mut d, 30, |_| {}, |_| refused().is_some());
+
+    let error = refused().unwrap()["error"].to_string();
+    assert!(error.contains("README.md"), "{error}");
+    let record = d.issue(KEY).unwrap().unwrap();
+    assert_eq!(record.prd_updates, [] as [String; 0]);
+    assert!(!filed_steps(&env, KEY).contains(&"prd".to_owned()));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6349,17 +6385,25 @@ fn passes(d: &mut ovenspring_daemon::Daemon, n: usize) {
     }
 }
 
-/// The owner presses Approve on `message`; over the next passes the issue still awaits the PRD
-/// approval and no approval is recorded.
+fn shows_buttons(message: &Value) -> bool {
+    let blocks = message["blocks"].as_array().unwrap();
+    blocks.iter().any(|b| b["type"] == "actions")
+}
+
+/// The incomplete approval `message` shows no buttons, and a press carrying its ID does nothing:
+/// over the next passes the issue still awaits the PRD approval and no approval is recorded.
 fn press_does_nothing(
     env: &Env,
     d: &mut ovenspring_daemon::Daemon,
     slack: &ovenspring_integrations::channel::slack::Slack<SlackStub>,
     message: &Value,
 ) {
+    assert!(!shows_buttons(message), "{message}");
+    let id = message["metadata"]["event_payload"]["id"].as_str().unwrap();
+    let ts = message["ts"].as_str().unwrap();
     support::slack_stub::deliver(
         slack,
-        &[support::slack_stub::press_on(message, "approve", OWNER)],
+        &[support::slack_stub::press("approve", id, OWNER, ts)],
     );
     passes(d, 4);
     assert_eq!(
@@ -6389,8 +6433,9 @@ fn press_approves(
     assert_eq!(approval_records(env), 1);
 }
 
-/// After the post of decision `id`, Slack was asked for each PRD's upload address and its upload,
-/// in turn, then to share both PRDs in one call, in that message's thread.
+/// Decision `id` was posted without buttons; then Slack was asked for each PRD's upload address and
+/// its upload, in turn, to share both PRDs in one call, in that message's thread, and only then to
+/// show the buttons on that message.
 fn assert_both_prds_shared_in_thread_of(stub: &SlackStub, id: &str) {
     let calls = stub.requests();
     let post = calls
@@ -6399,6 +6444,7 @@ fn assert_both_prds_shared_in_thread_of(stub: &SlackStub, id: &str) {
             c.method == "chat.postMessage" && c.args["metadata"]["event_payload"]["id"] == id
         })
         .unwrap_or_else(|| panic!("no post of {id}"));
+    assert!(!shows_buttons(&calls[post].args));
     let mut sequence = String::new();
     let mut shares = Vec::new();
     for c in &calls[post + 1..] {
@@ -6409,10 +6455,13 @@ fn assert_both_prds_shared_in_thread_of(stub: &SlackStub, id: &str) {
                 sequence.push('C');
                 shares.push(c.args.clone());
             }
+            "chat.update" if c.args["ts"] == stub.message_of(id)["ts"] => {
+                sequence.push(if shows_buttons(&c.args) { 'B' } else { '-' });
+            }
             _ => {}
         }
     }
-    assert_eq!(sequence, "GUGUC");
+    assert_eq!(sequence, "GUGUCB");
     let titles: Vec<Value> = shares[0]["files"]
         .as_array()
         .unwrap()
@@ -6426,13 +6475,7 @@ fn assert_both_prds_shared_in_thread_of(stub: &SlackStub, id: &str) {
 /// Whether Slack was asked to replace `message` with one saying `note` and showing no buttons.
 fn resolved_with(stub: &SlackStub, message: &Value, note: &str) -> bool {
     stub.calls("chat.update").iter().any(|u| {
-        u["ts"] == message["ts"]
-            && u["blocks"].to_string().contains(note)
-            && !u["blocks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|b| b["type"] == "actions")
+        u["ts"] == message["ts"] && u["blocks"].to_string().contains(note) && !shows_buttons(u)
     })
 }
 
@@ -6454,15 +6497,13 @@ fn ts_of(message: &Value) -> f64 {
 //     `attaching`"; "When the request's files are shared, the system shall share every file of
 //     the batch in one `files.completeUploadExternal` call, after uploading each file's bytes".
 //     (Design § Acceptance Criteria; FR-3)
-// Cases (reported distinctly): (a) the share fails; (b) an upload's answer is lost.
+// An upload that fails takes the same path; that it shares nothing is proven by the adapter test.
 // The stub hands every upload the same file ID, so the share's titles and the call counts prove
 //     the request sequence; distinct file IDs are proven by the adapter test in
 //     `crates/integrations/tests/slack_contract.rs`.
 // @lane: integration
 // @dependency: daemon, owner, decisions store, store, Slack adapter, SlackStub, Dashboard, fake
 //     agent
-
-const UPLOAD_ADDRESS: &str = "https://files.slack.test/upload/v1/F0FILE0001";
 
 /// The owner presses Approve on the incomplete approval's `first_message` and replies under it:
 /// neither answers it, the reply opens a conversation with the lead, and the overview lists the
@@ -6517,13 +6558,11 @@ fn an_incomplete_approval_answers_nothing(
     assert_eq!(prd_decisions(d).len(), 1, "sent again before resend_wait");
 }
 
-fn an_incomplete_prd_approval_is_sent_again_complete_under_a_new_id(
-    break_sharing: impl Fn(&SlackStub, bool),
-    share_called: bool,
-) {
+#[test]
+fn a_prd_approval_whose_share_failed_is_sent_again_complete_under_a_new_id() {
     let (env, gh) = batch_env();
     let stub = SlackStub::default();
-    break_sharing(&stub, true);
+    stub.fail("files.completeUploadExternal", true);
     let slack = stub.channel();
     let mut d = batch_daemon(&env, &gh, slack.clone(), std::time::Duration::from_secs(5));
     d.begin_issue(&support::new_issue(BATCH_KEY, "Order archive", vec![]))
@@ -6549,13 +6588,10 @@ fn an_incomplete_prd_approval_is_sent_again_complete_under_a_new_id(
         events_of_decision(&env, "decision", &first.id),
         [] as [Value; 0]
     );
-    assert_eq!(
-        stub.calls("files.completeUploadExternal").len(),
-        usize::from(share_called)
-    );
+    assert_eq!(stub.calls("files.completeUploadExternal").len(), 1);
     an_incomplete_approval_answers_nothing(&env, &mut d, &slack, &first_message);
 
-    break_sharing(&stub, false);
+    stub.fail("files.completeUploadExternal", false);
     run_until(
         &mut d,
         30,
@@ -6590,22 +6626,6 @@ fn an_incomplete_prd_approval_is_sent_again_complete_under_a_new_id(
 
     press_does_nothing(&env, &mut d, &slack, &first_message);
     press_approves(&env, &mut d, &slack, &resent_message);
-}
-
-#[test]
-fn a_prd_approval_whose_share_failed_is_sent_again_complete_under_a_new_id() {
-    an_incomplete_prd_approval_is_sent_again_complete_under_a_new_id(
-        |stub, failing| stub.fail("files.completeUploadExternal", failing),
-        true,
-    );
-}
-
-#[test]
-fn a_prd_approval_whose_upload_failed_is_sent_again_complete_under_a_new_id() {
-    an_incomplete_prd_approval_is_sent_again_complete_under_a_new_id(
-        |stub, losing| stub.lose_answer(UPLOAD_ADDRESS, losing),
-        false,
-    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6711,10 +6731,15 @@ fn a_prd_approval_posted_unknown_to_the_daemon_and_failed_posts_never_become_ans
             .iter()
             .all(|x| x.status == DecisionStatus::Superseded && x.message.is_none())
     );
-    assert_eq!(stub.calls("chat.update"), [] as [Value; 0]);
     let complete = &decisions[3];
     assert_eq!(complete.status, DecisionStatus::Pending);
     let complete_message = stub.message_of(&complete.id);
+    let updated: Vec<Value> = stub
+        .calls("chat.update")
+        .iter()
+        .map(|u| u["ts"].clone())
+        .collect();
+    assert_eq!(updated, [complete_message["ts"].clone()]);
     assert_eq!(stub.calls("files.completeUploadExternal").len(), 1);
     assert_both_prds_shared_in_thread_of(&stub, &complete.id);
 

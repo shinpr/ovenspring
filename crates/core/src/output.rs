@@ -183,16 +183,6 @@ pub struct DocumentOutput {
     pub dispositions: Vec<FindingDisposition>,
 }
 
-impl DocumentOutput {
-    /// The documents the output reports: its `path`, else its `paths`.
-    pub fn documents(&self) -> Vec<String> {
-        match &self.path {
-            Some(path) => vec![path.clone()],
-            None => self.paths.clone(),
-        }
-    }
-}
-
 /// How far the implementation follows a prototype, as the UI Spec records it: `binding`, its
 /// rendering is the implementation's target except where the UI Spec differs; `reference`, only
 /// what the UI Spec records reaches the implementation.
@@ -964,6 +954,25 @@ impl PrepareOutput {
 }
 
 impl StepOutput {
+    /// The PRD paths this output of `step` commits its issue to: every path a completed PRD output
+    /// reports, in `path` or `paths`, and every `prdUpdates` path of a proceeding requirements
+    /// output.
+    pub fn prd_paths(&self, step: Step) -> Vec<&str> {
+        if let StepOutput::Document(d) = self
+            && step == Step::Prd
+            && d.status == DocumentStatus::Completed
+            && d.question.is_none()
+        {
+            return d.path.iter().chain(&d.paths).map(String::as_str).collect();
+        }
+        if let StepOutput::Requirements(r) = self
+            && r.decision == Decision::Proceed
+        {
+            return r.prd_updates.iter().map(String::as_str).collect();
+        }
+        Vec::new()
+    }
+
     /// The output of `step`, refused unless it has the step's shape and every rule that shape
     /// states: text fields the daemon uses are not empty, and fields one choice needs are there.
     pub fn parse(step: Step, value: serde_json::Value) -> Result<StepOutput, String> {

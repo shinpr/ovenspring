@@ -129,6 +129,15 @@ fn answer(st: &mut State, method: &str, args: &Value) -> Value {
             st.messages.push(message);
             json!({"ok": true, "channel": args["channel"], "ts": ts})
         }
+        "chat.update" => {
+            let updated = st.messages.iter_mut().find(|m| m["ts"] == args["ts"]);
+            if let (Some(message), Some(fields)) = (updated, args.as_object()) {
+                for (field, value) in fields {
+                    message[field.as_str()] = value.clone();
+                }
+            }
+            json!({"ok": true, "channel": args["channel"], "ts": args["ts"]})
+        }
         "chat.getPermalink" => json!({"ok": true, "permalink": format!(
             "https://acme.slack.test/archives/{CHANNEL}/p{}",
             args["message_ts"].as_str().unwrap_or_default().replace('.', "")

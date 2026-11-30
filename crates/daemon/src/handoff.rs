@@ -99,7 +99,7 @@ fn prototype(record: &IssueRecord) -> Option<PrototypeOutput> {
 fn document(record: &IssueRecord, step: Step) -> Option<String> {
     let documents = match (step, record.output(step)) {
         (Step::Prd, _) => record.prds().to_vec(),
-        (_, Some(StepOutput::Document(d))) => d.documents(),
+        (_, Some(StepOutput::Document(d))) => d.path.map_or(d.paths, |path| vec![path]),
         _ => return None,
     };
     (!documents.is_empty()).then(|| documents.join(", "))
@@ -386,21 +386,20 @@ fn executor_scope(
     if record.flow.tasks.is_empty() && document(record, Step::Design).is_some() {
         return vec![("governing_sources", governing_documents(record, issue))];
     }
-    if record.flow.tasks.is_empty() {
-        let mut v = vec![];
-        if let Some(r) = output(record, Step::Requirements) {
-            v.push(("direct_scope", r));
-        }
-        let mut sources = vec![issue.to_owned()];
-        if record.flow.documents.prd_approved {
-            sources.extend(record.prds().iter().cloned());
-        }
-        v.push(("governing_sources", text(sources.join(", "))));
-        return v;
+    let mut v = vec![];
+    let mut sources: Vec<String> = if record.flow.tasks.is_empty() {
+        v.extend(output(record, Step::Requirements).map(|r| ("direct_scope", r)));
+        vec![issue.to_owned()]
+    } else {
+        let plan = document(record, Step::WorkPlan).into_iter();
+        plan.chain(record.flow.tasks.iter().map(|t| t.path.clone()))
+            .collect()
+    };
+    if record.flow.documents.prd_approved {
+        sources.extend(record.prds().iter().cloned());
     }
-    let mut sources: Vec<String> = document(record, Step::WorkPlan).into_iter().collect();
-    sources.extend(record.flow.tasks.iter().map(|t| t.path.clone()));
-    vec![("governing_sources", text(sources.join(", ")))]
+    v.push(("governing_sources", text(sources.join(", "))));
+    v
 }
 
 /// `priorExecution`: the earlier runs a replacement plan is written from, once implementation
@@ -873,10 +872,10 @@ mod tests {
     use serde_json::json;
 
     use ovenspring_core::config::Role;
-    use ovenspring_core::flow::Filing;
+    use ovenspring_core::flow::{Filing, PlannedTask};
     use ovenspring_core::step::Step;
 
-    use super::{Ctx, Entry, handed, recorded_change};
+    use super::{Ctx, Entry, executor_scope, handed, recorded_change};
     use crate::issues::{Change, IssueRecord};
 
     /// A round's findings as `review-response` receives them: one entry per finding of each
@@ -928,6 +927,41 @@ mod tests {
                 ("security-review", "F009"),
             ]
             .map(|(k, id)| (k.to_owned(), id.to_owned()))
+        );
+    }
+
+    // Behavior: a planned issue's review findings go to `review-response`, filed without a task ->
+    //     its sources are its task files and, once approved, every PRD of the batch.
+    #[test]
+    fn a_planned_issues_correction_is_given_every_approved_prd() {
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        record.flow.tasks = vec![PlannedTask {
+            path: "plans/tasks/ACME-1-task-01.md".into(),
+        }];
+        record.prds = vec![
+            "docs/prd/ACME-1-prd.md".into(),
+            "docs/prd/product.md".into(),
+        ];
+        let filing = Filing {
+            step: Step::ReviewResponse,
+            role: Role::Executor,
+            round: None,
+            unit: None,
+            task: None,
+        };
+        let sources = |record: &IssueRecord| {
+            let scope = executor_scope(record, &filing, "issues/ACME-1.md");
+            match scope.as_slice() {
+                [("governing_sources", Entry::Text(sources))] => sources.clone(),
+                _ => panic!("not only governing_sources"),
+            }
+        };
+
+        assert_eq!(sources(&record), "plans/tasks/ACME-1-task-01.md");
+        record.flow.documents.prd_approved = true;
+        assert_eq!(
+            sources(&record),
+            "plans/tasks/ACME-1-task-01.md, docs/prd/ACME-1-prd.md, docs/prd/product.md"
         );
     }
 

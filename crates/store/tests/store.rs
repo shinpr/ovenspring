@@ -262,24 +262,24 @@ fn store_with_prd() -> (tempfile::TempDir, Store) {
 fn a_prd_file_under_the_worktrees_docs_prd_is_accepted() {
     let (_dir, store) = store_with_prd();
     let file = store
-        .prd_file("ACME-142", "docs/prd/ACME-142-prd.md")
+        .open_prd("ACME-142", "docs/prd/ACME-142-prd.md")
         .unwrap();
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "# PRD\n");
+    assert_eq!(std::io::read_to_string(file).unwrap(), "# PRD\n");
 }
 
 #[test]
 fn a_prd_path_that_climbs_out_of_docs_prd_is_refused() {
     let (_dir, store) = store_with_prd();
-    let m = refused_path(store.prd_file("ACME-142", "../x.md"));
+    let m = refused_path(store.open_prd("ACME-142", "../x.md"));
     assert!(m.contains("../x.md"), "{m}");
-    let m = refused_path(store.prd_file("ACME-142", "docs/prd/../../../../x.md"));
+    let m = refused_path(store.open_prd("ACME-142", "docs/prd/../../../../x.md"));
     assert!(m.contains("docs/prd/../../../../x.md"), "{m}");
 }
 
 #[test]
 fn a_missing_prd_file_is_refused() {
     let (_dir, store) = store_with_prd();
-    let m = refused_path(store.prd_file("ACME-142", "docs/prd/missing.md"));
+    let m = refused_path(store.open_prd("ACME-142", "docs/prd/missing.md"));
     assert!(m.contains("docs/prd/missing.md"), "{m}");
 }
 
@@ -289,7 +289,7 @@ fn a_link_in_docs_prd_to_a_file_outside_it_is_refused() {
     let (dir, store) = store_with_prd();
     let prd = store.worktree("ACME-142").join("docs/prd");
     std::os::unix::fs::symlink(dir.path().join("x.md"), prd.join("linked.md")).unwrap();
-    let m = refused_path(store.prd_file("ACME-142", "docs/prd/linked.md"));
+    let m = refused_path(store.open_prd("ACME-142", "docs/prd/linked.md"));
     assert!(m.contains("docs/prd/linked.md"), "{m}");
 }
 
@@ -305,11 +305,11 @@ fn a_prd_reached_through_a_docs_prd_linked_out_of_the_worktree_is_refused() {
     std::fs::create_dir_all(&docs).unwrap();
     std::os::unix::fs::symlink(&elsewhere, docs.join("prd")).unwrap();
 
-    let m = refused_path(store.prd_file("ACME-142", "docs/prd/ACME-142-prd.md"));
+    let m = refused_path(store.open_prd("ACME-142", "docs/prd/ACME-142-prd.md"));
     assert!(m.contains("docs/prd/ACME-142-prd.md"), "{m}");
 }
 
-fn refused_path(r: Result<PathBuf, StoreError>) -> String {
+fn refused_path(r: Result<std::fs::File, StoreError>) -> String {
     match r {
         Err(StoreError::Refused(m)) => m,
         other => panic!("expected a refusal, got {other:?}"),

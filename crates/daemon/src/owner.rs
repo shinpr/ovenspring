@@ -13,7 +13,7 @@ use ovenspring_integrations::channel::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::path::PathBuf;
+use std::fs::File;
 use std::sync::{Arc, PoisonError};
 
 use crate::app::{App, READY_WAIT};
@@ -78,8 +78,9 @@ pub(crate) struct TextAnswer<'a> {
 #[serde(rename_all = "lowercase")]
 pub enum DecisionStatus {
     Unsent,
-    /// A PRD approval whose post has been attempted and whose files are not yet all shared: open,
-    /// but never answered, since its message may not show every document.
+    /// A PRD approval whose post has been attempted and whose files are not yet all shared, or
+    /// whose buttons are not yet shown: open, but never answered, since its message may not show
+    /// every document.
     Attaching,
     Pending,
     Answered,
@@ -345,9 +346,11 @@ impl Daemon {
 
     /// Sends a PRD approval so that its ID is answerable only on a message showing every PRD of
     /// the batch: nothing is posted until each file reads or while Slack is not connected, and the
-    /// decision is held `Attaching` from before its post until one `attach` call shares every file.
-    /// A post or share that fails leaves it `Attaching`, which `deliver_waits` sends again under a
-    /// new ID once `resend_wait` has passed.
+    /// decision is held `Attaching` from before its post until one `attach` call shares every file
+    /// and its buttons are shown. A press says only which decision it answers, not when it was
+    /// made, so the buttons appear after the share: none can be pressed before it and read after.
+    /// A failure of the post, the share or showing the buttons leaves it `Attaching`, which
+    /// `deliver_waits` sends again under a new ID once `resend_wait` has passed.
     fn send_prd_approval(&self, mut d: DecisionRecord) -> Result<(), DaemonError> {
         let channel = &self.services.channel;
         if !channel.connected() {
@@ -371,7 +374,8 @@ impl Daemon {
                 .set(Some(std::time::Instant::now() + self.timing.resend_wait));
             self.event(&json!({"event": "channel-error", "decision": id, "error": e}))
         };
-        let m = match channel.post_decision(&self.request_of(&d)) {
+        let request = self.request_of(&d);
+        let m = match channel.post_without_buttons(&request) {
             Ok(m) => m,
             Err(e) => return failed(e.0),
         };
@@ -386,6 +390,9 @@ impl Daemon {
         if !files.is_empty()
             && let Err(e) = channel.attach(&m, &files)
         {
+            return failed(e.0);
+        }
+        if let Err(e) = channel.show_buttons(&m, &request) {
             return failed(e.0);
         }
         d.status = DecisionStatus::Pending;
@@ -428,7 +435,7 @@ impl Daemon {
 
     /// The documents a PRD or design approval asks about, each as its file name and content in
     /// the issue's worktree, so the owner reads what they approve: every PRD of the batch, or the
-    /// Design Doc. A PRD path is read only once it is confirmed under the worktree's `docs/prd/`.
+    /// Design Doc. A PRD is read from the file that was confirmed under the worktree's `docs/prd/`.
     fn document_of(&self, d: &DecisionRecord) -> Result<Vec<(String, String)>, DaemonError> {
         let Some(key) = d.issue.as_deref() else {
             return Ok(Vec::new());
@@ -436,15 +443,20 @@ impl Daemon {
         let Some(record) = self.issue(key)? else {
             return Ok(Vec::new());
         };
-        let files: Vec<(String, PathBuf)> = match d.kind {
+        let files: Vec<(String, File)> = match d.kind {
             DecisionKind::Prd => record
                 .prds()
                 .iter()
-                .map(|path| Ok((path.clone(), self.store.prd_file(key, path)?)))
+                .map(|path| Ok((path.clone(), self.store.open_prd(key, path)?)))
                 .collect::<Result<_, StoreError>>()?,
             DecisionKind::Design => record
                 .design_path()
-                .map(|path| (path.clone(), self.worktree_of(key).join(path)))
+                .map(|path| {
+                    let file = self.worktree_of(key).join(&path);
+                    let open = File::open(&file).map_err(StoreError::io(&file))?;
+                    Ok::<_, StoreError>((path, open))
+                })
+                .transpose()?
                 .into_iter()
                 .collect(),
             DecisionKind::Sprint
@@ -458,7 +470,8 @@ impl Daemon {
         files
             .into_iter()
             .map(|(path, file)| {
-                let content = std::fs::read_to_string(&file).map_err(StoreError::io(&file))?;
+                let content =
+                    std::io::read_to_string(file).map_err(StoreError::io(path.as_ref()))?;
                 let name = std::path::Path::new(&path)
                     .file_name()
                     .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());

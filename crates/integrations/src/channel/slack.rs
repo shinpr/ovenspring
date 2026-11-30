@@ -270,6 +270,15 @@ fn preview_button(issue: &str) -> Value {
     button("Preview", PREVIEW, issue, false)
 }
 
+/// A decision's message: its blocks, and the metadata a reply in its thread is matched by.
+fn decision_message(d: &DecisionRequest) -> Value {
+    json!({
+        "text": d.title,
+        "blocks": decision_blocks(d),
+        "metadata": {"event_type": METADATA_TYPE, "event_payload": {"id": d.id}},
+    })
+}
+
 /// The blocks of a decision's message: the title, the content's first piece, and the
 /// buttons its kind takes. A question is answered by replying in its thread.
 pub fn decision_blocks(d: &DecisionRequest) -> Value {
@@ -642,6 +651,27 @@ impl<T: Transport> Slack<T> {
         Ok(file.to_owned())
     }
 
+    /// Posts `message` as decision `d`'s, with the rest of its text in the thread.
+    fn post_decision_as(
+        &self,
+        d: &DecisionRequest,
+        mut message: Value,
+    ) -> Result<MessageRef, ChannelError> {
+        if let Some(fields) = message.as_object_mut() {
+            fields.insert("channel".into(), json!(self.channel));
+        }
+        let m = self.post(&message)?;
+        self.remember(
+            &m.ts,
+            Root {
+                decision: Some(d.id.clone()),
+                posted: None,
+            },
+        );
+        self.reply_rest(&m, &d.text)?;
+        Ok(m)
+    }
+
     fn post(&self, body: &Value) -> Result<MessageRef, ChannelError> {
         // A preview for every pull request link would bury the line that says what to do.
         let mut body = body.clone();
@@ -977,21 +1007,24 @@ impl<T: Transport> Channel for Slack<T> {
     }
 
     fn post_decision(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError> {
-        let m = self.post(&json!({
-            "channel": self.channel,
-            "text": d.title,
-            "blocks": decision_blocks(d),
-            "metadata": {"event_type": METADATA_TYPE, "event_payload": {"id": d.id}},
-        }))?;
-        self.remember(
-            &m.ts,
-            Root {
-                decision: Some(d.id.clone()),
-                posted: None,
-            },
-        );
-        self.reply_rest(&m, &d.text)?;
-        Ok(m)
+        self.post_decision_as(d, decision_message(d))
+    }
+
+    fn post_without_buttons(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError> {
+        let mut message = decision_message(d);
+        if let Some(blocks) = message.get_mut("blocks").and_then(Value::as_array_mut) {
+            blocks.retain(|b| !matches!(str_at(b, "type"), Some("actions" | "context")));
+        }
+        self.post_decision_as(d, message)
+    }
+
+    fn show_buttons(&self, m: &MessageRef, d: &DecisionRequest) -> Result<(), ChannelError> {
+        let mut message = decision_message(d);
+        if let Some(fields) = message.as_object_mut() {
+            fields.insert("channel".into(), json!(m.channel));
+            fields.insert("ts".into(), json!(m.ts));
+        }
+        self.call("chat.update", &[], Some(message)).map(drop)
     }
 
     /// A notice goes in its `thread` only while that message is in this channel: once the owner

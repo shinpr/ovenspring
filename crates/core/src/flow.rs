@@ -1158,12 +1158,17 @@ fn scope_checked(s: &mut IssueState, c: &crate::output::ScopeCheckOutput) -> Vec
     if c.decision == Decision::Ask {
         return ask(s, Step::ScopeCheck);
     }
-    s.scale = Some(c.structural_scale);
+    let before = s.scale.replace(c.structural_scale);
     s.documents.ui_spec = c.ui_spec;
     s.documents.adr = !c.adr_decision_points.is_empty();
     match c.structural_scale {
         Scale::Small => run(s, Step::Implement),
-        Scale::Large if !s.documents.prd_approved => run(s, Step::Prd),
+        // The issue's own PRD is written only at Large: an approval from a smaller scale covers
+        // only the PRDs it updated, so the owner is asked again with the new PRD among them.
+        Scale::Large if before != Some(Scale::Large) || !s.documents.prd_approved => {
+            s.documents.prd_approved = false;
+            run(s, Step::Prd)
+        }
         Scale::Medium | Scale::Large | Scale::Unresolved => before_design(s),
     }
 }
@@ -2519,6 +2524,42 @@ mod tests {
             vec![(updating, vec!["prd"])],
             Limits::default(),
         );
+    }
+
+    #[test]
+    fn an_issue_first_found_large_after_its_prd_updates_were_approved_has_its_own_prd_approved() {
+        let mut updating = serde_json::from_value::<serde_json::Map<_, _>>(json!({
+            "scopeEvidence": {}, "costEvidence": {},
+            "convergence": {"outcome": "o", "requirements": [], "nonGoals": []},
+            "decision": "proceed",
+            "prdUpdates": ["docs/prd/export-prd.md"]
+        }))
+        .unwrap();
+        let prd_approved = |then: &'static str| {
+            vec![
+                (document("prd"), vec!["prd-review"]),
+                (
+                    doc_pass("prd-review"),
+                    vec!["commit after prd-review", "RequestApproval"],
+                ),
+                (Fact::OwnerAnswered, vec![then]),
+                (done("codebase-analysis", json!({})), vec!["scope-check"]),
+            ]
+        };
+        for scale in ["unresolved", "medium"] {
+            updating.insert("structuralScale".into(), json!(scale));
+            let requirements = done("requirements", serde_json::Value::Object(updating.clone()));
+            let mut facts = vec![(requirements, vec!["prd"])];
+            facts.extend(prd_approved("codebase-analysis"));
+            facts.push((scope_check("large", false, false), vec!["prd"]));
+            let s = drive(at(running("requirements")), facts, Limits::default());
+            assert!(!s.documents.prd_approved, "{scale}");
+
+            let mut facts = prd_approved("codebase-analysis");
+            facts.push((scope_check("large", false, false), vec!["design"]));
+            let s = drive(s, facts, Limits::default());
+            assert!(s.documents.prd_approved, "{scale}");
+        }
     }
 
     #[test]

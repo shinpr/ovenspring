@@ -484,6 +484,50 @@ fn a_decision_is_posted_with_its_id_in_its_metadata() {
     );
 }
 
+// Behavior: a decision posted without buttons offers nothing to press -> showing its buttons
+//     updates that message to the one `post_decision` sends, its id still in the metadata.
+#[test]
+fn a_decision_posted_without_buttons_shows_them_only_when_asked() {
+    let t = Recorded::new()
+        .on(
+            (Method::Post, &format!("{API}/chat.postMessage")),
+            200,
+            &json!({"ok": true, "ts": "1.0"}),
+        )
+        .on(
+            (
+                Method::Get,
+                &format!("{API}/chat.getPermalink?channel={CHANNEL}&message_ts=1.0"),
+            ),
+            200,
+            &json!({"ok": true, "permalink": "https://norsica.slack.test/p1"}),
+        )
+        .on(
+            (Method::Post, &format!("{API}/chat.update")),
+            200,
+            &json!({"ok": true}),
+        );
+    let prd = decision(DecisionKind::Prd, "The requirements are written down.");
+    let slack = slack(&t);
+
+    let m = slack.post_without_buttons(&prd).unwrap();
+    slack.show_buttons(&m, &prd).unwrap();
+
+    let sent = t.sent();
+    let posted = sent[0].body.clone().unwrap();
+    assert_eq!(buttons(&posted["blocks"]), []);
+    let updated = sent.last().unwrap().body.clone().unwrap();
+    assert_eq!(
+        (&updated["channel"], &updated["ts"]),
+        (&json!(CHANNEL), &json!("1.0"))
+    );
+    assert_eq!(
+        buttons(&updated["blocks"]),
+        [("approve".to_owned(), prd.id.clone())]
+    );
+    assert_eq!(updated["metadata"], posted["metadata"]);
+}
+
 /// A ready-to-merge notice marked as the factory marks it, recorded at Unix time 1_795_000_000.
 fn marked_notice() -> Notice {
     Notice {
