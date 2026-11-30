@@ -95,13 +95,16 @@ fn prototype(record: &IssueRecord) -> Option<PrototypeOutput> {
     }
 }
 
+/// The documents a step's output reports, comma-separated.
 fn document(record: &IssueRecord, step: Step) -> Option<String> {
-    match record.output(step) {
-        Some(StepOutput::Document(d)) => d
-            .path
-            .or_else(|| (!d.paths.is_empty()).then(|| d.paths.join(", "))),
-        _ => None,
-    }
+    let documents = if step == Step::Prd {
+        record.prd_paths(step)
+    } else if let Some(StepOutput::Document(d)) = record.output(step) {
+        d.path.map_or(d.paths, |path| vec![path])
+    } else {
+        return None;
+    };
+    (!documents.is_empty()).then(|| documents.join(", "))
 }
 
 /// The source the design and its reviews take the requirements from: the approved PRD, or the
@@ -385,17 +388,20 @@ fn executor_scope(
     if record.flow.tasks.is_empty() && document(record, Step::Design).is_some() {
         return vec![("governing_sources", governing_documents(record, issue))];
     }
-    if record.flow.tasks.is_empty() {
-        let mut v = vec![];
-        if let Some(r) = output(record, Step::Requirements) {
-            v.push(("direct_scope", r));
-        }
-        v.push(("governing_sources", text(issue.to_owned())));
-        return v;
+    let mut v = vec![];
+    let mut sources: Vec<String> = if record.flow.tasks.is_empty() {
+        v.extend(output(record, Step::Requirements).map(|r| ("direct_scope", r)));
+        vec![issue.to_owned()]
+    } else {
+        let plan = document(record, Step::WorkPlan).into_iter();
+        plan.chain(record.flow.tasks.iter().map(|t| t.path.clone()))
+            .collect()
+    };
+    if record.flow.documents.prd_approved {
+        sources.extend(record.prd_paths(Step::Prd));
     }
-    let mut sources: Vec<String> = document(record, Step::WorkPlan).into_iter().collect();
-    sources.extend(record.flow.tasks.iter().map(|t| t.path.clone()));
-    vec![("governing_sources", text(sources.join(", ")))]
+    v.push(("governing_sources", text(sources.join(", "))));
+    v
 }
 
 /// `priorExecution`: the earlier runs a replacement plan is written from, once implementation
@@ -496,7 +502,7 @@ impl Ctx<'_> {
                     output(r, Step::Requirements),
                 ),
                 ("Convergence Result", output(r, Step::Requirements)),
-                ("Existing PRD", document(r, Step::Prd).map(text)),
+                ("Existing PRDs", document(r, Step::Prd).map(text)),
                 ("correction_findings", self.author_findings()),
             ],
             Document::UiSpec => vec![
@@ -868,10 +874,10 @@ mod tests {
     use serde_json::json;
 
     use ovenspring_core::config::Role;
-    use ovenspring_core::flow::Filing;
+    use ovenspring_core::flow::{Filing, PlannedTask};
     use ovenspring_core::step::Step;
 
-    use super::{Ctx, Entry, handed, recorded_change};
+    use super::{Ctx, Entry, executor_scope, handed, recorded_change};
     use crate::issues::{Change, IssueRecord};
 
     /// A round's findings as `review-response` receives them: one entry per finding of each
@@ -923,6 +929,45 @@ mod tests {
                 ("security-review", "F009"),
             ]
             .map(|(k, id)| (k.to_owned(), id.to_owned()))
+        );
+    }
+
+    // Behavior: a planned issue's review findings go to `review-response`, filed without a task ->
+    //     its sources are its task files and, once approved, every PRD its PRD output reports.
+    #[test]
+    fn a_planned_issues_correction_is_given_every_approved_prd() {
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        record.flow.tasks = vec![PlannedTask {
+            path: "plans/tasks/ACME-1-task-01.md".into(),
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let prd = dir.path().join("prd.json");
+        let output = json!({"status": "completed", "documentType": "PRD",
+            "paths": ["docs/prd/ACME-1-prd.md", "docs/prd/product.md"]});
+        std::fs::write(&prd, output.to_string()).unwrap();
+        record
+            .outputs
+            .insert(Step::Prd.to_string(), prd.display().to_string());
+        let filing = Filing {
+            step: Step::ReviewResponse,
+            role: Role::Executor,
+            round: None,
+            unit: None,
+            task: None,
+        };
+        let sources = |record: &IssueRecord| {
+            let scope = executor_scope(record, &filing, "issues/ACME-1.md");
+            match scope.as_slice() {
+                [("governing_sources", Entry::Text(sources))] => sources.clone(),
+                _ => panic!("not only governing_sources"),
+            }
+        };
+
+        assert_eq!(sources(&record), "plans/tasks/ACME-1-task-01.md");
+        record.flow.documents.prd_approved = true;
+        assert_eq!(
+            sources(&record),
+            "plans/tasks/ACME-1-task-01.md, docs/prd/ACME-1-prd.md, docs/prd/product.md"
         );
     }
 

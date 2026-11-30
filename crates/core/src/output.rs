@@ -58,10 +58,10 @@ pub struct RequirementsOutput {
     pub evidence: Option<String>,
     #[serde(default)]
     pub question: Option<String>,
-    /// An existing PRD whose stated behavior a Small or Medium change alters: it is updated, and
-    /// approved by the owner, before the work goes on.
+    /// The existing PRDs whose stated behavior the change alters, at any scale: each is updated,
+    /// and approved by the owner, before the work goes on.
     #[serde(default)]
-    pub prd_update: Option<String>,
+    pub prd_updates: Vec<String>,
 }
 
 /// `scope-check`: the orchestrator's decisions after the first codebase analysis.
@@ -954,6 +954,25 @@ impl PrepareOutput {
 }
 
 impl StepOutput {
+    /// The PRD paths this output of `step` commits its issue to: every path a completed PRD output
+    /// reports, in `path` or `paths`, and every `prdUpdates` path of a proceeding requirements
+    /// output.
+    pub fn prd_paths(&self, step: Step) -> Vec<&str> {
+        if let StepOutput::Document(d) = self
+            && step == Step::Prd
+            && d.status == DocumentStatus::Completed
+            && d.question.is_none()
+        {
+            return d.path.iter().chain(&d.paths).map(String::as_str).collect();
+        }
+        if let StepOutput::Requirements(r) = self
+            && r.decision == Decision::Proceed
+        {
+            return r.prd_updates.iter().map(String::as_str).collect();
+        }
+        Vec::new()
+    }
+
     /// The output of `step`, refused unless it has the step's shape and every rule that shape
     /// states: text fields the daemon uses are not empty, and fields one choice needs are there.
     pub fn parse(step: Step, value: serde_json::Value) -> Result<StepOutput, String> {

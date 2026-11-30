@@ -15,7 +15,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **doc_type**: `DesignDoc`
 - **target**: Exact artifact path for one document
 - **requirements_verbatim**: Original user requirements when they govern the target
-- **requirement_context**: Exact PRD path, or the orchestrator's unchanged convergence record only when there is no PRD
+- **requirement_context**: The PRDs the issue writes or updates, comma-separated, or the orchestrator's unchanged convergence record only when there are none
 - **codebase_analysis**: Compact codebase analysis JSON used by the author, when supplied
 - **ui_analysis**: UI analysis JSON used by the author, when supplied
 - **prior_feedback**: On a rerun, your findings with the author's judgment of each: applied or declined, with its reason

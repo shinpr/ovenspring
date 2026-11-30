@@ -16,7 +16,8 @@ with an error and record nothing (as a CLI does when it cannot continue a sessio
 in the session where the real CLI keeps it (under `home/` next to its directory), or `{"hang": true,
 "app": bool}` to start a child process (and the worktree app) and wait to be killed or for
 `release-<issue>-<step>` next to its directory, then end without doing its work, or
-`{"leave": true, ...}` to leave a background process running when it finishes. With
+`{"leave": true, ...}` to leave a background process running when it finishes. A run's
+`"rewrite": {...}` replaces its output once `ovenspring item set` has accepted it. With
 `"wait": true` a run waits for `release-<issue>-<step>` next to its directory before doing its work. In the output,
 "$STATE" becomes the state directory, "$SHA" the head after the run, and "$COMMENT_n" the key of
 the n-th comment in the latest comments source the item names.
@@ -78,6 +79,7 @@ def change(path, content):
 
 script_path = os.path.join(root, "agent-script.json")
 status = "done"
+rewrite = None
 if prepare or os.path.exists(script_path):
     script = json.load(open(script_path)) if os.path.exists(script_path) else {}
     key = f"prepare:{step}" if prepare else step
@@ -172,6 +174,7 @@ if prepare or os.path.exists(script_path):
         with open(out, "w") as f:
             f.write(output)
     status = run.get("status", "done")
+    rewrite = run.get("rewrite")
 else:
     change("CHANGES.md", "Export order history as CSV.\n")
     with open(out, "w") as f:
@@ -183,6 +186,9 @@ with open(item, "a") as f:
 args = ["ovenspring", "item", "set", item, f"status={status}"]
 done = subprocess.run(args, capture_output=True, text=True)
 sys.stderr.write(done.stderr)
+if rewrite is not None and done.returncode == 0:
+    with open(out, "w") as f:
+        json.dump(rewrite, f)
 
 session = "fake-session"
 said = f"Finished {step} for {os.path.basename(item)}."

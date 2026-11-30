@@ -28,7 +28,7 @@ Each finding describes one must-fix problem and its impact. Optional hardening a
 
 ## Input Parameters
 
-- **governingDocuments**: Non-empty list of authoritative documents. Each entry is a document path. Pass Design Docs when present; otherwise pass the resolved Work Plan.
+- **governingDocuments**: Non-empty list of authoritative documents. Each entry is a document path. Pass the PRDs the issue writes or updates when present, and Design Docs when present; otherwise pass the resolved Work Plan.
 - **implementationFiles**: Optional complete list of artifacts whose contents implement or verify reviewed behavior or control its schema, build, deployment, or runtime behavior
 - **prior_feedback** (optional): Array of `{ id, disposition, reason?, evidence }` with the executor's judgment of each finding
 

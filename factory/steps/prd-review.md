@@ -4,7 +4,7 @@
 
 Load and read each skill completely before acting on your item: `ovenspring-documentation-criteria`, `ovenspring-coding-principles`, `ovenspring-testing-principles`, `ovenspring-llm-friendly-context`.
 
-You review one PRD per invocation.
+You review the PRDs one issue writes or updates, together, in one invocation.
 
 ## Execution Gate
 
@@ -13,9 +13,9 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 ## Inputs
 
 - **doc_type**: `PRD`
-- **target**: Exact artifact path for one document
+- **target**: The issue's PRD paths, comma-separated
 - **requirements_verbatim**: Original user requirements when they govern the target
-- **requirement_context**: Exact PRD path, or the orchestrator's unchanged convergence record only when there is no PRD
+- **requirement_context**: The PRDs the issue writes or updates, comma-separated, or the orchestrator's unchanged convergence record only when there are none
 - **codebase_analysis**: Compact codebase analysis JSON used by the author, when supplied
 - **ui_analysis**: UI analysis JSON used by the author, when supplied
 - **prior_feedback**: On a rerun, your findings with the author's judgment of each: applied or declined, with its reason
@@ -76,7 +76,7 @@ Write to the path in your item's `out` field one JSON object:
 
 ```json
 {
-  "metadata": {"doc_type": "PRD", "targets": ["<the reviewed path>"]},
+  "metadata": {"doc_type": "PRD", "targets": ["<the reviewed paths>"]},
   "verdict": {"decision": "pass|needs_revision|rejected"},
   "issues": [
     {"id": "I001", "category": "consistency|completeness|compliance|clarity|feasibility", "target": "artifact path", "location": "section or line", "relatedLocations": ["same-cause location"], "description": "specific issue", "basis": "governing source or observed fact", "expectedEffect": "observable effect of correction", "correction": "smallest sufficient correction"}
@@ -87,7 +87,7 @@ Write to the path in your item's `out` field one JSON object:
 }
 ```
 
-Use the `target` as the sole `targets` entry. An initial review's output carries metadata, verdict, and issues; a rerun's carries every received ID exactly once in `prior_feedback_reconciliation` in place of `issues`. Use an empty `issues` array for `pass`.
+List each path of `target` as its own `targets` entry, and name in each issue's `target` the one PRD it concerns. An initial review's output carries metadata, verdict, and issues; a rerun's carries every received ID exactly once in `prior_feedback_reconciliation` in place of `issues`. Use an empty `issues` array for `pass`.
 
 ## Completion Check
 

@@ -19,10 +19,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ovenspring_core::flow::{Cause, ChangeRequestCheck, Stage, Step};
+use ovenspring_core::flow::{Approve, Cause, ChangeRequestCheck, Stage, Step};
 use ovenspring_core::output::Disposition;
 use ovenspring_core::phase::{Following, Upcoming};
 use ovenspring_daemon::issues::Change;
+use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_integrations::channel::{Button, ChannelEvent, DecisionKind, NoticeKind};
 use ovenspring_integrations::github::{
     BranchRules, CheckState, CommentKind, GitHub as _, Permission, ReviewState,
@@ -528,6 +529,14 @@ fn assert_each_launch_records_the_phase_it_ran_in(env: &Env) {
     }
 }
 
+fn assert_fix_ci_receives_the_failed_check(env: &Env) {
+    let fix_ci = &filed_items(env, "ACME-123", "fix-ci")[0];
+    assert!(
+        fix_ci.contains("these failed: e2e"),
+        "fix-ci is told which check failed"
+    );
+}
+
 #[test]
 fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
     let env = Env::new();
@@ -574,17 +583,7 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
 
     assert_the_merged_issue_left_its_checkout_and_app_folder(&env, &mut d);
     assert_each_implement_item_carries_its_task_file(&env);
-    let fix_ci = std::fs::read_dir(env.state().join("board/archive"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.to_string_lossy().contains("-fix-ci-ACME-123"))
-        .unwrap();
-    assert!(
-        std::fs::read_to_string(fix_ci)
-            .unwrap()
-            .contains("these failed: e2e"),
-        "fix-ci is told which check failed"
-    );
+    assert_fix_ci_receives_the_failed_check(&env);
     assert_findings_reach_the_executor_and_the_recheck(&env);
     assert_the_checked_head_merged_into_the_base(&env, &gh);
     assert_events_read_the_merge(&env);
@@ -1333,8 +1332,8 @@ fn a_large_issue_has_its_prd_approved_and_its_change_reviewed_by_unit() {
         channel
             .sent()
             .iter()
-            .any(|m| matches!(m, Sent::Attached { name, content, .. }
-            if name == "ACME-130-prd.md" && content == "# PRD\n")),
+            .any(|m| matches!(m, Sent::Attached { files, .. }
+            if files == &[("ACME-130-prd.md".to_owned(), "# PRD\n".to_owned())])),
         "the PRD is attached to its approval request"
     );
     channel.push_event(ChannelEvent::Action {
@@ -5949,4 +5948,308 @@ fn notices(channel: &RecordingChannel) -> Vec<Sent> {
         .into_iter()
         .filter(|m| matches!(m, Sent::Notice(_)))
         .collect()
+}
+
+// =============================================================================================
+// Every PRD an issue writes or updates goes through (GH-86).
+//
+// Governing source: `docs/design/every-prd-of-an-issue-design.md` (cited below as "Design"),
+// § Acceptance Criteria, § Selected Design, § Test Boundaries > Integration Verification Points.
+//
+// Proof contract shared by the blocks below:
+// - Real: `Daemon` built with `support::daemon` and driven by `run_until`; flow, handoff, owner
+//   (decision delivery), store (`agent_set`, `Store::open_prd`) and the issue record in the `Env`
+//   state directory.
+// - PRD files are real files inside the issue worktree's `docs/prd/`: the existing PRD a
+//   `prdUpdates` names is committed on `develop` before the issue starts, and the issue's new PRD
+//   is written by the scripted `prd` run. Every scripted PRD output reports `paths`; the scripted
+//   requirements output carries `prdUpdates` as a JSON array.
+// - Slack: `RecordingChannel` records one `Sent::Attached` per `attach` call, with its thread and
+//   every file; the adapter's upload and share requests are proven in
+//   `crates/integrations/tests/slack_contract.rs`.
+// - Substituted outside the claim: agent CLIs (`Env::script_agents`), GitHub
+//   (`always_passing`), tracker (`RecordingTracker`).
+// =============================================================================================
+
+const PRODUCT_WIDE_PRD: &str = "docs/prd/product-wide-prd.md";
+
+/// A requirements run that proceeds at `scale` and names the product-wide PRD in `prdUpdates`.
+fn updating_the_product_wide_prd(key: &str, scale: &str) -> Value {
+    let mut run = support::scripts::requirements(key, scale);
+    run["output"]["prdUpdates"] = json!([PRODUCT_WIDE_PRD]);
+    run
+}
+
+/// A PRD run that appends `content` to each of `written` and reports `reported` in `paths`.
+fn prd_run(written: &[&str], content: &str, reported: &[&str]) -> Value {
+    let files: Vec<Value> = written
+        .iter()
+        .map(|path| json!({"path": path, "content": content}))
+        .collect();
+    json!({"files": files, "output": {"status": "completed", "documentType": "PRD", "paths": reported}})
+}
+
+/// The issue's daemon over `channel`, with the product-wide PRD committed on `develop` before the
+/// issue starts.
+fn prd_daemon(env: &Env, channel: Arc<RecordingChannel>) -> ovenspring_daemon::Daemon {
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    push_as_person(env, "develop", PRODUCT_WIDE_PRD, "# Product-wide PRD\n");
+    daemon(
+        env,
+        services(
+            Arc::new(always_passing(env, requiring_test())),
+            channel,
+            Arc::new(RecordingTracker::default()),
+        ),
+    )
+}
+
+/// The owner approves the issue's PRD once it is asked, and the issue runs until it files `next`.
+/// Over a few passes before the press, the issue awaits the PRD approval with its request pending
+/// and `next` unfiled, so the handoff is shown to wait for the owner. Returns the PRD decision as
+/// it stood when pressed.
+fn approve_the_prd(
+    env: &Env,
+    d: &mut ovenspring_daemon::Daemon,
+    channel: &RecordingChannel,
+    next: &str,
+) -> DecisionRecord {
+    let pending_prd = |d: &ovenspring_daemon::Daemon| {
+        d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == DecisionKind::Prd)
+            .filter(|x| x.status == DecisionStatus::Pending)
+    };
+    run_until(d, 60, |_| {}, |d| pending_prd(d).is_some());
+    let key = pending_prd(d).unwrap().issue.unwrap();
+    for _ in 0..3 {
+        d.tick().unwrap();
+        assert_eq!(stage(d, &key), Stage::AwaitingApproval { of: Approve::Prd });
+        assert!(
+            !filed_steps(env, &key).contains(&next.to_owned()),
+            "{next} was filed before the owner approved the PRD"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let prd = pending_prd(d).expect("the PRD approval stays pending until the owner answers");
+    channel.push_event(ChannelEvent::Action {
+        decision: prd.id.clone(),
+        button: Button::Approve,
+        user: OWNER.into(),
+    });
+    run_until(
+        d,
+        60,
+        |_| {},
+        |_| filed_steps(env, &key).contains(&next.to_owned()),
+    );
+    prd
+}
+
+// ---------------------------------------------------------------------------------------------
+// 1. Every PRD of a Large issue reaches its review, the owner's approval and the design, also
+//    after a correction.
+// AC: "When the PRD item is filed for a Large issue whose `prdUpdates` names PRDs, its request
+//     shall ask both to write the issue's PRD and to update each named PRD, naming every path";
+//     "When the PRD approval request is posted for an issue whose PRD output reports two PRDs, the
+//     system shall attach both files in the request's thread with one `attach` call"; "While the
+//     PRD is approved, the `requirement_context` entry handed to design shall name every path the
+//     latest PRD output reports, comma-separated". (Design § Acceptance Criteria; FR-2, FR-3, FR-4)
+// Behavior: ACME-130 (large) with `prdUpdates: ["docs/prd/product-wide-prd.md"]` -> the first
+//     `prd` run writes `docs/prd/ACME-130-prd.md`, updates the product-wide PRD and reports both in
+//     `paths` -> `prd-review` returns one finding -> the correction run changes the product-wide
+//     PRD and reports both -> the recheck passes -> the PRD approval is posted -> the owner
+//     approves -> the work goes on to design.
+// @lane: integration
+// @dependency: daemon, flow, handoff, issue record, store, decisions store, launcher, fake agent,
+//     FakeGitHub, RecordingChannel
+#[test]
+fn every_prd_of_a_large_issue_reaches_its_review_approval_and_design() {
+    const KEY: &str = "ACME-130";
+    const NEW_PRD: &str = "docs/prd/ACME-130-prd.md";
+    let env = Env::new();
+    let mut script = designed(KEY, &[], &[("T1", "none")]);
+    script.insert(
+        format!("requirements@{KEY}"),
+        json!([updating_the_product_wide_prd(KEY, "large")]),
+    );
+    script.insert(
+        format!("scope-check@{KEY}"),
+        json!([{"output": {"decision": "proceed", "structuralScale": "large", "uiSpec": false, "adrDecisionPoints": []}}]),
+    );
+    let mut correction = prd_run(
+        &[PRODUCT_WIDE_PRD],
+        "Archived orders stay.\n",
+        &[NEW_PRD, PRODUCT_WIDE_PRD],
+    );
+    correction["output"]["dispositions"] =
+        json!([{"id": "I001", "disposition": "apply", "reason": "stated it"}]);
+    script.insert(
+        format!("prd@{KEY}"),
+        json!([
+            prd_run(
+                &[NEW_PRD, PRODUCT_WIDE_PRD],
+                "## ACME-130\n",
+                &[NEW_PRD, PRODUCT_WIDE_PRD]
+            ),
+            correction
+        ]),
+    );
+    script.insert(
+        format!("prd-review@{KEY}"),
+        json!([
+            {"output": {"verdict": {"decision": "needs_revision"}, "issues": [
+                {"id": "I001", "target": PRODUCT_WIDE_PRD, "description": "archived orders are not stated"}
+            ]}, "verdict": "findings"},
+            {"output": {"verdict": {"decision": "pass"}, "prior_feedback_reconciliation": [
+                {"id": "I001", "prior_disposition": "apply", "status": "resolved", "evidence": "stated"}
+            ]}, "verdict": "pass"}
+        ]),
+    );
+    env.script_agents(&Value::Object(script));
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = prd_daemon(&env, channel.clone());
+
+    d.begin_issue(&support::new_issue(KEY, "Order archive", vec![]))
+        .unwrap();
+    let prd = approve_the_prd(&env, &mut d, &channel, "design");
+
+    let both = format!("{NEW_PRD}, {PRODUCT_WIDE_PRD}");
+    let prds = filed_items(&env, KEY, "prd");
+    assert!(
+        prds[0].contains(&format!(
+            "Write the PRD of {KEY}, and update these existing PRDs for what {KEY} changes in the behavior they state: {PRODUCT_WIDE_PRD}."
+        )),
+        "{}",
+        prds[0]
+    );
+    assert_eq!(field_of(&prds[1], "Existing PRDs"), Some(both.clone()));
+    let reviews = filed_items(&env, KEY, "prd-review");
+    assert_eq!(field_of(&reviews[1], "target"), Some(both.clone()));
+    let worktree = env.state().join("worktrees").join(KEY);
+    let attached: Vec<Sent> = channel
+        .sent()
+        .into_iter()
+        .filter(|m| matches!(m, Sent::Attached { .. }))
+        .collect();
+    assert_eq!(
+        attached,
+        [Sent::Attached {
+            thread: prd.message.unwrap().ts,
+            files: vec![
+                (
+                    "ACME-130-prd.md".to_owned(),
+                    std::fs::read_to_string(worktree.join(NEW_PRD)).unwrap()
+                ),
+                (
+                    "product-wide-prd.md".to_owned(),
+                    std::fs::read_to_string(worktree.join(PRODUCT_WIDE_PRD)).unwrap()
+                ),
+            ],
+        }]
+    );
+    let design = filed_items(&env, KEY, "design");
+    assert_eq!(field_of(&design[0], "requirement_context"), Some(both));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2. A Small issue that updates two PRDs goes through the PRD route, and its implementation is
+//    handed both approved PRDs.
+// AC: "When a Small or Medium requirements output proceeds with `prdUpdates` naming one or more
+//     PRDs, the system shall run `prd`"; "While the PRD of a Small issue is approved, the first
+//     `implement` item's `governing_sources` shall name the issue and every path the PRD output reports".
+//     (Design § Acceptance Criteria; FR-1, FR-4)
+// Behavior: ACME-131 (small) with `prdUpdates` naming a feature PRD and the product-wide one ->
+//     `prd` updates both and reports them in `paths` -> `prd-review` passes -> the owner approves
+//     the PRDs -> `implement` is filed directly (no Design Doc, no tasks).
+// The no-PRD routes (empty or absent `prdUpdates`) stay proven by the existing tests of this file
+//     passing unchanged (Design § Verification Strategy > Output Comparison); the Medium routing
+//     case is owned by the flow unit test in `crates/core/src/flow.rs`.
+// @lane: integration
+// @dependency: daemon, flow, handoff, issue record, store, decisions store, launcher, fake agent,
+//     FakeGitHub, RecordingChannel
+#[test]
+fn a_small_issue_that_updates_two_prds_hands_its_implementation_both() {
+    const KEY: &str = "ACME-131";
+    const FEATURE_PRD: &str = "docs/prd/orders-prd.md";
+    let env = Env::new();
+    let mut script = straight(KEY);
+    let mut requirements = updating_the_product_wide_prd(KEY, "small");
+    requirements["output"]["prdUpdates"] = json!([FEATURE_PRD, PRODUCT_WIDE_PRD]);
+    script.insert(format!("requirements@{KEY}"), json!([requirements]));
+    script.insert(
+        format!("prd@{KEY}"),
+        json!([prd_run(
+            &[FEATURE_PRD, PRODUCT_WIDE_PRD],
+            "Archived orders stay.\n",
+            &[FEATURE_PRD, PRODUCT_WIDE_PRD]
+        )]),
+    );
+    script.insert(
+        format!("prd-review@{KEY}"),
+        json!([support::scripts::document_pass()]),
+    );
+    env.script_agents(&Value::Object(script));
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = prd_daemon(&env, channel.clone());
+    push_as_person(&env, "develop", FEATURE_PRD, "# Orders PRD\n");
+
+    d.begin_issue(&support::new_issue(KEY, "Order archive", vec![]))
+        .unwrap();
+    approve_the_prd(&env, &mut d, &channel, "implement");
+
+    assert_eq!(
+        filed_steps(&env, KEY).get(..4).unwrap(),
+        ["requirements", "prd", "prd-review", "implement"]
+    );
+    let implement = filed_items(&env, KEY, "implement");
+    assert_eq!(
+        field_of(&implement[0], "governing_sources"),
+        Some(format!(
+            "{}, {FEATURE_PRD}, {PRODUCT_WIDE_PRD}",
+            env.state()
+                .join(format!("sources/issues/{KEY}.md"))
+                .display()
+        ))
+    );
+    let requirements = filed_items(&env, KEY, "requirements");
+    assert_eq!(
+        field_of(&implement[0], "direct_scope"),
+        field_of(&requirements[0], "out")
+    );
+}
+
+// Security review S002: an agent can rewrite its output after `ovenspring item set` checked it.
+// Behavior: the requirements output accepted by `item set` names the product-wide PRD -> it is
+//     rewritten to name a path outside `docs/prd/` -> the daemon does not accept it: the reason is
+//     logged with the path, and no `prd` item is filed.
+// @lane: integration
+// @dependency: daemon, store, issue record, launcher, fake agent
+#[test]
+fn a_prd_path_rewritten_after_item_set_is_refused_when_the_daemon_reads_it() {
+    const KEY: &str = "ACME-131";
+    let env = Env::new();
+    let mut requirements = updating_the_product_wide_prd(KEY, "small");
+    let mut rewritten = requirements["output"].clone();
+    rewritten["prdUpdates"] = json!(["README.md"]);
+    requirements["rewrite"] = rewritten;
+    let mut script = straight(KEY);
+    script.insert(format!("requirements@{KEY}"), json!([requirements]));
+    env.script_agents(&Value::Object(script));
+    let mut d = prd_daemon(&env, Arc::new(RecordingChannel::default()));
+    d.begin_issue(&support::new_issue(KEY, "Order archive", vec![]))
+        .unwrap();
+
+    let refused = || {
+        env.events()
+            .into_iter()
+            .find(|e| e["event"] == "unreadable-output" && e["step"] == "requirements")
+    };
+    run_until(&mut d, 30, |_| {}, |_| refused().is_some());
+
+    let error = refused().unwrap()["error"].to_string();
+    assert!(error.contains("README.md"), "{error}");
+    assert!(!filed_steps(&env, KEY).contains(&"prd".to_owned()));
 }
