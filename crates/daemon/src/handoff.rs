@@ -685,9 +685,14 @@ impl Ctx<'_> {
     fn review_scope(&self, v: &mut Entries) {
         let step = self.filing.step;
         let r = self.record;
-        // A first review has a new subject: a task, or the change as built. An earlier output kept
-        // under the same key judged earlier work.
-        if r.flow.first_review(step) {
+        // A test review's first run has a new subject: a task or a correction. A review round's
+        // first reviews review the change as built; an earlier round's output kept under the same
+        // key judged an earlier change.
+        let initial = matches!(
+            step,
+            Step::TestReview | Step::CodeReview | Step::SecurityReview
+        ) && self.filing.round <= Some(1);
+        if initial {
             return;
         }
         if step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments) {
@@ -983,17 +988,16 @@ mod tests {
         record
             .findings
             .insert("code-review/1".into(), vec![json!({"id": "F001"})]);
-        // The build's first run of its round, then its recheck after a correction.
-        let inputs = |record: &IssueRecord| {
+        let inputs = |round: u32| {
             let filing = Filing {
                 step: Step::CodeReview,
                 role: Role::Reviewer,
-                round: Some(record.flow.round.number),
+                round: Some(round),
                 unit: Some(1),
                 task: None,
             };
             Ctx {
-                record,
+                record: &record,
                 filing: &filing,
                 issue: "issues/ACME-1.md",
                 base: "main",
@@ -1003,15 +1007,10 @@ mod tests {
             .inputs()
         };
 
-        record.flow.round.number = 1;
-        let first: Vec<&str> = inputs(&record)
-            .into_iter()
-            .map(|(field, _)| field)
-            .collect();
+        let first: Vec<&str> = inputs(1).into_iter().map(|(field, _)| field).collect();
         assert_eq!(first, ["governingDocuments", "implementationFiles"]);
 
-        record.flow.round.number = 2;
-        let feedback = inputs(&record)
+        let feedback = inputs(2)
             .into_iter()
             .find_map(|(field, entry)| match (field, entry) {
                 ("prior_feedback", Entry::Json(v)) => Some(v),
