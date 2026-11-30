@@ -237,6 +237,17 @@ impl<T: Transport> Linear<T> {
             .ok_or_else(|| HttpError::Decode(format!("the team has no {kind} state")))
     }
 
+    /// Moves the issue to the team's first workflow state of `kind`.
+    fn move_to_first(&self, key: &str, kind: &str) -> Result<(), HttpError> {
+        let state = self.first_state(kind)?;
+        let id = self.issue_id(key)?;
+        self.mutate(
+            UPDATE_STATE,
+            &json!({"id": id, "state": state}),
+            "issueUpdate",
+        )
+    }
+
     /// Runs a mutation, failing when Linear reports it did not succeed.
     fn mutate(&self, mutation: &str, variables: &Value, field: &str) -> Result<(), HttpError> {
         let result: Mutation = self.query(mutation, variables, field)?;
@@ -321,13 +332,7 @@ impl<T: Transport> Tracker for Linear<T> {
     fn start(&self, key: &str) -> Result<(), HttpError> {
         // Only the state changes. Linear has one assignee and no conditional update, so any
         // assignee write could replace a person who assigned themselves since a lookup.
-        let state = self.first_state("started")?;
-        let id = self.issue_id(key)?;
-        self.mutate(
-            UPDATE_STATE,
-            &json!({"id": id, "state": state}),
-            "issueUpdate",
-        )
+        self.move_to_first(key, "started")
     }
 
     fn set_state(&self, key: &str, state: TrackerState) -> Result<(), HttpError> {
@@ -335,12 +340,6 @@ impl<T: Transport> Tracker for Linear<T> {
             TrackerState::Done => "completed",
             TrackerState::Canceled => "canceled",
         };
-        let state = self.first_state(kind)?;
-        let id = self.issue_id(key)?;
-        self.mutate(
-            UPDATE_STATE,
-            &json!({"id": id, "state": state}),
-            "issueUpdate",
-        )
+        self.move_to_first(key, kind)
     }
 }

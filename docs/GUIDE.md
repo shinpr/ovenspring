@@ -55,8 +55,8 @@ Connect has four blocks. GitHub, Issues and Slack are checked against the real s
 
 - A Linear API key needs read and write access to the team: the factory moves issues between states and comments on them.
 - With Linear, the factory reads the team's issues in unstarted and started states, such as Todo and In Progress. Issues in Backlog or Triage are not read, so move an issue to Todo when it is ready for the factory.
-- An open issue is a candidate only while it has no assignee or is assigned only to the account the factory acts as: on GitHub Issues the token's account (your `gh` login's when the token is left empty), on Linear the user the API key belongs to. An issue assigned to anyone else, even alongside the factory's account, is that person's: no agent reads it and no sprint includes it, until it is unassigned or assigned only to the factory's account. With Linear this holds in started states too, so an issue you reopen into In Progress is a candidate. The lead takes into a sprint only the candidates its purpose needs.
-- The factory never takes an issue away from a person. When it starts an issue, on GitHub it adds its own account beside any assignee, and on Linear it only moves the issue to In Progress and leaves the assignee as it is. If someone assigns themselves to an issue the factory has already proposed or started, the factory keeps working on it and leaves their assignment in place.
+- The factory takes an open issue only while nobody is assigned to it, or only the factory's own account is: the token's account on GitHub Issues, the API key's user on Linear. An issue assigned to anyone else, even alongside the factory's account, is left to that person. No agent reads it and no sprint includes it until their assignment is removed. On Linear this applies in started states too, so an unassigned issue in In Progress, a reopened one included, can be taken. The lead takes into a sprint only the issues the sprint's purpose needs.
+- The factory never takes an issue away from a person. When it starts an issue on GitHub, it adds its account to the assignees and removes no one. Linear allows one assignee, so there the factory only moves the issue to the team's first started state, such as In Progress, and never sets the assignee: an issue nobody assigned stays unassigned while the factory works on it. If a person assigns themselves to an issue the lead has already put in a sprint proposal, or one the factory has started, the factory keeps working on it and their assignment stays.
 - Dependencies come from the tracker: Linear's "blocked by" relations, and GitHub's blocked-by relationships between issues. An issue waits until the issues it depends on have merged.
 
 **Slack.** Oven Spring talks to Slack over Socket Mode, so it needs no public address.
@@ -268,7 +268,7 @@ The dashboard listens on `127.0.0.1` only, and answers only requests addressed t
 
 ### Tracker issue filter
 
-When anyone can open issues in your tracker, the filter keeps the issues your own command rejects away from every agent. The factory runs the command on each open issue the lead has not yet put in a sprint proposal, and only the issues it admits reach the agents.
+When anyone can open issues in your tracker, the filter keeps the issues your own command rejects away from every agent. The factory runs the command on each open issue it can take (nobody else is assigned to it) that the lead has not yet put in a sprint proposal, and only the issues it admits reach the agents.
 
 Set the command under Connections → Issue tracker in Settings, and leave the field empty for no filter. It is stored as `[tracker] filter` in `.ovenspring/config.toml`.
 
