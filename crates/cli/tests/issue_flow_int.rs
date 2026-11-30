@@ -4476,329 +4476,90 @@ fn assert_one_review_holds_the_work_before_and_after_the_redesign(env: &Env) {
     assert_eq!(committed.lines().collect::<Vec<_>>(), built);
 }
 
-// AC: GH-87 (docs/design/issue-wide-review-counts-design.md § Acceptance Criteria > Maintained-twice
-//     stop over the whole issue): "When the round's re-review maintains applied finding A once and
-//     the work is sent back, then after the rebuild's quality run passes, the flow shall first file
-//     only the reviews that maintained A. Their inputs shall carry `prior_feedback` with A. If that
-//     run maintains A, then the flow shall file `exception` with `Cause::Unsettled { step:
-//     code-review }`." "When that reconciliation resolves A, the flow shall file every review of a
-//     fresh round with no `prior_feedback`, `previous_review` or `change_to_review`. When that round
-//     raises finding B and B's first re-review maintains it, the flow shall file `review-response`,
-//     not `exception`." § Shown round: a review run after a send-back is filed as its previous
-//     issue-wide count plus one. Design § Test Boundaries > Integration Verification Points.
-// Behavior: run once per reconciliation outcome, `maintained` then `resolved` (one shared scenario
-//     helper, as `a_review_return_receives_only_the_outstanding_finding` loops over its actions).
-//     A medium issue (`designed`, one task, no `limits.review_rounds`) reaches its review round ->
-//     `code-review` round 1 reports F001 (A), the security review passes -> `review-response`
-//     applies A -> quality -> `code-review` round 2 maintains A -> `review-response` applies A
-//     again -> quality -> `code-review` round 3 maintains A (kept twice) -> `exception`
-//     (`Cause::Unsettled { step: code-review }`) answers `{"action":"redesign"}` -> design, its
-//     checks, DesignSync, `test-design`, `work-plan`, `plan-review`, `decompose` (one task),
-//     `implement`, `test-review` passes, quality passes, commit -> the round of the rebuilt change.
-//     (a) `maintained`: the reconciling `code-review` returns `prior_feedback_reconciliation` with
-//         A `maintained`.
-//     (b) `resolved`: the reconciling `code-review` returns A `resolved` -> the full round's
-//         `code-review` reports a new finding F002 (B), the security review passes ->
-//         `review-response` applies B -> quality -> `code-review` maintains B.
-// Observable result (archived board items and their handoff files, through `handoffs` /
-//     `filed_steps`):
-//     both outcomes: the first `code-review` item filed after the rebuild's Quality commit carries
-//         `round: 4` in its front matter and " (round 4)" in its request; its `prior_feedback`
-//         holds exactly one entry, id F001 with the executor's `apply` disposition and reason from
-//         the last `review-response` before the redesign; no `security-review` item is filed for
-//         that run (only the review that maintained A reconciles first); while that run is held
-//         running, no `review-round-ended` event numbered 4 or later exists.
-//     (a) the next filed step after that `code-review` is `exception`, its cause
-//         `Unsettled { step: code-review }`; no further `code-review` is filed.
-//     (b) the next `code-review` and `security-review` items carry `round: 5`, and neither has a
-//         `prior_feedback:`, `previous_review:` or `change_to_review:` line; the `review-response`
-//         filed after them holds F002 in `correction_findings`; the `code-review` that maintains
-//         B is filed as `round: 6` with `prior_feedback` holding F002 only, and the step filed
-//         after it is `review-response`, with no `exception` filed after the redesign's; the
-//         `review-round-ended` events after the redesign are round 4 with zero findings, then
-//         round 5 with one (Design § Shown round: the settled reconciliation records its end).
-// Early verification (Design § Early Verification Point): write outcome (a) first, against
-//     implementation steps 1-3. If its `prior_feedback` is empty or names any finding but F001, the
-//     premise that the existing handoff reconciles across a rebuild fails: return to Design
-//     § Selected Design (the carried reconciliation); do not patch the handoff around it.
+// AC: GH-87 (docs/design/issue-wide-review-counts-design.md § Acceptance Criteria > Shown round):
+//     "When the code/security round ran and the work is sent back, then after the rebuild's
+//     quality run passes, the flow shall file every review as the round's next issue-wide number,
+//     with no `prior_feedback`, `previous_review` or `change_to_review`."
+// Behavior: a medium issue's code review raises F001 in round 1 and maintains it in rounds 2 and 3
+//     -> `exception` answers `{"action":"redesign"}` -> the work is designed, planned and built
+//     again -> its round's code review raises F002 -> `review-response`.
+// Observable result: the rebuilt change's `code-review` and `security-review` items carry
+//     `round: 4`, and neither has an earlier judgment; `review-round-ended` follows with round 4
+//     and one finding.
 // @lane: integration
-// @dependency: daemon, flow, handoff (`review_scope`, `prior_feedback`), outputs store, board
-//     archive, real git, fake agents (scripted; the only substitute), FakeGitHub
+// @dependency: daemon, flow, handoff (`review_scope`), outputs store, board archive, real git,
+//     fake agents (scripted; the only substitute), FakeGitHub
 #[test]
-fn a_finding_maintained_before_a_redesign_is_reconciled_first_and_stops_when_maintained_again() {
-    for reconciled in ["maintained", "resolved"] {
-        let env = Env::new();
-        env.configure("");
-        env.script_agents(&maintained_then_redesigned_script(reconciled));
-        env.tracker_issue(REDESIGNED_ROUND, "Export orders", "Export every page.");
-        let mut d = issue_daemon(&env);
-        let dash = Dashboard::start(&env);
-        let ended_after_redesign = || -> Vec<(Value, Value)> {
-            dash.events_of(REDESIGNED_ROUND, "review-round-ended")
-                .into_iter()
-                .rev()
-                .map(|e| {
-                    (
-                        e["fields"]["round"].clone(),
-                        e["fields"]["findings"].clone(),
-                    )
-                })
-                .filter(|(round, _)| round.as_u64() >= Some(4))
-                .collect()
-        };
-        d.begin_issue(&support::new_issue(
-            REDESIGNED_ROUND,
-            "Export orders",
-            vec![],
-        ))
-        .unwrap();
-        let agents = env.fake_bin.parent().unwrap();
-        run_until(
-            &mut d,
-            180,
-            |_| {},
-            |_| {
-                agents
-                    .join(format!("pids-{REDESIGNED_ROUND}-code-review.json"))
-                    .exists()
-            },
-        );
-        assert_eq!(
-            ended_after_redesign(),
-            Vec::<(Value, Value)>::new(),
-            "no round ends while the carried review runs"
-        );
-        std::fs::write(
-            agents.join(format!("release-{REDESIGNED_ROUND}-code-review")),
-            "",
-        )
-        .unwrap();
-        run_until(
-            &mut d,
-            180,
-            |_| {},
-            |_| {
-                let steps = filed_steps(&env, REDESIGNED_ROUND);
-                let exceptions = steps.iter().filter(|s| *s == "exception").count();
-                let reviews = steps.iter().filter(|s| *s == "code-review").count();
-                exceptions == 2 || (reviews == 6 && steps.last().unwrap() == "review-response")
-            },
-        );
-
-        let steps = filed_steps(&env, REDESIGNED_ROUND);
-        let reconciling = assert_the_reconciliation_is_filed_first_with_a(&env, &steps);
-        if reconciled == "maintained" {
-            assert_eq!(steps[reconciling + 1..], ["exception"], "{steps:?}");
-            assert!(
-                matches!(
-                    stage(&d, REDESIGNED_ROUND),
-                    Stage::Exception {
-                        cause: Cause::Unsettled {
-                            step: Step::CodeReview
-                        },
-                        ..
-                    }
-                ),
-                "{:?}",
-                stage(&d, REDESIGNED_ROUND)
-            );
-        } else {
-            assert_the_full_round_follows_the_resolved_reconciliation(
-                &env,
-                &steps[reconciling + 1..],
-            );
-            assert_eq!(
-                ended_after_redesign()[..2],
-                [(json!(4), json!(0)), (json!(5), json!(1))],
-                "the settled reconciliation ends round 4 before the full round ends"
-            );
-        }
-    }
-}
-
-const REDESIGNED_ROUND: &str = "ACME-187";
-
-/// The reason of the executor's last judgment of A before the redesign.
-const LAST_JUDGMENT_OF_A: &str = "src/export.ts:1 still drops the last page; keep it";
-
-/// A medium issue with one tested task whose round's code review raises F001 (A) and maintains it
-/// on its next two rechecks; the lead redesigns. After the rebuild, the reconciling code review
-/// finds A `reconciled`. When it resolves A, the full round raises F002 (B), and B's first recheck
-/// maintains it.
-fn maintained_then_redesigned_script(reconciled: &str) -> Value {
-    const KEY: &str = REDESIGNED_ROUND;
+fn a_rebuilt_changes_review_round_continues_the_issues_rounds_and_reviews_it_anew() {
+    const KEY: &str = "ACME-187";
+    let env = Env::new();
+    env.configure("");
     let mut script = designed(KEY, &[], &[("T1", "none")]);
-    let reconciliation = |id: &str, status: &str| {
-        json!({"output": {"verdict": "pass", "findings": [], "prior_feedback_reconciliation": [
-                   {"id": id, "prior_disposition": "apply", "status": status, "evidence": "src/export.ts:1"}]},
-               "verdict": "pass"})
-    };
-    let finding = |id: &str, description: &str| {
+    let finding = |id: &str| {
         json!({"output": {"verdict": "needs-improvement", "findings": [
-                   {"id": id, "location": "src/export.ts:1", "description": description}]},
+                   {"id": id, "location": "src/export.ts:1", "description": "The last page is lost."}]},
                "verdict": "findings"})
     };
-    let judged = |id: &str, reason: &str| {
-        json!({"change": {"path": "src/export.ts", "content": format!("{id}\n")},
-               "output": {"status": "completed", "taskName": id, "changeSummary": format!("Apply {id}"),
+    let maintained = json!({"output": {"verdict": "pass", "findings": [], "prior_feedback_reconciliation": [
+                                {"id": "F001", "prior_disposition": "apply", "status": "maintained",
+                                 "evidence": "src/export.ts:1"}]},
+                            "verdict": "pass"});
+    let applied = |content: &str| {
+        json!({"change": {"path": "src/export.ts", "content": content},
+               "output": {"status": "completed", "taskName": "F001", "changeSummary": "Apply F001",
                           "requiresTestReview": false,
-                          "dispositions": [{"id": id, "review": "code-review/1", "disposition": "apply", "reason": reason}]}})
-    };
-    // The carried review waits for the test's release, so the events can be read while it runs.
-    let held = |mut run: Value| {
-        run["wait"] = json!(true);
-        run
+                          "dispositions": [{"id": "F001", "review": "code-review/1",
+                                            "disposition": "apply", "reason": "AC 1"}]}})
     };
     let design = script[&format!("design@{KEY}")][0].clone();
-    let runs = [
-        (
-            "implement",
-            json!([tested_run(&format!("src/{KEY}-T1.ts"))]),
-        ),
-        (
-            "test-review",
-            json!([{"output": {"status": "pass", "testFiles": [format!("src/{KEY}-T1.ts")], "reviewBasis": "task-verification"}}]),
-        ),
+    for (step, runs) in [
         ("design", json!([design, design])),
         (
             "code-review",
-            json!([
-                finding("F001", "The last page is lost."),
-                reconciliation("F001", "maintained"),
-                reconciliation("F001", "maintained"),
-                held(reconciliation("F001", reconciled)),
-                finding("F002", "The header is missing."),
-                reconciliation("F002", "maintained"),
-                {"hang": true}
-            ]),
+            json!([finding("F001"), maintained, maintained, finding("F002")]),
         ),
         (
             "review-response",
-            json!([
-                judged("F001", "src/export.ts:1 drops the last page, which AC 1 exports"),
-                judged("F001", LAST_JUDGMENT_OF_A),
-                judged("F002", "AC 1 names the columns"),
-                {"hang": true}
-            ]),
+            json!([applied("1\n"), applied("2\n"), {"hang": true}]),
         ),
         ("rerun-check", json!([{"output": {"rerun": []}}])),
         (
             "exception",
-            json!([{"output": {"action": "redesign", "note": "A needs a revised design."}}, {"hang": true}]),
+            json!([{"output": {"action": "redesign", "note": "F001 needs a revised design."}}, {"hang": true}]),
         ),
-    ];
-    for (step, run) in runs {
-        script.insert(format!("{step}@{KEY}"), run);
+    ] {
+        script.insert(format!("{step}@{KEY}"), runs);
     }
-    Value::Object(script)
-}
+    env.script_agents(&Value::Object(script));
+    env.tracker_issue(KEY, "Export orders", "Export every page.");
+    let mut d = issue_daemon(&env);
+    let dash = Dashboard::start(&env);
+    d.begin_issue(&support::new_issue(KEY, "Export orders", vec![]))
+        .unwrap();
+    let filed = |step: &str| filed_steps(&env, KEY).iter().filter(|s| *s == step).count();
+    run_until(
+        &mut d,
+        180,
+        |_| {},
+        |_| filed("review-response") == 3 || filed("exception") == 2,
+    );
 
-/// Both outcomes: the first code review after the rebuild's Quality commit is round 4, alone,
-/// with A and the executor's last judgment of it as its prior feedback. Returns its position in
-/// `steps`.
-fn assert_the_reconciliation_is_filed_first_with_a(env: &Env, steps: &[String]) -> usize {
-    let events = filed_and_committed(env, REDESIGNED_ROUND);
-    let redesign = events.iter().position(|s| s == "exception").unwrap();
-    let after_rebuild: Vec<&str> = events[redesign..]
-        .iter()
-        .skip_while(|s| *s != "commit at quality")
-        .skip(1)
-        .take(2)
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        after_rebuild[0], "code-review",
-        "the rebuilt change's round starts with the reconciliation: {events:?}"
-    );
-    assert_ne!(
-        after_rebuild.get(1).copied(),
-        Some("security-review"),
-        "only the review that maintained A reconciles first: {events:?}"
-    );
-    let reviews = filed_items(env, REDESIGNED_ROUND, "code-review");
-    let reconciliation = &reviews[3];
-    assert!(reconciliation.contains("round: 4\n"), "{reconciliation}");
-    assert!(reconciliation.contains(" (round 4)"), "{reconciliation}");
-    let feedback: Value = serde_json::from_str(
-        &std::fs::read_to_string(field_of(reconciliation, "prior_feedback").unwrap()).unwrap(),
-    )
-    .unwrap();
-    let entries = feedback.as_array().unwrap();
-    assert_eq!(entries.len(), 1, "{feedback}");
-    assert_eq!(
-        (
-            &entries[0]["id"],
-            &entries[0]["disposition"],
-            &entries[0]["reason"]
-        ),
-        (&json!("F001"), &json!("apply"), &json!(LAST_JUDGMENT_OF_A))
-    );
-    let redesign = steps.iter().position(|s| s == "exception").unwrap();
-    redesign
-        + steps[redesign..]
-            .iter()
-            .position(|s| s == "code-review")
-            .unwrap()
-}
-
-/// (b) The resolved reconciliation ends as round 4 with no findings; the full round 5 reviews the
-/// rebuilt change with no earlier judgment; B goes to the executor, and its first maintain, in
-/// round 6, goes to the executor again.
-fn assert_the_full_round_follows_the_resolved_reconciliation(
-    env: &Env,
-    after_reconciliation: &[String],
-) {
-    assert_eq!(
-        after_reconciliation,
-        [
-            "code-review",
-            "security-review",
-            "review-response",
-            "quality",
-            "code-review",
-            "rerun-check",
-            "review-response"
-        ],
-        "{after_reconciliation:?}"
-    );
-    let full_round = [
-        filed_items(env, REDESIGNED_ROUND, "code-review")[4].clone(),
-        filed_items(env, REDESIGNED_ROUND, "security-review")
-            .last()
-            .unwrap()
-            .clone(),
-    ];
-    for item in &full_round {
-        assert!(item.contains("round: 5\n"), "{item}");
+    let code = filed_items(&env, KEY, "code-review");
+    assert_eq!(code.len(), 4);
+    let security = filed_items(&env, KEY, "security-review");
+    for item in [&code[3], security.last().unwrap()] {
+        assert!(item.contains("round: 4\n"), "{item}");
         for field in ["prior_feedback", "previous_review", "change_to_review"] {
             assert_eq!(field_of(item, field), None, "{field} in {item}");
         }
     }
-    let responses = filed_items(env, REDESIGNED_ROUND, "review-response");
-    let handed: Value = serde_json::from_str(
-        &std::fs::read_to_string(field_of(&responses[2], "correction_findings").unwrap()).unwrap(),
-    )
-    .unwrap();
-    let ids: Vec<&Value> = handed
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| &f["id"])
-        .collect();
-    assert_eq!(ids, [&json!("F002")]);
-    let recheck = &filed_items(env, REDESIGNED_ROUND, "code-review")[5];
-    assert!(recheck.contains("round: 6\n"), "{recheck}");
-    let feedback: Value = serde_json::from_str(
-        &std::fs::read_to_string(field_of(recheck, "prior_feedback").unwrap()).unwrap(),
-    )
-    .unwrap();
-    let ids: Vec<&Value> = feedback
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| &f["id"])
-        .collect();
-    assert_eq!(ids, [&json!("F002")]);
+    let ended = dash.events_of(KEY, "review-round-ended");
+    assert!(
+        ended
+            .iter()
+            .any(|e| e["fields"]["round"] == 4 && e["fields"]["findings"] == 1),
+        "{ended:?}"
+    );
 }
 
 // AC: GH-41 (Design AC-2): "When decompose of a Work Plan written after implementation started

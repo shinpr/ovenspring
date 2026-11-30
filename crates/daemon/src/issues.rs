@@ -625,7 +625,7 @@ impl Daemon {
     fn record_review_round(&self, key: &str, number: u32) -> Result<(), DaemonError> {
         let record = self.record_of(key)?;
         let findings = if record.flow.correction == Some(ovenspring_core::flow::Correction::Round) {
-            crate::handoff::handed(&record, Step::ReviewResponse).len()
+            crate::handoff::handed(&record).len()
         } else {
             0
         };
@@ -1192,13 +1192,10 @@ impl Daemon {
         } else {
             None
         };
-        // An author rerun with no correction open judges the maintained findings its document's
-        // check carries: the check's next run reconciles them from that judgment.
-        let receives_findings = step == Step::ReviewResponse
-            || record.flow.correcting()
-            || record.flow.carried_check(step).is_some();
-        if let Some(dispositions) = judged.filter(|_| receives_findings) {
-            let undisposed = crate::handoff::undisposed(&record, step, dispositions);
+        if let Some(dispositions) =
+            judged.filter(|_| step == Step::ReviewResponse || record.flow.correcting())
+        {
+            let undisposed = crate::handoff::undisposed(&record, dispositions);
             if !undisposed.is_empty() {
                 let error = format!("no disposition for {}", undisposed.join(", "));
                 self.event(&json!({"event": "unreadable-output", "step": step, "error": error}))?;
