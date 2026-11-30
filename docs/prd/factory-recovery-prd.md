@@ -24,9 +24,16 @@ All requirements below are `desired-future`.
 
 - [ ] **Pause, resume, and retry**
   - AC-034: The owner can pause and resume the factory from Slack, and learns there why the factory paused itself.
-  - AC-036: When a step fails or is blocked, then it reaches the lead as an exception, and the owner hears of it only when the way out is the owner's decision. When an issue needs another review round or CI fix that a limit the owner set under Round limits in Settings does not allow (none by default), the way out is always the owner's decision: it reaches them as a decision they can answer in Slack (AC-029, AC-062), and the issue waits for their answer (source: the owner's answers on GH-88).
+  - AC-036: When a step fails, is blocked, or reaches a review or CI round limit the owner set (none by default), then it reaches the lead as an exception, and the owner hears of it only when the way out is the owner's decision.
   - AC-037: When an agent CLI fails because its provider is overloaded, the factory retries it a bounded number of times; any other failure pauses the factory and tells the owner the cause and how to resume.
   - AC-039: When the factory restarts, steps that were running run again, and an implementation step first checks whether its done condition already holds; the factory keeps track of the pull requests it opened.
+
+- [ ] **Escalate work that keeps being sent back** (source: the owner's answers on GH-88)
+  - AC-083: The owner can set `Escalation` under Settings › Safety and limits, separately from Round limits: the number of send-backs at which the same work is escalated to them. It takes a whole number of 1 or more and is off until the owner sets it; while it is off, nothing is escalated because of it.
+  - AC-084: Within an issue, each document (such as the design or the plan), each task, and the finished change, including its CI fixes, has its own count. A count goes up when a review's findings or a CI failure send that work back, or when the lead has it redone or a step on it run again. Corrections the owner or other people ask for are not counted. The lead's retry, replan or redesign never restarts a count. When a new plan replaces the tasks, the new tasks start from zero; the replan adds to the plan's count, and a redesign adds to the design's, even when a code review led to it.
+  - AC-085: When a send-back makes a count reach the `Escalation` number, then that send-back is not carried out: the lead tells the owner in Slack where the issue stands and asks how to proceed, and the issue waits for the owner's answer while unrelated work continues. For example, at 3, the third send-back is escalated. A restart, a pause or another message neither counts as the answer nor lets the issue continue. The lead can still ask the owner earlier.
+  - AC-086: When the owner answers an escalation, then the lead follows the answer and all of that issue's counts start again from zero. Carrying out the answer is not counted. The same number applies after the restart: at 3, the third send-back of the same work after it is escalated.
+  - AC-087: Round limits keep their own counts, and reaching one still goes to the lead (AC-036). If the lead then sends the work back, that send-back is counted (AC-084). When a round limit and the `Escalation` number are reached at once, the owner is asked (AC-085).
 
 - [ ] **Recover or cancel blocked work**
   - AC-062: The factory never stops silently. When an issue or the sprint cannot go on, the lead takes it as an exception and finds the way forward; when the way out is the owner's, the owner learns what happened and what would resume it. While one issue or the sprint is stopped, every unrelated piece of work keeps going.
@@ -48,7 +55,7 @@ All requirements below are `desired-future`.
 
 ### Qualitative Metrics
 
-8. When an issue needs another review round or CI fix that the existing Round limits in Settings do not allow, the owner gets a decision they can answer in Slack, and the issue waits for their answer (AC-036; source: the owner's answers on GH-88).
+8. With `Escalation` set, when the number of send-backs of the same work reaches it, the owner hears of it in Slack and the issue waits for their answer before that send-back is carried out, both the first time and after the count restarts (AC-085, AC-086; source: the owner's answers on GH-88).
 
 ## Appendix
 
