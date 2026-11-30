@@ -12,7 +12,7 @@ use ovenspring_integrations::channel::DecisionKind;
 use ovenspring_integrations::comments::{self, Trust, is_configured_bot};
 use ovenspring_integrations::github::{
     BranchRules, Check, CheckState, Comment, CommentKind, GitHub, MergeOutcome, MergeState,
-    NewPull, PullState, Review, ReviewDecision, ReviewState,
+    NewPull, Pull, PullState, Review, ReviewDecision, ReviewState,
 };
 use ovenspring_integrations::http::Unanswered;
 use serde_json::json;
@@ -184,13 +184,25 @@ impl Daemon {
 
     /// Pushes the issue branch, opens its pull request on the first push, and asks reviewers to
     /// look again. A push that fails leaves the issue in `pushing`; reconciliation retries it.
+    ///
+    /// A base is brought in only when the push opens the pull request (the configured base it
+    /// targets) or the gate returned the issue for GitHub's conflict or out-of-date answer (the
+    /// target GitHub names). Every other push brings in only the branch's head on `origin`.
     pub(crate) fn push(&mut self, key: &str) -> Result<Option<Fact>, DaemonError> {
         let record = self.record_of(key)?;
         let worktree = self.worktree_of(key);
         let branch = record.branch();
-        if !self.merged_into(key, || self.bring_in(&worktree, &branch))? {
+        let open = self.open_pull_of(&record)?;
+        let target = match &open {
+            None => Some(self.config.repo.base_branch.clone()),
+            Some(pull) if record.flow.base_due => Some(self.target_of(Some(pull))),
+            Some(_) => None,
+        };
+        if !self.merged_into(key, || self.bring_in(&worktree, &branch, target.as_deref()))? {
             self.event(&json!({"event": "push-conflict", "issue": key}))?;
-            return Ok(Some(Fact::PushConflict));
+            return Ok(Some(Fact::PushConflict {
+                base: target.is_some(),
+            }));
         }
         let remote = self.github()?.git_remote();
         let pushed = git_remote(
@@ -224,20 +236,15 @@ impl Daemon {
             .collect();
         let body = pull_body(&record, &decided);
         let gh = self.github()?;
-        let existing = match record.flow.pr {
-            Some(n) => Some(gh.pull(n)),
-            None => gh.pull_for_branch(&branch).transpose(),
-        };
-        let pull = match existing {
-            Some(Ok(p)) if p.state == PullState::Open => {
+        let pull = match open {
+            Some(p) => {
                 // What was decided with the owner since the last push reaches the body.
                 if let Err(e) = gh.set_pull_body(p.number, &body) {
                     self.github_error(key, &e)?;
                 }
                 p
             }
-            Some(Err(e)) => return Err(e.into()),
-            _ => gh.open_pull(&NewPull {
+            None => gh.open_pull(&NewPull {
                 head: &branch,
                 base: &self.config.repo.base_branch,
                 title: &format!("{key}: {}", record.title),
@@ -281,15 +288,37 @@ impl Daemon {
         Ok((checks_result(&checks, &rules, true) == Some(false)).then(|| failures(&checks)))
     }
 
-    /// Merges the branch's current head on `origin` (what anyone pushed to it) and the base into
-    /// the worktree before a push, so CI and the bots run once, on the current base. `Ok(false)`
-    /// when one conflicts: the merge is undone and the executor resolves it.
+    /// The branch's open pull request: the recorded one while it is open, else the one GitHub
+    /// finds open for the branch (a push that opened it may have stopped before recording it, or
+    /// the recorded one was closed and another reopened).
+    pub(crate) fn open_pull_of(&self, record: &IssueRecord) -> Result<Option<Pull>, DaemonError> {
+        let gh = self.github()?;
+        if let Some(n) = record.flow.pr {
+            let pull = gh.pull(n)?;
+            if pull.state == PullState::Open {
+                return Ok(Some(pull));
+            }
+        }
+        Ok(gh.open_pull_for_branch(&record.branch())?)
+    }
+
+    /// The branch a push brings in as the base: the open pull request's target on GitHub, which
+    /// GitHub measures conflicts and staleness against, else the configured base an opening
+    /// targets.
+    pub(crate) fn target_of(&self, open: Option<&Pull>) -> String {
+        open.and_then(|p| p.base.clone())
+            .unwrap_or_else(|| self.config.repo.base_branch.clone())
+    }
+
+    /// Merges the branch's current head on `origin` (what anyone pushed to it), and `target` when
+    /// a base is due, into the worktree before a push. `Ok(false)` when one conflicts: the merge
+    /// is undone and the executor resolves it.
     pub(crate) fn bring_in(
         &self,
         worktree: &std::path::Path,
         branch: &str,
+        target: Option<&str>,
     ) -> Result<bool, DaemonError> {
-        let base = &self.config.repo.base_branch;
         let github = self.github()?;
         let pushed_before = git_remote(
             worktree,
@@ -304,9 +333,12 @@ impl Daemon {
             ],
         )
         .is_ok();
-        let mut refs = vec![base.as_str()];
-        if pushed_before {
-            refs.push(branch);
+        let refs: Vec<&str> = target
+            .into_iter()
+            .chain(pushed_before.then_some(branch))
+            .collect();
+        if refs.is_empty() {
+            return Ok(true);
         }
         merge_from_origin(worktree, github, &refs)
     }
@@ -439,6 +471,17 @@ impl Daemon {
         let pull = self.github()?.pull(pr)?;
         match pull.state {
             PullState::Merged => return Ok(Observed::Fact(Fact::MergedOnGitHub)),
+            // A push still due finds the branch's open pull request itself: a recorded one another
+            // replaced (a push opened it and stopped before recording it) is not the issue's close.
+            PullState::Closed
+                if record.flow.stage == Stage::Pushing
+                    && self
+                        .github()?
+                        .open_pull_for_branch(&record.branch())?
+                        .is_some() =>
+            {
+                return Ok(Observed::Nothing);
+            }
             PullState::Closed => return Ok(Observed::Fact(Fact::PullClosed)),
             PullState::Open => {}
         }
@@ -722,11 +765,12 @@ impl Daemon {
         let checks = gh.checks(&pull.head_sha)?;
         let (changes_requested, _) = review_standing(&gh.reviews(subject.pr)?);
         let standing = gh.standing(subject.pr)?;
-        let github_blocks = match standing.merge {
+        let (github_blocks, behind) = match standing.merge {
             // GitHub has not worked it out yet: the gate looks again on the next poll.
             MergeState::Computing => return Ok(None),
-            MergeState::Blocked => true,
-            MergeState::Allowed => false,
+            MergeState::Blocked => (true, false),
+            MergeState::Behind => (false, true),
+            MergeState::Allowed => (false, false),
         };
         let reviews = if changes_requested {
             Reviews::ChangesRequested
@@ -741,16 +785,6 @@ impl Daemon {
             &gh.git_remote(),
             &["fetch", "-q", "origin", base, &subject.branch],
         )?;
-        let contains_base = git(
-            &subject.worktree,
-            &[
-                "merge-base",
-                "--is-ancestor",
-                &format!("origin/{base}"),
-                &pull.head_sha,
-            ],
-        )
-        .is_ok();
         let owner_approved = match &subject.owner {
             OwnerApprovals::Recorded => self.owner_approved(&subject.name, &pull.head_sha)?,
             OwnerApprovals::Given(given) => given.clone(),
@@ -762,8 +796,8 @@ impl Daemon {
                 &rules,
                 self.quiet_since(subject.pushed_at.as_deref()),
             ),
-            contains_base,
             mergeable,
+            behind,
             reviews,
             github_blocks,
             held: self.held_categories(&subject.worktree, &pull.head_sha, &subject.declared)?,
@@ -802,24 +836,14 @@ impl Daemon {
         ))
     }
 
-    /// Merges `sha` after reading the base and the pull request's head once more: a head
-    /// that moved since the gate looked is judged again on the next poll; a base that moved sends
-    /// the change back to push, which brings the base in.
+    /// Merges `sha` after reading the pull request's head once more: a head that moved since the
+    /// gate looked is judged again on the next poll. Whether the head may merge against its target
+    /// is GitHub's answer: a merge it refuses is judged again from its next report.
     fn merge(&mut self, subject: &Subject, sha: &str) -> Result<Option<Gated>, DaemonError> {
         let gh = self.github()?;
-        let base_head = gh.branch_head(&self.config.repo.base_branch)?;
         let pull = gh.pull(subject.pr)?;
         if pull.head_sha != sha {
             return Ok(None);
-        }
-        // The worktree may not have the new base head yet; either way the branch is not on it.
-        if git(
-            &subject.worktree,
-            &["merge-base", "--is-ancestor", &base_head, sha],
-        )
-        .is_err()
-        {
-            return Ok(Some(Gated::Waiting(Wait::Return(Return::Push))));
         }
         match gh.merge(subject.pr, sha)? {
             MergeOutcome::Merged { sha: merged } => {

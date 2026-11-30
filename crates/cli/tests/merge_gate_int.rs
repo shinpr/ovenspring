@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ovenspring_core::flow::Stage;
 use ovenspring_core::output::Approval;
 use ovenspring_integrations::channel::NoticeKind;
-use ovenspring_integrations::github::{BranchRules, CheckState, ReviewState};
+use ovenspring_integrations::github::{CheckState, ReviewState};
 use serde_json::{Value, json};
 use support::fake_github::FakeGitHub;
 use support::recording::RecordingTracker;
@@ -51,130 +51,40 @@ fn pr_of(d: &ovenspring_daemon::Daemon, key: &str) -> u64 {
         .unwrap()
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Issue: "The gate shall judge the
-//     pull request's current head, whoever pushed it; if the base moved after checks, then the system
-//     shall return the issue to push, which brings the base in (AC-026)";
-//     "When the merge setting is `factory`, the system shall merge only the head commit whose
-//     required checks passed, when the branch contains the base head, every required approval is
-//     present and every owner approval for that commit is recorded (AC-026, AC-028)".
-//     Integration Verification Point: "Two issues pass the gate on the same base; the first merges;
-//     the second, re-checked immediately before its merge call, returns to bringing in the base and
-//     CI instead of merging."
-// Behavior: ACME-123 and ACME-124 both pass the gate on the same `develop` head -> the daemon
-//     merges ACME-123 -> immediately before ACME-124's merge call it re-reads the base head, sees it
-//     moved, and returns ACME-124 to push, which brings the base in, and CI -> ACME-124 merges later
-//     with its new head.
+fn pushed_shas(env: &Env, key: &str) -> Vec<String> {
+    env.events()
+        .iter()
+        .filter(|e| e["event"] == "pushed" && e["issue"] == key)
+        .map(|e| e["sha"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+// AC: docs/prd/merge-gate-prd.md AC-082, as docs/design/base-bring-in-design.md § Acceptance
+//     Criteria words it: "When the merge gate finds that GitHub reports the pull request ... out of
+//     date (`mergeStateStatus = BEHIND`), the system shall return the issue to push, and that push
+//     shall bring in the branch the pull request targets on GitHub". § Selected Design > Gate: "A
+//     pending check while GitHub reports `BEHIND` also returns at row 1, so CI does not keep
+//     running on a head GitHub will not merge."
+// Behavior: the up-to-date rule is on; ACME-124 changes `AGENTS.md` and waits in the gate for the
+//     owner -> ACME-123 begins and merges, and as its merge call arrives the checks on ACME-124's
+//     head turn pending (a rerun) -> the gate reads `Behind` with those checks still pending ->
+//     ACME-124 is pushed again with `develop` brought in.
 // @lane: integration
-// @dependency: daemon merge execution, gate, flow, store, fake agent, FakeGitHub
+// @dependency: daemon, gate, flow, owner channel, fake agent, FakeGitHub (up-to-date mode, pending heads)
 #[test]
-fn second_issue_returns_to_push_and_ci_when_the_base_moved_before_its_merge_call() {
+fn an_out_of_date_pull_request_returns_to_push_while_its_checks_are_still_running() {
     let env = Env::new();
     env.configure(CONFIG);
     env.add_branch("develop");
     let mut script = straight("ACME-123");
     script.extend(straight("ACME-124"));
+    script.insert(
+        "implement@ACME-124".into(),
+        json!([support::scripts::implement_run("AGENTS.md")]),
+    );
     env.script_agents(&Value::Object(script));
-    // Checks stay pending until both issues have pushed, so both reach the gate on one base.
-    let release = Arc::new(AtomicBool::new(false));
-    let open = release.clone();
-    let gh = Arc::new(FakeGitHub::new(
-        env.origin.clone(),
-        BranchRules {
-            required_checks: ["e2e".to_owned()].into(),
-        },
-        Box::new(move |_| {
-            let state = if open.load(Ordering::SeqCst) {
-                CheckState::Success
-            } else {
-                CheckState::Pending
-            };
-            vec![("e2e".to_owned(), state)]
-        }),
-    ));
-    let mut d = daemon(
-        &env,
-        services(
-            gh.clone(),
-            Arc::new(RecordingChannel::default()),
-            Arc::new(RecordingTracker::default()),
-        ),
-    );
-    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
-        .unwrap();
-    d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
-        .unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Ci && stage(d, "ACME-124") == Stage::Ci,
-    );
-    let base_before = git(&env.origin, &["rev-parse", "develop"]);
-    let head_123 = git(&env.origin, &["rev-parse", "ovenspring/ACME-123"]);
-    release.store(true, Ordering::SeqCst);
-
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
-    assert_eq!(
-        merges(&gh),
-        [format!("merge {} {head_123}", pr_of(&d, "ACME-123"))],
-        "one merge, of ACME-123's checked head"
-    );
-    assert_ne!(stage(&d, "ACME-124"), Stage::Merged);
-    let merge_commit = git(&env.origin, &["rev-parse", "develop"]);
-    assert_ne!(merge_commit, base_before);
-
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-124") == Stage::Merged,
-    );
-    assert!(!filed_steps(&env, "ACME-124").contains(&"merge-base".to_owned()));
-    let all = merges(&gh);
-    assert_eq!(all.len(), 2);
-    let merged_head = all[1].rsplit(' ').next().unwrap();
-    git(
-        &env.origin,
-        &["merge-base", "--is-ancestor", &merge_commit, merged_head],
-    );
-}
-
-// Behavior: the gate passes ACME-123 -> a commit lands on `develop` from outside the factory
-//     between the gate's look and the merge call -> the last look before merging sees it -> no
-//     merge call; ACME-123 goes back to push, which brings in the base, and merges later with a
-//     head that contains it.
-#[test]
-fn a_base_that_moves_after_the_gate_looked_is_brought_in_before_merging() {
-    let env = Env::new();
-    env.configure(CONFIG);
-    env.add_branch("develop");
-    env.script_agents(&Value::Object(straight("ACME-123")));
     let gh = always_passing(&env, requiring_test());
-    let repo = env.repo.clone();
-    *gh.before_merge_look.lock().unwrap() = Some(Box::new(move || {
-        git(&repo, &["checkout", "-q", "develop"]);
-        std::fs::write(repo.join("HOTFIX.md"), "hotfix\n").unwrap();
-        git(&repo, &["add", "HOTFIX.md"]);
-        git(
-            &repo,
-            &[
-                "-c",
-                "user.name=dev",
-                "-c",
-                "user.email=dev@example.com",
-                "commit",
-                "-q",
-                "-m",
-                "Hotfix",
-            ],
-        );
-        git(&repo, &["push", "-q", "origin", "develop"]);
-    }));
+    gh.up_to_date.store(true, Ordering::SeqCst);
     let gh = Arc::new(gh);
     let mut d = daemon(
         &env,
@@ -184,27 +94,41 @@ fn a_base_that_moves_after_the_gate_looked_is_brought_in_before_merging() {
             Arc::new(RecordingTracker::default()),
         ),
     );
+    d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-124") == Stage::HeldForOwner,
+    );
+    let held_head = pushed_shas(&env, "ACME-124")[0].clone();
+    let pending = gh.clone();
+    let rerun = held_head.clone();
+    *gh.before_merge.lock().unwrap() = Some(Box::new(move || {
+        pending.pending_heads.lock().unwrap().insert(rerun);
+    }));
+
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
     run_until(
         &mut d,
         60,
         |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
+        |_| pushed_shas(&env, "ACME-124").len() == 2,
     );
-    let hotfix = git(&env.repo, &["rev-parse", "develop"]);
-    // The one merge call is of a head that holds the hotfix: none was made on the earlier view.
-    let all = merges(&gh);
-    assert_eq!(all.len(), 1);
+    assert_eq!(stage(&d, "ACME-123"), Stage::Merged);
+    assert!(
+        gh.pending_heads.lock().unwrap().contains(&held_head),
+        "the earlier head's checks never completed"
+    );
+    let merged_123 = git(&env.origin, &["rev-parse", "develop"]);
+    let repushed = pushed_shas(&env, "ACME-124")[1].clone();
     git(
         &env.origin,
-        &[
-            "merge-base",
-            "--is-ancestor",
-            &hotfix,
-            all[0].rsplit(' ').next().unwrap(),
-        ],
+        &["merge-base", "--is-ancestor", &merged_123, &repushed],
     );
+    assert!(!filed_steps(&env, "ACME-124").contains(&"merge-base".to_owned()));
 }
 
 // AC: docs/design/factory-core-design.md § Acceptance Criteria > Issue: "When the merge setting is

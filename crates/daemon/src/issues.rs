@@ -955,11 +955,17 @@ impl Daemon {
                 format!("Judge the findings on {key} and complete each correction you apply.")
             }
             Step::FixCi => self.fix_ci_request(record)?,
-            Step::MergeBase => format!(
-                "First bring `origin/{}` and `origin/{}` into {key}'s branch with `git merge` and resolve each conflict within the issue's outcome: merging them before the push conflicted.",
-                record.branch(),
-                self.config.repo.base_branch
-            ),
+            Step::MergeBase => {
+                let refs = self.merge_base_refs(record)?;
+                let them = if refs.len() == 1 { "it" } else { "them" };
+                format!(
+                    "First bring {} into {key}'s branch with `git merge` and resolve each conflict within the issue's outcome: merging {them} before the push conflicted.",
+                    refs.iter()
+                        .map(|r| format!("`{r}`"))
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                )
+            }
             Step::Exception => exception_request(record),
             // The sprint's and the conversation's steps are filed for no issue.
             Step::SprintPlan
@@ -969,6 +975,17 @@ impl Daemon {
             | Step::Conversation
             | Step::RunCommands => format!("Run {} for {key}.", filing.step),
         })
+    }
+
+    /// What the conflicting push merged, for `merge-base` to bring in: the branch's head on
+    /// `origin`, and the pull request's target only when the push brought a base in.
+    fn merge_base_refs(&self, record: &IssueRecord) -> Result<Vec<String>, DaemonError> {
+        let mut refs = vec![format!("origin/{}", record.branch())];
+        if record.flow.base_due {
+            let open = self.open_pull_of(record)?;
+            refs.push(format!("origin/{}", self.target_of(open.as_ref())));
+        }
+        Ok(refs)
     }
 
     /// fix-ci's request, naming the checks that failed on the pushed head.
@@ -1432,7 +1449,12 @@ impl Daemon {
             }
             Ok(_) => {
                 let account = self.github()?.viewer()?;
-                let message = commit_message(&record, after, &self.config.repo.base_branch);
+                let merged = if after == CommitPoint::MergeBase {
+                    self.merge_base_refs(&record)?
+                } else {
+                    vec![]
+                };
+                let message = commit_message(&record, after, &merged);
                 let commit = [&["commit", "-q", "-m", message.as_str()][..], &scope].concat();
                 git_as(&worktree, &account, &commit)
                     .and_then(|_| git(&worktree, &["rev-parse", "HEAD"]))
@@ -1923,7 +1945,7 @@ pub(crate) fn prepared(item: &Item) -> Option<PrepareOutput> {
 
 /// A commit message for one of the flow's fixed points: what passed, and for an implementation
 /// the summaries of its changes and the verification limits it carries.
-fn commit_message(record: &IssueRecord, after: CommitPoint, base: &str) -> String {
+fn commit_message(record: &IssueRecord, after: CommitPoint, merged: &[String]) -> String {
     let key = record.key();
     let subject = match after {
         CommitPoint::PrdReview => format!("{key}: add the PRD"),
@@ -1931,7 +1953,12 @@ fn commit_message(record: &IssueRecord, after: CommitPoint, base: &str) -> Strin
         CommitPoint::AdrReview => format!("{key}: record the technical decisions"),
         CommitPoint::DesignSync => format!("{key}: add the design"),
         CommitPoint::FixCi => format!("{key}: make the checks pass"),
-        CommitPoint::MergeBase => format!("{key}: resolve the conflict with origin/{base}"),
+        CommitPoint::MergeBase => {
+            format!(
+                "{key}: resolve the conflict merging {}",
+                merged.join(" and ")
+            )
+        }
         CommitPoint::Quality | CommitPoint::Push => format!("{key}: {}", record.title),
     };
     let mut message = subject;

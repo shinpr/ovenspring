@@ -109,7 +109,9 @@ pub enum MergeState {
     Blocked,
     /// GitHub is still working it out.
     Computing,
-    /// No rule stops it; what the factory checks itself (conflicts, the base) may still.
+    /// The head is out of date with the pull request's target under the target's up-to-date rule.
+    Behind,
+    /// No rule stops it; a conflict with the target (`Pull::mergeable`) may still.
     Allowed,
 }
 
@@ -253,7 +255,8 @@ pub trait GitHub {
     fn viewer(&self) -> Result<Account, HttpError>;
     /// The connected `origin` URL and the token, for the factory's Git commands. No I/O.
     fn git_remote(&self) -> GitRemote<'_>;
-    fn pull_for_branch(&self, branch: &str) -> Result<Option<Pull>, HttpError>;
+    /// The branch's open pull request, if any.
+    fn open_pull_for_branch(&self, branch: &str) -> Result<Option<Pull>, HttpError>;
     fn pull(&self, number: u64) -> Result<Pull, HttpError>;
     fn open_pull(&self, new: &NewPull<'_>) -> Result<Pull, HttpError>;
     fn branch_head(&self, branch: &str) -> Result<String, HttpError>;
@@ -413,9 +416,9 @@ impl<T: Transport> GitHub for GitHubApi<T> {
         }
     }
 
-    fn pull_for_branch(&self, branch: &str) -> Result<Option<Pull>, HttpError> {
+    fn open_pull_for_branch(&self, branch: &str) -> Result<Option<Pull>, HttpError> {
         let url = self.repo_url(&format!(
-            "/pulls?state=all&head={}:{}",
+            "/pulls?state=open&head={}:{}",
             self.repo.owner,
             encode(branch)
         ));
@@ -500,6 +503,7 @@ impl<T: Transport> GitHub for GitHubApi<T> {
         let merge = match pull.merge_state_status.as_str() {
             "BLOCKED" => MergeState::Blocked,
             "UNKNOWN" => MergeState::Computing,
+            "BEHIND" => MergeState::Behind,
             _ => MergeState::Allowed,
         };
         Ok(Standing { review, merge })

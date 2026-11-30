@@ -384,6 +384,11 @@ pub struct IssueState {
     pub review_round: u32,
     pub fix_ci_round: u32,
     pub pr: Option<u64>,
+    /// The next push brings in the pull request's target: the gate returned the issue for
+    /// GitHub's conflict or out-of-date answer, or a push that brought a base in conflicted.
+    /// Cleared by the next successful push.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_due: bool,
 }
 
 /// `IssueState` as saved by this version or an earlier one, which recorded the correction in
@@ -411,6 +416,8 @@ struct SavedIssueState {
     review_round: u32,
     fix_ci_round: u32,
     pr: Option<u64>,
+    #[serde(default)]
+    base_due: bool,
 }
 
 /// Whose findings an earlier version's correction belonged to. A document check's and a test
@@ -475,6 +482,7 @@ impl From<SavedIssueState> for IssueState {
             review_round: saved.review_round,
             fix_ci_round: saved.fix_ci_round,
             pr: saved.pr,
+            base_due: saved.base_due,
         }
     }
 }
@@ -527,6 +535,7 @@ impl IssueState {
             review_round: 0,
             fix_ci_round: 0,
             pr: None,
+            base_due: false,
         }
     }
 
@@ -637,8 +646,12 @@ pub enum Fact {
     DesignUnscoped,
     /// The push reached `origin` and was refused (a hook, or the remote).
     PushRefused,
-    /// Bringing the branch's current head or the base into the worktree before a push conflicted.
-    PushConflict,
+    /// Bringing the branch's current head, and the base when one was due, into the worktree before
+    /// a push conflicted.
+    PushConflict {
+        /// A base was among what conflicted, so the resolution brings it in too.
+        base: bool,
+    },
     /// Someone closed the pull request without merging it.
     PullClosed,
     /// The same daemon operation failed for this issue on two passes in a row.
@@ -928,7 +941,10 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
             commit_ended(&mut s, fact, limits)
         }
         Fact::PushRefused if s.stage == Stage::Pushing => refused(&mut s, CommitPoint::Push),
-        Fact::PushConflict if s.stage == Stage::Pushing => run(&mut s, Step::MergeBase),
+        Fact::PushConflict { base } if s.stage == Stage::Pushing => {
+            s.base_due = *base;
+            run(&mut s, Step::MergeBase)
+        }
         // Once the lead or the owner has the closed pull request, the next look changes nothing.
         // A held issue's pull request stays open; a close by anyone reaches the lead like any other.
         Fact::PullClosed
@@ -978,7 +994,7 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
         | Fact::Gate(_)
         | Fact::MergedOnGitHub
         | Fact::PushRefused
-        | Fact::PushConflict
+        | Fact::PushConflict { .. }
         | Fact::PullClosed
         | Fact::Stopped { .. } => pull_request(&mut s, fact, limits),
     };
@@ -1060,7 +1076,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
         | Fact::CommitFailed { .. }
         | Fact::DesignUnscoped
         | Fact::PushRefused
-        | Fact::PushConflict
+        | Fact::PushConflict { .. }
         | Fact::PullClosed
         | Fact::Stopped { .. }
         | Fact::Resume
@@ -1328,7 +1344,7 @@ fn commit_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::Gate(_)
         | Fact::MergedOnGitHub
         | Fact::PushRefused
-        | Fact::PushConflict
+        | Fact::PushConflict { .. }
         | Fact::PullClosed
         | Fact::Stopped { .. }
         | Fact::Resume
@@ -1898,8 +1914,16 @@ fn owner_revised(s: &mut IssueState, author: Step) -> Vec<Action> {
 fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
     match failed {
         Cause::DependencyLost => run(s, Step::Requirements),
-        // The branch is pushed again, and a new pull request opened for it if it was closed.
-        Cause::PullClosed | Cause::Push => {
+        // The branch is pushed again, and a new pull request opened for it if it was closed. The
+        // closed one is no longer the issue's: kept, it would read closed again before a push
+        // interrupted here resumes, sending the issue back to the lead instead of letting the push
+        // find the pull request open for the branch.
+        Cause::PullClosed => {
+            s.pr = None;
+            s.stage = Stage::Pushing;
+            vec![Action::Push]
+        }
+        Cause::Push => {
             s.stage = Stage::Pushing;
             vec![Action::Push]
         }
@@ -1957,6 +1981,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
     match fact {
         Fact::Pushed if s.stage == Stage::Pushing => {
             s.refused = None;
+            s.base_due = false;
             s.stage = Stage::Ci;
             vec![]
         }
@@ -2027,7 +2052,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::CommitFailed { .. }
         | Fact::DesignUnscoped
         | Fact::PushRefused
-        | Fact::PushConflict
+        | Fact::PushConflict { .. }
         | Fact::PullClosed
         | Fact::Stopped { .. }
         | Fact::Resume
@@ -2061,6 +2086,7 @@ fn gate(s: &mut IssueState, wait: &crate::gate::Wait) -> Vec<Action> {
     match wait {
         G::Return(Return::Push) => {
             s.stage = Stage::Pushing;
+            s.base_due = true;
             vec![Action::Push]
         }
         G::Return(Return::Ci) => {
@@ -3750,7 +3776,10 @@ mod tests {
     #[test]
     fn a_closed_pull_request_goes_to_the_lead_once_and_retry_opens_another() {
         let s = drive(
-            at(Stage::Ci),
+            IssueState {
+                pr: Some(7),
+                ..at(Stage::Ci)
+            },
             vec![
                 (Fact::PullClosed, vec!["exception"]),
                 (Fact::PullClosed, vec![]),
@@ -3761,7 +3790,9 @@ mod tests {
             ],
             Limits::default(),
         );
-        assert_eq!(s.stage, Stage::Pushing);
+        // The push finds or opens the branch's pull request; a restart before it records one
+        // reads no closed number first.
+        assert_eq!((s.stage, s.pr), (Stage::Pushing, None));
     }
 
     #[test]
@@ -4395,6 +4426,72 @@ mod tests {
         }
     }
 
+    /// The gate's return for GitHub's conflict or out-of-date answer asks the push for the base in
+    /// the same state it moves to `Pushing`, so a restart in `Pushing` still brings the base in.
+    #[test]
+    fn the_gates_return_to_push_asks_for_the_base_in_the_same_transition() {
+        for stage in [
+            Stage::Gate,
+            Stage::WaitingReview,
+            Stage::HeldForOwner,
+            Stage::BlockedOnGitHub,
+        ] {
+            let (n, actions) = next(
+                &at(stage.clone()),
+                &Fact::Gate(G::Return(Return::Push)),
+                Limits::default(),
+            );
+            assert_eq!(
+                (n.stage, n.base_due, actions),
+                (Stage::Pushing, true, vec![Action::Push]),
+                "{stage:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn comments_in_a_gate_stage_do_not_ask_for_the_base() {
+        let (n, _) = next(
+            &at(Stage::WaitingReview),
+            &Fact::CommentsArrived(NewComments::default()),
+            Limits::default(),
+        );
+        assert_eq!(n.stage, running("review-response"));
+        assert!(!n.base_due);
+    }
+
+    /// `merge-base` brings in what the conflicting push brought in: the base only when it was due.
+    #[test]
+    fn a_push_conflict_keeps_the_base_due_only_when_the_push_brought_a_base_in() {
+        for (base_due, base) in [(false, false), (true, true), (false, true)] {
+            let (n, _) = next(
+                &IssueState {
+                    base_due,
+                    ..at(Stage::Pushing)
+                },
+                &Fact::PushConflict { base },
+                Limits::default(),
+            );
+            assert_eq!(
+                (n.stage, n.base_due),
+                (running("merge-base"), base),
+                "{base_due} {base}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_successful_push_clears_the_base_due_and_a_refused_one_keeps_it() {
+        let due = IssueState {
+            base_due: true,
+            ..at(Stage::Pushing)
+        };
+        let (pushed, _) = next(&due, &Fact::Pushed, Limits::default());
+        assert_eq!((pushed.stage, pushed.base_due), (Stage::Ci, false));
+        let (refused, _) = next(&due, &Fact::PushRefused, Limits::default());
+        assert!(refused.base_due);
+    }
+
     #[test]
     fn a_merge_the_owner_makes_on_github_ends_the_issue() {
         let (n, _) = next(
@@ -4885,8 +4982,13 @@ mod tests {
         });
         let read: IssueState = serde_json::from_value(saved).unwrap();
         assert_eq!(read.change_request_check, None);
+        assert!(
+            !read.base_due,
+            "a record without the field asks for no base"
+        );
         let written = serde_json::to_value(&read).unwrap();
         assert!(written.get("change_request_check").is_none());
+        assert!(written.get("base_due").is_none());
         drive(
             read,
             vec![(
@@ -4909,6 +5011,18 @@ mod tests {
             written["change_request_check"],
             json!({"owed": ["review-301"]})
         );
+        let read: IssueState = serde_json::from_value(written).unwrap();
+        assert_eq!(read, s);
+    }
+
+    #[test]
+    fn a_base_due_is_written_and_read_back() {
+        let s = IssueState {
+            base_due: true,
+            ..at(Stage::Pushing)
+        };
+        let written = serde_json::to_value(&s).unwrap();
+        assert_eq!(written["base_due"], json!(true));
         let read: IssueState = serde_json::from_value(written).unwrap();
         assert_eq!(read, s);
     }

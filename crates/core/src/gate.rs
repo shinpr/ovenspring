@@ -14,10 +14,10 @@ pub struct View {
     pub head_sha: String,
     /// Whether every required check succeeded on `head_sha`; `None` while any is still running.
     pub checks_passed: Option<bool>,
-    /// Whether the branch contains the base branch's current head.
-    pub contains_base: bool,
-    /// Whether the branch merges into the base without conflict.
+    /// Whether GitHub reports the branch merging into the pull request's target without conflict.
     pub mergeable: bool,
+    /// GitHub reports the head out of date with the pull request's target.
+    pub behind: bool,
     pub reviews: Reviews,
     /// GitHub reports that a rule of the base still stops the merge, whatever the factory can
     /// see of it.
@@ -42,7 +42,8 @@ pub enum Reviews {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Return {
-    /// The branch is behind or conflicts with the base: push again, which brings the base in.
+    /// GitHub reports a conflict with the pull request's target or an out-of-date head: push
+    /// again, bringing that target in.
     Push,
     /// Checks are still running or failed on this head.
     Ci,
@@ -54,7 +55,7 @@ pub enum Return {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     /// Every condition holds on this head: the daemon merges exactly this commit, after reading
-    /// the base and head again.
+    /// the head again.
     Merge(String),
     /// The pull request waits.
     Wait(Wait),
@@ -74,7 +75,7 @@ pub enum Wait {
 }
 
 pub fn decide(v: &View) -> Verdict {
-    let wait = if !v.contains_base || !v.mergeable {
+    let wait = if !v.mergeable || v.behind {
         Wait::Return(Return::Push)
     } else if v.checks_passed != Some(true) {
         Wait::Return(Return::Ci)
@@ -121,8 +122,8 @@ mod tests {
         View {
             head_sha: "8c41e2a".into(),
             checks_passed: Some(true),
-            contains_base: true,
             mergeable: true,
+            behind: false,
             reviews: Reviews::Settled,
             github_blocks: false,
             held: BTreeSet::new(),
@@ -140,8 +141,8 @@ mod tests {
     fn each_unmet_condition_returns_to_the_step_that_can_meet_it() {
         type Change = fn(&mut View);
         let cases: Vec<(Change, Wait)> = vec![
-            (|v| v.contains_base = false, Wait::Return(Return::Push)),
             (|v| v.mergeable = false, Wait::Return(Return::Push)),
+            (|v| v.behind = true, Wait::Return(Return::Push)),
             (|v| v.checks_passed = None, Wait::Return(Return::Ci)),
             (|v| v.checks_passed = Some(false), Wait::Return(Return::Ci)),
             (
@@ -157,6 +158,22 @@ mod tests {
             let mut v = view();
             change(&mut v);
             assert_eq!(decide(&v), Verdict::Wait(expected));
+        }
+    }
+
+    /// GitHub's out-of-date answer returns the head to push before anything else is waited on, so
+    /// CI and reviews are not spent on a head GitHub will not merge.
+    #[test]
+    fn an_out_of_date_head_returns_to_push_with_checks_pending_or_an_approval_missing() {
+        let cases: [fn(&mut View); 2] = [
+            |v| v.checks_passed = None,
+            |v| v.reviews = Reviews::ApprovalMissing,
+        ];
+        for change in cases {
+            let mut v = view();
+            v.behind = true;
+            change(&mut v);
+            assert_eq!(decide(&v), Verdict::Wait(Wait::Return(Return::Push)));
         }
     }
 
