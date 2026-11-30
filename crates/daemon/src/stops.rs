@@ -38,6 +38,14 @@ pub struct StopRecord {
 /// operation does not, as the factory's commit and push refusals already count.
 const FAILURES_TO_STOP: u32 = 2;
 
+/// An operation's failures in a row, and the pass that counted the last one: the pass is what
+/// repeats, so an operation tried again later in the same pass adds no failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InARow {
+    count: u32,
+    pass: u64,
+}
+
 /// What a failing operation belongs to, and so what stops when it fails again.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Owner {
@@ -122,6 +130,11 @@ impl Daemon {
             )?;
             return Ok(None);
         }
+        let counted = self.failures.get(&id).copied();
+        if counted.is_some_and(|c| c.pass == self.pass) {
+            // This pass already counted and logged the operation's failure.
+            return Ok(None);
+        }
         event.insert("event".into(), json!("operation-failed"));
         let stopped_on_it = match owner {
             Owner::Issue(key) => self
@@ -137,11 +150,12 @@ impl Daemon {
             event.insert("stopped".into(), json!(true));
             return self.event(&Value::Object(event)).map(|()| None);
         }
-        let count = self.failures.get(&id).copied().unwrap_or(0) + 1;
+        let count = counted.map_or(0, |c| c.count) + 1;
         event.insert("count".into(), json!(count));
         self.event(&Value::Object(event))?;
         if count < FAILURES_TO_STOP {
-            self.failures.insert(id, count);
+            let pass = self.pass;
+            self.failures.insert(id, InARow { count, pass });
             return Ok(None);
         }
         self.failures.remove(&id);

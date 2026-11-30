@@ -891,7 +891,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![]);
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
         record.flow.correction = Some(Correction::Round);
         record.flow.round.findings = [
             Review::CodeReview { unit: 1 },
@@ -932,7 +932,7 @@ mod tests {
     //     the last two trees.
     #[test]
     fn only_a_change_ended_with_both_trees_gives_trees_and_a_record_without_one_falls_back() {
-        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![]);
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
         record.trees = vec![(Some(0), "t0".into()), (Some(0), "t1".into())];
         assert_eq!(
             recorded_change(&record, "base"),
@@ -970,7 +970,7 @@ mod tests {
             std::fs::write(&path, value.to_string()).unwrap();
             path.display().to_string()
         };
-        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![]);
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
         let review = write(
             "code-review.json",
             json!({"verdict": "needs-improvement",

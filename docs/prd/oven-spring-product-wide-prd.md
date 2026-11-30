@@ -56,6 +56,7 @@ All requirements below are `desired-future`.
 
 | Capability | Disposition | Reason |
 |---|---|---|
+| Migrating, or staying compatible with, state written by earlier versions | out-of-scope | The owner's words on GH-81: "State written by earlier versions needs no migration and no compatibility." |
 | Repositories with rules on the text the factory writes (commit messages, pull request titles and bodies) | out-of-scope | The factory writes these itself in fixed forms; supporting such rules spreads the authorship over every committing step. A refused commit or a failed check stops the issue and reaches the owner with a recovery procedure (AC-062 to AC-064). |
 
 ## Non-Functional Requirements

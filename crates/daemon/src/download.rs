@@ -132,21 +132,11 @@ fn record(kind: &str, at: &str, mut body: Value) -> Value {
 
 /// The JSON Lines of `scope`, in time order, masked with the credentials in `secrets`.
 pub fn download(store: &Store, scope: &Scope, secrets: &[&str]) -> Result<String, DaemonError> {
-    let issues: BTreeSet<String> = match scope {
-        Scope::Issue(key) => BTreeSet::from([key.clone()]),
-        Scope::Sprint(id) => records::issues(store)?
-            .into_iter()
-            .filter(|r| r.sprint.as_deref() == Some(id.as_str()))
-            .map(|r| r.key().to_owned())
-            .collect(),
-    };
-    let sprint = match scope {
-        Scope::Sprint(id) => Some(id.as_str()),
-        Scope::Issue(_) => None,
-    };
-    let ours = |v: &Value| {
-        text_of(v, "issue").is_some_and(|k| issues.contains(&k))
-            || sprint.is_some_and(|id| text_of(v, "sprint").as_deref() == Some(id))
+    // A sprint's records are the lines that name the sprint, so another sprint's run of one of its
+    // issues stays out; an issue's are the lines that name the key, every run of it.
+    let ours = |v: &Value| match scope {
+        Scope::Sprint(id) => text_of(v, "sprint").as_deref() == Some(id.as_str()),
+        Scope::Issue(key) => text_of(v, "issue").as_deref() == Some(key.as_str()),
     };
     let mut out: Vec<Value> = Vec::new();
     for v in records::lines(store, "events.jsonl")? {
@@ -168,8 +158,10 @@ pub fn download(store: &Store, scope: &Scope, secrets: &[&str]) -> Result<String
     }
     let mut decisions = BTreeSet::new();
     for d in records::decisions(store)? {
-        let ours = d.issue.as_ref().is_some_and(|k| issues.contains(k))
-            || sprint.is_some_and(|s| d.sprint.as_deref() == Some(s));
+        let ours = match scope {
+            Scope::Sprint(id) => d.sprint.as_ref() == Some(id),
+            Scope::Issue(key) => d.issue.as_ref() == Some(key),
+        };
         if ours {
             let at = d.answer.as_ref().map(|a| a.at.clone()).unwrap_or_default();
             out.push(record("decision", &at, json_of(&d)?));

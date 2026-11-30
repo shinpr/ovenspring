@@ -154,6 +154,30 @@ export const ClosedFirst: Story = {
   },
 }
 
+/**
+ * A held run's page in the sprint it was carried out of: past work, so it offers no cancel, and
+ * its prototype is that sprint's copy.
+ */
+export const HeldInAnEarlierSprint: Story = {
+  args: {
+    issue: {
+      ...inReview,
+      sprint: '20261117-0900',
+      live: false,
+      prototype: 'reference',
+      now: { ...inReview.now, section: 'done', ended: 'held', endedAt: '2026-11-20T17:00:00Z' },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByRole('button', { name: 'Cancel issue…' })).toBeNull()
+    await expect(canvas.getByRole('link', { name: 'Prototype' })).toHaveAttribute(
+      'href',
+      '/issues/ACME-141/prototype?sprint=20261117-0900'
+    )
+  },
+}
+
 /** The owner canceled with words that already end a sentence: the line keeps one period. */
 export const CanceledWithWords: Story = {
   args: {

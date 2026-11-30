@@ -120,7 +120,8 @@ fn a_push_that_cannot_bring_the_branch_in_stops_the_issue_for_the_lead() {
         json!([{"wait": true, "output": {"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}}]),
     );
     let (mut d, _) = setup(&env, "", &Value::Object(script));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     let root = env.fake_bin.parent().unwrap().to_path_buf();
     run_until(
         &mut d,
@@ -163,7 +164,9 @@ fn a_push_that_cannot_bring_the_branch_in_stops_the_issue_for_the_lead() {
 fn a_restart_after_a_crash_stops_the_agent_the_old_daemon_left_before_relaunching() {
     let env = Env::new();
     let (mut first, _) = setup(&env, "", &json!({"requirements": [{"hang": true}]}));
-    first.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    first
+        .begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut first,
         30,
@@ -219,7 +222,8 @@ const CODEX_LEAD: &str = "[roles.lead]\ncli = \"codex\"\n";
 fn a_launch_the_factory_stops_is_priced_by_what_its_session_used_until_then() {
     let env = Env::new();
     let (mut d, _) = setup(&env, CODEX_LEAD, &json!({"requirements": [{"hang": true}]}));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         30,
@@ -250,7 +254,8 @@ fn a_launch_overloaded_every_time_is_retried_three_times_after_the_wait_then_pau
         CODEX_LEAD,
         &json!({"requirements": [{"fail": "overloaded"}]}),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
     let starts = launches_of(&env, "requirements-ACME-123");
     assert_eq!(starts.len(), 4, "the first launch and three retries");
@@ -299,7 +304,8 @@ fn a_launch_overloaded_once_is_relaunched_after_the_wait_and_goes_on() {
     let env = Env::new();
     let script = json!({"requirements": [{"fail": "overloaded"}, ok_requirements()], "codebase-analysis": [{"hang": true}]});
     let (mut d, channel) = setup(&env, CODEX_LEAD, &script);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         30,
@@ -327,7 +333,8 @@ fn fatal_launch_failure_pauses_with_the_cause_until_resume() {
         "codebase-analysis": [{"hang": true}]
     });
     let (mut d, channel) = setup(&env, "", &script);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
     assert!(
         std::fs::read_to_string(d.halt_file())
@@ -347,7 +354,8 @@ fn fatal_launch_failure_pauses_with_the_cause_until_resume() {
         paused[0]
     );
 
-    d.begin_issue("ACME-124", "Import", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
     for _ in 0..3 {
         d.tick().unwrap();
     }
@@ -424,7 +432,8 @@ fn an_owner_pauses_and_resumes_from_slack_and_hears_back_in_the_thread() {
         at: at(ts),
     };
     channel.push_event(command("pause", "U0123456789", "1.0"));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     for _ in 0..3 {
         d.tick().unwrap();
     }
@@ -510,7 +519,7 @@ fn seed_ci_and_planning(env: &Env) -> Arc<FakeGitHub> {
     );
     let gh = passing_github(env);
     let number = gh.add_pull("ovenspring/ACME-124", "main");
-    let mut ci = IssueRecord::new("ACME-124", "Import", vec![]);
+    let mut ci = IssueRecord::new("ACME-124", "Import", vec![], support::SPRINT);
     ci.flow = IssueState {
         stage: Stage::Ci,
         pr: Some(number),
@@ -518,7 +527,7 @@ fn seed_ci_and_planning(env: &Env) -> Arc<FakeGitHub> {
     };
     ci.pushed_sha = Some(git(&worktree, &["rev-parse", "HEAD"]));
     write_record(env, &ci);
-    let mut planning = IssueRecord::new("ACME-125", "Search", vec![]);
+    let mut planning = IssueRecord::new("ACME-125", "Search", vec![], support::SPRINT);
     planning.flow.stage = Stage::running(Step::WorkPlan);
     write_record(env, &planning);
 
@@ -539,7 +548,9 @@ fn restart_relaunches_doing_items_repairs_missing_items_and_keeps_open_pull_requ
         "work-plan": [{"hang": true}]
     });
     let (mut first, _) = setup(&env, "", &script);
-    first.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    first
+        .begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut first,
         30,
@@ -597,7 +608,7 @@ fn restart_relaunches_doing_items_repairs_missing_items_and_keeps_open_pull_requ
         |d| {
             d.issue("ACME-123").unwrap().unwrap().flow.stage
                 == Stage::running(Step::CodebaseAnalysis)
-                && d.issue("ACME-124").unwrap().unwrap().flow.stage == Stage::Merged
+                && support::scripts::stage(d, "ACME-124") == Stage::Merged
                 && pids(&env, "ACME-125", "work-plan").is_some()
         },
     );
@@ -657,8 +668,12 @@ fn a_failure_that_repeats_for_one_issue_stops_only_it_and_a_restart_resumes_it()
             Arc::new(RecordingTracker::default()),
         ),
     );
-    first.begin_issue("ACME-123", "Export", vec![]).unwrap();
-    first.begin_issue("ACME-124", "Import", vec![]).unwrap();
+    first
+        .begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    first
+        .begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
     let asking = |stage: &Stage| matches!(stage, Stage::LeadAsking { .. });
     run_until(
         &mut first,
@@ -666,7 +681,7 @@ fn a_failure_that_repeats_for_one_issue_stops_only_it_and_a_restart_resumes_it()
         |_| {},
         |d| {
             asking(&d.issue("ACME-123").unwrap().unwrap().flow.stage)
-                && d.issue("ACME-124").unwrap().unwrap().flow.stage == Stage::Merged
+                && support::scripts::stage(d, "ACME-124") == Stage::Merged
         },
     );
     let record = first.issue("ACME-123").unwrap().unwrap();
@@ -703,9 +718,9 @@ fn a_failure_that_repeats_for_one_issue_stops_only_it_and_a_restart_resumes_it()
         &mut second,
         60,
         |_| {},
-        |d| d.issue("ACME-123").unwrap().unwrap().flow.stage == Stage::Merged,
+        |d| support::scripts::stage(d, "ACME-123") == Stage::Merged,
     );
-    let record = second.issue("ACME-123").unwrap().unwrap();
+    let record = support::scripts::history_entry(&second, "ACME-123").unwrap();
     assert_eq!(
         (record.stopped, record.flow.resume().cloned()),
         (None, None)
@@ -763,7 +778,8 @@ fn stopping_on_its_pull_request(
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -778,7 +794,7 @@ fn merged(d: &mut ovenspring_daemon::Daemon) {
         d,
         60,
         |_| {},
-        |d| d.issue("ACME-123").unwrap().unwrap().flow.stage == Stage::Merged,
+        |d| support::scripts::stage(d, "ACME-123") == Stage::Merged,
     );
 }
 
@@ -1015,7 +1031,8 @@ fn what_a_finished_launch_left_running_ends_with_it() {
     requirements["leave"] = json!(true);
     let script = json!({"requirements": [requirements], "codebase-analysis": [{"hang": true}]});
     let (mut d, _) = setup(&env, "", &script);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
 
     run_until(
         &mut d,
@@ -1065,7 +1082,8 @@ fn a_service_out_of_reach_is_recorded_from_its_first_failure_until_it_answers() 
             tracker.clone(),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     let failing = |d: &ovenspring_daemon::Daemon| {
         ovenspring_daemon::errors::Errors::read(d.store())
             .unwrap()
@@ -1099,7 +1117,7 @@ fn a_service_out_of_reach_is_recorded_from_its_first_failure_until_it_answers() 
         &mut d,
         60,
         |_| {},
-        |d| d.issue("ACME-123").unwrap().unwrap().flow.stage == Stage::Merged,
+        |d| support::scripts::stage(d, "ACME-123") == Stage::Merged,
     );
     assert!(failing(&d).is_empty());
 }

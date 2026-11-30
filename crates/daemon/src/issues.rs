@@ -86,10 +86,15 @@ pub struct IssueRecord {
     pub bots_since: Option<String>,
     /// The owner's answers, as source files the next item names.
     pub answers: Vec<String>,
-    /// The sprint that put the issue on the board.
+    /// The sprint that put the issue on the board, or that it was carried into while held.
     pub sprint: Option<String>,
-    /// When it merged (RFC 3339).
-    pub merged_at: Option<String>,
+    /// When this run began (RFC 3339); kept across a held carry-over. A record begun before it was
+    /// kept has none, read as the earliest time.
+    #[serde(default)]
+    pub begun_at: String,
+    /// When its work ended, merged, dropped or held (RFC 3339); cleared when it is taken up again.
+    #[serde(default)]
+    pub ended_at: Option<String>,
     /// The review units of a large change: task indexes, from `decompose`'s task files.
     #[serde(default)]
     pub units: Vec<Vec<usize>>,
@@ -125,8 +130,9 @@ pub struct IssueRecord {
     /// Why the owner canceled the issue, as the tracker is told.
     #[serde(default)]
     pub canceled: Option<String>,
-    /// What the issue used on disk is still to be released: set by the save that ends the issue,
-    /// cleared once the release ran. A record that ended before releases existed has none.
+    /// What the issue used on disk is still to be released: set by the save that ends the issue.
+    /// The release ends by moving the record into its sprint's history, false there. A record
+    /// that ended before releases existed has none.
     #[serde(default)]
     pub release_due: bool,
 }
@@ -183,7 +189,8 @@ pub struct Resume {
 }
 
 impl IssueRecord {
-    pub fn new(key: &str, title: &str, depends_on: Vec<String>) -> IssueRecord {
+    /// A new run of `key` in `sprint`, begun now.
+    pub fn new(key: &str, title: &str, depends_on: Vec<String>, sprint: &str) -> IssueRecord {
         IssueRecord {
             flow: IssueState::new(key),
             title: title.into(),
@@ -201,8 +208,9 @@ impl IssueRecord {
             replies: Vec::new(),
             bots_since: None,
             answers: Vec::new(),
-            sprint: None,
-            merged_at: None,
+            sprint: Some(sprint.to_owned()),
+            begun_at: jiff::Timestamp::now().to_string(),
+            ended_at: None,
             units: Vec::new(),
             trees: Vec::new(),
             summaries: Vec::new(),
@@ -231,6 +239,21 @@ impl IssueRecord {
 
     pub fn key(&self) -> &str {
         &self.flow.key
+    }
+
+    /// When this run began; `None` for a record begun before runs kept their beginning, read as
+    /// the earliest time.
+    pub(crate) fn began(&self) -> Result<Option<jiff::Timestamp>, DaemonError> {
+        if self.begun_at.is_empty() {
+            return Ok(None);
+        }
+        self.begun_at.parse().map(Some).map_err(|e| {
+            StoreError::Corrupt {
+                path: record_path(self.key()),
+                message: format!("begun_at {:?}: {e}", self.begun_at),
+            }
+            .into()
+        })
     }
 
     pub fn branch(&self) -> String {
@@ -338,6 +361,62 @@ pub(crate) fn record_path(key: &str) -> String {
     format!("issues/{key}.json")
 }
 
+/// The `.md` files in `dir` named `<prefix><rest>.md` where `rest` passes `fits`; none when `dir`
+/// does not exist.
+fn files_named(
+    dir: &Path,
+    prefix: &str,
+    fits: impl Fn(&str) -> bool,
+) -> std::io::Result<Vec<PathBuf>> {
+    own_folder(dir)?;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let rest = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(prefix))
+            .and_then(|n| n.strip_suffix(".md"));
+        if rest.is_some_and(&fits) {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `dir` is a folder itself, or absent: a link standing at its path, which an agent can
+/// put under `plans/`, would lead the daemon's deletions outside the state directory.
+fn own_folder(dir: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(std::io::Error::other(
+            "it is not a folder: something else stands at its path",
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes the file `name` from the folder `dir`. An agent can put a link at `dir`'s path at any
+/// moment, so the folder is opened without following a link, and the file is removed through
+/// that open folder: no later swap can lead the removal outside it.
+fn remove_in_own_folder(dir: &Path, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, CWD, Mode, OFlags, openat, unlinkat};
+    let folder = openat(
+        CWD,
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    unlinkat(&folder, name, AtFlags::empty())?;
+    Ok(())
+}
+
 impl Daemon {
     pub fn issue(&self, key: &str) -> Result<Option<IssueRecord>, DaemonError> {
         crate::records::issue(&self.store, key)
@@ -353,30 +432,34 @@ impl Daemon {
         crate::records::issues(&self.store)
     }
 
-    /// Saves the record; one that has just merged gets its merge time.
+    /// Saves the record; one whose work has just finished gets its end time, and one taken up
+    /// again loses it.
     pub(crate) fn save_issue(&self, record: &IssueRecord) -> Result<(), DaemonError> {
         let mut record = record.clone();
-        if record.flow.stage == Stage::Merged && record.merged_at.is_none() {
-            record.merged_at = Some(jiff::Timestamp::now().to_string());
+        if !record.flow.stage.is_finished() {
+            record.ended_at = None;
+        } else if record.ended_at.is_none() {
+            record.ended_at = Some(jiff::Timestamp::now().to_string());
         }
         self.store
             .write_record(&record_path(record.key()), &record)?;
         Ok(())
     }
 
-    /// Puts an issue on the board. It starts once every issue it depends on is merged and fewer
-    /// than `limits.issues_at_once` are under way.
-    pub fn begin_issue(
-        &mut self,
-        key: &str,
-        title: &str,
-        depends_on: Vec<String>,
-    ) -> Result<(), DaemonError> {
+    /// Puts a new run of an issue on the board, `record` as [`IssueRecord::new`] makes it in its
+    /// sprint. It starts once every issue it depends on is merged and fewer than
+    /// `limits.issues_at_once` are under way.
+    /// An earlier run's Work Plan, task files and comment sources are removed first; while one
+    /// cannot be, nothing is begun and the first such failure is the `Err`.
+    pub fn begin_issue(&mut self, record: &IssueRecord) -> Result<(), DaemonError> {
+        let key = record.key();
         if self.issue(key)?.is_some() {
             return Ok(());
         }
-        let record = IssueRecord::new(key, title, depends_on);
-        self.save_issue(&record)?;
+        if let Some(failure) = self.remove_run_files(key).into_iter().next() {
+            return Err(failure.into());
+        }
+        self.save_issue(record)?;
         self.event(&json!({"event": "issue-begun", "issue": key}))
     }
 
@@ -411,7 +494,13 @@ impl Daemon {
             }
             // Owed from the save itself, so whatever happens after it, `reconcile` releases.
             if record.flow.stage.has_ended() && !from.has_ended() {
+                // No record that says the run ended keeps the content the run selected, so no
+                // proposal written after this save reads it. Until it can go, nothing is saved,
+                // and the ending fact comes again.
+                self.remove_run_snapshot(key)?;
                 record.release_due = true;
+                // The run's end is this ending's time, not the time it was held before it.
+                record.ended_at = None;
             }
             // Saved with the stage, so a stop before the post cannot pass off the previous
             // entry's message as this one's.
@@ -428,6 +517,7 @@ impl Daemon {
                 fact: crate::records::fact_name(&fact),
                 from,
                 to: record.flow.stage.clone(),
+                sprint: None,
                 at: String::new(),
             }))?;
             for action in actions {
@@ -555,9 +645,9 @@ impl Daemon {
         Ok(record)
     }
 
-    /// After an issue ends: a merged one is closed on the tracker and its GitHub branch deleted;
-    /// the issues waiting on a dropped one learn of it. Issues a merge unblocks start from
-    /// `schedule`, within `limits.issues_at_once`.
+    /// After an issue ends: a merged one is closed on the tracker and its GitHub branch deleted.
+    /// The issues waiting on it act from `schedule`: those a merge unblocks start within
+    /// `limits.issues_at_once`, and those waiting on one that will not merge learn of it.
     fn notify_dependents(&mut self, key: &str) -> Result<(), DaemonError> {
         let Some(me) = self.issue(key)? else {
             return Ok(());
@@ -576,17 +666,6 @@ impl Daemon {
                 }
             }
             self.delete_branch(("issue", key), &me.branch())?;
-            return Ok(());
-        }
-        for other in self.issues()? {
-            if other.flow.stage == Stage::Queued && other.depends_on.iter().any(|d| d == key) {
-                self.apply(
-                    other.key(),
-                    Fact::DependencyLost {
-                        dependency: key.into(),
-                    },
-                )?;
-            }
         }
         Ok(())
     }
@@ -610,17 +689,37 @@ impl Daemon {
         }
     }
 
-    /// Cancels each issue the owner asked the dashboard to cancel.
+    /// Cancels each issue the owner asked the dashboard to cancel. Each request is taken once, so
+    /// one issue's failure leaves the others' cancels standing; a cancel whose ending could not
+    /// apply is applied again from its saved words on each later pass, paused or not.
     pub(crate) fn take_cancels(&mut self) -> Result<(), DaemonError> {
+        // First the cancels taken on earlier passes, so one that fails just below is tried again
+        // only on a later pass. Here rather than in `reconcile`, so a cancel still applies while
+        // the factory is paused.
+        for record in self.issues()? {
+            if record.canceled.is_some() && !record.flow.stage.has_ended() {
+                let applied = self.apply(record.key(), Fact::Canceled);
+                self.settle(record.key(), "canceling it", applied)?;
+            }
+        }
         for (key, request) in crate::records::take_cancel_requests(&self.store)? {
-            self.cancel_issue(&key, &request.words)?;
+            // A request for a run that another run of the key has since replaced is dropped: the
+            // page it came from showed a run that has ended.
+            let canceled = match self.issue(&key) {
+                Ok(Some(r)) if r.begun_at != request.begun_at => continue,
+                Ok(_) => self.cancel_issue(&key, &request.words),
+                Err(e) => Err(e),
+            };
+            self.settle(&key, "canceling it", canceled)?;
         }
         Ok(())
     }
 
     /// The owner's cancel ends the issue wherever it is; the tracker is told their words.
+    /// An issue whose work already ended keeps the ending it had: a cancel reaches only work that
+    /// has not ended.
     pub(crate) fn cancel_issue(&mut self, key: &str, words: &str) -> Result<(), DaemonError> {
-        if self.issue(key)?.is_none() {
+        if self.issue(key)?.is_none_or(|r| r.flow.stage.has_ended()) {
             return Ok(());
         }
         self.update_issue(key, |r| r.canceled = Some(words.to_owned()))?;
@@ -1183,9 +1282,14 @@ impl Daemon {
         Ok(Fact::Planned { tasks, units })
     }
 
-    /// The issue's ended `implement`, test review, quality and review runs, oldest first.
+    /// The ended `implement`, test review, quality and review runs of the issue's working record,
+    /// oldest first: an earlier run of the key, which ended before this one began, has none here.
     pub(crate) fn prior_runs(&self, key: &str) -> Result<Vec<PriorRun>, DaemonError> {
-        Ok(crate::history::ended_items_of(&self.store, key)?
+        let since = match self.issue(key)? {
+            Some(record) => record.began()?,
+            None => None,
+        };
+        Ok(crate::history::ended_items_of(&self.store, key, since)?
             .into_iter()
             .filter(|(_, item)| PRIOR_RUN_STEPS.contains(&item.front.step))
             .map(|(item, i)| PriorRun {
@@ -1443,7 +1547,12 @@ impl Daemon {
             }
             let key = record.key();
             // The issue's launches work in its checkout, so they stop before it goes.
-            let released = self.end_work(key).and_then(|()| self.release_issue(key));
+            // Its open decisions go too, in case the ending stopped before it superseded them:
+            // none of this run's decisions may still be pending once another run can begin.
+            let released = self
+                .end_work(key)
+                .and_then(|()| self.supersede_open_decisions(key))
+                .and_then(|()| self.release_issue(key));
             self.settle(key, "releasing what it used on disk", released)?;
         }
         Ok(())
@@ -1511,8 +1620,69 @@ impl Daemon {
             _ => LocalBranch::Keep,
         };
         self.remove_checkout(owner, key, branch)?;
-        self.update_issue(key, |r| r.release_due = false)?;
+        for failure in self.remove_run_files(key) {
+            self.cleanup_error(owner, &failure.to_string())?;
+        }
+        // History first: a crash between the two leaves the working record, still due, and the
+        // release runs again.
+        let mut released = self.record_of(key)?;
+        released.release_due = false;
+        crate::records::keep_in_history(&self.store, &released)?;
+        self.store.remove_record(&record_path(key))?;
         Ok(())
+    }
+
+    /// Removes `sources/issues/<key>.md`, the issue as its run selected it; one already gone
+    /// counts as removed.
+    fn remove_run_snapshot(&self, key: &str) -> Result<(), DaemonError> {
+        let path = self.store.source(&format!("issues/{key}.md"));
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(StoreError::io(&path)(e).into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Removes the files the factory kept to work on the issue, which a next run of its key would
+    /// read: its Work Plan, its task files and its pull request comment sources. A missing file
+    /// counts as removed. Returns each file that could not be removed, and each folder that could
+    /// not be read, with why.
+    fn remove_run_files(&self, key: &str) -> Vec<StoreError> {
+        let root = self.store.root();
+        let mut paths = vec![root.join("plans").join(format!("{key}.md"))];
+        let mut failures = Vec::new();
+        let numbered = |rest: &str| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+        let tasks = root.join("plans").join("tasks");
+        let comments = self.store.source("comments");
+        for (dir, found) in [
+            (
+                &tasks,
+                files_named(&tasks, &format!("{key}-task-"), |_| true),
+            ),
+            (
+                &comments,
+                files_named(&comments, &format!("{key}-"), numbered),
+            ),
+        ] {
+            match found {
+                Ok(found) => paths.extend(found),
+                Err(e) => failures.push(StoreError::io(dir)(e)),
+            }
+        }
+        for path in paths {
+            let removed = match (path.parent(), path.file_name()) {
+                (Some(dir), Some(name)) => remove_in_own_folder(dir, name),
+                _ => fs::remove_file(&path),
+            };
+            match removed {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    failures.push(StoreError::io(&path)(e));
+                }
+                _ => {}
+            }
+        }
+        failures
     }
 
     /// The head GitHub merged and the commit the merge produced on the base, both fetched. `Err`
@@ -1572,10 +1742,21 @@ impl Daemon {
     }
 
     /// Writes the issue's prototype file, byte for byte as `commit` holds it, to
-    /// `prototypes/<key>.html`, which the prototype page reads once the checkout is gone. With no
-    /// commit, no prototype output or no such file in it, no copy is kept.
-    fn keep_prototype(&self, record: &IssueRecord, commit: Option<&str>) -> Result<(), String> {
-        let kept = self.store.prototype(record.key());
+    /// `history/<sprint>/<key>.html`, which the prototype page of that sprint's run reads once the
+    /// checkout is gone. With no commit, no prototype output or no such file in it, no copy is
+    /// kept.
+    pub(crate) fn keep_prototype(
+        &self,
+        record: &IssueRecord,
+        commit: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(sprint) = record.sprint.as_deref() else {
+            return Err("it names no sprint to keep it in".into());
+        };
+        let kept = self
+            .store
+            .root()
+            .join(crate::records::history_prototype(sprint, record.key()));
         let bytes = match (commit, crate::history::prototype_path(record)) {
             (Some(commit), Some(path)) => {
                 crate::worktree::read_blob(&self.paths.repo, commit, &path)
@@ -1583,15 +1764,13 @@ impl Daemon {
             }
             _ => None,
         };
-        match bytes {
-            Some(bytes) => fs::write(&kept, bytes),
-            // An issue taken up again may have kept a copy at its earlier end.
-            None => match fs::remove_file(&kept) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                removed => removed,
-            },
-        }
-        .map_err(|e| format!("{}: {e}", kept.display()))
+        let Some(bytes) = bytes else {
+            return Ok(());
+        };
+        kept.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&kept, bytes))
+            .map_err(|e| format!("{}: {e}", kept.display()))
     }
 
     /// Takes the checkout `worktrees/<checkout>` off its path and out of git's registrations, and
@@ -1644,7 +1823,12 @@ impl Daemon {
             moved = removing.join(format!("{}.{stamp}.{n}", folder.to_string_lossy()));
         }
         fs::rename(path, &moved)?;
-        self.delete_off_the_loop(Some((field.to_owned(), name.to_owned())), moved);
+        // The run is named now: by the time the deletion fails, the record may have left
+        // `issues/` or another run of the key may hold it.
+        let mut owner = serde_json::Map::new();
+        owner.insert(field.to_owned(), json!(name));
+        crate::records::stamp_run(&self.store, &mut owner);
+        self.delete_off_the_loop(owner, moved);
         Ok(())
     }
 
@@ -1667,6 +1851,11 @@ impl Daemon {
         held: bool,
     ) -> Result<(), DaemonError> {
         let key = record.key().to_owned();
+        // Canceled, with the ending still to apply: `take_cancels` applies it, and nothing more
+        // is filed for the issue.
+        if record.canceled.is_some() && !record.flow.stage.has_ended() {
+            return Ok(());
+        }
         for filing in flow::calls_for(&record.flow) {
             if present.contains(&(key.clone(), filing.step, filing.unit)) {
                 continue;
@@ -1996,7 +2185,27 @@ mod tests {
     use ovenspring_core::step::Step;
     use serde_json::json;
 
-    use super::{TreeIndex, answers_each_filed_finding};
+    use super::{TreeIndex, answers_each_filed_finding, remove_in_own_folder};
+
+    // Security review S002: the task folder can be swapped for a link after the daemon listed it.
+    // Behavior: the folder's path is a link to an outside folder holding the named file -> the
+    //     removal through it fails, and the outside file stays; through a real folder the file is
+    //     removed.
+    #[test]
+    fn a_removal_through_a_folder_swapped_for_a_link_deletes_nothing_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let name = std::ffi::OsStr::new("ACME-1-task-01.md");
+        fs::write(outside.join(name), "# Task 1: Not the factory's\n").unwrap();
+        let tasks = dir.path().join("tasks");
+        std::os::unix::fs::symlink(&outside, &tasks).unwrap();
+
+        assert!(remove_in_own_folder(&tasks, name).is_err());
+        assert!(outside.join(name).exists());
+        assert!(remove_in_own_folder(&outside, name).is_ok());
+        assert!(!outside.join(name).exists());
+    }
 
     // Behavior: a recheck given two applied findings -> an output with no reconciliation, one
     //     answering only one of them, or one withdrawing an applied finding from code-review is

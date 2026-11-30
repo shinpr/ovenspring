@@ -166,7 +166,26 @@ pub fn always_passing(env: &Env, rules: BranchRules) -> FakeGitHub {
 pub fn stage(d: &ovenspring_daemon::Daemon, key: &str) -> Stage {
     d.issue(key)
         .unwrap()
+        .or_else(|| history_entry(d, key))
         .map_or(Stage::Queued, |r| r.flow.stage)
+}
+
+/// `key`'s latest `history/<sprint>/<key>.json`, read from its path: the record as its run ended,
+/// once its release moved it out of `issues/`.
+pub fn history_entry(
+    d: &ovenspring_daemon::Daemon,
+    key: &str,
+) -> Option<ovenspring_daemon::issues::IssueRecord> {
+    let history = d.store().root().join("history");
+    let mut sprints: Vec<_> = std::fs::read_dir(history)
+        .ok()?
+        .map(|e| e.unwrap().path())
+        .collect();
+    sprints.sort();
+    sprints.iter().rev().find_map(|dir| {
+        let text = std::fs::read_to_string(dir.join(format!("{key}.json"))).ok()?;
+        Some(serde_json::from_str(&text).unwrap())
+    })
 }
 
 /// The steps filed for an issue, in order.

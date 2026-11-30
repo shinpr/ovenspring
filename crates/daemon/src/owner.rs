@@ -19,7 +19,7 @@ use crate::app::{App, READY_WAIT};
 use crate::conversation::Said;
 use crate::issues::IssueRecord;
 use crate::{Daemon, DaemonError};
-use ovenspring_store::StoreError;
+use ovenspring_store::{Store, StoreError};
 
 /// What a preview of an ended issue answers after the issue's key.
 const NOTHING_TO_PREVIEW: &str = "has ended, so there is nothing to preview";
@@ -27,6 +27,16 @@ const NOTHING_TO_PREVIEW: &str = "has ended, so there is nothing to preview";
 /// Whether an issue has no work left to preview: its record is gone or its stage ended.
 fn ended(record: Option<&IssueRecord>) -> bool {
     record.is_none_or(|r| r.flow.stage.has_ended())
+}
+
+/// Whether the issue whose button the message `pressed` holds has no work left to preview: the
+/// run the button was posted for has ended, also when a later run of the key works now.
+fn pressed_run_ended(store: &Store, key: &str, pressed: &MessageRef) -> Result<bool, DaemonError> {
+    Ok(ended(
+        crate::records::run_at(store, key, delivered_at(&pressed.ts))?
+            .as_ref()
+            .map(|(_, r)| r),
+    ))
 }
 
 /// Who a text answer to a decision reaches.
@@ -100,7 +110,9 @@ pub struct DecisionRecord {
     pub id: String,
     pub kind: DecisionKind,
     pub issue: Option<String>,
-    /// The sprint a decision about no issue belongs to.
+    /// The sprint a decision belongs to: the current sprint for a decision about no issue, the
+    /// sprint of the issue's run for an issue decision. A decision about the sprint is one with no
+    /// issue.
     #[serde(default)]
     pub sprint: Option<String>,
     pub sha: Option<String>,
@@ -142,8 +154,8 @@ pub struct ApprovalRecord {
     pub permalink: Option<String>,
 }
 
-/// The `decision` line of a decision Slack accepted: its identity, the sprint of a decision about
-/// no issue, and a sprint proposal's summary.
+/// The `decision` line of a decision Slack accepted: its identity, its sprint, and a sprint
+/// proposal's summary.
 fn posted_line(d: &DecisionRecord) -> serde_json::Value {
     let mut line = serde_json::Map::new();
     line.insert("event".into(), json!("decision"));
@@ -183,6 +195,20 @@ pub(crate) fn approval_path(id: &str) -> String {
     format!("approvals/{id}.json")
 }
 
+/// `event`, naming the issue and the sprint of decision `d` it is about, so the records of both
+/// hold it.
+fn about(d: &DecisionRecord, mut event: serde_json::Value) -> serde_json::Value {
+    if let Some(fields) = event.as_object_mut() {
+        if let Some(issue) = &d.issue {
+            fields.insert("issue".into(), json!(issue));
+        }
+        if let Some(sprint) = &d.sprint {
+            fields.insert("sprint".into(), json!(sprint));
+        }
+    }
+    event
+}
+
 impl Daemon {
     pub fn decisions(&self) -> Result<Vec<DecisionRecord>, DaemonError> {
         crate::records::decisions(&self.store)
@@ -203,7 +229,7 @@ impl Daemon {
     ) -> Result<DecisionRecord, DaemonError> {
         let n = self.store.isolated_names("decisions")?.len() + 1;
         let sprint = match issue {
-            Some(_) => None,
+            Some(key) => self.issue(key)?.and_then(|r| r.sprint),
             None => Some(self.sprint()?.map(|s| s.id).unwrap_or_default()),
         };
         let about = match (issue, &sprint) {
@@ -733,7 +759,10 @@ impl Daemon {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
         self.save_decision(d)?;
-        self.event(&json!({"event": "decision-superseded", "id": d.id}))
+        self.event(&about(
+            d,
+            json!({"event": "decision-superseded", "id": d.id}),
+        ))
     }
 
     pub(crate) fn is_owner(&self, user: &str) -> bool {
@@ -768,7 +797,10 @@ impl Daemon {
         {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
-        self.event(&json!({"event": "decision-answered", "id": d.id}))?;
+        self.event(&about(
+            &d,
+            json!({"event": "decision-answered", "id": d.id}),
+        ))?;
         Ok(d)
     }
 
@@ -802,9 +834,10 @@ impl Daemon {
                 Some(key),
             ) => return self.cancel_from(d, &key, user),
             _ => {
-                return self.event(
-                    &json!({"event": "decision-action", "decision": id, "action": button.id()}),
-                );
+                return self.event(&about(
+                    &d,
+                    json!({"event": "decision-action", "decision": id, "action": button.id()}),
+                ));
             }
         }
         let at = jiff::Timestamp::now().to_string();
@@ -940,7 +973,7 @@ impl Daemon {
         if !self.is_owner(user) {
             return self.refuse_press(user, key);
         }
-        if ended(self.issue(key)?.as_ref()) {
+        if pressed_run_ended(&self.store, key, &at)? {
             return self.preview_refused(key, &at, &format!("{key} {NOTHING_TO_PREVIEW}"));
         }
         if self.config.app.start.is_none() {
@@ -965,10 +998,10 @@ impl Daemon {
                 worktree: &worktree,
                 config: &config,
             };
-            let text = match crate::records::issue(&store, &key) {
-                Ok(r) if ended(r.as_ref()) => format!("{key} {NOTHING_TO_PREVIEW}."),
+            let text = match pressed_run_ended(&store, &key, &at) {
+                Ok(true) => format!("{key} {NOTHING_TO_PREVIEW}."),
                 Err(e) => format!("{key}'s preview did not start: {e}"),
-                Ok(_) => match app.start(READY_WAIT) {
+                Ok(false) => match app.start(READY_WAIT) {
                     // Slack links no bare localhost address, so the reply makes it a link.
                     Ok(port) => format!(
                         "{key}'s preview: [http://localhost:{port}](http://localhost:{port})"
@@ -1163,7 +1196,10 @@ impl Daemon {
             let Some(message) = wait.message else {
                 continue;
             };
-            let Some(delivered) = delivered_at(&message) else {
+            // Reminders count their cadence from the whole second Slack took the message.
+            let Some(delivered) = delivered_at(&message.ts)
+                .and_then(|at| jiff::Timestamp::from_second(at.as_second()).ok())
+            else {
                 continue;
             };
             if !reminder_due(delivered, now, last_check, self.timing.remind) {
@@ -1270,16 +1306,14 @@ fn split_details(text: &str) -> (&str, &str) {
 /// A reminder mentions no one: it sits in the thread of the message the owner has not answered.
 const REMINDER: &str = "Still waiting for you.";
 
-/// When Slack took a message: the whole seconds of its `ts`. `None` when the `ts` is not Slack's
-/// form.
-pub(crate) fn delivered_at(message: &MessageRef) -> Option<jiff::Timestamp> {
-    message
-        .ts
-        .split('.')
-        .next()?
-        .parse::<i64>()
-        .ok()
-        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+/// When Slack took the message `ts` names, to the microsecond, from that `ts`
+/// (`<seconds>.<microseconds>`): a message and a run begun in the same second still compare in
+/// order. `None` when the `ts` is not Slack's form.
+pub(crate) fn delivered_at(ts: &str) -> Option<jiff::Timestamp> {
+    let (seconds, micros) = ts.split_once('.').unwrap_or((ts, "0"));
+    let seconds = seconds.parse::<i64>().ok()?;
+    let micros = micros.parse::<i64>().ok()?;
+    jiff::Timestamp::from_microsecond(seconds.checked_mul(1_000_000)?.checked_add(micros)?).ok()
 }
 
 /// Whether a wait delivered at `delivered` has a reminder due in the check at `now`: one of its
@@ -1303,7 +1337,16 @@ fn reminder_due(
 
 #[cfg(test)]
 mod tests {
-    use super::{reminder_due, split_details};
+    use super::{delivered_at, reminder_due, split_details};
+
+    #[test]
+    fn a_slack_ts_reads_to_the_microsecond_and_anything_else_reads_as_no_time() {
+        assert_eq!(
+            delivered_at("1764400000.000123"),
+            Some(jiff::Timestamp::from_microsecond(1_764_400_000_000_123).unwrap())
+        );
+        assert_eq!(delivered_at("not-a-ts"), None);
+    }
 
     const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
 

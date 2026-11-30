@@ -326,11 +326,28 @@ function trackerName(url: string | null) {
   return (url === null ? undefined : trackerOf(url)?.[2]) ?? 'the tracker'
 }
 
+/**
+ * Whether the owner can stop the run shown. Only the working record's work can be stopped: one that
+ * ended held still has some, any other end has none, and a past run's page is not the work under
+ * way.
+ */
+function canStop(issue: IssueDetail): boolean {
+  return issue.live && (issue.now.ended === null || issue.now.ended === 'held')
+}
+
+/** The prototype page of the run shown. */
+function prototypePath(issue: IssueDetail): string {
+  const run = issue.sprint === null ? '' : `?sprint=${encodeURIComponent(issue.sprint)}`
+  return `/issues/${issue.key}/prototype${run}`
+}
+
 /** One issue: where it is, the path it takes, what it is, what reviews found, and its runs. */
 export function IssueView({ issue, runs, now, onOpenRun, onDownload, onCancel }: Props) {
-  const [canceling, setCanceling] = useState(false)
-  // An issue that ended held still has work the owner can stop; any other end has none.
-  const cancelable = issue.now.ended === null || issue.now.ended === 'held'
+  // The cancel form belongs to the run it was opened for: a poll that shows another run of the key
+  // closes it, and that run's form starts empty, so words written about one run never cancel another.
+  const [cancelingRun, setCancelingRun] = useState<string | null>(null)
+  const canceling = cancelingRun === issue.begunAt
+  const cancelable = canStop(issue)
   // The page names and follows only a run under way.
   const named = statusRun(issue.now, runs)
   const running = named?.result === 'running' ? named : undefined
@@ -344,7 +361,7 @@ export function IssueView({ issue, runs, now, onOpenRun, onDownload, onCancel }:
             className={styles['cancel']}
             aria-expanded={canceling}
             aria-controls="cancel-issue"
-            onClick={() => setCanceling(!canceling)}
+            onClick={() => setCancelingRun(canceling ? null : issue.begunAt)}
           >
             Cancel issue…
           </Button>
@@ -361,10 +378,11 @@ export function IssueView({ issue, runs, now, onOpenRun, onDownload, onCancel }:
             {`Pull request #${issue.pullRequest.split('/').pop() ?? ''}`}
           </ExternalLink>
         )}
-        {issue.prototype !== null && <Link to={`/issues/${issue.key}/prototype`}>Prototype</Link>}
+        {issue.prototype !== null && <Link to={prototypePath(issue)}>Prototype</Link>}
       </p>
       {cancelable && (
         <CancelPanel
+          key={issue.begunAt}
           id="cancel-issue"
           hidden={!canceling}
           tracker={trackerName(issue.tracker)}

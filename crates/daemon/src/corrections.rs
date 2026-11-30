@@ -44,6 +44,8 @@ pub struct ShownDecision {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueView {
     pub issue: String,
+    /// When the run shown began: an action reaches only that run.
+    pub begun_at: String,
     pub title: String,
     pub stage: Stage,
     /// The head the factory last pushed.
@@ -127,10 +129,12 @@ pub enum Target {
     /// The words are kept with the issue, which has not started or is held.
     Kept {
         issue: String,
+        begun_at: String,
     },
     /// The issue goes back to `author`, which starts over.
     Rework {
         issue: String,
+        begun_at: String,
         author: Step,
     },
 }
@@ -139,6 +143,8 @@ pub enum Target {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRef {
     pub issue: String,
+    /// When the run the item belongs to began.
+    pub begun_at: String,
     pub name: String,
     pub step: Step,
     pub unit: Option<usize>,
@@ -146,11 +152,20 @@ pub struct ItemRef {
 
 impl Target {
     fn issue(&self) -> Option<&str> {
+        self.run().map(|(issue, _)| issue)
+    }
+
+    /// The issue the action reaches and when the run it was shown began.
+    fn run(&self) -> Option<(&str, &str)> {
         match self {
             Target::Decision { .. } => None,
-            Target::Item(ItemRef { issue, .. })
-            | Target::Kept { issue }
-            | Target::Rework { issue, .. } => Some(issue),
+            Target::Item(ItemRef {
+                issue, begun_at, ..
+            })
+            | Target::Kept { issue, begun_at }
+            | Target::Rework {
+                issue, begun_at, ..
+            } => Some((issue, begun_at)),
         }
     }
 }
@@ -185,6 +200,7 @@ fn resolve(exposed: &Exposed, action: &ConversationAction) -> Result<Target, Str
             if view.stage.has_ended() {
                 return Err(format!("{issue} has ended, so nothing was changed."));
             }
+            let begun_at = view.begun_at.clone();
             let resolved = match target {
                 CorrectionTarget::Assignment(reference) => view
                     .assignments
@@ -195,21 +211,25 @@ fn resolve(exposed: &Exposed, action: &ConversationAction) -> Result<Target, Str
                             name, step, unit, ..
                         } => Target::Item(ItemRef {
                             issue: issue.clone(),
+                            begun_at: begun_at.clone(),
                             name: name.clone(),
                             step: *step,
                             unit: *unit,
                         }),
                         Assignment::Queued | Assignment::Held => Target::Kept {
                             issue: issue.clone(),
+                            begun_at: begun_at.clone(),
                         },
                         Assignment::Author { step } => Target::Rework {
                             issue: issue.clone(),
+                            begun_at: begun_at.clone(),
                             author: *step,
                         },
                     }),
                 CorrectionTarget::Work(revision) => {
                     view.revisions.contains(revision).then(|| Target::Rework {
                         issue: issue.clone(),
+                        begun_at: begun_at.clone(),
                         author: match revision {
                             Revision::Replan => Step::WorkPlan,
                             Revision::Redesign => Step::Design,
@@ -255,23 +275,59 @@ fn owner_words(c: &Conversation, message: &Turn) -> String {
 }
 
 impl Daemon {
-    /// What a turn may act on: every open question that takes a text answer, and every issue
-    /// that has not ended, since the owner can name another issue than the thread's. The thread's
-    /// own issue is shown even when it has ended, so the turn can tell the owner so.
-    pub(crate) fn expose(&self, subject: Option<&Subject>) -> Result<Exposed, DaemonError> {
-        let records: Vec<IssueRecord> = self
-            .issues()?
-            .into_iter()
-            .filter(|r| {
-                !r.flow.stage.has_ended() || subject == Some(&Subject::Issue(r.key().to_owned()))
-            })
-            .collect();
+    /// What a turn on the owner's message `said_ts` may act on: every open question that takes a
+    /// text answer, and every issue that has not ended, since the owner can name another issue
+    /// than the thread's. The thread's own issue is shown as the run its root, posted at
+    /// `root_ts`, was about, even when that run has ended, so the turn can tell the owner so, with
+    /// that run's record. Words written about one run do not reach another: a run that began after
+    /// the message, or after the root for the thread's own issue, is not shown, nor is a question
+    /// it asks.
+    pub(crate) fn expose(
+        &self,
+        subject: Option<&Subject>,
+        root_ts: &str,
+        said_ts: &str,
+    ) -> Result<Exposed, DaemonError> {
+        let own = match subject {
+            Some(Subject::Issue(key)) => {
+                let posted = crate::owner::delivered_at(root_ts);
+                Some((key, crate::records::run_at(&self.store, key, posted)?))
+            }
+            _ => None,
+        };
+        let said = crate::owner::delivered_at(said_ts);
         let items = self.issue_items()?;
-        let issues = records.iter().map(|r| self.view_of(r, &items)).collect();
+        // The keys whose working run this turn does not reach: it began after the words.
+        let mut later_runs: Vec<String> = Vec::new();
+        let mut issues = Vec::new();
+        for r in self.issues()? {
+            if r.flow.stage.has_ended() || own.as_ref().is_some_and(|(key, _)| r.key() == *key) {
+                continue;
+            }
+            if let (Some(said), Some(began)) = (said, r.began()?)
+                && began > said
+            {
+                later_runs.push(r.key().to_owned());
+                continue;
+            }
+            issues.push(self.view_of(&r, &record_path(r.key()), &items));
+        }
+        if let Some((key, run)) = &own {
+            match run {
+                Some((path, record)) => {
+                    if *path != record_path(key) {
+                        later_runs.push((*key).clone());
+                    }
+                    issues.push(self.view_of(record, path, &items));
+                }
+                None => later_runs.push((*key).clone()),
+            }
+        }
         let decisions = self
             .decisions()?
             .into_iter()
             .filter(|d| reply_reaches(d).is_some())
+            .filter(|d| d.issue.as_ref().is_none_or(|key| !later_runs.contains(key)))
             .map(|d| ShownDecision {
                 decision: d.id,
                 issue: d.issue,
@@ -294,7 +350,8 @@ impl Daemon {
         Ok(items)
     }
 
-    fn view_of(&self, record: &IssueRecord, items: &[(String, Item)]) -> IssueView {
+    /// `record` as a turn is shown it, read from `file` under the state directory.
+    fn view_of(&self, record: &IssueRecord, file: &str, items: &[(String, Item)]) -> IssueView {
         let key = record.key();
         let stage = &record.flow.stage;
         let mut assignments = Vec::new();
@@ -341,15 +398,11 @@ impl Daemon {
         }
         IssueView {
             issue: key.to_owned(),
+            begun_at: record.begun_at.clone(),
             title: record.title.clone(),
             stage: stage.clone(),
             head: record.pushed_sha.clone(),
-            record: self
-                .store
-                .root()
-                .join(record_path(key))
-                .display()
-                .to_string(),
+            record: self.store.root().join(file).display().to_string(),
             assignments,
             revisions,
         }
@@ -362,8 +415,8 @@ impl Daemon {
             return Ok(true);
         };
         let shown = exposed.issues.iter().find(|v| v.issue == key);
-        let now = match self.issue(key)? {
-            Some(record) => Some(self.view_of(&record, &self.issue_items()?)),
+        let now = match crate::records::run_at(&self.store, key, None)? {
+            Some((file, record)) => Some(self.view_of(&record, &file, &self.issue_items()?)),
             None => None,
         };
         Ok(shown.is_some() && shown == now.as_ref())
@@ -427,15 +480,24 @@ impl Daemon {
             c.effect = None;
             return Ok(());
         };
+        // Checked when it was judged, and again each time it is carried out: a retry can come
+        // after the run it was shown ended, before or after another run of the key began.
+        if let Some((key, begun_at)) = effect.target.run()
+            && crate::records::live_issue(&self.store, key)?.is_none_or(|r| r.begun_at != begun_at)
+        {
+            c.effect = None;
+            c.report(&format!("{key} has ended, so nothing was changed."));
+            return Ok(());
+        }
         let outcome = match &effect.target {
             Target::Decision { id } => self.answer_with(id, &message),
             Target::Item(item) => self
                 .owner_source(c, &item.issue, &message)
                 .and_then(|source| self.replace_item(item, &source)),
-            Target::Kept { issue } => self
+            Target::Kept { issue, .. } => self
                 .owner_source(c, issue, &message)
                 .and_then(|source| self.keep_words(issue, &source)),
-            Target::Rework { issue, author } => self
+            Target::Rework { issue, author, .. } => self
                 .owner_source(c, issue, &message)
                 .and_then(|source| self.rework(issue, *author, &source)),
         };
@@ -519,6 +581,7 @@ impl Daemon {
             name,
             step,
             unit,
+            ..
         } = target;
         let (step, unit) = (*step, *unit);
         let file = self.store.active_dir().join(format!("{name}.md"));
@@ -649,6 +712,8 @@ impl Daemon {
 mod tests {
     use super::*;
 
+    const BEGUN: &str = "2026-11-29T09:00:00Z";
+
     fn view(
         issue: &str,
         stage: Stage,
@@ -657,6 +722,7 @@ mod tests {
     ) -> IssueView {
         IssueView {
             issue: issue.into(),
+            begun_at: BEGUN.into(),
             title: "Export order history".into(),
             stage,
             head: None,
@@ -729,6 +795,7 @@ mod tests {
                 correct("ACME-1", assignment("20261129-101500-design-ACME-1")),
                 Ok(Target::Item(ItemRef {
                     issue: "ACME-1".into(),
+                    begun_at: BEGUN.into(),
                     name: "20261129-101500-design-ACME-1".into(),
                     step: Step::Design,
                     unit: None,
@@ -738,18 +805,21 @@ mod tests {
                 correct("ACME-2", assignment("queued")),
                 Ok(Target::Kept {
                     issue: "ACME-2".into(),
+                    begun_at: BEGUN.into(),
                 }),
             ),
             (
                 correct("ACME-3", assignment("held")),
                 Ok(Target::Kept {
                     issue: "ACME-3".into(),
+                    begun_at: BEGUN.into(),
                 }),
             ),
             (
                 correct("ACME-4", assignment("implement")),
                 Ok(Target::Rework {
                     issue: "ACME-4".into(),
+                    begun_at: BEGUN.into(),
                     author: Step::Implement,
                 }),
             ),
@@ -757,6 +827,7 @@ mod tests {
                 correct("ACME-4", CorrectionTarget::Work(Revision::Replan)),
                 Ok(Target::Rework {
                     issue: "ACME-4".into(),
+                    begun_at: BEGUN.into(),
                     author: Step::WorkPlan,
                 }),
             ),

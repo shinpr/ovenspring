@@ -54,7 +54,11 @@ export type CancelRequest = {
 /**
  * Why the owner cancels it, told to the tracker; may be empty.
  */
-words: string, };
+words: string, 
+/**
+ * The `begunAt` of the run the owner's page showed; the cancel reaches only that run.
+ */
+begunAt: string, };
 
 /**
  * What the lead's `exception` finds a way past.
@@ -91,9 +95,9 @@ export type EndedSprint = { id: string, purpose: string, startedAt: string | nul
  */
 agreements: Array<string>, 
 /**
- * The issues merged, dropped and held for the review, by key.
+ * The sprint's issues, each as its run in the sprint ended.
  */
-merged: Array<string>, dropped: Array<string>, held: Array<string>, launches: number, costUsd: number, 
+issues: Array<SprintIssue>, launches: number, costUsd: number, 
 /**
  * Ended launches whose CLI reported no cost.
  */
@@ -275,7 +279,20 @@ export type HeldCategory = { paths: Array<string>, };
  */
 export type HeldCredential = { credential: Credential, ending: string, };
 
-export type IssueDetail = { key: string, title: string, tracker: string | null, pullRequest: string | null, 
+export type IssueDetail = { key: string, 
+/**
+ * The sprint whose run of the issue this is.
+ */
+sprint: string | null, 
+/**
+ * The run is the issue's working record, so live actions reach it; a run that ended, or a
+ * held run's copy in the sprint it was carried out of, is past work.
+ */
+live: boolean, 
+/**
+ * When the run began, naming it to the actions offered on its page.
+ */
+begunAt: string, title: string, tracker: string | null, pullRequest: string | null, 
 /**
  * The reference strength of the issue's prototype, once it has one.
  */
@@ -738,6 +755,11 @@ export type SlackSetup = { botToken: string, appToken: string, channel: string,
  * The owner's Slack member id.
  */
 owner: string, };
+
+/**
+ * One issue of an ended sprint: how its run in that sprint ended.
+ */
+export type SprintIssue = { key: string, title: string, ending: Ending, };
 
 export type SprintLine = { id: string, purpose: string, startedAt: string | null, 
 /**

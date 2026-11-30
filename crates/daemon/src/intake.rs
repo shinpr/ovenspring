@@ -18,6 +18,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::app::stop_group;
 use crate::errors::{ErrorKey, Failure, cut, out_of_reach, refused_cause};
+use crate::records;
 use crate::{Daemon, DaemonError};
 
 /// How a run of the filter command ended, as the command said it.
@@ -564,10 +565,10 @@ impl Daemon {
     /// Removes the snapshot of each issue the tracker no longer reports open, so a reader never
     /// takes an old state for the current one. An issue the factory is still working on keeps its
     /// snapshot: its steps read the requester's words from it. So does an issue in the current
-    /// proposal that has no record yet: approving it takes the title and URL from that snapshot.
+    /// proposal not yet begun in this sprint: approving it takes the title and URL from that
+    /// snapshot.
     fn forget_closed_sources(&self, open: &[&str]) -> Result<(), DaemonError> {
         let dir = self.store.source("issues");
-        let current_plan = self.sprint()?.and_then(|sprint| sprint.plan);
         let entries = fs::read_dir(&dir).map_err(StoreError::io(&dir))?;
         for entry in entries {
             let path = entry.map_err(StoreError::io(&dir))?.path();
@@ -578,27 +579,24 @@ impl Daemon {
             else {
                 continue;
             };
-            let record = self.issue(key)?;
-            let record_is_unfinished = record
-                .as_ref()
+            if open.contains(&key) {
+                continue;
+            }
+            let record_is_unfinished = self
+                .issue(key)?
                 .is_some_and(|record| !record.flow.stage.is_finished());
-            let proposed_without_record = record.is_none()
-                && current_plan
-                    .as_ref()
-                    .is_some_and(|plan| plan.issues.iter().any(|issue| issue.key == key));
-            if !open.contains(&key) && !record_is_unfinished && !proposed_without_record {
+            if !record_is_unfinished && !records::proposed_unbegun(&self.store, key)? {
                 fs::remove_file(&path).map_err(StoreError::io(&path))?;
             }
         }
         Ok(())
     }
 
+    /// Whether the factory holds `key`, so intake leaves its snapshot as it is: the key has a
+    /// working record, or is proposed in the current sprint and not yet begun in it. Once a run's
+    /// record leaves `issues/`, the tracker alone decides whether the key is a candidate.
     fn selected(&self, key: &str) -> Result<bool, DaemonError> {
-        let in_plan = self
-            .sprint()?
-            .and_then(|sprint| sprint.plan)
-            .is_some_and(|plan| plan.issues.iter().any(|issue| issue.key == key));
-        Ok(in_plan || self.issue(key)?.is_some())
+        Ok(self.issue(key)?.is_some() || records::proposed_unbegun(&self.store, key)?)
     }
 }
 

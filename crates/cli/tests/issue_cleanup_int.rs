@@ -49,9 +49,12 @@ use support::dashboard::Dashboard;
 use support::fake_github::FakeGitHub;
 use support::http::Response;
 use support::recording::{RecordingChannel, RecordingTracker, Sent};
-use support::scripts::{always_passing, implement_run, requiring_test, stage, straight};
+use support::scripts::{
+    always_passing, history_entry, implement_run, requiring_test, stage, straight,
+};
 use support::{
-    Env, QUICK, daemon, daemon_deleting, git, push_as_person, run_until, services, wait_until,
+    Env, QUICK, SPRINT, daemon, daemon_deleting, git, push_as_person, run_until, services,
+    wait_until,
 };
 
 const CONFIG: &str = "[repo]\nbase_branch = \"develop\"\n[review]\n";
@@ -77,6 +80,7 @@ fn factory_deleting(
     delete: Option<ovenspring_daemon::DeleteFolder>,
 ) -> Factory {
     env.configure(&format!("{CONFIG}{extra}"));
+    env.record_sprint();
     env.add_branch("develop");
     env.script_agents(&Value::Object(script));
     let mut gh = always_passing(env, requiring_test());
@@ -97,8 +101,15 @@ fn factory_deleting(
     }
 }
 
+/// `key`'s pull request, from its working record or, once released, its history entry.
 fn pr_of(d: &Daemon, key: &str) -> u64 {
-    d.issue(key).unwrap().unwrap().flow.pr.unwrap()
+    d.issue(key)
+        .unwrap()
+        .or_else(|| history_entry(d, key))
+        .unwrap()
+        .flow
+        .pr
+        .unwrap()
 }
 
 fn release_due(d: &Daemon, key: &str) -> bool {
@@ -160,13 +171,21 @@ fn cleanup_errors(env: &Env) -> Vec<Value> {
         .collect()
 }
 
-/// The issue's checkout and app folder have left their paths and git's registrations.
+/// The issue's checkout and app folder have left their paths and git's registrations, and its
+/// record has left `issues/` for `history/<sprint>/`, ended and with nothing left to release.
 fn assert_released(env: &Env, d: &Daemon, key: &str) {
     assert!(!checkout(env, key).exists(), "{key}'s checkout");
     assert!(!app_folder(env, key).exists(), "{key}'s app folder");
     let listed = registered(env);
     assert!(!listed.contains(&format!("worktrees/{key}")), "{listed}");
-    assert!(!release_due(d, key));
+    assert!(d.issue(key).unwrap().is_none(), "{key}'s working record");
+    assert!(
+        !env.state().join(format!("issues/{key}.json")).exists(),
+        "issues/{key}.json"
+    );
+    let kept = env.history(SPRINT, key).expect("its history entry");
+    assert!(kept.flow.stage.has_ended(), "{:?}", kept.flow.stage);
+    assert!(!kept.release_due);
 }
 
 /// Ticks until every folder moved aside is deleted.
@@ -186,7 +205,7 @@ fn approve_and_merge(f: &mut Factory, key: &str) {
 }
 
 fn cancel(d: &Daemon, key: &str) {
-    ovenspring_daemon::records::request_cancel(d.store(), key, "Not needed any more.").unwrap();
+    support::request_cancel(d.store(), key, "Not needed any more.");
 }
 
 /// Where the fake agents note their runs and wait for `release-<issue>-<step>`.
@@ -274,8 +293,18 @@ fn origin(f: &Factory) -> PathBuf {
     PathBuf::from(&f.gh.remote)
 }
 
+/// ACME-123's prototype page, which its run in `SPRINT` serves the same when asked for by sprint.
 fn prototype_page(dash: &Dashboard) -> Response {
-    dash.get("/api/v1/issues/ACME-123/prototype")
+    let latest = dash.get("/api/v1/issues/ACME-123/prototype");
+    let of_the_sprint = dash.get(&format!(
+        "/api/v1/issues/ACME-123/prototype?sprint={SPRINT}"
+    ));
+    assert_eq!(
+        (of_the_sprint.status, &of_the_sprint.body),
+        (latest.status, &latest.body),
+        "?sprint={SPRINT}"
+    );
+    latest
 }
 
 /// The page answers exactly `body`, under the same headers as while the checkout exists.
@@ -309,7 +338,8 @@ fn waiting_with_a_committed_prototype(env: &Env) -> Factory {
         json!([implement_with_page("<!doctype html>\n<p>Export</p>\n")]),
     );
     let mut f = factory(env, "", script);
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     name_the_prototype(env, &f.d);
     leave_app_folder(env, "ACME-123");
@@ -362,10 +392,14 @@ fn merge_as_owner(f: &mut Factory) {
 //     at before the drop.
 // @dependency: daemon, real git, FakeGitHub, RecordingTracker, RecordingChannel
 
-/// After the drop: released, the branch where it was, and the moved files deleted off the loop.
+/// After the drop: released into the sprint's history as Dropped, the branch where it was, and the
+/// moved files deleted off the loop.
 fn assert_dropped_and_released(env: &Env, d: &mut Daemon, tip: &str) {
-    assert_eq!(stage(d, "ACME-123"), Stage::Dropped);
     assert_released(env, d, "ACME-123");
+    assert_eq!(
+        env.history(SPRINT, "ACME-123").unwrap().flow.stage,
+        Stage::Dropped
+    );
     assert_eq!(branch_tip(env, "ACME-123"), tip);
     deleted_off_the_loop(env, d);
     assert_eq!(cleanup_errors(env), Vec::<Value>::new());
@@ -382,7 +416,8 @@ fn a_held_issue_the_owner_cancels_leaves_no_checkout_or_app_folder_and_keeps_its
     script.insert("implement@ACME-123".into(), json!([run]));
     let mut f = factory(&env, "", script);
     let dash = Dashboard::start(&env);
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     f.gh.review(pr_of(&f.d, "ACME-123"), "acme-lead", ReviewState::Approved);
     run_until(
@@ -422,6 +457,10 @@ fn a_held_issue_the_owner_cancels_leaves_no_checkout_or_app_folder_and_keeps_its
             .contains(&format!("close_pull {}", pr_of(&f.d, "ACME-123")))
     );
     assert_dropped_and_released(&env, &mut f.d, &tip);
+    assert_eq!(
+        env.history(SPRINT, "ACME-123").unwrap().canceled.as_deref(),
+        Some("Not needed any more.")
+    );
     let served = prototype_page(&dash);
     let committed = blob(&env.repo, &format!("ovenspring/ACME-123:{PAGE}"));
     assert_served_sandboxed(&served, &committed);
@@ -440,7 +479,7 @@ fn an_issue_its_requirements_close_leaves_no_checkout_or_app_folder_and_keeps_it
                            "evidence": "Already delivered by src/checkout/retry.rs"}}]),
     );
     let mut f = factory(&env, "", script);
-    f.d.begin_issue("ACME-123", "Retry payments", vec![])
+    f.d.begin_issue(&support::new_issue("ACME-123", "Retry payments", vec![]))
         .unwrap();
     run_until(
         &mut f.d,
@@ -473,7 +512,8 @@ fn an_issue_the_lead_drops_leaves_no_checkout_or_app_folder_and_keeps_its_branch
         json!([{"wait": true, "output": {"action": "drop", "note": "Out of scope for now."}}]),
     );
     let mut f = factory(&env, "", script);
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut f.d,
         60,
@@ -510,7 +550,8 @@ fn an_issue_the_lead_drops_leaves_no_checkout_or_app_folder_and_keeps_its_branch
 fn left_by_a_stop(env: &Env, ended: &str) -> Daemon {
     let mut f = factory(env, "", Map::new());
     for key in ["ACME-123", "ACME-124"] {
-        f.d.begin_issue(key, "Export", vec![]).unwrap();
+        f.d.begin_issue(&support::new_issue(key, "Export", vec![]))
+            .unwrap();
         ovenspring_daemon::worktree::ensure(&env.repo, f.d.store(), key, "develop").unwrap();
         let file = env.state().join("issues").join(format!("{key}.json"));
         let mut record: Value =
@@ -537,6 +578,14 @@ fn left_by_a_stop(env: &Env, ended: &str) -> Daemon {
     )
 }
 
+/// The release of ACME-123 waits: its working record stays due, no history entry is written, and
+/// the content its run selected is gone.
+fn assert_release_waits(env: &Env, d: &Daemon) {
+    assert!(release_due(d, "ACME-123"));
+    assert!(env.history(SPRINT, "ACME-123").is_none());
+    assert!(!env.state().join("sources/issues/ACME-123.md").exists());
+}
+
 fn assert_only_the_owed_release_ran(env: &Env, d: &Daemon) {
     assert_released(env, d, "ACME-123");
     assert!(checkout(env, "ACME-124").join(".git").exists());
@@ -548,6 +597,7 @@ fn assert_only_the_owed_release_ran(env: &Env, d: &Daemon) {
 fn a_merge_saved_before_a_stop_is_released_on_the_next_pass_and_an_earlier_ending_is_kept() {
     let env = Env::new();
     let mut d = left_by_a_stop(&env, "merged");
+    assert_release_waits(&env, &d);
 
     d.tick().unwrap();
 
@@ -560,6 +610,7 @@ fn a_drop_saved_before_a_stop_is_released_on_the_next_pass_and_keeps_its_branch(
     let env = Env::new();
     let mut d = left_by_a_stop(&env, "dropped");
     let tip = branch_tip(&env, "ACME-123");
+    assert_release_waits(&env, &d);
 
     d.tick().unwrap();
 
@@ -628,8 +679,10 @@ fn a_slow_deletion_does_not_hold_the_pass_and_another_issues_item_is_taken_up() 
         json!([{"wait": true, "output": support::scripts::requirements("ACME-124", "small")["output"]}]),
     );
     let mut f = factory_deleting(&env, "", script, Some(held.function()));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
-    f.d.begin_issue("ACME-124", "Import", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
     run_until(
         &mut f.d,
         60,
@@ -695,12 +748,19 @@ fn gated_app(env: &Env) -> (String, PathBuf) {
     (app, ready)
 }
 
-fn press_preview(f: &Factory, key: &str, ts: &str) -> MessageRef {
-    let pressed = MessageRef {
+/// A message posted now: its Slack `ts` is the time, to the microsecond.
+fn posted_now() -> MessageRef {
+    let now = jiff::Timestamp::now();
+    MessageRef {
         channel: "C0123".into(),
-        ts: ts.into(),
+        ts: format!("{}.{:06}", now.as_second(), now.subsec_microsecond()),
         permalink: None,
-    };
+    }
+}
+
+/// The owner presses Preview for `key` on a message posted now; returns that message.
+fn press_preview(f: &Factory, key: &str) -> MessageRef {
+    let pressed = posted_now();
     f.channel.push_event(ChannelEvent::Preview {
         issue: key.into(),
         user: OWNER.into(),
@@ -740,9 +800,12 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     let env = Env::new();
     let (app, ready) = gated_app(&env);
     let mut f = factory(&env, &app, straight("ACME-123"));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    env.tracker_issue("ACME-123", "Export", "Export the orders.");
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
-    let pressed = press_preview(&f, "ACME-123", "1700000000.000100");
+    assert!(env.state().join("sources/issues/ACME-123.md").exists());
+    let pressed = press_preview(&f, "ACME-123");
     f.d.tick().unwrap();
     let pid_file = app_folder(&env, "ACME-123").join("app.pid");
     assert!(
@@ -758,7 +821,7 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     approve_and_merge(&mut f, "ACME-123");
 
     assert!(checkout(&env, "ACME-123").join(".git").exists());
-    assert!(release_due(&f.d, "ACME-123"));
+    assert_release_waits(&env, &f.d);
     std::fs::write(&ready, "").unwrap();
     let replied = || {
         f.channel.sent().iter().any(|s| {
@@ -771,7 +834,7 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
         &mut f.d,
         30,
         |_| {},
-        |d| !d.issue("ACME-123").unwrap().unwrap().release_due,
+        |d| d.issue("ACME-123").unwrap().is_none(),
     );
     assert_released(&env, &f.d, "ACME-123");
     assert!(!ovenspring_daemon::app::alive(pid));
@@ -790,7 +853,8 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
 /// folder.
 fn undeletable_and_waiting(env: &Env) -> (Factory, Writable) {
     let mut f = factory(env, "", straight("ACME-123"));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     leave_app_folder(env, "ACME-123");
     let writable = undeletable_inside(env, "ACME-123");
@@ -844,7 +908,8 @@ fn a_failed_deletion_after_a_merge_is_logged_once_and_a_restart_deletes_it() {
 fn an_issue_canceled_while_the_factory_is_paused_is_released() {
     let env = Env::new();
     let mut f = factory(&env, "", straight("ACME-123"));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     leave_app_folder(&env, "ACME-123");
     let tip = branch_tip(&env, "ACME-123");
@@ -885,7 +950,8 @@ fn a_checkout_git_does_not_know_is_moved_aside_and_deleted_without_an_error() {
 fn an_app_that_cannot_be_stopped_is_logged_once_and_the_rest_is_still_released() {
     let env = Env::new();
     let mut f = factory(&env, "", straight("ACME-123"));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     leave_app_folder(&env, "ACME-123");
     let lock = std::fs::File::create(app_folder(&env, "ACME-123").join("app.lock")).unwrap();
@@ -921,17 +987,20 @@ fn an_app_that_cannot_be_stopped_is_logged_once_and_the_rest_is_still_released()
 // @dependency: daemon, dashboard server, real git, FakeGitHub, RecordingTracker, RecordingChannel
 
 // AC: "If the prototype was never committed, then the system shall answer 404 'This issue has no
-//     prototype.'" — Design › AC › Prototype after the end.
+//     prototype.'" — Design › AC › Prototype after the end. With
+//     `docs/design/issue-record-lifetime-design.md` › Data Contracts › Dashboard API: "prototype is
+//     set for a history entry only while its copy exists".
 // Behavior: ACME-123 writes a prototype file in its checkout but never commits it -> the owner
-//     cancels -> `GET /api/v1/issues/ACME-123/prototype` answers 404 with that message, and
-//     `prototypes/ACME-123.html` does not exist.
+//     cancels -> `GET /api/v1/issues/ACME-123/prototype` answers 404 with that message,
+//     `history/<sprint>/ACME-123.html` does not exist, and the issue's page advertises no prototype.
 // @dependency: daemon, dashboard server, real git
 #[test]
 fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released() {
     let env = Env::new();
     let mut f = factory(&env, "", straight("ACME-123"));
     let dash = Dashboard::start(&env);
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     let page = checkout(&env, "ACME-123").join(PAGE);
     std::fs::create_dir_all(page.parent().unwrap()).unwrap();
@@ -953,7 +1022,63 @@ fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released()
         served.json()["errors"]["request"],
         "This issue has no prototype."
     );
-    assert!(!env.state().join("prototypes/ACME-123.html").exists());
+    assert!(
+        !env.state()
+            .join(format!("history/{SPRINT}/ACME-123.html"))
+            .exists()
+    );
+    let page = dash.get(&format!("/api/v1/issues/ACME-123?sprint={SPRINT}"));
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.json()["prototype"], Value::Null, "{}", page.body);
+}
+
+// AC: `docs/design/issue-record-lifetime-design.md` › Data Contracts › Dashboard API: "prototype
+//     is set for a history entry only while its copy exists" — a page offers only a copy its
+//     prototype route serves.
+// Behavior: ACME-123 commits a prototype that is not UTF-8 text -> the owner cancels -> the release
+//     keeps the committed bytes in history, the issue's page advertises no prototype, and the
+//     prototype route answers 404, so no link leads to a page that cannot be served.
+// @dependency: daemon, dashboard server, real git
+#[test]
+fn a_kept_prototype_the_dashboard_cannot_serve_is_not_offered_on_the_page() {
+    let env = Env::new();
+    let mut f = factory(&env, "", straight("ACME-123"));
+    let dash = Dashboard::start(&env);
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+    let worktree = checkout(&env, "ACME-123");
+    let latin1: &[u8] = b"<!doctype html>\n<p>Export \xe9t\xe9</p>\n";
+    std::fs::create_dir_all(worktree.join(PAGE).parent().unwrap()).unwrap();
+    std::fs::write(worktree.join(PAGE), latin1).unwrap();
+    git(&worktree, &["add", PAGE]);
+    git(
+        &worktree,
+        &[
+            "-c",
+            "user.name=agent",
+            "-c",
+            "user.email=agent@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "A prototype in Latin-1",
+        ],
+    );
+    name_the_prototype(&env, &f.d);
+
+    cancel(&f.d, "ACME-123");
+    f.d.tick().unwrap();
+
+    assert_released(&env, &f.d, "ACME-123");
+    assert_eq!(
+        std::fs::read(env.state().join(format!("history/{SPRINT}/ACME-123.html"))).unwrap(),
+        latin1
+    );
+    let page = dash.get(&format!("/api/v1/issues/ACME-123?sprint={SPRINT}"));
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.json()["prototype"], Value::Null, "{}", page.body);
+    assert_eq!(prototype_page(&dash).status, 404);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -973,7 +1098,8 @@ fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released()
 fn an_owner_merge_of_an_older_head_keeps_the_branch_at_the_unpushed_commit() {
     let env = Env::new();
     let mut f = factory(&env, "", straight("ACME-123"));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     let worktree = checkout(&env, "ACME-123");
     std::fs::write(worktree.join("NOTES.md"), "Not pushed yet.\n").unwrap();
@@ -1043,7 +1169,8 @@ fn a_merged_prototype_is_served_byte_for_byte_as_the_merge_commit_holds_it() {
     let dash = Dashboard::start(&env);
     push_as_person(&env, "develop", PAGE, &lines("Export", "4"));
     git(&env.repo, &["fetch", "-q", "origin"]);
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     name_the_prototype(&env, &f.d);
     push_as_person(&env, "develop", PAGE, &lines("Order export", "4"));
@@ -1106,7 +1233,8 @@ fn a_merged_prototype_is_served_byte_for_byte_as_the_merge_commit_holds_it() {
 fn a_registered_checkout_whose_directory_is_gone_is_unregistered_on_merge() {
     let env = Env::new();
     let mut f = factory(&env, "", straight("ACME-123"));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     let unrelated = env.dir.path().join("unrelated-checkout");
     git(
@@ -1154,7 +1282,8 @@ fn a_registered_checkout_whose_directory_is_gone_is_unregistered_on_merge() {
 fn a_merged_issue_is_released_on_the_first_pass_github_answers_again() {
     let env = Env::new();
     let mut f = factory(&env, "", straight("ACME-123"));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     *f.gh.after_merge_read.lock().unwrap() = Some(Box::new(|gh: &FakeGitHub| {
         gh.failing_pull_reads.store(true, Ordering::SeqCst);
@@ -1225,7 +1354,7 @@ fn assert_released_from_the_branch(env: &Env, f: &Factory, tip: &str, why: &str)
         error.contains("could not read what the merge holds") && error.contains(why),
         "{error}"
     );
-    let record = f.d.issue("ACME-123").unwrap().unwrap();
+    let record = env.history(SPRINT, "ACME-123").unwrap();
     assert_eq!(record.flow.stage, Stage::Merged);
     assert!(record.stopped.is_none());
 }
@@ -1277,7 +1406,8 @@ fn awaiting_a_recovery(env: &Env, procedure: &str) -> Factory {
     );
     let mut f = factory(env, "", script);
     *f.gh.refuse_pull_of.lock().unwrap() = Some("ovenspring/ACME-123".into());
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(&mut f.d, 60, |_| {}, |d| pending_recovery(d).is_some());
     f
 }
@@ -1662,16 +1792,17 @@ fn a_preview_pressed_for_an_ended_issue_replies_that_it_has_ended_and_starts_not
     let (app, ready) = gated_app(&env);
     std::fs::write(&ready, "").unwrap();
     let mut f = factory(&env, &app, straight("ACME-123"));
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     approve_and_merge(&mut f, "ACME-123");
     assert_released(&env, &f.d, "ACME-123");
 
-    press_preview(&f, "ACME-123", "1700000000.000200");
+    let pressed = press_preview(&f, "ACME-123");
     f.d.tick().unwrap();
 
     assert_eq!(
-        replies_to(&f, "1700000000.000200"),
+        replies_to(&f, &pressed.ts),
         vec![
             "ACME-123's preview cannot start: ACME-123 has ended, so there is nothing to preview."
                 .to_owned()
@@ -1689,8 +1820,10 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
     let mut script = straight("ACME-123");
     script.extend(straight("ACME-124"));
     let mut f = factory(&env, &app, script);
-    f.d.begin_issue("ACME-123", "Export", vec![]).unwrap();
-    f.d.begin_issue("ACME-124", "Import", vec![]).unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    f.d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
     run_until(
         &mut f.d,
         60,
@@ -1700,13 +1833,13 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
                 && stage(d, "ACME-124") == Stage::WaitingReview
         },
     );
-    press_preview(&f, "ACME-124", "1700000000.000300");
+    press_preview(&f, "ACME-124");
     f.d.tick().unwrap();
     assert!(
         wait_until(30, || app_folder(&env, "ACME-124").join("app.pid").exists()),
         "ACME-124's preview start holds the lock"
     );
-    press_preview(&f, "ACME-123", "1700000000.000400");
+    let pressed = press_preview(&f, "ACME-123");
     f.d.tick().unwrap();
     let running = env.isolated().join("running-recoveries");
     std::fs::create_dir_all(&running).unwrap();
@@ -1727,10 +1860,74 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
 
     let ended = vec!["ACME-123 has ended, so there is nothing to preview.".to_owned()];
     assert!(
-        wait_until(60, || replies_to(&f, "1700000000.000400") == ended),
+        wait_until(60, || replies_to(&f, &pressed.ts) == ended),
         "{:?}",
         f.channel.sent()
     );
     assert!(!app_folder(&env, "ACME-123").exists());
     assert!(checkout(&env, "ACME-123").join(".git").exists());
+}
+
+// AC: issue-record-lifetime Design "When the owner presses a Slack Preview button posted before the
+//     key's working record began, the reply shall say "<key> has ended, so there is nothing to
+//     preview", and no app shall start".
+// Behavior: ACME-123's first run waits for review and a message with its Preview button is posted
+//     -> the owner cancels it and its release moves the record to history -> ACME-123 is begun
+//     again in a later sprint and waits for review -> the owner presses the first run's button ->
+//     the reply says the issue has ended and `apps/ACME-123` does not exist -> a press on a button
+//     posted in the current run still starts the app (control).
+// @dependency: daemon, owner channel (RecordingChannel), real git, app start configured
+#[test]
+fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_has_ended() {
+    let env = Env::new();
+    let (app, ready) = gated_app(&env);
+    std::fs::write(&ready, "").unwrap();
+    let mut f = factory(&env, &app, straight("ACME-123"));
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+    let earlier = posted_now();
+    cancel(&f.d, "ACME-123");
+    run_until(
+        &mut f.d,
+        30,
+        |_| {},
+        |d| d.issue("ACME-123").unwrap().is_none(),
+    );
+    f.d.begin_issue(&ovenspring_daemon::issues::IssueRecord::new(
+        "ACME-123",
+        "Export",
+        vec![],
+        "20261102-090000",
+    ))
+    .unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+
+    f.channel.push_event(ChannelEvent::Preview {
+        issue: "ACME-123".into(),
+        user: OWNER.into(),
+        at: earlier.clone(),
+    });
+    f.d.tick().unwrap();
+
+    assert_eq!(
+        replies_to(&f, &earlier.ts),
+        vec![
+            "ACME-123's preview cannot start: ACME-123 has ended, so there is nothing to preview."
+                .to_owned()
+        ]
+    );
+    assert!(!app_folder(&env, "ACME-123").exists());
+
+    let current = press_preview(&f, "ACME-123");
+    f.d.tick().unwrap();
+
+    assert!(
+        wait_until(60, || replies_to(&f, &current.ts)
+            .iter()
+            .any(|r| r.starts_with("ACME-123's preview: [http://localhost:"))),
+        "{:?}",
+        f.channel.sent()
+    );
+    assert!(app_folder(&env, "ACME-123").join("app.pid").exists());
 }

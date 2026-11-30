@@ -292,15 +292,18 @@ fn write_overview_records(store: &Store) {
         } else {
             vec![]
         };
-        let mut r = IssueRecord::new(key, &format!("Title of {key}"), depends_on);
+        let mut r = IssueRecord::new(key, &format!("Title of {key}"), depends_on, "20261121-0905");
         r.flow.stage = stage;
-        r.sprint = Some("20261121-0905".into());
         if key == "ACME-162" {
             r.pr_url = Some("https://github.test/acme/storefront/pull/7".into());
         }
-        store
-            .write_record(&format!("issues/{key}.json"), &r)
-            .unwrap();
+        // A merged issue's release moved its record out of `issues/` into its sprint's history.
+        let path = if r.flow.stage == Stage::Merged {
+            format!("history/20261121-0905/{key}.json")
+        } else {
+            format!("issues/{key}.json")
+        };
+        store.write_record(&path, &r).unwrap();
     }
 }
 
@@ -629,9 +632,13 @@ fn agreements_the_owner_merges_wait_for_the_owner() {
     );
 }
 
-// AC: PRD AC-067: the owner cancels an issue that has not ended from its page on the dashboard.
-// Behavior: a cancel for an issue in progress is accepted and left, out of the agents' reach, for
-//     the daemon; one for a merged issue or for no issue of the factory is refused.
+// AC: PRD AC-067: the owner cancels an issue that has not ended from its page on the dashboard;
+//     issue-record-lifetime Design "If the owner asks to cancel an issue whose work ended, then the
+//     system shall refuse with "<key> has already ended"".
+// Behavior: a cancel for an issue in progress, naming the run its page shows, is accepted and left,
+//     out of the agents' reach, for the daemon; one for a merged issue, whose record its release
+//     moved into its sprint's history, is refused as ended; one for no issue of the factory is
+//     refused as such.
 // @lane: integration
 // @dependency: dashboard API, store
 #[test]
@@ -639,13 +646,24 @@ fn a_cancel_is_left_for_the_daemon_only_for_an_issue_that_has_not_ended() {
     let env = Env::new();
     let dash = Dashboard::with_checks(&env, Checks { refuse: None });
     write_overview_records(&dash.store);
+    let begun_at = records::issue(&dash.store, "ACME-156")
+        .unwrap()
+        .unwrap()
+        .begun_at;
+    assert!(records::issue(&dash.store, "ACME-142").unwrap().is_none());
 
     let accepted = dash.post(
         "/api/v1/issues/ACME-156/cancel",
-        &json!({"words": "Billing takes this over."}),
+        &json!({"words": "Billing takes this over.", "begunAt": begun_at}),
     );
-    let merged = dash.post("/api/v1/issues/ACME-142/cancel", &json!({"words": ""}));
-    let unknown = dash.post("/api/v1/issues/ACME-999/cancel", &json!({"words": ""}));
+    let merged = dash.post(
+        "/api/v1/issues/ACME-142/cancel",
+        &json!({"words": "", "begunAt": begun_at}),
+    );
+    let unknown = dash.post(
+        "/api/v1/issues/ACME-999/cancel",
+        &json!({"words": "", "begunAt": begun_at}),
+    );
 
     assert_eq!(accepted.status, 202, "{}", accepted.body);
     let left: Value = serde_json::from_str(
@@ -653,10 +671,22 @@ fn a_cancel_is_left_for_the_daemon_only_for_an_issue_that_has_not_ended() {
     )
     .unwrap();
     assert_eq!(left["words"], "Billing takes this over.");
+    assert_eq!(left["begun_at"], json!(begun_at));
     assert!(!dash.store.root().join("cancels").exists());
-    for refused in [merged, unknown] {
-        assert_eq!(refused.status, 409, "{}", refused.body);
-    }
+    assert_eq!(merged.status, 409, "{}", merged.body);
+    assert!(
+        merged.body.contains("ACME-142 has already ended"),
+        "{}",
+        merged.body
+    );
+    assert_eq!(unknown.status, 409, "{}", unknown.body);
+    assert!(
+        unknown
+            .body
+            .contains("ACME-999 is not an issue of this factory"),
+        "{}",
+        unknown.body
+    );
 }
 
 // AC: UI Spec Now: "No sprint running" while the next sprint is proposed, waits on the owner, or
@@ -1180,8 +1210,12 @@ fn an_issue_is_read_back_from_the_records_its_run_left() {
     );
     // The tracker is read before an issue begins, as it is before any sprint plans one.
     d.tick().unwrap();
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
     // This test begins the issue directly; sprint start copies this link from its selected snapshot.
     let mut record = d.issue("ACME-123").unwrap().unwrap();
     record.url = Some("https://linear.app/acme/issue/ACME-123".into());
@@ -1252,9 +1286,65 @@ fn an_issue_is_read_back_from_the_records_its_run_left() {
     assert_eq!(dash.get("/api/v1/issues/NOPE-1").status, 404);
 }
 
+/// The runs of the two ended sprints, as their releases left them: each record in its sprint's
+/// history, ACME-122 dropped in the first sprint and worked again in the second, and each launch
+/// with its sprint and cost.
+fn write_sprint_runs(store: &Store) {
+    for (sprint, key, title, stage) in [
+        ("20261117-0900", "ACME-122", "Export orders", Stage::Dropped),
+        ("20261119-0900", "ACME-120", "Delay reasons", Stage::Merged),
+        ("20261119-0900", "ACME-121", "Order notes", Stage::Held),
+        (
+            "20261119-0900",
+            "ACME-122",
+            "Export every order",
+            Stage::Merged,
+        ),
+    ] {
+        let mut record = IssueRecord::new(key, title, vec![], sprint);
+        record.flow.stage = stage;
+        store
+            .write_record(&format!("history/{sprint}/{key}.json"), &record)
+            .unwrap();
+    }
+    for (item, issue, sprint, cost) in [
+        ("requirements-1", Some("ACME-122"), "20261117-0900", 0.5),
+        ("requirements-2", Some("ACME-122"), "20261119-0900", 1.25),
+        ("implement-3", Some("ACME-120"), "20261119-0900", 2.0),
+        ("sprint-review-4", None, "20261119-0900", 0.25),
+    ] {
+        let at = format!(
+            "{}-{}-{}T10:00:00Z",
+            &sprint[..4],
+            &sprint[4..6],
+            &sprint[6..8]
+        );
+        store
+            .append_launch(&json!({"at": at, "role": "executor", "item": item,
+                "step": "requirements", "issue": issue, "sprint": sprint, "cli": "claude",
+                "model": null, "effort": null, "permissions": "auto", "attempt": 1,
+                "pid": 999_999, "log": "x.log"}))
+            .unwrap();
+        store
+            .append_launch(&json!({"at": at, "item": item, "ended": true, "code": 0,
+                "attempt": 1, "failure": null, "error_kind": null, "session": null,
+                "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+                "cost_usd": cost}))
+            .unwrap();
+    }
+}
+
 // AC: "Earlier sprints lists the sprints that ended, each with its key results and agreement
-//     changes" — UI Spec S-03; owner-interface design § Dashboard server `GET /sprints`.
-// Behavior: two ended sprints are archived with their reviews and issues -> `GET /api/v1/sprints`.
+//     changes" — UI Spec S-03; owner-interface design § Dashboard server `GET /sprints`;
+//     docs/design/issue-record-lifetime-design.md "When the owner opens Sprints, each ended sprint
+//     shall list its issues with key, title and outcome ... plus the sprint's launches and cost",
+//     "When an issue dropped in sprint A is worked again in sprint B, sprint A shall list it as
+//     dropped with sprint A's launches and cost, and sprint B shall list it with sprint B's
+//     outcome, launches and cost".
+// Behavior: two ended sprints are archived with their reviews; their issues' records sit in each
+//     sprint's history, one key in both, and their launches carry the sprint -> `GET
+//     /api/v1/sprints` lists each sprint's issues with its own run's title and ending, and each
+//     sprint's launches and cost.
 // @lane: integration
 // @dependency: dashboard server, history, store
 #[test]
@@ -1308,12 +1398,7 @@ fn ended_sprints_come_back_newest_first_with_their_results() {
             )
             .unwrap();
     }
-    let mut merged = IssueRecord::new("ACME-120", "Delay reasons", vec![]);
-    merged.flow.stage = Stage::Merged;
-    merged.sprint = Some("20261119-0900".into());
-    dash.store
-        .write_record("issues/ACME-120.json", &merged)
-        .unwrap();
+    write_sprint_runs(&dash.store);
 
     let sprints = dash.get("/api/v1/sprints").json();
 
@@ -1325,12 +1410,21 @@ fn ended_sprints_come_back_newest_first_with_their_results() {
         .collect();
     assert_eq!(ids, ["20261119-0900", "20261117-0900"]);
     assert_eq!(sprints[0]["keyResults"][0]["met"], true);
+    assert_eq!(sprints[0]["agreements"], json!(["common.md"]));
+    assert_eq!(
+        sprints[0]["issues"],
+        json!([
+            {"key": "ACME-120", "title": "Delay reasons", "ending": "merged"},
+            {"key": "ACME-121", "title": "Order notes", "ending": "held"},
+            {"key": "ACME-122", "title": "Export every order", "ending": "merged"},
+        ])
+    );
     assert_eq!(
         (
-            sprints[0]["agreements"].clone(),
-            sprints[0]["merged"].clone()
+            sprints[0]["launches"].clone(),
+            sprints[0]["costUsd"].clone()
         ),
-        (json!(["common.md"]), json!(["ACME-120"]))
+        (json!(3), json!(3.5))
     );
     assert_eq!(
         (
@@ -1339,15 +1433,27 @@ fn ended_sprints_come_back_newest_first_with_their_results() {
         ),
         (json!([]), json!(false))
     );
+    assert_eq!(
+        sprints[1]["issues"],
+        json!([{"key": "ACME-122", "title": "Export orders", "ending": "dropped"}])
+    );
+    assert_eq!(
+        (
+            sprints[1]["launches"].clone(),
+            sprints[1]["costUsd"].clone()
+        ),
+        (json!(1), json!(0.5))
+    );
 }
 
 // AC: PRD AC-045: "The owner can list the factory's launches filtered by sprint and issue, and open
 //     each one's model, duration, cost and log." docs/design/owner-interface-design.md § Dashboard
 //     server: `GET /launches?sprint=&issue=`, `GET /launches/{id}`.
 //     PRD AC-044 (part): "...its launches and cost."
-// Behavior: the daemon launches the fake agent for ACME-123 and ACME-124 of sprint S1, the agent
-//     printing the CLI's result with its cost and last message -> the launches API lists and
-//     details what the launcher logged, with what each run's output names (the judged scale).
+// Behavior: the daemon launches the fake agent for ACME-123 and ACME-124 of one sprint, the agent
+//     printing the CLI's result with its cost and last message, and ACME-123's record then moves
+//     into the sprint's history -> the launches API lists and details what the launcher logged,
+//     with what each run's output names (the judged scale).
 // @lane: integration
 // @dependency: daemon launcher, launch log, dashboard server, fake agent
 #[test]
@@ -1372,7 +1478,8 @@ fn launches_recorded_by_the_launcher_are_listed_and_detailed_by_the_api() {
         ),
     );
     for key in ["ACME-123", "ACME-124"] {
-        d.begin_issue(key, key, vec![]).unwrap();
+        d.begin_issue(&support::new_issue(key, key, vec![]))
+            .unwrap();
     }
     support::run_until(
         &mut d,
@@ -1384,16 +1491,21 @@ fn launches_recorded_by_the_launcher_are_listed_and_detailed_by_the_api() {
                 .all(|k| d.issue(k).unwrap().unwrap().flow.stage == Stage::running(Step::Quality))
         },
     );
-    for key in ["ACME-123", "ACME-124"] {
-        let mut r = records::issue(d.store(), key).unwrap().unwrap();
-        r.sprint = Some("S1".into());
-        d.store()
-            .write_record(&format!("issues/{key}.json"), &r)
-            .unwrap();
-    }
+    // ACME-123's record leaves `issues/` for its sprint's history, as its release moves it.
+    env.record_sprint();
+    let r = records::issue(d.store(), "ACME-123").unwrap().unwrap();
+    d.store()
+        .write_record(&format!("history/{}/ACME-123.json", support::SPRINT), &r)
+        .unwrap();
+    std::fs::remove_file(d.store().root().join("issues/ACME-123.json")).unwrap();
     let dash = Dashboard::with_checks(&env, Checks { refuse: None });
 
-    let rows = dash.get("/api/v1/launches?sprint=S1&issue=ACME-123").json();
+    let rows = dash
+        .get(&format!(
+            "/api/v1/launches?sprint={}&issue=ACME-123",
+            support::SPRINT
+        ))
+        .json();
 
     let seen: Vec<(String, String, String)> = rows
         .as_array()
@@ -1802,7 +1914,7 @@ fn a_prototype_is_served_sandboxed_from_its_issue_worktree_only() {
                 .to_string(),
         )
         .unwrap();
-        let mut record = IssueRecord::new(key, "Orders", vec![]);
+        let mut record = IssueRecord::new(key, "Orders", vec![], support::SPRINT);
         record
             .outputs
             .insert("prototype".into(), out.display().to_string());
@@ -1989,8 +2101,7 @@ fn an_unsettled_security_round_is_served_with_the_security_review_as_its_feedbac
             },
         )
         .unwrap();
-    let mut r = IssueRecord::new("ACME-170", "Title of ACME-170", vec![]);
-    r.sprint = Some("20261128-0900".into());
+    let mut r = IssueRecord::new("ACME-170", "Title of ACME-170", vec![], "20261128-0900");
     r.flow.stage = Stage::Exception {
         cause: Cause::Unsettled {
             step: Step::CodeReview,

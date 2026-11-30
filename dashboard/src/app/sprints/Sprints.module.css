@@ -118,6 +118,17 @@
   font-size: var(--text-small);
 }
 
+.issues {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.issues li {
+  padding: 2px var(--space-2);
+  font-size: var(--text-small);
+}
+
 .facts {
   display: flex;
   flex-wrap: wrap;

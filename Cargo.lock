@@ -920,6 +920,7 @@ dependencies = [
  "ovenspring-core",
  "ovenspring-integrations",
  "ovenspring-store",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -1,4 +1,4 @@
-import { Link, useParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { api } from '../../api/client.ts'
 import { usePoll } from '../../api/usePoll.ts'
 import { Breadcrumb } from '../../components/Breadcrumb/Breadcrumb.tsx'
@@ -19,12 +19,18 @@ const STRENGTH = {
 export function PrototypePage() {
   const { key = '' } = useParams()
   const issue = encodeURIComponent(key)
-  const { data, answeredAt, failed } = usePoll(`issue:${key}`, () => api.issue(key))
+  const [params] = useSearchParams()
+  const sprint = params.get('sprint')
+  // The run the page shows, as its URL names it.
+  const run = sprint === null ? '' : `?sprint=${encodeURIComponent(sprint)}`
+  const { data, answeredAt, failed } = usePoll(`issue:${key}:${sprint ?? ''}`, () =>
+    api.issue(key, sprint ?? undefined)
+  )
   return (
     <>
       <Contact what="This prototype's issue" answeredAt={answeredAt} failed={failed} />
       <Breadcrumb>
-        <Link to={`/issues/${issue}`}>{key}</Link> / Prototype
+        <Link to={`/issues/${issue}${run}`}>{key}</Link> / Prototype
       </Breadcrumb>
       <div className={styles['head']}>
         <h1 className={appStyles['title']}>
@@ -42,7 +48,7 @@ export function PrototypePage() {
         className={styles['frame']}
         title={`Prototype of ${key}`}
         sandbox="allow-scripts"
-        src={`/api/v1/issues/${issue}/prototype`}
+        src={`/api/v1/issues/${issue}/prototype${run}`}
       />
     </>
   )

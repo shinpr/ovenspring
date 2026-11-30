@@ -270,10 +270,7 @@ struct Subjects {
 
 impl Subjects {
     fn read(store: &Store) -> Result<Subjects, DaemonError> {
-        let titles = records::issues(store)?
-            .into_iter()
-            .map(|r| (r.key().to_owned(), r.title))
-            .collect();
+        let titles = records::known_issues(store)?;
         let purpose = |s: &SprintState| s.plan.as_ref().map(|p| p.purpose.clone());
         let mut sprints = BTreeMap::new();
         // Every sprint kept under `sprints/` is listed as ended; the current one is listed while

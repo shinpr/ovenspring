@@ -17,7 +17,10 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-/** The running sprint: when it started, its cost by role; an ended sprint opens to its results. */
+/**
+ * The running sprint: when it started, its cost by role; an ended sprint opens to its results and
+ * its issues, each linking to its run in that sprint.
+ */
 export const WithEndedSprint: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -27,6 +30,12 @@ export const WithEndedSprint: Story = {
     await userEvent.click(canvas.getByText(/1 of 2 key results met/))
     await expect(canvas.getByText('Not met')).toBeVisible()
     await expect(canvas.getByText('1 held')).toBeVisible()
+    await expect(canvas.getByText('2 merged')).toBeVisible()
+    await expect(canvas.getByRole('link', { name: 'ACME-125' })).toHaveAttribute(
+      'href',
+      '/issues/ACME-125?sprint=20261117-0900'
+    )
+    await expect(canvas.getByText('· Held for the review')).toBeVisible()
   },
 }
 

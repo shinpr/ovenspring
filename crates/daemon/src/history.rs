@@ -1,12 +1,13 @@
 //! What happened, read back from the records: each launch with its end, one issue in depth and the
 //! sprints that ended.
 
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use ovenspring_core::config::{Cli, Role};
-use ovenspring_core::flow::{Fact, Stage};
+use ovenspring_core::flow::Fact;
 use ovenspring_core::item::{Item, Status};
 use ovenspring_core::output::{
     CheckResult, Decision, Disposition, DocumentOutput, ExecutorOutput, KeyResult, Reconciliation,
@@ -24,7 +25,7 @@ use crate::DaemonError;
 use crate::issues::IssueRecord;
 use crate::overview::{Around, Ending, Position, Section, Times, Waiting, position, waits};
 use crate::owner::{DecisionRecord, DecisionStatus};
-use crate::records::{self, LaunchLine};
+use crate::records::{self, FactEvent, LaunchLine};
 
 /// One launch: its start, and its end once it ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +95,13 @@ fn launches(store: &Store) -> Result<Vec<Launch>, DaemonError> {
 #[serde(rename_all = "camelCase")]
 pub struct IssueDetail {
     pub key: String,
+    /// The sprint whose run of the issue this is.
+    pub sprint: Option<String>,
+    /// The run is the issue's working record, so live actions reach it; a run that ended, or a
+    /// held run's copy in the sprint it was carried out of, is past work.
+    pub live: bool,
+    /// When the run began, naming it to the actions offered on its page.
+    pub begun_at: String,
     pub title: String,
     pub tracker: Option<String>,
     pub pull_request: Option<String>,
@@ -160,38 +168,63 @@ pub enum FindingSource {
     Comment { author: String },
 }
 
-/// The issue's items, active and archived, in the order they first launched; an item's name
-/// only orders to the second, and several are filed within one.
+/// The items of one run of the issue, active and archived, in the order they first launched: those
+/// its `launches` name, so another run's items are left out. An item's name only orders to the
+/// second, and several are filed within one.
 fn items_of(
     store: &Store,
     key: &str,
     launches: &[Launch],
 ) -> Result<Vec<(String, Item)>, DaemonError> {
+    let names: Vec<&str> = launches.iter().map(|l| l.item.as_str()).collect();
     let paths = store
         .archived_items()?
         .into_iter()
-        .chain(store.active_items()?);
-    let names: Vec<&str> = launches.iter().map(|l| l.item.as_str()).collect();
+        .chain(store.active_items()?)
+        .filter(|path| names.contains(&ovenspring_store::item_name(path).as_str()));
     Ok(in_launch_order(store, key, paths, &names)?
         .into_iter()
         .map(|(path, item)| (ovenspring_store::item_name(&path), item))
         .collect())
 }
 
-/// The issue's ended items, at their archived paths, in the order they first launched.
+/// The issue's ended items, at their archived paths, in the order they first launched. With
+/// `since`, only the items whose first launch started at or after it: the working record's
+/// `begun_at` leaves out the key's earlier runs.
 pub(crate) fn ended_items_of(
     store: &Store,
     key: &str,
+    since: Option<jiff::Timestamp>,
 ) -> Result<Vec<(PathBuf, Item)>, DaemonError> {
     let lines = records::launch_lines(store)?;
-    let names: Vec<&str> = lines
-        .iter()
-        .filter_map(|line| match line {
-            LaunchLine::Start(start) => Some(start.item.as_str()),
-            LaunchLine::End(_) => None,
-        })
-        .collect();
-    in_launch_order(store, key, store.archived_items()?, &names)
+    let mut names: Vec<&str> = Vec::new();
+    let mut earlier: BTreeSet<&str> = BTreeSet::new();
+    for line in &lines {
+        let LaunchLine::Start(start) = line else {
+            continue;
+        };
+        let name = start.item.as_str();
+        if names.contains(&name) || earlier.contains(name) {
+            continue;
+        }
+        let before = since.is_some_and(|since| {
+            start
+                .at
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|at| at < since)
+        });
+        if before {
+            earlier.insert(name);
+        } else {
+            names.push(name);
+        }
+    }
+    // With `since`, only what the run launched is its own: an item an earlier run archived before
+    // any launch was recorded names no run.
+    let paths = store.archived_items()?.into_iter().filter(|path| {
+        since.is_none() || names.contains(&ovenspring_store::item_name(path).as_str())
+    });
+    in_launch_order(store, key, paths, &names)
 }
 
 /// The items at `paths` that belong to the issue, ordered by their first launch in `launched`.
@@ -357,11 +390,23 @@ fn path(record: &IssueRecord, now: &Position, launches: &[Launch]) -> Vec<PhaseS
         .collect()
 }
 
-pub fn issue_detail(store: &Store, key: &str) -> Result<Option<IssueDetail>, DaemonError> {
-    let Some(record) = records::issue(store, key)? else {
+/// One run of the issue (`sprint`, as [`records::run`] chooses it) in depth, from that run's
+/// launches only.
+pub fn issue_detail(
+    store: &Store,
+    key: &str,
+    sprint: Option<&str>,
+) -> Result<Option<IssueDetail>, DaemonError> {
+    let Some(record) = records::run(store, key, sprint)? else {
         return Ok(None);
     };
+    let live = records::issue(store, key)?
+        .is_some_and(|w| w.sprint == record.sprint && w.begun_at == record.begun_at);
     let all = records::issues(store)?;
+    let sprint_issues = match record.sprint.as_deref() {
+        Some(id) => records::sprint_issues(store, id)?,
+        None => Vec::new(),
+    };
     let pending: Vec<DecisionRecord> = records::decisions(store)?
         .into_iter()
         .filter(|d| matches!(d.status, DecisionStatus::Unsent | DecisionStatus::Pending))
@@ -370,6 +415,7 @@ pub fn issue_detail(store: &Store, key: &str) -> Result<Option<IssueDetail>, Dae
         &record,
         &Around {
             issues: &all,
+            sprint_issues: &sprint_issues,
             pending: &pending,
             paused: records::pause_reason(store)?.is_some(),
             times: Times::read(store)?,
@@ -377,7 +423,7 @@ pub fn issue_detail(store: &Store, key: &str) -> Result<Option<IssueDetail>, Dae
     );
     let launches: Vec<Launch> = launches(store)?
         .into_iter()
-        .filter(|l| l.issue.as_deref() == Some(key))
+        .filter(|l| l.issue.as_deref() == Some(key) && l.sprint == record.sprint)
         .collect();
     let items = items_of(store, key, &launches)?;
     let requirements = items
@@ -388,22 +434,33 @@ pub fn issue_detail(store: &Store, key: &str) -> Result<Option<IssueDetail>, Dae
     let convergence = requirements.as_ref().and_then(|r| r.get("convergence"));
     Ok(Some(IssueDetail {
         key: key.to_owned(),
+        sprint: record.sprint.clone(),
+        live,
+        begun_at: record.begun_at.clone(),
         title: record.title.clone(),
         tracker: record.url.clone(),
         pull_request: record.pr_url.clone(),
+        // A past run's prototype is only its kept copy, which a release can fail to keep.
         prototype: match record.output(Step::Prototype) {
-            Some(StepOutput::Prototype(p)) => Some(p.reference_strength),
+            Some(StepOutput::Prototype(p)) if live || kept_prototype(store, &record).is_some() => {
+                Some(p.reference_strength)
+            }
             _ => None,
         },
-        decision: waits(
-            &pending,
-            std::slice::from_ref(&record),
-            &records::ready_notices(store)?,
-            None,
-        )
-        .into_iter()
-        .map(|w| w.shown)
-        .find(|w| w.issue.as_deref() == Some(key)),
+        // What the owner is asked is about the working record: never on a past run's page.
+        decision: if live {
+            waits(
+                &pending,
+                std::slice::from_ref(&record),
+                &records::ready_notices(store)?,
+                None,
+            )
+            .into_iter()
+            .map(|w| w.shown)
+            .find(|w| w.issue.as_deref() == Some(key))
+        } else {
+            None
+        },
         canceled: record.canceled.clone(),
         scale: record.flow.scale,
         scale_evidence: requirements
@@ -444,16 +501,26 @@ pub fn issue_detail(store: &Store, key: &str) -> Result<Option<IssueDetail>, Dae
     }))
 }
 
-/// The issue's prototype, the HTML file its `prototype` output names: read inside the issue's
-/// worktree while there is one, and otherwise the copy kept when its work ended. `None` while
-/// there is none or the file is gone. A path leading out of the worktree is not read.
-pub fn prototype_html(store: &Store, key: &str) -> Result<Option<String>, DaemonError> {
-    let Some(record) = records::issue(store, key)? else {
+/// The prototype of one run of the issue (`sprint`, as [`records::run`] chooses it), the HTML file
+/// its `prototype` output names. The working record's is read inside the issue's worktree while
+/// there is one; otherwise, and for a run in history, it is the copy kept in that run's sprint
+/// history. `None` while there is none or the file is gone. A path leading out of the worktree is
+/// not read.
+pub fn prototype_html(
+    store: &Store,
+    key: &str,
+    sprint: Option<&str>,
+) -> Result<Option<String>, DaemonError> {
+    let Some(record) = records::run(store, key, sprint)? else {
         return Ok(None);
     };
     let Some(path) = prototype_path(&record) else {
         return Ok(None);
     };
+    let working = records::issue(store, key)?.is_some_and(|w| w.sprint == record.sprint);
+    if !working {
+        return Ok(kept_prototype(store, &record));
+    }
     let checkout = store.worktree(key);
     if let Some(html) = read_inside(&checkout, &path) {
         return Ok(Some(html));
@@ -463,7 +530,23 @@ pub fn prototype_html(store: &Store, key: &str) -> Result<Option<String>, Daemon
     if fs::symlink_metadata(&checkout).is_ok() {
         return Ok(None);
     }
-    Ok(fs::read_to_string(store.prototype(key)).ok())
+    Ok(kept_prototype(store, &record))
+}
+
+/// Where the copy of `record`'s prototype is kept in its sprint's history.
+fn kept_prototype_path(store: &Store, record: &IssueRecord) -> Option<PathBuf> {
+    let id = record.sprint.as_deref()?;
+    Some(
+        store
+            .root()
+            .join(records::history_prototype(id, record.key())),
+    )
+}
+
+/// The kept copy of `record`'s prototype as it is served, so a page offers the copy only when
+/// it can be read: the copy holds the committed bytes, which need not be UTF-8 text.
+fn kept_prototype(store: &Store, record: &IssueRecord) -> Option<String> {
+    fs::read_to_string(kept_prototype_path(store, record)?).ok()
 }
 
 /// The file at `path` inside `dir`, when there is one and it does not lead out of `dir`.
@@ -503,10 +586,8 @@ pub struct EndedSprint {
     pub key_results: Vec<KeyResult>,
     /// The working-agreement files the review changed.
     pub agreements: Vec<String>,
-    /// The issues merged, dropped and held for the review, by key.
-    pub merged: Vec<String>,
-    pub dropped: Vec<String>,
-    pub held: Vec<String>,
+    /// The sprint's issues, each as its run in the sprint ended.
+    pub issues: Vec<SprintIssue>,
     #[ts(type = "number")]
     pub launches: usize,
     pub cost_usd: f64,
@@ -515,35 +596,37 @@ pub struct EndedSprint {
     pub uncosted: usize,
 }
 
+/// One issue of an ended sprint: how its run in that sprint ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SprintIssue {
+    pub key: String,
+    pub title: String,
+    pub ending: Ending,
+}
+
 /// The sprints that ended, newest first.
 pub fn ended_sprints(store: &Store) -> Result<Vec<EndedSprint>, DaemonError> {
-    let issues = records::issues(store)?;
     let launches = launches(store)?;
-    let sprint_of: BTreeMap<&str, &str> = issues
-        .iter()
-        .filter_map(|r| Some((r.key(), r.sprint.as_deref()?)))
-        .collect();
     let mut out = Vec::new();
     for id in store.record_names("sprints")? {
         let Some(s) = store.read_record::<SprintState>(&Store::sprint_record(&id))? else {
             continue;
         };
-        let mine: Vec<_> = issues
-            .iter()
-            .filter(|r| r.sprint.as_deref() == Some(s.id.as_str()))
+        // A sprint ends only once each of its issues has ended or is held, so each has an ending.
+        let issues = records::sprint_issues(store, &s.id)?
+            .into_iter()
+            .filter_map(|r| {
+                Some(SprintIssue {
+                    ending: crate::overview::ending(&r)?,
+                    key: r.key().to_owned(),
+                    title: r.title,
+                })
+            })
             .collect();
-        let keys = |stage: &Stage| {
-            mine.iter()
-                .filter(|r| &r.flow.stage == stage)
-                .map(|r| r.key().to_owned())
-                .collect()
-        };
         let spent: Vec<&Launch> = launches
             .iter()
-            .filter(|l| {
-                l.sprint.as_deref() == Some(s.id.as_str())
-                    || l.issue.as_deref().and_then(|k| sprint_of.get(k)) == Some(&s.id.as_str())
-            })
+            .filter(|l| l.sprint.as_deref() == Some(s.id.as_str()))
             .collect();
         let review = s.review.clone();
         out.push(EndedSprint {
@@ -566,9 +649,7 @@ pub fn ended_sprints(store: &Store) -> Result<Vec<EndedSprint>, DaemonError> {
                         .collect()
                 })
                 .unwrap_or_default(),
-            merged: keys(&Stage::Merged),
-            dropped: keys(&Stage::Dropped),
-            held: keys(&Stage::Held),
+            issues,
             launches: spent.len(),
             cost_usd: spent.iter().filter_map(|l| l.cost_usd).sum(),
             uncosted: spent
@@ -821,36 +902,79 @@ fn started(l: &Launch) -> Option<jiff::Timestamp> {
     l.started_at.parse().ok()
 }
 
-/// Each issue's latest installation, by issue key; an issue with no recorded `Planned` fact has
-/// none.
-fn installations(
-    store: &Store,
-    all: &[Launch],
-) -> Result<BTreeMap<String, Installation>, DaemonError> {
+/// The latest installation of `record`'s run: its latest `Planned` fact at or after the run
+/// began, from a sprint no later than the run's (sprint ids sort in time), so a later run of the
+/// key, or the sprint a held run was carried into, installs nothing for it. `None` when the run
+/// recorded none.
+fn installation(record: &IssueRecord, all: &[Launch], facts: &[FactEvent]) -> Option<Installation> {
     let planned = records::fact_name(&Fact::Planned {
         tasks: vec![],
         units: vec![],
     });
-    let mut latest = BTreeMap::new();
-    for e in records::fact_events(store)? {
-        if e.fact == planned
-            && let Ok(at) = e.at.parse::<jiff::Timestamp>()
-        {
-            latest.insert(e.issue, at);
+    let key = record.key();
+    // A record from before runs kept their beginning reads as begun at the earliest time.
+    let begun: Option<jiff::Timestamp> = record.begun_at.parse().ok();
+    let since_begun = |at: &jiff::Timestamp| begun.is_none_or(|b| *at >= b);
+    let in_run_sprint = |e: &FactEvent| match (e.sprint.as_deref(), record.sprint.as_deref()) {
+        (Some(fact), Some(run)) => fact <= run,
+        _ => true,
+    };
+    let at = facts
+        .iter()
+        .filter(|e| e.issue == key && e.fact == planned && in_run_sprint(e))
+        .filter_map(|e| e.at.parse::<jiff::Timestamp>().ok())
+        .filter(since_begun)
+        .max()?;
+    let decompose = all
+        .iter()
+        .rev()
+        .filter(|l| l.step == Step::Decompose && l.issue.as_deref() == Some(key))
+        .filter_map(|l| Some((l.item.clone(), started(l)?)))
+        .find(|(_, start)| *start < at && since_begun(start));
+    Some(Installation { at, decompose })
+}
+
+/// What a launch reads of its issue: the run it belongs to, `run(key, launch.sprint)`, and that
+/// run's installation, so the record and the task list come from the same run.
+#[derive(Default)]
+struct LaunchContext {
+    record: Option<IssueRecord>,
+    installation: Option<Installation>,
+    /// The run is the working record and has not ended.
+    working: bool,
+}
+
+fn launch_context(
+    store: &Store,
+    l: &Launch,
+    all: &[Launch],
+    facts: &[FactEvent],
+) -> Result<LaunchContext, DaemonError> {
+    let Some(key) = l.issue.as_deref() else {
+        return Ok(LaunchContext::default());
+    };
+    let record = records::run(store, key, l.sprint.as_deref())?;
+    let installation = record.as_ref().and_then(|r| installation(r, all, facts));
+    let working = match &record {
+        Some(r) => records::live_issue(store, key)?
+            .is_some_and(|w| w.sprint == r.sprint && w.begun_at == r.begun_at),
+        None => false,
+    };
+    Ok(LaunchContext {
+        record,
+        installation,
+        working,
+    })
+}
+
+impl LaunchContext {
+    fn issue(&self) -> IssueContext<'_> {
+        IssueContext {
+            record: self.record.as_ref(),
+            installation: self.installation.as_ref(),
+            working: self.working,
         }
     }
-    Ok(latest
-        .into_iter()
-        .map(|(key, at)| {
-            let decompose = all
-                .iter()
-                .rev()
-                .filter(|l| l.step == Step::Decompose && l.issue.as_deref() == Some(&key))
-                .filter_map(|l| Some((l.item.clone(), started(l)?)))
-                .find(|(_, start)| *start < at);
-            (key, Installation { at, decompose })
-        })
-        .collect())
 }
 
 impl Installation {
@@ -881,6 +1005,7 @@ impl Installation {
 struct IssueContext<'a> {
     record: Option<&'a IssueRecord>,
     installation: Option<&'a Installation>,
+    working: bool,
 }
 
 fn detail(item: Option<&Item>, record: Option<&IssueRecord>, view: TaskView) -> RunDetail {
@@ -971,9 +1096,12 @@ fn heading_of(path: &str) -> Option<String> {
 
 fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> LaunchRow {
     let item = item_named(store, &l.item);
-    let view = issue
+    let mut view = issue
         .installation
         .map_or(TaskView::UNRECORDED, |i| i.view(l, all));
+    // Only the working run's task files hold what its installation wrote; a run that ended or
+    // moved on vouches for none of them, whatever is left at their paths.
+    view.named &= issue.working;
     let result = result_of(l, all, item.as_ref());
     LaunchRow {
         id: id_of(l),
@@ -998,36 +1126,22 @@ pub fn launch_rows(
     issue: Option<&str>,
 ) -> Result<Vec<LaunchRow>, DaemonError> {
     let all = launches(store)?;
-    let records: BTreeMap<String, IssueRecord> = records::issues(store)?
-        .into_iter()
-        .map(|r| (r.key().to_owned(), r))
-        .collect();
-    let installations = installations(store, &all)?;
-    let sprint_of: BTreeMap<&str, &str> = records
+    let facts = records::fact_events(store)?;
+    // One context per run: the launches of a run share it.
+    let mut contexts: BTreeMap<(String, Option<String>), LaunchContext> = BTreeMap::new();
+    let mut rows = Vec::new();
+    for l in all
         .iter()
-        .filter_map(|(k, r)| Some((k.as_str(), r.sprint.as_deref()?)))
-        .collect();
-    let in_sprint = |l: &Launch, id: &str| {
-        l.sprint.as_deref() == Some(id)
-            || l.issue
-                .as_ref()
-                .and_then(|k| sprint_of.get(k.as_str()))
-                .copied()
-                == Some(id)
-    };
-    let mut rows: Vec<LaunchRow> = all
-        .iter()
-        .filter(|l| sprint.is_none_or(|id| in_sprint(l, id)))
+        .filter(|l| sprint.is_none_or(|id| l.sprint.as_deref() == Some(id)))
         .filter(|l| issue.is_none_or(|k| l.issue.as_deref() == Some(k)))
-        .map(|l| {
-            let key = l.issue.as_deref();
-            let issue = IssueContext {
-                record: key.and_then(|k| records.get(k)),
-                installation: key.and_then(|k| installations.get(k)),
-            };
-            row(store, l, &all, issue)
-        })
-        .collect();
+    {
+        let run = (l.issue.clone().unwrap_or_default(), l.sprint.clone());
+        let context = match contexts.entry(run) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => new.insert(launch_context(store, l, &all, &facts)?),
+        };
+        rows.push(row(store, l, &all, context.issue()));
+    }
     // Newest first by when each run ended, the time Activity shows; a running one is newest.
     rows.reverse();
     rows.sort_by(|a, b| match (&a.ended_at, &b.ended_at) {
@@ -1075,24 +1189,9 @@ pub fn launch_detail(store: &Store, id: &str) -> Result<Option<LaunchDetail>, Da
         return Ok(None);
     };
     let log = launch_log(store, id)?.unwrap_or_default();
-    let record = match &l.issue {
-        Some(key) => records::issue(store, key)?,
-        None => None,
-    };
-    let installation = match &l.issue {
-        Some(key) => installations(store, &all)?.remove(key),
-        None => None,
-    };
+    let context = launch_context(store, l, &all, &records::fact_events(store)?)?;
     Ok(Some(LaunchDetail {
-        row: row(
-            store,
-            l,
-            &all,
-            IssueContext {
-                record: record.as_ref(),
-                installation: installation.as_ref(),
-            },
-        ),
+        row: row(store, l, &all, context.issue()),
         model: l.model.clone(),
         effort: l.effort.clone(),
         failure: l.failure.clone(),
@@ -1103,6 +1202,7 @@ pub fn launch_detail(store: &Store, id: &str) -> Result<Option<LaunchDetail>, Da
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ovenspring_core::flow::Stage;
 
     fn scope(scale: Scale, ui_spec: bool, adr: bool) -> ScopeCheckOutput {
         ScopeCheckOutput {
@@ -1129,7 +1229,7 @@ mod tests {
         correction: Option<ovenspring_core::flow::Correction>,
         findings: &[(&str, usize)],
     ) -> IssueRecord {
-        let mut r = IssueRecord::new("ACME-1", "Title", vec![]);
+        let mut r = IssueRecord::new("ACME-1", "Title", vec![], "20261121-090500");
         r.flow.correction = correction;
         for (key, n) in findings {
             r.findings.insert((*key).to_owned(), vec![Value::Null; *n]);
@@ -1476,7 +1576,25 @@ mod tests {
         // `ovenspring item set` writes the new text beside the item, then moves it in.
         fs::copy(&path, path.with_extension("tmp")).unwrap();
 
-        let items = items_of(&store, "ACME-1", &[]).unwrap();
+        let launched = Launch {
+            item: "req-ACME-1".to_owned(),
+            attempt: 1,
+            step: Step::Requirements,
+            phase: None,
+            role: Step::Requirements.role(),
+            issue: Some("ACME-1".to_owned()),
+            sprint: None,
+            cli: Cli::Claude,
+            model: None,
+            effort: None,
+            started_at: "2026-11-27T09:00:00Z".to_owned(),
+            ended_at: None,
+            failure: None,
+            cost_usd: None,
+            prepare: false,
+        };
+
+        let items = items_of(&store, "ACME-1", &[launched]).unwrap();
 
         assert_eq!(
             items
@@ -1582,7 +1700,9 @@ mod tests {
                     path.display().to_string()
                 })
                 .collect();
-            let mut record = IssueRecord::new("ACME-1", "Title", vec![]);
+            let mut record = IssueRecord::new("ACME-1", "Title", vec![], "20261121-090500");
+            // The run began before every launch and fact the tests record.
+            record.begun_at = "2026-11-27T08:00:00Z".to_owned();
             record.flow.tasks = tasks
                 .iter()
                 .map(|path| PlannedTask { path: path.clone() })
@@ -1712,6 +1832,44 @@ mod tests {
             fs::write(&self.tasks[0], "# Task 1: Rewritten\n").unwrap();
         }
 
+        /// Ends the issue's work in its sprint, as its release does: the sprint is recorded, and
+        /// the record leaves `issues/` for that sprint's history.
+        fn release(&self) {
+            use ovenspring_core::sprint::{SprintStage, SprintState};
+            let record = records::issue(&self.store, "ACME-1").unwrap().unwrap();
+            let sprint = record.sprint.clone().unwrap();
+            let ended = SprintState {
+                id: sprint.clone(),
+                stage: SprintStage::Running,
+                plan: None,
+                review: None,
+                agreements_pr: None,
+                agreements_url: None,
+                agreements_need_approval: false,
+                agreements_pushed_at: None,
+                started_at: None,
+                ended_at: None,
+                failed: None,
+                failure: None,
+                resume: None,
+            };
+            self.store
+                .write_record(&Store::sprint_record(&sprint), &ended)
+                .unwrap();
+            records::keep_in_history(&self.store, &record).unwrap();
+            fs::remove_file(self.store.root().join(crate::issues::record_path("ACME-1"))).unwrap();
+        }
+
+        /// Ends the issue's work as merged, its release not yet done: the record and the task
+        /// files stay where they are.
+        fn end_before_release(&self) {
+            let mut record = records::issue(&self.store, "ACME-1").unwrap().unwrap();
+            record.flow.stage = Stage::Merged;
+            self.store
+                .write_record(&crate::issues::record_path("ACME-1"), &record)
+                .unwrap();
+        }
+
         /// Each run's task count and task reference, by item.
         fn rows(&self) -> BTreeMap<String, (Option<usize>, Option<TaskRef>)> {
             launch_rows(&self.store, None, Some("ACME-1"))
@@ -1808,5 +1966,48 @@ mod tests {
 
         assert_eq!(rows["decompose-1"], (Some(2), None));
         assert_eq!(rows["implement-1"], (None, Some(task(2, Some("Second")))));
+    }
+
+    #[test]
+    fn a_released_issues_runs_read_its_task_list_from_its_sprint_history_without_task_names() {
+        let plan = Plan::new();
+        plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.planned("2026-11-27T09:00:30Z");
+        plan.implement("implement-1", "2026-11-27T09:01:00Z", 2);
+        plan.release();
+
+        let detail = |item: &str| {
+            let d = launch_detail(&plan.store, &format!("{item}.1"))
+                .unwrap()
+                .unwrap()
+                .row
+                .detail;
+            (d.tasks, d.task)
+        };
+
+        assert_eq!(detail("decompose-1"), (Some(2), None));
+        // The task file is still at its path, as when the release could not remove it.
+        assert_eq!(detail("implement-1"), (None, Some(task(2, None))));
+        let rows = plan.rows();
+        assert_eq!(rows["decompose-1"], (Some(2), None));
+        assert_eq!(rows["implement-1"], (None, Some(task(2, None))));
+    }
+
+    #[test]
+    fn an_ended_run_shows_no_task_names_while_its_release_waits() {
+        let plan = Plan::new();
+        plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.planned("2026-11-27T09:00:30Z");
+        plan.implement("implement-1", "2026-11-27T09:01:00Z", 2);
+        plan.end_before_release();
+
+        let detail = launch_detail(&plan.store, "implement-1.1")
+            .unwrap()
+            .unwrap()
+            .row
+            .detail;
+
+        assert_eq!((detail.tasks, detail.task), (None, Some(task(2, None))));
+        assert_eq!(plan.rows()["implement-1"], (None, Some(task(2, None))));
     }
 }

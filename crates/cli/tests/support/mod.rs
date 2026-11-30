@@ -470,6 +470,64 @@ impl Env {
     }
 }
 
+/// The sprint the tests that put issues on the board themselves begin them in.
+pub const SPRINT: &str = "20261101-090000";
+
+/// A new run of `key` in [`SPRINT`], for [`ovenspring_daemon::Daemon::begin_issue`].
+pub fn new_issue(
+    key: &str,
+    title: &str,
+    depends_on: Vec<String>,
+) -> ovenspring_daemon::issues::IssueRecord {
+    ovenspring_daemon::issues::IssueRecord::new(key, title, depends_on, SPRINT)
+}
+
+/// The owner cancels `key` from the page of its working record, which names that run.
+pub fn request_cancel(store: &ovenspring_store::Store, key: &str, words: &str) {
+    let record = ovenspring_daemon::records::issue(store, key)
+        .unwrap()
+        .unwrap_or_else(|| panic!("{key} has no working record to cancel"));
+    ovenspring_daemon::records::request_cancel(store, key, words, &record.begun_at).unwrap();
+}
+
+impl Env {
+    /// Records [`SPRINT`] as a sprint that ended, so a reader of one sprint's run of an issue (its
+    /// page or prototype by `?sprint=`, the latest run of an ended issue) knows its id.
+    pub fn record_sprint(&self) {
+        let ended = ovenspring_core::sprint::SprintState {
+            id: SPRINT.into(),
+            stage: ovenspring_core::sprint::SprintStage::Running,
+            plan: None,
+            review: None,
+            agreements_pr: None,
+            agreements_url: None,
+            agreements_need_approval: false,
+            agreements_pushed_at: None,
+            started_at: Some("2026-11-01T09:00:00Z".into()),
+            ended_at: Some("2026-11-01T18:00:00Z".into()),
+            failed: None,
+            failure: None,
+            resume: None,
+        };
+        ovenspring_store::Store::open(self.state())
+            .unwrap()
+            .write_record(&format!("sprints/{SPRINT}.json"), &ended)
+            .unwrap();
+    }
+
+    /// `key`'s record in the history of `sprint`, where its release moved it; read from its path.
+    pub fn history(
+        &self,
+        sprint: &str,
+        key: &str,
+    ) -> Option<ovenspring_daemon::issues::IssueRecord> {
+        ovenspring_store::Store::open(self.state())
+            .unwrap()
+            .read_record(&format!("history/{sprint}/{key}.json"))
+            .unwrap()
+    }
+}
+
 /// Ticks the daemon until `done` holds, checking `invariant` after every tick. Panics with the
 /// event log's tail when `secs` pass first.
 pub fn run_until(

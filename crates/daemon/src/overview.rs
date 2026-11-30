@@ -288,15 +288,14 @@ pub fn overview(
         .as_ref()
         .and_then(|s| s.plan.as_ref())
         .map(|p| p.purpose.as_str());
-    let mine: Vec<&IssueRecord> = match running {
-        Some(s) => all
-            .iter()
-            .filter(|r| r.sprint.as_deref() == Some(s.id.as_str()))
-            .collect(),
+    // The running sprint's issues, those whose work already ended included.
+    let mine: Vec<IssueRecord> = match running {
+        Some(s) => records::sprint_issues(store, &s.id)?,
         _ => Vec::new(),
     };
     let around = Around {
         issues: &all,
+        sprint_issues: &mine,
         pending: &pending,
         paused: status.reason.is_some(),
         times: Times::read(store)?,
@@ -580,8 +579,11 @@ impl Times {
 
 /// What placing an issue reads besides its own record.
 pub(crate) struct Around<'a> {
-    /// Every issue, for what a queued one waits on.
+    /// Every working record, for the places a queued issue waits on.
     pub(crate) issues: &'a [IssueRecord],
+    /// The issues of the placed record's sprint, those whose work ended included, for the
+    /// dependencies a queued issue waits on.
+    pub(crate) sprint_issues: &'a [IssueRecord],
     pub(crate) pending: &'a [DecisionRecord],
     pub(crate) paused: bool,
     pub(crate) times: Times,
@@ -591,6 +593,7 @@ pub(crate) struct Around<'a> {
 pub(crate) fn position(record: &IssueRecord, around: &Around<'_>) -> Position {
     let Around {
         issues: all,
+        sprint_issues,
         pending,
         paused,
         times,
@@ -621,13 +624,9 @@ pub(crate) fn position(record: &IssueRecord, around: &Around<'_>) -> Position {
         feedback: if in_progress { flow.feedback() } else { vec![] },
         on_hold: paused && in_progress,
         since: in_progress.then(|| times.since(key, flow)).flatten(),
-        wait: (section == Section::WaitingToStart).then(|| wait(record, all)),
-        ended_at: ended.and_then(|e| match e {
-            Ending::Merged => record.merged_at.clone(),
-            Ending::Closed | Ending::Dropped | Ending::Canceled | Ending::Held => {
-                times.entered(key).map(str::to_owned)
-            }
-        }),
+        wait: (section == Section::WaitingToStart).then(|| wait(record, all, sprint_issues)),
+        // The run's own end, so an earlier run's page never takes a later run's time.
+        ended_at: ended.and(record.ended_at.clone()),
         ended,
     }
 }
@@ -662,7 +661,8 @@ fn section(stage: &Stage, asked: bool) -> Section {
     }
 }
 
-fn ending(record: &IssueRecord) -> Option<Ending> {
+/// How the record's run ended; `None` while it has not.
+pub(crate) fn ending(record: &IssueRecord) -> Option<Ending> {
     Some(match record.flow.stage {
         Stage::Merged => Ending::Merged,
         Stage::Held => Ending::Held,
@@ -692,10 +692,10 @@ fn ending(record: &IssueRecord) -> Option<Ending> {
     })
 }
 
-/// Why a queued issue has not started: the issues it depends on that are not merged, or else the
-/// issues holding the places.
-fn wait(record: &IssueRecord, all: &[IssueRecord]) -> Wait {
-    let keys = crate::sprint::unmerged_dependencies(record, all);
+/// Why a queued issue has not started: the issues of its sprint it depends on that are not
+/// merged, or else the working issues holding the places.
+fn wait(record: &IssueRecord, all: &[IssueRecord], sprint_issues: &[IssueRecord]) -> Wait {
+    let keys = crate::sprint::unmerged_dependencies(record, sprint_issues);
     if keys.is_empty() {
         Wait::Place {
             held_by: crate::sprint::under_way(all)
@@ -735,10 +735,11 @@ mod tests {
     }
 
     fn served(stage: Stage) -> serde_json::Value {
-        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![]);
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
         record.flow.stage = stage;
         let around = Around {
             issues: &[],
+            sprint_issues: &[],
             pending: &[],
             paused: false,
             times: Times {

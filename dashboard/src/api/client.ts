@@ -67,9 +67,11 @@ const query = (filter: Record<string, string | undefined>): string => {
 
 export const api = {
   overview: (): Promise<Overview> => call('GET', '/overview'),
-  issue: (key: string): Promise<IssueDetail> => call('GET', `/issues/${encodeURIComponent(key)}`),
+  /** One run of the issue: the sprint's, or the working record, else the latest run. */
+  issue: (key: string, sprint?: string | undefined): Promise<IssueDetail> =>
+    call('GET', `/issues/${encodeURIComponent(key)}${query({ sprint })}`),
   sprints: (): Promise<EndedSprint[]> => call('GET', '/sprints'),
-  launches: (filter: { sprint?: string; issue?: string }): Promise<LaunchRow[]> =>
+  launches: (filter: { sprint?: string | undefined; issue?: string }): Promise<LaunchRow[]> =>
     call('GET', `/launches${query(filter)}`),
   /** The recorded events the filter keeps, from line `from` on, or the newest when it is unset. */
   events: (filter: { show?: string; issue?: string; from?: string }): Promise<EventsPage> =>
@@ -84,9 +86,12 @@ export const api = {
   skills: (): Promise<Skills> => call('GET', '/skills'),
   /** The version running, and a newer one installed or released. */
   version: (): Promise<VersionState> => call('GET', '/version'),
-  /** Asks the factory to cancel the issue; it ends on the factory's next pass. */
-  cancelIssue: async (key: string, words: string): Promise<void> => {
-    const request: CancelRequest = { words }
+  /**
+   * Asks the factory to cancel the run of the issue that began at `begunAt`; it ends on the
+   * factory's next pass. A run that ended or another run replaced is refused.
+   */
+  cancelIssue: async (key: string, words: string, begunAt: string): Promise<void> => {
+    const request: CancelRequest = { words, begunAt }
     await send('POST', `/issues/${encodeURIComponent(key)}/cancel`, request)
   },
   saveGoal: async (text: string): Promise<string> =>

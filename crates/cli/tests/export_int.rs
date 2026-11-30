@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use ovenspring_core::flow::Stage;
 use ovenspring_core::item::Status;
 use ovenspring_daemon::issues::IssueRecord;
 use ovenspring_daemon::owner::{
@@ -137,6 +138,16 @@ fn the_download_masks_every_held_credential_and_token_pattern() {
         );
     }
 
+    // The released issue's lines stay in its sprint's download.
+    for kind in ["approval", "decision", "event", "item", "launch"] {
+        assert!(
+            lines
+                .iter()
+                .any(|l| l["type"] == kind && l.to_string().contains("ACME-124")),
+            "{kind} of ACME-124"
+        );
+    }
+
     let issue = request(server.addr, "GET /api/v1/export?scope=issue:ACME-123", None);
     assert_eq!(issue.status, 200);
     assert!(!issue.body.contains("ACME-124"), "{}", issue.body);
@@ -166,7 +177,7 @@ fn an_issues_download_holds_its_filter_failure_whole_and_masked() {
     store
         .write_record(
             "issues/ACME-123.json",
-            &IssueRecord::new("ACME-123", "ACME-123", vec![]),
+            &IssueRecord::new("ACME-123", "ACME-123", vec![], support::SPRINT),
         )
         .unwrap();
     for line in [
@@ -235,22 +246,30 @@ impl ovenspring_server::SetupChecks for NoChecks {
     }
 }
 
-/// Sprint S1 with ACME-123 and ACME-124, each record carrying `secret`: an event, a launch's start
-/// and end, an item with its result and output, a decision and its approval.
+/// Sprint S1 with ACME-123 worked on and ACME-124 merged and moved into the sprint's history, each
+/// record carrying `secret`: an event, a launch's start
+/// and end, an item with its result and output, a decision and its approval. Each line carries the
+/// sprint, as the daemon stamps it.
 fn write_records(store: &Store, secret: &str) {
     for (n, key) in ["ACME-123", "ACME-124"].into_iter().enumerate() {
-        let mut r = IssueRecord::new(key, key, vec![]);
-        r.sprint = Some("S1".into());
-        store
-            .write_record(&format!("issues/{key}.json"), &r)
-            .unwrap();
+        let mut r = IssueRecord::new(key, key, vec![], "S1");
+        // ACME-124's work ended, so its release moved its record into the sprint's history.
+        let path = if key == "ACME-124" {
+            r.flow.stage = Stage::Merged;
+            format!("history/S1/{key}.json")
+        } else {
+            format!("issues/{key}.json")
+        };
+        store.write_record(&path, &r).unwrap();
         let at = |minute: usize| format!("2026-11-21T12:{:02}:00Z", minute + n * 10);
         store
-            .append_event(&json!({"event": "fact", "issue": key, "at": at(1), "note": secret}))
+            .append_event(
+                &json!({"event": "fact", "issue": key, "sprint": "S1", "at": at(1), "note": secret}),
+            )
             .unwrap();
         let item = format!("20261121-1200{n}0-implement-{key}");
         store
-            .append_launch(&json!({"at": at(2), "item": item, "issue": key, "step": "implement", "role": "executor", "cli": "claude", "attempt": 1}))
+            .append_launch(&json!({"at": at(2), "item": item, "issue": key, "sprint": "S1", "step": "implement", "role": "executor", "cli": "claude", "attempt": 1}))
             .unwrap();
         store
             .append_launch(
@@ -267,7 +286,7 @@ fn write_records(store: &Store, secret: &str) {
             id: format!("{key}-merge-1"),
             kind: DecisionKind::Merge,
             issue: Some(key.into()),
-            sprint: None,
+            sprint: Some("S1".into()),
             sha: Some("abcdef1".into()),
             categories: vec![],
             title: "Merge?".into(),

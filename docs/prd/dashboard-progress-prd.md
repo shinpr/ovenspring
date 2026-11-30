@@ -30,6 +30,7 @@ All requirements below are `desired-future`.
   - AC-043: When the owner opens the dashboard, the first screen shows the product goal, states whether the factory is working or paused (with the cause) and whether anything waits on the owner, shows how far the current sprint has come, and lists the sprint's issues with one state each.
   - AC-044: From an issue, the owner can see its outcome and non-goals, its progress, its review findings and how each was answered, links to its pull request and tracker issue, and its launches and cost.
   - AC-045: The owner can list the factory's launches filtered by sprint and issue, and open each one's model, duration, cost and log.
+  - AC-079: After an issue's work in the factory ends, the dashboard still shows what ended sprints and their issues did: each ended sprint's issues with their titles and outcomes, its launches and cost, the issue each event concerns, named by its title in the events page's issue filter and linked from the event to the issue's page, the sprint's and the issue's downloadable records (AC-046), and the ended issue's page (AC-044). When a reopened issue is worked again in a later sprint, each sprint still shows what it did with that issue (source: GH-81).
   - AC-049: Owner decisions are not made in the dashboard; where a decision is pending, the dashboard links to it in Slack. Rewriting the product goal (AC-056), canceling an issue (AC-067) and changing settings are not such decisions.
 
 - [ ] **Dashboard themes and local access**

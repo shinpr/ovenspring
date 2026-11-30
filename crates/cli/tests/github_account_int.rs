@@ -220,7 +220,8 @@ fn the_factorys_commits_and_push_carry_the_token_account_while_the_owners_helper
     let marker = env.dir.path().join("owner-helper-called");
     owners_settings(&env, &fixture.url, &marker);
     let mut d = daemon_connected_to(&env, &fixture.url);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     let worktree = d.store().worktree("ACME-123");
     run_until(&mut d, 60, |_| {}, |_| worktree.join(".git").exists());
     assert_eq!(
@@ -367,7 +368,8 @@ fn an_origin_changed_while_the_daemon_runs_stops_the_issue_instead_of_retrying_a
     env.add_branch("develop");
     env.script_agents(&Value::Object(straight("ACME-123")));
     let mut d = daemon_connected_to(&env, env.origin.to_str().unwrap());
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     let elsewhere = env.dir.path().join("elsewhere.git");
     git(
         env.dir.path(),
@@ -423,7 +425,8 @@ fn a_token_github_refuses_stops_the_issue_instead_of_retrying_as_unreachable() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,

@@ -4,6 +4,9 @@ import type { EndedSprint, IssueDetail, LaunchDetail, LaunchRow } from '../api/t
 
 export const inReview: IssueDetail = {
   key: 'ACME-141',
+  sprint: '20261121-0905',
+  live: true,
+  begunAt: '2026-11-21T09:05:30Z',
   title: 'Search products by their attributes',
   tracker: 'https://linear.app/acme/issue/ACME-141',
   pullRequest: 'https://github.com/acme/shop/pull/88',
@@ -177,9 +180,11 @@ export const ended: EndedSprint[] = [
       },
     ],
     agreements: ['common.md'],
-    merged: ['ACME-120', 'ACME-121'],
-    dropped: [],
-    held: ['ACME-125'],
+    issues: [
+      { key: 'ACME-120', title: 'Show why an order is late', ending: 'merged' },
+      { key: 'ACME-121', title: 'Name the carrier of a late order', ending: 'merged' },
+      { key: 'ACME-125', title: 'Email the shopper when an order is late', ending: 'held' },
+    ],
     launches: 38,
     costUsd: 9.8,
     uncosted: 12,

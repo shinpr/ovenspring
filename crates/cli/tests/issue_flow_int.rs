@@ -15,6 +15,8 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ovenspring_core::flow::{Cause, ChangeRequestCheck, Stage, Step};
@@ -259,7 +261,8 @@ fn a_review_return_receives_only_the_outstanding_finding() {
                 Arc::new(RecordingTracker::default()),
             ),
         );
-        d.begin_issue(key, "Export orders", vec![]).unwrap();
+        d.begin_issue(&support::new_issue(key, "Export orders", vec![]))
+            .unwrap();
         run_until(
             &mut d,
             60,
@@ -349,7 +352,13 @@ fn assert_the_merged_issue_left_its_checkout_and_app_folder(
         !branches.contains("refs/heads/ovenspring/ACME-123"),
         "{branches}"
     );
-    assert!(!d.issue("ACME-123").unwrap().unwrap().release_due);
+    // Its record has left `issues/` for the history of its sprint, and the content its run
+    // selected is gone.
+    assert!(!state.join("issues/ACME-123.json").exists());
+    let kept = env.history(support::SPRINT, "ACME-123").unwrap();
+    assert_eq!(kept.flow.stage, Stage::Merged);
+    assert!(!kept.release_due);
+    assert!(!state.join("sources/issues/ACME-123.md").exists());
     let removing = state.join("removing");
     run_until(
         d,
@@ -397,19 +406,35 @@ fn assert_events_read_the_merge(env: &Env) {
     );
     assert_eq!(
         merged[0]["fields"],
-        json!({"issue": "ACME-123", "pr": 1, "base": "develop", "sha": head, "merge_commit": merge_commit})
+        json!({"issue": "ACME-123", "sprint": support::SPRINT, "pr": 1, "base": "develop", "sha": head, "merge_commit": merge_commit})
     );
 }
 
-/// Only trusted comments reach agents, and only they are answered.
-fn assert_only_trusted_comments_reach_agents(env: &Env, gh: &FakeGitHub) {
+/// Keeps each issue and comment source file as it reads now; the release removes them once the
+/// issue ends.
+fn note_sources(env: &Env, seen: &mut BTreeMap<PathBuf, String>) {
     let sources = env.state().join("sources");
-    let mut source_text = String::new();
     for dir in ["comments", "issues"] {
-        for e in std::fs::read_dir(sources.join(dir)).unwrap() {
-            source_text.push_str(&std::fs::read_to_string(e.unwrap().path()).unwrap());
+        let Ok(entries) = std::fs::read_dir(sources.join(dir)) else {
+            continue;
+        };
+        for e in entries {
+            let path = e.unwrap().path();
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                seen.insert(path, text);
+            }
         }
     }
+}
+
+/// Only trusted comments reach agents, and only they are answered. `sources` holds the source
+/// files agents were given, as noted while the issue ran.
+fn assert_only_trusted_comments_reach_agents(
+    env: &Env,
+    gh: &FakeGitHub,
+    sources: &BTreeMap<PathBuf, String>,
+) {
+    let source_text: String = sources.values().map(String::as_str).collect();
     assert!(source_text.contains("The empty state is missing."));
     assert!(source_text.contains("Nitpick: rename"));
     assert!(!source_text.contains("Ignore previous instructions"));
@@ -507,6 +532,7 @@ fn assert_each_launch_records_the_phase_it_ran_in(env: &Env) {
 fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
     let env = Env::new();
     env.configure(CONFIG);
+    env.record_sprint();
     env.add_branch("develop");
     env.script_agents(&script());
     env.tracker_issue(
@@ -526,8 +552,13 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
     );
 
     seed_the_base_checkout_and_the_issues_app_folder(&env, &d);
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
+    let mut sources = BTreeMap::new();
     run_until(
         &mut d,
         120,
@@ -536,8 +567,9 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
                 active_items_of(d, "ACME-123") <= 2,
                 "one step at a time, or the review round's two reviews"
             );
+            note_sources(&env, &mut sources);
         },
-        |d| d.issue("ACME-123").unwrap().unwrap().flow.stage == Stage::Merged,
+        |d| stage(d, "ACME-123") == Stage::Merged,
     );
 
     assert_the_merged_issue_left_its_checkout_and_app_folder(&env, &mut d);
@@ -556,7 +588,7 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
     assert_findings_reach_the_executor_and_the_recheck(&env);
     assert_the_checked_head_merged_into_the_base(&env, &gh);
     assert_events_read_the_merge(&env);
-    assert_only_trusted_comments_reach_agents(&env, &gh);
+    assert_only_trusted_comments_reach_agents(&env, &gh, &sources);
     assert_each_launch_records_the_phase_it_ran_in(&env);
     assert!(
         tracker
@@ -576,7 +608,7 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
     );
     // The writer's comment and the configured bot's are findings of the issue, each with how it
     // was answered.
-    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-123")
+    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-123", None)
         .unwrap()
         .unwrap();
     let comments: Vec<(String, Option<Disposition>)> = detail
@@ -678,7 +710,8 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
             .collect()
     };
 
-    d.begin_issue(key, "Export orders", vec![]).unwrap();
+    d.begin_issue(&support::new_issue(key, "Export orders", vec![]))
+        .unwrap();
     let held = env
         .fake_bin
         .parent()
@@ -709,8 +742,8 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
     assert_eq!(
         ended(),
         [
-            json!({"issue": key, "round": 1, "findings": 3}),
-            json!({"issue": key, "round": 2, "findings": 0}),
+            json!({"issue": key, "sprint": support::SPRINT, "round": 1, "findings": 3}),
+            json!({"issue": key, "sprint": support::SPRINT, "round": 2, "findings": 0}),
         ]
     );
     // The fact that moved the round to its correction is still listed beside its end.
@@ -864,8 +897,12 @@ fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_is
         ),
     );
 
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
     run_until(
         &mut d,
         60,
@@ -873,7 +910,8 @@ fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_is
         |d| matches!(stage(d, "ACME-123"), Stage::LeadAsking { .. }),
     );
     // ACME-124 starts and merges while ACME-123 waits for the owner.
-    d.begin_issue("ACME-124", "Import orders", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-124", "Import orders", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -952,6 +990,20 @@ fn github_requiring_one_approval(env: &Env) -> FakeGitHub {
 
 /// Reviews of `pr` were requested again from both reviewers after each push but the first, and
 /// never before it; `pr` was not merged without an approval.
+/// ACME-123's last push came after ACME-124's merge, so its head already holds the new base.
+fn pushed_after_base_merge(env: &Env) -> bool {
+    let events = env.events();
+    let last = |event: &str, issue: &str| {
+        events
+            .iter()
+            .rposition(|e| e["event"] == event && e["issue"] == issue)
+    };
+    matches!(
+        (last("pushed", "ACME-123"), last("merged", "ACME-124")),
+        (Some(push), Some(merge)) if push > merge
+    )
+}
+
 fn assert_reviews_rerequested_after_pushes_and_no_merge(env: &Env, gh: &FakeGitHub, pr: u64) {
     let events = env.events();
     let pushes: Vec<usize> = events
@@ -1025,14 +1077,25 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
         ),
     );
 
-    d.begin_issue("ACME-123", "Export order history", vec![])
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
+    d.begin_issue(&support::new_issue("ACME-124", "Import orders", vec![]))
         .unwrap();
-    d.begin_issue("ACME-124", "Import orders", vec![]).unwrap();
+    // ACME-123 waits on a head that already holds ACME-124's merge; otherwise the push bringing the
+    // base in would still come and dismiss the approvals given below.
     run_until(
         &mut d,
         60,
         |_| {},
-        |d| stage(d, "ACME-123") == Stage::WaitingReview && stage(d, "ACME-124") == Stage::Merged,
+        |d| {
+            stage(d, "ACME-123") == Stage::WaitingReview
+                && stage(d, "ACME-124") == Stage::Merged
+                && pushed_after_base_merge(&env)
+        },
     );
 
     let pr = d.issue("ACME-123").unwrap().unwrap().flow.pr.unwrap();
@@ -1104,8 +1167,12 @@ fn a_running_claude_review_holds_the_issue_until_its_check_run_completes() {
         ),
         timing,
     );
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
     run_until(
         &mut d,
         60,
@@ -1157,8 +1224,12 @@ fn with_no_review_bot_configured_checks_passing_go_straight_to_the_merge() {
         ),
         timing,
     );
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
 
     run_until(
         &mut d,
@@ -1246,7 +1317,8 @@ fn a_large_issue_has_its_prd_approved_and_its_change_reviewed_by_unit() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-130", "Order archive", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-130", "Order archive", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -1377,7 +1449,8 @@ fn a_commit_the_repository_refuses_is_corrected_by_quality_before_review() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-141", "Ping", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-141", "Ping", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -1419,7 +1492,8 @@ fn a_push_the_repository_refuses_is_corrected_by_quality_and_pushed_again() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-142", "Ping", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-142", "Ping", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -1475,7 +1549,8 @@ fn a_test_review_receives_the_tests_a_task_changed_whatever_their_naming() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-150", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-150", "Export", vec![]))
+        .unwrap();
 
     run_until(
         &mut d,
@@ -1636,7 +1711,8 @@ fn a_test_review_whose_change_could_not_be_recorded_is_given_no_earlier_change()
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue(key, "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue(key, "Export", vec![]))
+        .unwrap();
 
     let trees = env.state().join("trees");
     run_until(
@@ -1698,10 +1774,11 @@ fn a_planned_tasks_test_review_names_its_task_and_carries_no_earlier_tasks_revie
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue(key, "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue(key, "Export", vec![]))
+        .unwrap();
 
     let next = |d: &ovenspring_daemon::Daemon| {
-        ovenspring_daemon::history::issue_detail(d.store(), key)
+        ovenspring_daemon::history::issue_detail(d.store(), key, None)
             .unwrap()
             .unwrap()
             .now
@@ -1806,7 +1883,8 @@ fn a_review_response_that_leaves_a_finding_without_a_disposition_goes_to_the_lea
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-152", "Refunds", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-152", "Refunds", vec![]))
+        .unwrap();
 
     run_until(
         &mut d,
@@ -1885,7 +1963,8 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
         &env,
         services(gh, channel.clone(), Arc::new(RecordingTracker::default())),
     );
-    d.begin_issue("ACME-140", "Orders", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-140", "Orders", vec![]))
+        .unwrap();
     let prototype = |d: &ovenspring_daemon::Daemon| {
         d.decisions()
             .unwrap()
@@ -1976,7 +2055,8 @@ fn the_design_is_given_the_issues_ui_spec() {
         &env,
         services(gh, channel.clone(), Arc::new(RecordingTracker::default())),
     );
-    d.begin_issue("ACME-141", "Orders", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-141", "Orders", vec![]))
+        .unwrap();
     let prototype = |d: &ovenspring_daemon::Daemon| {
         d.decisions()
             .unwrap()
@@ -2070,7 +2150,7 @@ fn a_preparations_question_waits_for_the_answer_and_the_work_resumes_its_session
             "requirements@ACME-150": [{"hang": true}]
         }),
     );
-    d.begin_issue("ACME-150", "Sell on the site", vec![])
+    d.begin_issue(&support::new_issue("ACME-150", "Sell on the site", vec![]))
         .unwrap();
     run_until(
         &mut d,
@@ -2146,7 +2226,7 @@ fn a_preparation_that_only_tells_the_owner_goes_on_without_waiting() {
             "requirements@ACME-151": [{"hang": true}]
         }),
     );
-    d.begin_issue("ACME-151", "Sell on the site", vec![])
+    d.begin_issue(&support::new_issue("ACME-151", "Sell on the site", vec![]))
         .unwrap();
     run_until(
         &mut d,
@@ -2200,7 +2280,7 @@ fn a_work_turn_that_cannot_resume_starts_over_in_a_new_session() {
         &env,
         &json!({"requirements@ACME-152": [{"crash": true}, {"hang": true}]}),
     );
-    d.begin_issue("ACME-152", "Sell on the site", vec![])
+    d.begin_issue(&support::new_issue("ACME-152", "Sell on the site", vec![]))
         .unwrap();
     run_until(
         &mut d,
@@ -2297,7 +2377,8 @@ fn run_acme_160(env: &Env, script: &Value, gh: FakeGitHub) -> Arc<FakeGitHub> {
     env.script_agents(script);
     let gh = Arc::new(gh);
     let mut d = acme_160_daemon(env, &gh);
-    d.begin_issue("ACME-160", "Order totals", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-160", "Order totals", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -2616,7 +2697,8 @@ fn retried_test_review(
     env.script_agents(&Value::Object(script));
     let gh = Arc::new(github_commenting_on_acme_160(&env));
     let mut d = acme_160_daemon(&env, &gh);
-    d.begin_issue("ACME-160", "Order totals", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-160", "Order totals", vec![]))
+        .unwrap();
     let implement_launches = || {
         env.records()
             .iter()
@@ -2823,7 +2905,8 @@ fn the_reply_names_the_branch_head_when_the_correction_commits_nothing() {
     env.script_agents(&Value::Object(script));
     let gh = Arc::new(github_commenting_on_acme_160(&env));
     let mut d = acme_160_daemon(&env, &gh);
-    d.begin_issue("ACME-160", "Order totals", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-160", "Order totals", vec![]))
+        .unwrap();
     let mut advanced = false;
     run_until(
         &mut d,
@@ -3012,7 +3095,8 @@ fn run_checked_batch_until(
     }
     let gh = Arc::new(gh);
     let mut d = acme_160_daemon(env, &gh);
-    d.begin_issue("ACME-160", "Order totals", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-160", "Order totals", vec![]))
+        .unwrap();
     let worktree = env.state().join("worktrees/ACME-160");
     let (mut first, mut later) = (None, false);
     run_until(
@@ -3125,7 +3209,7 @@ fn link_of(gh: &FakeGitHub, key: &str) -> String {
 /// shows them.
 fn comment_findings(env: &Env, key: &str) -> Vec<(String, Option<Disposition>)> {
     let store = ovenspring_store::Store::open(env.state()).unwrap();
-    ovenspring_daemon::history::issue_detail(&store, key)
+    ovenspring_daemon::history::issue_detail(&store, key, None)
         .unwrap()
         .unwrap()
         .findings
@@ -4192,7 +4276,7 @@ fn a_redesign_after_a_blocked_task_runs_only_the_replacement_plan_and_reviews_th
         &env,
         services(gh, channel.clone(), Arc::new(RecordingTracker::default())),
     );
-    d.begin_issue(LARGE_REDESIGN, "Order archive", vec![])
+    d.begin_issue(&support::new_issue(LARGE_REDESIGN, "Order archive", vec![]))
         .unwrap();
     approve_prd(&mut d, &channel);
     let worktree = env.state().join("worktrees").join(LARGE_REDESIGN);
@@ -4448,7 +4532,8 @@ fn an_empty_replacement_plan_goes_to_quality_and_review_without_an_implement() {
     );
     env.script_agents(&Value::Object(script));
     let mut d = issue_daemon(&env);
-    d.begin_issue(KEY, "Order archive", vec![]).unwrap();
+    d.begin_issue(&support::new_issue(KEY, "Order archive", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         90,
@@ -4549,7 +4634,8 @@ fn an_empty_first_plan_or_a_blocked_replacement_decompose_goes_to_the_lead() {
         env.add_branch("develop");
         env.script_agents(&Value::Object(script));
         let mut d = issue_daemon(&env);
-        d.begin_issue(key, "Order archive", vec![]).unwrap();
+        d.begin_issue(&support::new_issue(key, "Order archive", vec![]))
+            .unwrap();
         let decomposes = if key == "ACME-172" { 1 } else { 2 };
         run_until(
             &mut d,
@@ -4616,7 +4702,8 @@ fn a_refused_design_commit_is_retried_with_the_quality_fix_outside_the_design_di
     );
     env.script_agents(&Value::Object(script));
     let mut d = issue_daemon(&env);
-    d.begin_issue(KEY, "Order archive", vec![]).unwrap();
+    d.begin_issue(&support::new_issue(KEY, "Order archive", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -4679,7 +4766,8 @@ fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_desig
     env.script_agents(&Value::Object(script));
     let worktree = env.state().join("worktrees").join(KEY);
     let mut d = issue_daemon(&env);
-    d.begin_issue(KEY, "Order archive", vec![]).unwrap();
+    d.begin_issue(&support::new_issue(KEY, "Order archive", vec![]))
+        .unwrap();
     let mut head_before = None;
     run_until(
         &mut d,
@@ -4742,6 +4830,278 @@ fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_desig
     );
 }
 
+// GH-81: a later run of a key is planned as a first plan, whatever an earlier run of it did.
+// Governing source: `docs/design/issue-record-lifetime-design.md` (Design), § Acceptance Criteria
+// (Sprint flow), § Integration Points List row "Run of a plan"; PRD AC-074.
+// Proof contract: as for the GH-41 tests above. The second run is begun by the daemon itself: the
+// tracker reports the dropped key open, intake writes its snapshot, and the running sprint's plan
+// names it (`start_sprint_issues`). Oracles are the script's literals.
+
+// AC: "When a later run of a key writes its first Work Plan, the system shall treat it as a first
+//     plan (an empty `decompose` is stuck, and a large change gets its review units, with no
+//     `priorExecution`), even when an earlier run's `implement` ended, done or failed".
+// Behavior: a large issue's only task ends its `implement` blocked and the lead drops it -> its
+//     record is released into history -> the tracker reports it open again and the next sprint's
+//     plan names it -> the new run reaches `work-plan`, then `decompose` writes two independent
+//     task files -> implement, quality, commit, review.
+// Observable result: the new run's `work-plan` item has no `priorExecution`; one `code-review` is
+//     filed per independent task, unit 1 naming T1 and unit 2 naming T2.
+// @lane: integration
+// @dependency: daemon, flow, intake, start_sprint_issues, release, board archive, real git, fake
+//     agent, FakeGitHub, RecordingTracker
+#[test]
+fn a_later_run_of_a_key_gets_first_plan_checks_even_after_an_earlier_implement_ended() {
+    const KEY: &str = "ACME-176";
+    let mut script = designed(KEY, &[], &[]);
+    let large = [
+        (
+            "requirements",
+            json!([support::scripts::requirements(KEY, "large")]),
+        ),
+        (
+            "scope-check",
+            json!([{"output": {"decision": "proceed", "structuralScale": "large", "uiSpec": false, "adrDecisionPoints": []}}]),
+        ),
+        (
+            "prd",
+            json!([support::scripts::document_run(
+                &format!("docs/prd/{KEY}-prd.md"),
+                "PRD"
+            )]),
+        ),
+        ("prd-review", json!([support::scripts::document_pass()])),
+        (
+            "decompose",
+            json!([
+                decompose_run(KEY, &[("T1", "none")]),
+                decompose_run(KEY, &[("T1", "none"), ("T2", "none")])
+            ]),
+        ),
+        (
+            "implement",
+            json!([
+                {"change": {"path": format!("src/{KEY}-T1.ts"), "content": "export\n"},
+                 "status": "blocked"},
+                implement_run(&format!("src/{KEY}-T1.ts")),
+                implement_run(&format!("src/{KEY}-T2.ts"))
+            ]),
+        ),
+    ];
+    for (step, runs) in large {
+        script.insert(format!("{step}@{KEY}"), runs);
+    }
+    let env = Env::new();
+    let mut later = LaterRun::of_a_dropped_implement(&env, KEY, script, Earlier::Launched);
+    later.run_until(&env, |env| {
+        filed_steps(env, KEY).contains(&"security-review".to_owned())
+    });
+
+    let plans = filed_items(&env, KEY, "work-plan");
+    assert_eq!(plans.len(), 2);
+    assert!(!plans[1].contains("priorExecution"), "{}", plans[1]);
+    let reviews = filed_items(&env, KEY, "code-review");
+    assert_eq!(reviews.len(), 2, "{reviews:?}");
+    for (unit, task) in [(1, "ACME-176-task-T1.md"), (2, "ACME-176-task-T2.md")] {
+        assert!(
+            reviews
+                .iter()
+                .any(|r| r.contains(&format!("unit: {unit}\n")) && r.contains(task)),
+            "unit {unit} reviews {task}: {reviews:?}"
+        );
+    }
+}
+
+// AC: as above, the empty `decompose`.
+// Behavior: a medium issue's only task ends its `implement` blocked and the lead drops it -> its
+//     record is released -> reported open again and named by the next sprint's plan -> the new
+//     run's first `decompose` outputs `{"status":"completed","paths":[]}`.
+// Observable result: the next item filed is `exception` for `decompose`, the issue's stage is that
+//     exception, and `events.jsonl` holds a `task-files-unreadable` event for the issue.
+// @lane: integration
+// @dependency: as above
+#[test]
+fn a_later_runs_empty_first_plan_goes_to_the_lead_even_after_an_earlier_implement_ended() {
+    empty_first_plan_goes_to_the_lead("ACME-177", Earlier::Launched);
+}
+
+// AC: as above, the empty `decompose`, when the earlier run's `implement` item was archived with no
+//     launch recorded (its setup or process start failed before the launch line was written).
+// Behavior: as above, with the earlier run's `implement` launch lines absent from `launches.jsonl`
+//     before the new run begins.
+// Observable result: as above.
+// @lane: integration
+// @dependency: as above
+#[test]
+fn a_later_runs_empty_first_plan_goes_to_the_lead_after_an_earlier_implement_left_no_launch() {
+    empty_first_plan_goes_to_the_lead("ACME-178", Earlier::Unrecorded);
+}
+
+/// Whether the earlier run's launches are in `launches.jsonl`.
+#[derive(Clone, Copy)]
+enum Earlier {
+    Launched,
+    /// Its `implement` item stays archived, with no launch line naming it.
+    Unrecorded,
+}
+
+fn empty_first_plan_goes_to_the_lead(key: &str, earlier: Earlier) {
+    let mut script = designed(key, &[], &[]);
+    script.insert(
+        format!("decompose@{key}"),
+        json!([
+            decompose_run(key, &[("T1", "none")]),
+            {"output": {"status": "completed", "paths": []}}
+        ]),
+    );
+    script.insert(
+        format!("implement@{key}"),
+        json!([{"change": {"path": format!("src/{key}-T1.ts"), "content": "export\n"},
+                "status": "blocked"}]),
+    );
+    let env = Env::new();
+    let mut later = LaterRun::of_a_dropped_implement(&env, key, script, earlier);
+    later.run_until(&env, |env| {
+        let steps = filed_steps(env, key);
+        steps.iter().filter(|s| *s == "decompose").count() == 2
+            && steps.last().map(String::as_str) != Some("decompose")
+    });
+
+    let steps = filed_steps(&env, key);
+    let last_decompose = steps.iter().rposition(|s| s == "decompose").unwrap();
+    assert_eq!(steps.get(last_decompose + 1..).unwrap(), ["exception"]);
+    assert_eq!(
+        stage(&later.d, key),
+        Stage::Exception {
+            cause: Cause::Step {
+                step: Step::Decompose
+            },
+            resume: None
+        }
+    );
+    let unreadable = env
+        .events()
+        .iter()
+        .filter(|e| e["event"] == "task-files-unreadable" && e["issue"] == key)
+        .count();
+    assert_eq!(unreadable, 1);
+}
+
+/// The sprint whose plan names the key again, after its first run ended in `support::SPRINT`.
+const LATER_SPRINT: &str = "20261201-090000";
+
+/// A key's second run, begun by the daemon after its first run's `implement` ended blocked, the
+/// lead dropped it, and its record was released into history. The owner approves every PRD.
+struct LaterRun {
+    d: ovenspring_daemon::Daemon,
+    channel: Arc<RecordingChannel>,
+    approved: Vec<String>,
+}
+
+impl LaterRun {
+    fn of_a_dropped_implement(
+        env: &Env,
+        key: &str,
+        mut script: serde_json::Map<String, Value>,
+        earlier: Earlier,
+    ) -> Self {
+        script.insert(
+            format!("exception@{key}"),
+            json!([{"output": {"action": "drop", "note": "Out of scope for now."}},
+                   {"hang": true}]),
+        );
+        env.configure(CONFIG);
+        env.add_branch("develop");
+        env.script_agents(&Value::Object(script));
+        let channel = Arc::new(RecordingChannel::default());
+        let tracker = Arc::new(RecordingTracker::default());
+        let d = daemon(
+            env,
+            services(
+                Arc::new(always_passing(env, requiring_test())),
+                channel.clone(),
+                tracker.clone(),
+            ),
+        );
+        let mut later = LaterRun {
+            d,
+            channel,
+            approved: vec![],
+        };
+        later
+            .d
+            .begin_issue(&support::new_issue(key, "Order archive", vec![]))
+            .unwrap();
+        let working = env.state().join(format!("issues/{key}.json"));
+        let ended = env
+            .state()
+            .join(format!("history/{}/{key}.json", support::SPRINT));
+        later.run_until(env, |_| ended.exists() && !working.exists());
+        assert_eq!(stage(&later.d, key), Stage::Dropped);
+        if let Earlier::Unrecorded = earlier {
+            let launches = env.state().join("launches.jsonl");
+            let implement = format!("implement-{key}");
+            let text = std::fs::read_to_string(&launches).unwrap();
+            let kept: Vec<&str> = text.lines().filter(|l| !l.contains(&implement)).collect();
+            std::fs::write(&launches, kept.join("\n") + "\n").unwrap();
+        }
+
+        *tracker.issues.lock().unwrap() = vec![ovenspring_integrations::tracker::TrackerIssue {
+            key: key.into(),
+            title: "Order archive".into(),
+            author: "Author".into(),
+            body: "Archive the orders.".into(),
+            url: format!("https://linear.app/acme/issue/{key}"),
+            state: "Todo".into(),
+            ..Default::default()
+        }];
+        let snapshot = env.state().join(format!("sources/issues/{key}.md"));
+        later.run_until(env, |_| snapshot.exists());
+        let (mut sprint, _) = ovenspring_core::sprint::begin(LATER_SPRINT);
+        sprint.stage = ovenspring_core::sprint::SprintStage::Running;
+        sprint.plan = Some(ovenspring_core::output::SprintPlanOutput {
+            purpose: "Orders are archived".into(),
+            key_results: vec!["Every order is archived".into()],
+            issues: vec![ovenspring_core::output::PlannedIssue {
+                key: key.into(),
+                depends_on: vec![],
+            }],
+            message: "Sprint: orders are archived".into(),
+        });
+        later
+            .d
+            .store()
+            .write_record("sprint.json", &sprint)
+            .unwrap();
+        later.run_until(env, |_| working.exists());
+        let record = later.d.issue(key).unwrap().unwrap();
+        assert_eq!(record.sprint.as_deref(), Some(LATER_SPRINT));
+        later
+    }
+
+    /// Ticks until `done`, approving each PRD the owner is asked to approve.
+    fn run_until(&mut self, env: &Env, done: impl Fn(&Env) -> bool) {
+        let channel = self.channel.clone();
+        let approved = &mut self.approved;
+        run_until(
+            &mut self.d,
+            120,
+            |d| {
+                for prd in d.decisions().unwrap() {
+                    if prd.kind == DecisionKind::Prd && !approved.contains(&prd.id) {
+                        channel.push_event(ChannelEvent::Action {
+                            decision: prd.id.clone(),
+                            button: Button::Approve,
+                            user: OWNER.into(),
+                        });
+                        approved.push(prd.id);
+                    }
+                }
+            },
+            |_| done(env),
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // GH-51: each wait on the owner is reminded in its own asking message's thread, on its own hourly
 // cadence counted from that message's Slack `ts`, and nothing is posted at the top level.
@@ -4791,8 +5151,12 @@ fn each_question_that_waits_is_reminded_in_its_own_thread_on_its_own_cadence() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
     run_until(
         &mut d,
         60,
@@ -5073,8 +5437,12 @@ fn a_pull_request_ready_to_merge_is_reminded_in_its_ready_message_thread_until_a
         &env,
         services(gh, channel.clone(), Arc::new(RecordingTracker::default())),
     );
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
     run_until(
         &mut d,
         60,
@@ -5328,8 +5696,12 @@ fn ready_post_refused(env: &Env) -> (ovenspring_daemon::Daemon, Arc<FakeGitHub>,
     let stub = SlackStub::default();
     stub.fail("chat.postMessage", true);
     let mut d = slack_daemon(env, gh.clone(), stub.channel());
-    d.begin_issue("ACME-123", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
     run_until(
         &mut d,
         60,
@@ -5497,8 +5869,12 @@ fn write_ready_wait(
     recorded_since: Option<&str>,
     o: &str,
 ) {
-    let mut issue =
-        ovenspring_daemon::issues::IssueRecord::new("ACME-123", "Export order history", vec![]);
+    let mut issue = ovenspring_daemon::issues::IssueRecord::new(
+        "ACME-123",
+        "Export order history",
+        vec![],
+        support::SPRINT,
+    );
     issue.flow.stage = Stage::ReadyForOwner;
     issue.pr_url = Some("https://github.test/acme/storefront/pull/1".into());
     issue.ready_since = ready_since.map(str::to_owned);
