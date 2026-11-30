@@ -43,7 +43,13 @@ fn merges(gh: &FakeGitHub) -> Vec<String> {
 }
 
 fn pr_of(d: &ovenspring_daemon::Daemon, key: &str) -> u64 {
-    d.issue(key).unwrap().unwrap().flow.pr.unwrap()
+    d.issue(key)
+        .unwrap()
+        .or_else(|| support::scripts::history_entry(d, key))
+        .unwrap()
+        .flow
+        .pr
+        .unwrap()
 }
 
 fn requiring_one_approval(env: &Env) -> FakeGitHub {
@@ -87,7 +93,8 @@ fn a_persons_commit_pushed_while_the_issue_waits_is_judged_by_the_gate_and_merge
     env.script_agents(&Value::Object(straight("ACME-123")));
     let gh = Arc::new(requiring_one_approval(&env));
     let mut d = in_daemon(&env, &gh);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -143,7 +150,8 @@ fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
     env.script_agents(&Value::Object(script));
     let gh = Arc::new(always_passing(&env, requiring_test()));
     let mut d = in_daemon(&env, &gh);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -209,8 +217,10 @@ fn a_pull_request_merged_or_closed_by_a_person_while_ci_runs_moves_the_issue_on(
         Box::new(|_| vec![("test".to_owned(), CheckState::Pending)]),
     ));
     let mut d = in_daemon(&env, &gh);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
-    d.begin_issue("ACME-124", "Import", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -275,7 +285,8 @@ fn held_for_owner(env: &Env) -> Held {
     let channel = Arc::new(RecordingChannel::default());
     let tracker = Arc::new(RecordingTracker::default());
     let mut d = daemon(env, services(gh.clone(), channel.clone(), tracker.clone()));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -382,7 +393,8 @@ fn a_head_github_has_not_caught_up_with_is_not_taken_as_someone_elses() {
     env.script_agents(&Value::Object(straight("ACME-123")));
     let gh = Arc::new(requiring_one_approval(&env));
     let mut d = in_daemon(&env, &gh);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -435,7 +447,8 @@ fn a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree() {
     gh.permissions.insert("acme-dev".into(), Permission::Write);
     let gh = Arc::new(gh);
     let mut d = in_daemon(&env, &gh);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,

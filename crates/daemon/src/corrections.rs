@@ -257,21 +257,49 @@ fn owner_words(c: &Conversation, message: &Turn) -> String {
 impl Daemon {
     /// What a turn may act on: every open question that takes a text answer, and every issue
     /// that has not ended, since the owner can name another issue than the thread's. The thread's
-    /// own issue is shown even when it has ended, so the turn can tell the owner so.
-    pub(crate) fn expose(&self, subject: Option<&Subject>) -> Result<Exposed, DaemonError> {
-        let records: Vec<IssueRecord> = self
-            .issues()?
-            .into_iter()
-            .filter(|r| {
-                !r.flow.stage.has_ended() || subject == Some(&Subject::Issue(r.key().to_owned()))
-            })
-            .collect();
+    /// own issue is shown as the run its root, posted at `root_ts`, was about, even when that run
+    /// has ended, so the turn can tell the owner so, with that run's record. Words written about
+    /// one run do not reach another: when that run is not the working record, neither the later run
+    /// of the key nor a question it asks is shown.
+    pub(crate) fn expose(
+        &self,
+        subject: Option<&Subject>,
+        root_ts: &str,
+    ) -> Result<Exposed, DaemonError> {
+        let own = match subject {
+            Some(Subject::Issue(key)) => {
+                let posted = crate::owner::delivered_at(root_ts);
+                Some((key, crate::records::run_at(&self.store, key, posted)?))
+            }
+            _ => None,
+        };
         let items = self.issue_items()?;
-        let issues = records.iter().map(|r| self.view_of(r, &items)).collect();
+        let mut issues: Vec<IssueView> = self
+            .issues()?
+            .iter()
+            .filter(|r| {
+                !r.flow.stage.has_ended() && own.as_ref().is_none_or(|(key, _)| r.key() != *key)
+            })
+            .map(|r| self.view_of(r, &record_path(r.key()), &items))
+            .collect();
+        // The key whose later run this thread does not reach.
+        let mut earlier_run = None;
+        if let Some((key, run)) = &own {
+            match run {
+                Some((path, record)) => {
+                    if *path != record_path(key) {
+                        earlier_run = Some(key.as_str());
+                    }
+                    issues.push(self.view_of(record, path, &items));
+                }
+                None => earlier_run = Some(key.as_str()),
+            }
+        }
         let decisions = self
             .decisions()?
             .into_iter()
             .filter(|d| reply_reaches(d).is_some())
+            .filter(|d| earlier_run.is_none() || d.issue.as_deref() != earlier_run)
             .map(|d| ShownDecision {
                 decision: d.id,
                 issue: d.issue,
@@ -294,7 +322,8 @@ impl Daemon {
         Ok(items)
     }
 
-    fn view_of(&self, record: &IssueRecord, items: &[(String, Item)]) -> IssueView {
+    /// `record` as a turn is shown it, read from `file` under the state directory.
+    fn view_of(&self, record: &IssueRecord, file: &str, items: &[(String, Item)]) -> IssueView {
         let key = record.key();
         let stage = &record.flow.stage;
         let mut assignments = Vec::new();
@@ -344,12 +373,7 @@ impl Daemon {
             title: record.title.clone(),
             stage: stage.clone(),
             head: record.pushed_sha.clone(),
-            record: self
-                .store
-                .root()
-                .join(record_path(key))
-                .display()
-                .to_string(),
+            record: self.store.root().join(file).display().to_string(),
             assignments,
             revisions,
         }
@@ -362,8 +386,8 @@ impl Daemon {
             return Ok(true);
         };
         let shown = exposed.issues.iter().find(|v| v.issue == key);
-        let now = match self.issue(key)? {
-            Some(record) => Some(self.view_of(&record, &self.issue_items()?)),
+        let now = match crate::records::run_at(&self.store, key, None)? {
+            Some((file, record)) => Some(self.view_of(&record, &file, &self.issue_items()?)),
             None => None,
         };
         Ok(shown.is_some() && shown == now.as_ref())

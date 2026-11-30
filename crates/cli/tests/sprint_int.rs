@@ -33,7 +33,9 @@ use support::fake_github::FakeGitHub;
 use support::git_http::GitHttp;
 use support::recording::RecordingTracker;
 use support::recording::{RecordingChannel, Sent};
-use support::scripts::{always_passing, implement_run, requiring_test, stage, straight};
+use support::scripts::{
+    always_passing, history_entry, implement_run, requiring_test, stage, straight,
+};
 use support::slack_stub::{SlackStub, deliver, message, press_on};
 use support::{Env, daemon, git, run_until};
 
@@ -132,7 +134,7 @@ fn approve(d: &DecisionRecord) -> ChannelEvent {
 fn sprint_filed(env: &Env) -> Vec<String> {
     env.events()
         .iter()
-        .filter(|e| e["event"] == "filed" && e.get("sprint").is_some())
+        .filter(|e| e["event"] == "filed" && e["issue"].is_null() && e.get("sprint").is_some())
         .map(|e| e["step"].as_str().unwrap().to_owned())
         .collect()
 }
@@ -334,7 +336,7 @@ fn assert_dependencies_and_the_held_merge(env: &Env, d: &Daemon, gh: &FakeGitHub
         })
         .filter_map(|x| x.sha)
         .collect();
-    let pr = d.issue("ACME-125").unwrap().unwrap().flow.pr.unwrap();
+    let pr = history_entry(d, "ACME-125").unwrap().flow.pr.unwrap();
     let merges: Vec<String> = gh
         .calls()
         .into_iter()
@@ -548,8 +550,22 @@ fn whole_sprint_runs_from_proposal_to_the_start_of_the_next_sprint() {
         .expect("the second proposal names the owner's reply");
     assert!(second_plan.contains("sprint-"));
     assert_the_facts_read_the_owners_settings(&env);
+    // The sprint settled with its issues released: each record left `issues/` for the history of
+    // the sprint it merged in.
+    let [first] = d
+        .store()
+        .record_names("sprints")
+        .unwrap()
+        .try_into()
+        .unwrap();
     for key in ["ACME-123", "ACME-124", "ACME-125"] {
-        assert_eq!(stage(&d, key), Stage::Merged, "{key}");
+        assert!(
+            !env.state().join(format!("issues/{key}.json")).exists(),
+            "{key}"
+        );
+        let kept = env.history(&first, key).expect(key);
+        assert_eq!(kept.flow.stage, Stage::Merged, "{key}");
+        assert!(!kept.release_due, "{key}");
     }
     assert_the_goal_and_purpose_reach_the_owner_and_every_launch(
         &env,
@@ -557,7 +573,7 @@ fn whole_sprint_runs_from_proposal_to_the_start_of_the_next_sprint() {
     );
     assert_dependencies_and_the_held_merge(&env, &d, &gh);
     // The issue's page links to the issue on the tracker it came from.
-    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-125")
+    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-125", None)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1590,7 +1606,7 @@ fn an_approved_sprint_recovery_runs_even_when_origin_cannot_be_fetched() {
 fn recovery_sprint(env: &Env) -> String {
     env.events()
         .into_iter()
-        .find(|e| e["event"] == "filed" && e["step"] == "exception" && e.get("sprint").is_some())
+        .find(|e| e["event"] == "filed" && e["step"] == "exception" && e["issue"].is_null())
         .and_then(|e| e["sprint"].as_str().map(str::to_owned))
         .unwrap()
 }

@@ -95,8 +95,8 @@ fn credentials_remain_masked_when_a_drop_waits_for_the_sprint_proposal_to_end() 
     assert!(!raw_events.contains(&secret_a));
 }
 
-// AC: "While an issue is selected (its key is in the current sprint state's plan, or an issue
-//     record exists for it), the system shall neither rewrite nor remove its snapshot because of
+// AC: "While an issue is selected (a working record exists for it, or it is in the current
+//     sprint's plan with no record of the current sprint), the system shall neither rewrite nor remove its snapshot because of
 //     tracker edits and shall not run the filter for it, with or without a filter configured"; and
 //     "If the configured filter changed, the issue left the tracker's open list (even if reopened),
 //     or its content when the result is taken differs from the content the command judged, or the
@@ -211,8 +211,8 @@ fn a_selected_issue_left_out_of_a_revised_proposal_becomes_a_candidate_again() {
     assert!(has_open_issue(&daemon, "ACME-131"));
 }
 
-// AC: "While an issue is selected (its key is in the current sprint state's plan, or an issue
-//     record exists for it), the system shall neither rewrite nor remove its snapshot because of
+// AC: "While an issue is selected (a working record exists for it, or it is in the current
+//     sprint's plan with no record of the current sprint), the system shall neither rewrite nor remove its snapshot because of
 //     tracker edits and shall not run the filter for it, with or without a filter configured";
 //     "While the sprint is in Proposing, the system shall neither write nor remove any snapshot";
 //     and "When the owner approves a proposal, the system shall take each issue's title and URL for
@@ -314,8 +314,8 @@ fn a_proposal_freezes_its_selected_snapshot_and_saved_title_and_url() {
     );
 }
 
-// AC: "While an issue is selected (its key is in the current sprint state's plan, or an issue
-//     record exists for it), the system shall neither rewrite nor remove its snapshot because of
+// AC: "While an issue is selected (a working record exists for it, or it is in the current
+//     sprint's plan with no record of the current sprint), the system shall neither rewrite nor remove its snapshot because of
 //     tracker edits and shall not run the filter for it, with or without a filter configured"
 // Behavior: the first PlanDone selects X and waits for approval; X is edited and Y becomes a
 //     candidate -> Y is judged while X is never sent to the command and keeps its snapshot.
@@ -515,74 +515,6 @@ fn no_filter_poll_preserves_tracker_snapshots_and_publication_event() {
         .collect();
     assert_eq!(tracker_events.len(), 1);
     assert_eq!(tracker_events[0]["open"], json!(["ACME-131", "ACME-132"]));
-}
-
-// AC: Regression for closed-snapshot cleanup: the exception in "If an issue is proposed but not yet
-//     begun and the tracker no longer reports it open, then the system shall keep its snapshot"
-//     does not extend to an issue whose work is finished
-// Behavior: an issue whose work is finished closes on the tracker -> its intake snapshot and
-//     open-list entry are removed, since only a proposed issue not yet begun keeps its snapshot.
-// @lane: integration
-// @dependency: Daemon::tick, issue records, Store, RecordingTracker
-#[test]
-fn a_closed_finished_issue_is_removed_from_intake_sources() {
-    let env = Env::new();
-    env.configure("");
-    let tracker = Arc::new(RecordingTracker::default());
-    *tracker.issues.lock().unwrap() = vec![issue("ACME-131"), issue("ACME-132")];
-    let channel = Arc::new(RecordingChannel::default());
-    let mut daemon = daemon(&env, services(tracker.clone(), channel.clone(), Vec::new()));
-
-    daemon.tick().unwrap();
-    let snapshot = env.state().join("sources/issues/ACME-131.md");
-    let other_snapshot = env.state().join("sources/issues/ACME-132.md");
-    assert!(snapshot.exists());
-    assert!(other_snapshot.exists());
-
-    let proposal = set_proposing(&daemon, None);
-    complete_sprint_plan(&mut daemon, &proposal, &plan(&["ACME-131", "ACME-132"]));
-    approve_sprint_proposal(&mut daemon, &channel);
-    assert_eq!(
-        daemon
-            .sprint()
-            .unwrap()
-            .unwrap()
-            .plan
-            .unwrap()
-            .issues
-            .iter()
-            .map(|planned| planned.key.as_str())
-            .collect::<Vec<_>>(),
-        ["ACME-131", "ACME-132"]
-    );
-
-    daemon.apply("ACME-131", Fact::MergedOnGitHub).unwrap();
-    assert!(
-        daemon
-            .issue("ACME-131")
-            .unwrap()
-            .unwrap()
-            .flow
-            .stage
-            .is_finished()
-    );
-    assert!(snapshot.exists());
-    assert!(has_open_issue(&daemon, "ACME-131"));
-    assert!(other_snapshot.exists());
-    assert!(has_open_issue(&daemon, "ACME-132"));
-
-    tracker
-        .issues
-        .lock()
-        .unwrap()
-        .retain(|issue| issue.key != "ACME-131");
-
-    daemon.tick().unwrap();
-
-    assert!(!snapshot.exists());
-    assert!(!has_open_issue(&daemon, "ACME-131"));
-    assert!(other_snapshot.exists());
-    assert!(has_open_issue(&daemon, "ACME-132"));
 }
 
 fn issue(key: &str) -> TrackerIssue {

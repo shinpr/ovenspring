@@ -252,7 +252,8 @@ fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_acr
     let slack = SlackStub::default();
     slack.lose_answer("chat.postMessage", true);
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
 
     // The M-13 is posted and its answer lost; the daemon stops.
     run_until(
@@ -575,7 +576,8 @@ fn github_stays_one_open_error_until_every_failing_way_answers_by_git() {
     let gh = Arc::new(gh);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     take_origin_away(&env);
     run_until(
         &mut d,
@@ -603,7 +605,8 @@ fn an_origin_changed_during_a_git_outage_does_not_clear_it() {
     let gh = passing_github(&env);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     take_origin_away(&env);
     run_until(
         &mut d,
@@ -667,7 +670,8 @@ fn a_push_that_fails_after_its_fetch_succeeded_opens_github_unreachable_on_that_
     let gh = passing_github(&env);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
 
     run_until(&mut d, 60, |_| {}, |_| away.exists());
 
@@ -717,7 +721,8 @@ fn github_stays_one_open_error_until_every_failing_way_answers_by_the_api() {
     let gh = passing_github(&env);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -743,7 +748,7 @@ fn github_stays_one_open_error_until_every_failing_way_answers_by_the_api() {
         &mut d,
         60,
         |_| {},
-        |d| d.issue("ACME-123").unwrap().unwrap().flow.stage == Stage::Merged,
+        |d| support::scripts::stage(d, "ACME-123") == Stage::Merged,
     );
 }
 
@@ -908,7 +913,7 @@ const REASON: &str =
 fn seed_unpaused_cli_start(env: &Env, slack: &SlackStub, reason: &str) -> String {
     let gh = passing_github(env);
     started(env, on_slack(&gh, slack, None))
-        .begin_issue("ACME-123", "Export", vec![])
+        .begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
     let since = jiff::Timestamp::now().to_string();
     let store = ovenspring_store::Store::open(env.state()).unwrap();
@@ -937,7 +942,8 @@ fn an_agent_cli_error_pauses_once_and_its_m08_slack_refused_is_not_posted_after_
     let slack = SlackStub::default();
     slack.fail("chat.postMessage", true);
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
     let (key, _) = cli_start(&env);
     run_until(
@@ -982,7 +988,8 @@ fn an_agent_cli_error_whose_text_holds_a_credential_pauses_once_with_the_masked_
     // A held credential that the fake CLI's error text ("Claude AI usage limit reached") contains.
     services.secrets = vec!["usage limit".to_owned()];
     let mut d = started(&env, services);
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
     for _ in 0..2 {
         d.tick().unwrap();
@@ -1059,7 +1066,8 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_error_notices_are
     let gh = passing_github(&env);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
     let (key, _) = cli_start(&env);
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
@@ -1184,8 +1192,10 @@ fn an_agent_cli_error_pauses_once_and_stays_open_when_a_launch_of_its_cli_begun_
     let gh = passing_github(&env);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
-    d.begin_issue("ACME-124", "Import", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
     d.tick().unwrap();
     assert_eq!(
         launches_of(&env, "ACME-123").len(),
@@ -1258,7 +1268,8 @@ fn unspawnable_item(env: &Env, issue: Option<&str>) {
     let store = ovenspring_store::Store::open(env.state()).unwrap();
     let name = "requirements-unspawnable";
     if let Some(key) = issue {
-        let mut r = ovenspring_daemon::issues::IssueRecord::new(key, "Export", vec![]);
+        let mut r =
+            ovenspring_daemon::issues::IssueRecord::new(key, "Export", vec![], support::SPRINT);
         r.flow.stage = Stage::running(ovenspring_core::step::Step::Requirements);
         store
             .write_record(&format!("issues/{key}.json"), &r)
@@ -2123,7 +2134,8 @@ fn assert_empty_and_unreadable(dash: &Dashboard) {
     );
 }
 
-/// Two issues, the running sprint and an ended one, and the launch of an item of ACME-2.
+/// Two issues, one merged in the ended sprint and one of the running sprint, both sprints, and the
+/// launch of an item of ACME-2.
 fn seed_events_records(store: &ovenspring_store::Store) {
     use ovenspring_core::sprint::{SprintStage, SprintState};
     let sprint = |id: &str, purpose: &str| SprintState {
@@ -2158,11 +2170,27 @@ fn seed_events_records(store: &ovenspring_store::Store) {
             &sprint("20261120-0900", "Refunds"),
         )
         .unwrap();
-    for (key, title) in [("ACME-1", "Export orders"), ("ACME-2", "Refund flow")] {
-        let r = ovenspring_daemon::issues::IssueRecord::new(key, title, vec![]);
-        store
-            .write_record(&format!("issues/{key}.json"), &r)
-            .unwrap();
+    // ACME-1's work ended in the earlier sprint, so its release moved it into that sprint's
+    // history; ACME-2 is worked on in the running one.
+    for (key, title, path, sprint) in [
+        (
+            "ACME-1",
+            "Export orders",
+            "history/20261120-0900/ACME-1.json",
+            "20261120-0900",
+        ),
+        (
+            "ACME-2",
+            "Refund flow",
+            "issues/ACME-2.json",
+            "20261127-0900",
+        ),
+    ] {
+        let mut r = ovenspring_daemon::issues::IssueRecord::new(key, title, vec![], sprint);
+        if key == "ACME-1" {
+            r.flow.stage = ovenspring_core::flow::Stage::Merged;
+        }
+        store.write_record(path, &r).unwrap();
     }
     store
         .append_launch(&json!({"at": "2026-11-27T04:03:30Z", "role": "executor",
@@ -2382,7 +2410,8 @@ fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_w
     gh.unreachable.store(true, Ordering::SeqCst);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -2524,7 +2553,8 @@ fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_
     let gh = passing_github(&env);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
     let (key, _) = cli_start(&env);
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);

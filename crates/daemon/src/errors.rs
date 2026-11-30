@@ -602,7 +602,7 @@ impl Daemon {
                     self.record_notice(&json!({
                         "event": "error-notice", "failure": failure,
                         "phase": waiting.phase, "outcome": "told",
-                        "at": crate::owner::delivered_at(message)
+                        "at": crate::owner::delivered_at(&message.ts)
                             .unwrap_or_else(jiff::Timestamp::now)
                             .to_string(),
                     }))?;

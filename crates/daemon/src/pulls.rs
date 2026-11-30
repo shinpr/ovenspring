@@ -1054,7 +1054,7 @@ mod tests {
 
     #[test]
     fn the_body_links_what_no_document_records_of_what_was_decided_with_the_owner() {
-        let record = IssueRecord::new("ACME-1", "Export", vec![]);
+        let record = IssueRecord::new("ACME-1", "Export", vec![], "20261121-090500");
         let pending = DecisionRecord {
             status: DecisionStatus::Pending,
             ..answered(DecisionKind::Recovery, None, Some("https://s.test/p5"))

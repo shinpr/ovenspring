@@ -3,6 +3,7 @@
 
 import type { Page, Route } from '@playwright/test'
 import type {
+  EndedSprint,
   IssueDetail,
   LaunchDetail,
   LaunchRow,
@@ -21,8 +22,14 @@ import { started } from '../src/fixtures/setup.ts'
 export interface Fixtures {
   /** The overview, or `null` for a factory that does not answer. */
   overview: Overview | null
+  /** The issue as `/issues/<key>` answers it, without a sprint. */
   issue: IssueDetail
+  /** Runs of the same key, by the sprint `/issues/<key>?sprint=<id>` names. */
+  issueRuns: Record<string, IssueDetail>
   launches: LaunchRow[]
+  /** The sprint of each launch, by id; a launch left out is the running sprint's. */
+  launchSprints: Record<string, string>
+  ended: EndedSprint[]
   launch: LaunchDetail
   settings: Settings
   /** What a save answers, by settings section; a section left out saves. */
@@ -64,7 +71,10 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
   const f: Fixtures = {
     overview: working,
     issue: inReview,
+    issueRuns: {},
     launches: runs,
+    launchSprints: {},
+    ended,
     launch: running,
     settings,
     refuse: {},
@@ -91,11 +101,20 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
   const answers: Record<string, (query: URLSearchParams) => unknown> = {
     '/setup': setup,
     '/setup/check': () => ({ found: 'Connected.' }),
-    [`/issues/${f.issue.key}`]: () => f.issue,
-    '/sprints': () => ended,
+    [`/issues/${f.issue.key}`]: (query) => {
+      const sprint = query.get('sprint')
+      return sprint === null ? f.issue : f.issueRuns[sprint]
+    },
+    // The server accepts a cancel with no answer of its own; the request is what the tests read.
+    [`/issues/${f.issue.key}/cancel`]: () => ({}),
+    '/sprints': () => f.ended,
     '/launches': (query) => {
       const issue = query.get('issue')
-      return issue === null ? f.launches : f.launches.filter((r) => r.issue === issue)
+      const sprint = query.get('sprint')
+      const sprintOf = (r: LaunchRow) => f.launchSprints[r.id] ?? f.overview?.sprint?.id
+      return f.launches.filter(
+        (r) => (issue === null || r.issue === issue) && (sprint === null || sprintOf(r) === sprint)
+      )
     },
     [`/launches/${f.launch.id}`]: () => f.launch,
     '/settings': () => f.settings,
@@ -165,11 +184,11 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
             }
       )
     } else {
-      const answer = answers[path]
+      const answer = answers[path]?.(url.searchParams)
       await route.fulfill(
         answer === undefined
           ? { status: 404, json: { errors: { request: 'No such fixture.' } } }
-          : { json: answer(url.searchParams) }
+          : { json: answer }
       )
     }
   })

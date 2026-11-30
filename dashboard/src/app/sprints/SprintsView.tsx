@@ -1,9 +1,9 @@
 import { Link } from 'react-router'
-import type { EndedSprint, LaunchRow, Role, SprintLine } from '../../api/types.gen.ts'
+import type { EndedSprint, LaunchRow, Role, SprintIssue, SprintLine } from '../../api/types.gen.ts'
 import { DownloadPanel } from '../../components/DownloadPanel/DownloadPanel.tsx'
 import { dayAndClock, days } from '../../lib/time.ts'
 import { written } from '../../lib/typed.tsx'
-import { CLI, ROLE } from '../../lib/vocabulary.ts'
+import { CLI, ENDING, ROLE } from '../../lib/vocabulary.ts'
 import appStyles from '../App.module.css'
 import styles from './Sprints.module.css'
 
@@ -40,6 +40,34 @@ function RoleCost({ role, runs }: { role: Role; runs: readonly LaunchRow[] }) {
   )
 }
 
+/** An ended sprint's issues, each linking to its run in that sprint. */
+function Issues({ sprint }: { sprint: EndedSprint }) {
+  const count = (keep: (i: SprintIssue) => boolean) => sprint.issues.filter(keep).length
+  return (
+    <>
+      <ul className={styles['issues']}>
+        {sprint.issues.map((i) => (
+          <li key={i.key}>
+            <Link
+              to={`/issues/${encodeURIComponent(i.key)}?sprint=${encodeURIComponent(sprint.id)}`}
+            >
+              {i.key}
+            </Link>{' '}
+            {written(i.title)} <span className={styles['muted']}>· {ENDING[i.ending]}</span>
+          </li>
+        ))}
+      </ul>
+      <div className={styles['facts']}>
+        <span>{count((i) => i.ending === 'merged')} merged</span>
+        <span>
+          {count((i) => i.ending !== 'merged' && i.ending !== 'held')} ended without merging
+        </span>
+        <span>{count((i) => i.ending === 'held')} held</span>
+      </div>
+    </>
+  )
+}
+
 function Ended({ sprint, onDownload }: { sprint: EndedSprint; onDownload: Props['onDownload'] }) {
   const met = sprint.keyResults.filter((k) => k.met).length
   return (
@@ -61,11 +89,7 @@ function Ended({ sprint, onDownload }: { sprint: EndedSprint; onDownload: Props[
             </li>
           ))}
         </ul>
-        <div className={styles['facts']}>
-          <span>{sprint.merged.length} merged</span>
-          <span>{sprint.dropped.length} dropped</span>
-          <span>{sprint.held.length} held</span>
-        </div>
+        <Issues sprint={sprint} />
         <div className={`${styles['facts']} ${styles['muted']}`}>
           <span>
             Working agreements changed:{' '}

@@ -29,7 +29,8 @@ struct State {
     failing: BTreeSet<String>,
     /// Methods Slack carries out but whose answer never arrives.
     losing: BTreeSet<String>,
-    next_ts: u64,
+    /// The latest `ts` given, in microseconds since the epoch.
+    last_ts: u64,
 }
 
 #[derive(Clone, Default)]
@@ -96,13 +97,14 @@ fn answer(st: &mut State, method: &str, args: &Value) -> Value {
     };
     match method {
         "chat.postMessage" => {
-            // Now, as Slack stamps a message, so a read from a recorded time finds it.
-            st.next_ts += 1;
+            // Now, to the microsecond, as Slack stamps a message, so a read from a recorded time
+            // finds it; and unique in the channel, as Slack's are.
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
-                .as_secs();
-            let ts = format!("{now}.{:06}", st.next_ts);
+                .as_micros();
+            st.last_ts = u64::try_from(now).unwrap_or(u64::MAX).max(st.last_ts + 1);
+            let ts = format!("{}.{:06}", st.last_ts / 1_000_000, st.last_ts % 1_000_000);
             let mut message = args.clone();
             message["ts"] = json!(ts);
             // Slack names the bot as the author of what the factory posts.

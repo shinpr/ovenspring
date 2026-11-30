@@ -19,6 +19,7 @@ use ovenspring_core::step::Step;
 use std::sync::Arc;
 
 use ovenspring_core::flow::Stage;
+use ovenspring_daemon::issues::IssueRecord;
 use ovenspring_daemon::owner::{AnswerKind, ApprovalRecord, DecisionRecord, DecisionStatus};
 use ovenspring_daemon::{Daemon, Services};
 use ovenspring_integrations::channel::DecisionKind;
@@ -127,7 +128,8 @@ fn held_merge_told(
     let stub = SlackStub::default();
     let slack = stub.channel();
     let mut d = daemon(env, slack_services(gh.clone(), slack.clone(), tracker));
-    d.begin_issue("ACME-125", "Add an index", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-125", "Add an index", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -514,7 +516,8 @@ fn commands_from_owners_through_a_mention_take_effect_and_nothing_else_does() {
         (&json!("the release is today"), &json!(OWNER)),
         "the paused line names the owner who sent it and their words"
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     ticks(&mut d, 3);
     assert_eq!(env.records(), [] as [Value; 0], "no launch while paused");
     let paused = replies_in("1800000001.000001");
@@ -756,7 +759,7 @@ fn a_cancel_taken_as_the_tracker_setting_changes_names_the_tracker_that_closed_i
     )
     .unwrap();
 
-    ovenspring_daemon::records::request_cancel(d.store(), "ACME-125", "Not needed.").unwrap();
+    support::request_cancel(d.store(), "ACME-125", "Not needed.");
     d.tick().unwrap();
 
     assert_eq!(
@@ -789,18 +792,18 @@ fn tracker_said(tracker: &RecordingTracker, key: &str) -> Vec<String> {
 #[test]
 fn a_cancel_from_the_dashboard_ends_a_held_issue_and_settles_its_merge_request() {
     let env = Env::new();
+    env.record_sprint();
     let tracker = Arc::new(RecordingTracker::default());
     let (mut d, gh, stub, _) = held_merge_told(&env, "", Map::new(), tracker.clone());
     let request = pending_merge_request(&d).unwrap();
     let message = stub.message_of(&request.id);
     let pr = d.issue("ACME-125").unwrap().unwrap().flow.pr.unwrap();
 
-    ovenspring_daemon::records::request_cancel(
+    support::request_cancel(
         d.store(),
         "ACME-125",
         "The index moves to the billing service.",
-    )
-    .unwrap();
+    );
     ticks(&mut d, 2);
 
     assert_eq!(stage(&d, "ACME-125"), Stage::Dropped);
@@ -821,7 +824,7 @@ fn a_cancel_from_the_dashboard_ends_a_held_issue_and_settles_its_merge_request()
         [json!({"state": "canceled", "tracker": "linear"})]
     );
     // The issue page says the owner canceled it, in their words.
-    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-125")
+    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-125", None)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -879,9 +882,14 @@ fn cancel_on_a_question_the_issue_waits_on_ends_it_and_its_dependent_learns_of_i
         &env,
         slack_services(gh.clone(), slack.clone(), tracker.clone()),
     );
-    d.begin_issue("ACME-125", "Export", vec![]).unwrap();
-    d.begin_issue("ACME-126", "Import", vec!["ACME-125".into()])
+    d.begin_issue(&support::new_issue("ACME-125", "Export", vec![]))
         .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-126",
+        "Import",
+        vec!["ACME-125".into()],
+    ))
+    .unwrap();
     let question = |d: &Daemon| {
         d.decisions().unwrap().into_iter().find(|x| {
             x.kind == DecisionKind::Spec
@@ -1051,7 +1059,8 @@ fn a_reply_to_a_design_approval_goes_back_to_the_lead_as_the_answer() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-125", "Add an index", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-125", "Add an index", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -1196,7 +1205,8 @@ fn one_owner_event_that_fails_does_not_drop_the_others_taken_in_with_it() {
             secrets: Vec::new(),
         },
     );
-    d.begin_issue("ACME-1", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-1", "Export", vec![]))
+        .unwrap();
     let question = |d: &Daemon| {
         d.decisions()
             .unwrap()
@@ -1295,8 +1305,12 @@ fn preparation_told(
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-130", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-130",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
     run_until(
         &mut d,
         30,
@@ -1518,6 +1532,287 @@ fn a_correction_under_a_preparation_notice_replaces_the_step_and_only_the_replac
     );
 }
 
+/// The targets the lead's turn in the thread of `thread` was shown, by its turn's place.
+fn shown_targets(env: &Env, thread: &str, turn: usize) -> Value {
+    let suffix = format!(
+        "conversation-{}-{turn}-targets.json",
+        thread.replace('.', "-")
+    );
+    let dir = env.state().join("sources/conversations");
+    let path = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(&suffix))
+        .unwrap_or_else(|| panic!("no {suffix} in {}", dir.display()));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// What a turn's targets show of `key`.
+fn shown_issue(targets: &Value, key: &str) -> Value {
+    targets["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["issue"] == key)
+        .cloned()
+        .unwrap_or_else(|| panic!("{key} is not shown: {targets}"))
+}
+
+/// The names of the items on the board for `issue`.
+fn board_items(d: &Daemon, issue: &str) -> Vec<String> {
+    let mut names: Vec<String> = d
+        .store()
+        .active_items()
+        .unwrap()
+        .into_iter()
+        .filter(|p| {
+            std::fs::read_to_string(p)
+                .unwrap()
+                .contains(&format!("issue: {issue}\n"))
+        })
+        .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// ACME-130's first run told the owner its preparation notice, was canceled and released, and the
+/// key was begun again in a later sprint. Returns the daemon, its Slack, the first run's notice
+/// thread and the first run's record as it was before the cancel.
+fn begun_again_after_a_told_run(
+    env: &Env,
+    more: Map<String, Value>,
+) -> (
+    Daemon,
+    SlackStub,
+    Arc<Slack<SlackStub>>,
+    String,
+    IssueRecord,
+) {
+    env.record_sprint();
+    let (mut d, stub, slack, a_notice) = preparation_told(env, more);
+    let a_thread = a_notice["ts"].as_str().unwrap().to_owned();
+    let run_a = d.issue("ACME-130").unwrap().unwrap();
+    support::request_cancel(d.store(), "ACME-130", "Not needed.");
+    // The first run's work turn waits for the test; its end lets the release finish.
+    release(env, "ACME-130", "requirements");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| d.issue("ACME-130").unwrap().is_none(),
+    );
+    d.begin_issue(&IssueRecord::new(
+        "ACME-130",
+        "Export order history",
+        vec![],
+        "20261102-090000",
+    ))
+    .unwrap();
+    (d, stub, slack, a_thread, run_a)
+}
+
+// AC: docs/design/issue-record-lifetime-design.md "When the owner replies without a mention under a
+//     factory message about a key, and that message was posted before the key's working record
+//     began, the turn shall see the run that message was posted for, which has ended"; owner-replies
+//     Candidate-001: the root supplies the subject, and an ended subject has no eligible assignment.
+// Behavior: ACME-130's first run posts its preparation notice (A) -> the owner cancels it and its
+//     release moves the record to history -> ACME-130 is begun again in a later sprint, posts its
+//     own preparation notice (B) and its implementation is filed -> a plain reply under A -> the
+//     turn's targets show ACME-130 as Dropped with no assignments, and their record reference reads
+//     run A (its begun_at, Dropped); the lead's correction of B's implementation is reported as ended, and B's items and filed steps are unchanged -> a plain
+//     reply under B lists B's implementation among ACME-130's assignments, with the working record
+//     as its record (control).
+// @lane: integration
+// @dependency: Slack channel, daemon, conversation, corrections, history, fake agent
+#[test]
+fn a_reply_under_an_earlier_runs_notice_sees_that_run_ended_and_reaches_nothing_of_the_current_run()
+{
+    let env = Env::new();
+    let (mut d, stub, slack, a_thread, run_a) = begun_again_after_a_told_run(&env, Map::new());
+    let preparations = |stub: &SlackStub| {
+        stub.posted()
+            .into_iter()
+            .filter(|m| m["metadata"]["event_payload"]["kind"] == "preparation")
+            .collect::<Vec<_>>()
+    };
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| preparations(&stub).len() == 2 && work_turn(d, "implement").is_some(),
+    );
+    let b_thread = preparations(&stub)[1]["ts"].as_str().unwrap().to_owned();
+    let (implementation, _) = work_turn(&d, "implement").unwrap();
+    let mut more = Map::new();
+    more.insert(
+        "conversation".into(),
+        json!([
+            {"output": {"action": "correct", "issue": "ACME-130", "assignment": implementation}},
+            {"output": {"reply": "Its implementation is under way."}}
+        ]),
+    );
+    env.script_agents(&Value::Object(preparation_script(more)));
+    let items = board_items(&d, "ACME-130");
+    let filed = support::scripts::filed_steps(&env, "ACME-130");
+    let ended = "ACME-130 has ended, so nothing was changed.";
+
+    deliver(
+        &slack,
+        &[message(
+            OWNER,
+            "Leave archived orders out.",
+            "1800000300.000001",
+            Some(&a_thread),
+        )],
+    );
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| thread_posts(&stub, &a_thread).iter().any(|p| p == ended),
+    );
+
+    let shown = shown_issue(&shown_targets(&env, &a_thread, 0), "ACME-130");
+    assert_eq!(shown["stage"], json!(Stage::Dropped));
+    assert_eq!(shown["assignments"], json!([]));
+    let a_record: Value =
+        serde_json::from_str(&std::fs::read_to_string(shown["record"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(a_record["begun_at"], json!(run_a.begun_at));
+    assert_eq!(a_record["flow"]["stage"], json!(Stage::Dropped));
+    assert_eq!(thread_posts(&stub, &a_thread), [ended]);
+    assert_eq!(board_items(&d, "ACME-130"), items);
+    assert_eq!(support::scripts::filed_steps(&env, "ACME-130"), filed);
+    assert_eq!(
+        d.issue("ACME-130").unwrap().unwrap().answers,
+        [] as [String; 0]
+    );
+
+    deliver(
+        &slack,
+        &[message(
+            OWNER,
+            "How is it going?",
+            "1800000301.000001",
+            Some(&b_thread),
+        )],
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 2);
+
+    let shown = shown_issue(&shown_targets(&env, &b_thread, 0), "ACME-130");
+    assert_eq!(shown["stage"], json!(Stage::running(Step::Implement)));
+    assert_eq!(
+        shown["record"],
+        json!(
+            env.state()
+                .join("issues/ACME-130.json")
+                .display()
+                .to_string()
+        )
+    );
+    assert!(
+        shown["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["reference"] == implementation.as_str()),
+        "{shown}"
+    );
+}
+
+// AC: docs/design/issue-record-lifetime-design.md Selected Design §9: a thread about an earlier run
+//     reaches only that run; the later run of the key is reached through its own messages or a
+//     mention.
+// Behavior: ACME-130's first run posts its preparation notice (A) and is canceled and released ->
+//     ACME-130 is begun again and its requirements ask the owner a question -> a plain reply under A
+//     whose lead turn answers that question -> the turn's targets list no question of ACME-130, the
+//     thread is told nothing was done, and the question stays pending with no answer -> a mention
+//     outside that thread lists it among the decisions (control).
+// @lane: integration
+// @dependency: Slack channel, decisions store, daemon, conversation, corrections, history, fake agent
+#[test]
+fn a_reply_under_an_earlier_runs_notice_cannot_answer_the_current_runs_question() {
+    let env = Env::new();
+    let ask = json!({"output": {
+        "decision": "ask", "question": "Should the export include archived orders?",
+        "structuralScale": "small", "convergence": {"outcome": "Orders export as CSV"}, "evidence": "README.md"}});
+    let mut first = ask.clone();
+    first["wait"] = json!(true);
+    // Whether the canceled first run's turn started its agent or not, the second run asks.
+    let mut more = Map::new();
+    more.insert("requirements@ACME-130".into(), json!([first, ask]));
+    let (mut d, stub, slack, a_thread, _) = begun_again_after_a_told_run(&env, more.clone());
+    let open = |d: &Daemon| {
+        d.decisions().unwrap().into_iter().find(|x| {
+            x.issue.as_deref() == Some("ACME-130")
+                && x.kind == DecisionKind::Spec
+                && x.status == DecisionStatus::Pending
+        })
+    };
+    run_until(&mut d, 30, |_| {}, |d| open(d).is_some());
+    let question = open(&d).unwrap();
+    more.insert(
+        "conversation".into(),
+        json!([
+            {"output": {"action": "answer", "decision": question.id}},
+            {"output": {"reply": "It waits on your answer."}}
+        ]),
+    );
+    env.script_agents(&Value::Object(preparation_script(more)));
+    let refused = format!(
+        "Nothing was done: {} is not a question waiting on your answer.",
+        question.id
+    );
+
+    deliver(
+        &slack,
+        &[message(
+            OWNER,
+            "Active orders only.",
+            "1800000300.000001",
+            Some(&a_thread),
+        )],
+    );
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| thread_posts(&stub, &a_thread).contains(&refused),
+    );
+
+    let targets = shown_targets(&env, &a_thread, 0);
+    assert!(
+        targets["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|q| q["issue"] != "ACME-130"),
+        "{targets}"
+    );
+    assert_eq!(thread_posts(&stub, &a_thread), [refused]);
+    let after = decision(&d, &question.id);
+    assert_eq!(after.status, DecisionStatus::Pending);
+    assert_eq!(after.answer, None);
+
+    let elsewhere = "1800000301.000001";
+    deliver(
+        &slack,
+        &mention(OWNER, "What does ACME-130 need?", elsewhere, None),
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 2);
+
+    let targets = shown_targets(&env, elsewhere, 0);
+    assert!(
+        targets["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["decision"] == question.id.as_str()),
+        "{targets}"
+    );
+}
+
 // AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When the owner requests a change
 //     at a merge wait, the selected work receives the correction, superseded approvals cannot
 //     merge the change, and the thread identifies the action taken."; "If ... delivery fails, then
@@ -1633,8 +1928,12 @@ fn question_asked(
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-132", "Export order history", vec![])
-        .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-132",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
     let open = |d: &Daemon| {
         d.decisions()
             .unwrap()

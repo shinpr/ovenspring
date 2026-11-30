@@ -55,7 +55,7 @@ use ovenspring_integrations::github::GitHub;
 use ovenspring_integrations::http::HttpError;
 use ovenspring_integrations::tracker::Tracker;
 use ovenspring_store::{Store, StoreError, item_name};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::errors::ErrorKey;
 
@@ -179,7 +179,8 @@ pub type DeleteFolder = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 /// A folder under `removing/` whose deletion ended, with the field and name it is logged under
 /// (none for one left by an earlier run) and why it failed.
 struct Removed {
-    owner: Option<(String, String)>,
+    /// The fields naming what the deletion belongs to, for its `cleanup-error`.
+    owner: Map<String, Value>,
     path: PathBuf,
     error: Option<String>,
 }
@@ -231,7 +232,9 @@ pub struct Daemon {
     /// Held while a preview starts its app.
     pub(crate) previews: Arc<std::sync::Mutex<()>>,
     /// Failures in a row of one operation, by what owns it (`stops`).
-    pub(crate) failures: HashMap<(stops::Owner, String), u32>,
+    pub(crate) failures: HashMap<(stops::Owner, String), stops::InARow>,
+    /// The passes begun so far, so an operation tried twice in one pass fails once (`stops`).
+    pub(crate) pass: u64,
     /// Recovery procedures that finished, from the threads that ran them.
     pub(crate) recoveries: (Sender<recovery::Recovered>, Receiver<recovery::Recovered>),
     /// Whether the procedures an earlier run left without a result have been taken in.
@@ -330,6 +333,7 @@ impl Daemon {
             config_text: None,
             previews: Arc::default(),
             failures: HashMap::new(),
+            pass: 0,
             recoveries: channel(),
             unfinished_recoveries_taken: false,
             product_check: None,
@@ -340,7 +344,7 @@ impl Daemon {
         // What an earlier run left there (it stopped while deleting, or the deletion failed).
         let removing = daemon.store.removing();
         for entry in fs::read_dir(&removing).into_iter().flatten().flatten() {
-            daemon.delete_off_the_loop(None, entry.path());
+            daemon.delete_off_the_loop(Map::new(), entry.path());
         }
         daemon
     }
@@ -460,8 +464,9 @@ impl Daemon {
         }
     }
 
-    /// Deletes `path` on its own thread; the pass takes in how it ended (`take_removals`).
-    pub(crate) fn delete_off_the_loop(&self, owner: Option<(String, String)>, path: PathBuf) {
+    /// Deletes `path` on its own thread; the pass takes in how it ended (`take_removals`), logging
+    /// a failure with the `owner` fields.
+    pub(crate) fn delete_off_the_loop(&self, owner: Map<String, Value>, path: PathBuf) {
         let delete = Arc::clone(&self.delete_folder);
         let done = self.removals.0.clone();
         std::thread::spawn(move || {
@@ -481,14 +486,13 @@ impl Daemon {
             let Some(error) = removed.error else {
                 continue;
             };
-            let mut event = json!({
-                "event": "cleanup-error",
-                "error": format!("deleting {}: {error}", removed.path.display()),
-            });
-            if let (Some((field, name)), Some(fields)) = (removed.owner, event.as_object_mut()) {
-                fields.insert(field, json!(name));
-            }
-            self.event(&event)?;
+            let mut event = removed.owner;
+            event.insert("event".into(), json!("cleanup-error"));
+            event.insert(
+                "error".into(),
+                json!(format!("deleting {}: {error}", removed.path.display())),
+            );
+            self.event(&Value::Object(event))?;
         }
         Ok(())
     }
@@ -563,6 +567,7 @@ impl Daemon {
     /// runs whatever an earlier one met: a failure for one issue stays with that issue, and a
     /// failure no issue owns pauses the factory once it repeats.
     pub fn tick(&mut self) -> Result<(), DaemonError> {
+        self.pass += 1;
         self.errors.github_clear = false;
         while let Ok(exit) = self.exits.1.try_recv() {
             let r = self.finished(&exit);
@@ -845,6 +850,7 @@ impl Daemon {
                 },
             },
         );
+        let (phase, sprint) = self.run_of(item)?;
         records::append_launch(
             &self.store,
             &records::LaunchLine::Start(records::LaunchStart {
@@ -852,9 +858,9 @@ impl Daemon {
                 role: item.front.to,
                 item: name,
                 step: item.front.step,
-                phase: self.phase_of(item)?,
+                phase,
                 issue: item.front.issue.clone(),
-                sprint: item.front.sprint.clone(),
+                sprint,
                 cli: role.cli,
                 model: role.model,
                 effort: role.effort,
@@ -868,12 +874,19 @@ impl Daemon {
         Ok(())
     }
 
-    /// The phase of the issue `item` belongs to, as it starts.
-    fn phase_of(&self, item: &Item) -> Result<Option<ovenspring_core::phase::Phase>, DaemonError> {
-        Ok(match &item.front.issue {
-            Some(key) => self.issue(key)?.and_then(|r| r.flow.phase()),
+    /// What `item`'s launch is attributed to as it starts: the phase of the issue it works on, and
+    /// the sprint of the item or else of the issue's run.
+    fn run_of(
+        &self,
+        item: &Item,
+    ) -> Result<(Option<ovenspring_core::phase::Phase>, Option<String>), DaemonError> {
+        let record = match &item.front.issue {
+            Some(key) => self.issue(key)?,
             None => None,
-        })
+        };
+        let phase = record.as_ref().and_then(|r| r.flow.phase());
+        let sprint = item.front.sprint.clone().or(record.and_then(|r| r.sprint));
+        Ok((phase, sprint))
     }
 
     /// The prompt for `item`, from this version's factory files and the agreements on the base

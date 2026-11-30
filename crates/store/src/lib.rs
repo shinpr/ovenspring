@@ -211,12 +211,6 @@ impl Store {
         self.root.join("worktrees").join(name)
     }
 
-    /// `<state>/prototypes/<key>.html`: the issue's committed prototype, kept once its checkout
-    /// is gone.
-    pub fn prototype(&self, key: &str) -> PathBuf {
-        self.root.join("prototypes").join(format!("{key}.html"))
-    }
-
     /// Where folders the factory no longer uses wait while their files are deleted.
     pub fn removing(&self) -> PathBuf {
         self.root.join("removing")

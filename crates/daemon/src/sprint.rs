@@ -127,7 +127,7 @@ impl Daemon {
         let root = self.store.root();
         let mut refs = vec![self.store.source("issues").display().to_string()];
         if step == Step::SprintPlan {
-            // Issues the factory already holds or dropped are on record here.
+            // The issues the factory works on or holds are on record here.
             refs.push(root.join("issues").display().to_string());
             refs.extend(self.last_review_and_its_replies()?);
         }
@@ -141,7 +141,7 @@ impl Daemon {
         let ours: Vec<String> = self
             .decisions()?
             .into_iter()
-            .filter(|d| d.sprint.as_deref() == Some(state.id.as_str()))
+            .filter(|d| d.issue.is_none() && d.sprint.as_deref() == Some(state.id.as_str()))
             .map(|d| d.id)
             .collect();
         let sources = |dir: &str, extension: &str| -> Vec<String> {
@@ -273,7 +273,9 @@ impl Daemon {
                 d.kind,
                 DecisionKind::Spec | DecisionKind::Recovery | DecisionKind::Stopped
             );
-            if open && about_the_stop && d.sprint.as_deref() == Some(state.id.as_str()) {
+            let about_the_sprint =
+                d.issue.is_none() && d.sprint.as_deref() == Some(state.id.as_str());
+            if open && about_the_stop && about_the_sprint {
                 self.supersede(&mut d)?;
             }
         }
@@ -411,20 +413,6 @@ impl Daemon {
         };
         let keys: Vec<String> = plan.issues.iter().map(|i| i.key.clone()).collect();
         for planned in &plan.issues {
-            if self
-                .issue(&planned.key)?
-                .is_some_and(|r| r.sprint.as_deref() == Some(state.id.as_str()))
-            {
-                continue;
-            }
-            let snapshot = self.store.source(&format!("issues/{}.md", planned.key));
-            let selected_heading = fs::read_to_string(snapshot)
-                .ok()
-                .and_then(|snapshot| TrackerIssue::heading(&planned.key, &snapshot));
-            let (title, url) = selected_heading.map_or_else(
-                || (planned.key.clone(), None),
-                |(title, url)| (title, Some(url)),
-            );
             // Only issues in this sprint can hold it up; the lead's plan already ordered the rest.
             let deps = planned
                 .depends_on
@@ -432,15 +420,73 @@ impl Daemon {
                 .filter(|d| keys.contains(d))
                 .cloned()
                 .collect();
-            self.begin_issue(&planned.key, &title, deps)?;
-            let id = state.id.clone();
-            let record = self.update_issue(&planned.key, |r| {
-                r.sprint = Some(id);
-                r.url = url;
-            })?;
-            if record.flow.stage == Stage::Held {
-                self.apply(&planned.key, Fact::TakenUp)?;
+            let started = self.start_planned(&state.id, &planned.key, deps);
+            self.settle_sprint(&format!("beginning {}", planned.key), started)?;
+        }
+        Ok(())
+    }
+
+    /// Puts one planned key into `sprint`: a held run of an earlier sprint is carried over, a
+    /// fresh run begins from the snapshot intake admitted, and a run that ended before the sprint
+    /// is filed under it as it ended.
+    fn start_planned(
+        &mut self,
+        sprint: &str,
+        key: &str,
+        depends_on: Vec<String>,
+    ) -> Result<(), DaemonError> {
+        // Already in this sprint, whether still worked on or ended and moved to its history.
+        if records::run(&self.store, key, Some(sprint))?.is_some() {
+            return Ok(());
+        }
+        if let Some(record) = self.issue(key)? {
+            // Its release files it under its own sprint first; a later pass decides again.
+            if record.flow.stage.has_ended() {
+                return Ok(());
             }
+            return self.carry_over(record, sprint);
+        }
+        let snapshot = self.store.source(&format!("issues/{key}.md"));
+        let selected = match fs::read_to_string(&snapshot) {
+            Ok(text) => TrackerIssue::heading(key, &text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Only intake writes a snapshot, and none while the key is selected, so with none
+                // a history entry is a run that ended before this sprint: it is filed here as it
+                // ended, and no run begins on content intake never admitted for this sprint.
+                if let Some(mut ended) = records::run(&self.store, key, None)? {
+                    ended.sprint = Some(sprint.to_owned());
+                    return records::keep_in_history(&self.store, &ended);
+                }
+                None
+            }
+            Err(e) => return Err(StoreError::io(&snapshot)(e).into()),
+        };
+        let (title, url) =
+            selected.map_or_else(|| (key.to_owned(), None), |(title, url)| (title, Some(url)));
+        let mut begun = IssueRecord::new(key, &title, depends_on, sprint);
+        begun.url = url;
+        self.begin_issue(&begun)
+    }
+
+    /// Moves the working record of an earlier sprint into `sprint`. A held run leaves its earlier
+    /// sprint a copy of itself and of its prototype as the branch holds it, so that sprint still
+    /// lists it as held, and is taken up again.
+    fn carry_over(&mut self, mut record: IssueRecord, sprint: &str) -> Result<(), DaemonError> {
+        let held = record.flow.stage == Stage::Held;
+        if held {
+            let tip = crate::worktree::branch_tip(&self.paths.repo, record.key());
+            if let Err(e) = self.keep_prototype(&record, tip.as_deref()) {
+                self.cleanup_error(
+                    ("issue", record.key()),
+                    &format!("keeping its prototype: {e}"),
+                )?;
+            }
+            records::keep_in_history(&self.store, &record)?;
+        }
+        record.sprint = Some(sprint.to_owned());
+        self.save_issue(&record)?;
+        if held {
+            self.apply(record.key(), Fact::TakenUp)?;
         }
         Ok(())
     }
@@ -449,6 +495,7 @@ impl Daemon {
     /// `limits.issues_at_once` are under way.
     pub(crate) fn schedule(&mut self) -> Result<(), DaemonError> {
         let records = self.issues()?;
+        let sprint = self.sprint()?;
         let limit = usize::try_from(self.config.limits.issues_at_once).unwrap_or(usize::MAX);
         let mut active = under_way(&records).count();
         // Every issue ends in a push: none starts while GitHub is not connected.
@@ -460,16 +507,16 @@ impl Daemon {
             if active >= limit {
                 break;
             }
-            if unmerged_dependencies(r, &records).is_empty() {
+            if sprint_dependencies(&self.store, r)?.is_empty() {
                 let started = self.apply(r.key(), Fact::DependenciesMerged);
                 self.settle(r.key(), "starting it", started)?;
                 active += 1;
             }
         }
         // Every issue of the running sprint settled: review it.
-        if let Some(s) = self.sprint()?
+        if let Some(s) = sprint
             && s.stage == SprintStage::Running
-            && plan_settled(&s, &self.issues()?)
+            && plan_settled(&s, &records::sprint_issues(&self.store, &s.id)?)
         {
             self.sprint_fact(&SprintFact::IssuesSettled)?;
         }
@@ -810,8 +857,8 @@ fn write_whole(path: &std::path::Path, content: &str) -> Result<(), DaemonError>
     Ok(())
 }
 
-/// Whether every planned issue is in the sprint and has ended. The plan decides, since putting
-/// its issues on the board can stop partway.
+/// Whether every planned issue is in the sprint and has ended, among the sprint's `issues`. The
+/// plan decides, since putting its issues on the board can stop partway.
 fn plan_settled(sprint: &SprintState, issues: &[IssueRecord]) -> bool {
     sprint.plan.as_ref().is_some_and(|plan| {
         plan.issues.iter().all(|planned| {
@@ -822,6 +869,19 @@ fn plan_settled(sprint: &SprintState, issues: &[IssueRecord]) -> bool {
             })
         })
     })
+}
+
+/// The issues `record` depends on that are not merged, read among the issues of its own sprint,
+/// the ended ones in its history included: dependencies are keys of the same plan.
+pub(crate) fn sprint_dependencies(
+    store: &Store,
+    record: &IssueRecord,
+) -> Result<Vec<String>, DaemonError> {
+    let theirs = match record.sprint.as_deref() {
+        Some(id) => records::sprint_issues(store, id)?,
+        None => Vec::new(),
+    };
+    Ok(unmerged_dependencies(record, &theirs))
 }
 
 /// The issues that have started and not ended: each holds one of `limits.issues_at_once`.

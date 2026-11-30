@@ -154,10 +154,12 @@ fn setup_answer(
 }
 
 #[derive(Deserialize, TS)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CancelRequest {
     /// Why the owner cancels it, told to the tracker; may be empty.
     words: String,
+    /// The `begunAt` of the run the owner's page showed; the cancel reaches only that run.
+    begun_at: String,
 }
 
 /// The owner cancels an issue; the factory ends it within seconds, on its next pass.
@@ -166,25 +168,42 @@ async fn post_cancel(
     Path(key): Path<String>,
     Json(body): Json<CancelRequest>,
 ) -> Response {
-    match records::request_cancel(&shared.context.store, &key, &body.words) {
+    match records::request_cancel(&shared.context.store, &key, &body.words, &body.begun_at) {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(DaemonError::Invalid(why)) => refuse_request(StatusCode::CONFLICT, &why),
         Err(e) => internal(&e),
     }
 }
 
-async fn get_issue(State(shared): State<Arc<Shared>>, Path(key): Path<String>) -> Response {
-    match history::issue_detail(&shared.context.store, &key) {
+/// One run of an issue (`?sprint=`; the working record, else the latest run, when none is named).
+/// A sprint that is not a known sprint id holds no run of it.
+async fn get_issue(
+    State(shared): State<Arc<Shared>>,
+    Path(key): Path<String>,
+    Query(run): Query<RunQuery>,
+) -> Response {
+    match history::issue_detail(&shared.context.store, &key, run.sprint.as_deref()) {
         Ok(Some(detail)) => Json(detail).into_response(),
         Ok(None) => refuse_request(StatusCode::NOT_FOUND, "No such issue."),
         Err(e) => internal(&e),
     }
 }
 
-/// The issue's prototype as the page it is. An agent wrote it, so it runs sandboxed: in an
-/// opaque origin, it cannot read the dashboard's API or send it JSON.
-async fn get_prototype(State(shared): State<Arc<Shared>>, Path(key): Path<String>) -> Response {
-    match history::prototype_html(&shared.context.store, &key) {
+/// One run of an issue: the sprint's, when one is named.
+#[derive(Deserialize)]
+struct RunQuery {
+    sprint: Option<String>,
+}
+
+/// The prototype of one run of the issue (`?sprint=`; the working record, else the latest run,
+/// when none is named) as the page it is. An agent wrote it, so it runs sandboxed: in an opaque
+/// origin, it cannot read the dashboard's API or send it JSON.
+async fn get_prototype(
+    State(shared): State<Arc<Shared>>,
+    Path(key): Path<String>,
+    Query(run): Query<RunQuery>,
+) -> Response {
+    match history::prototype_html(&shared.context.store, &key, run.sprint.as_deref()) {
         Ok(Some(html)) => (
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),

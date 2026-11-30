@@ -161,7 +161,7 @@ impl Daemon {
             None if said.mentioned || said.opening.is_some() => {
                 let root = said.opening.map(|opening| Root {
                     text: opening.text.clone(),
-                    at: crate::owner::delivered_at(said.thread)
+                    at: crate::owner::delivered_at(&said.thread.ts)
                         .map(|t| t.to_string())
                         .unwrap_or_default(),
                 });
@@ -219,7 +219,7 @@ impl Daemon {
             &format!("sources/conversations/{name}-now.json"),
             &crate::overview::of_repo(&self.store, &self.paths.repo)?,
         )?;
-        let exposed = self.expose(c.subject.as_ref())?;
+        let exposed = self.expose(c.subject.as_ref(), &c.thread)?;
         let targets = self.write_source(
             &format!("conversations/{name}-targets.json"),
             &serde_json::to_string_pretty(&exposed.shown()).unwrap_or_default(),

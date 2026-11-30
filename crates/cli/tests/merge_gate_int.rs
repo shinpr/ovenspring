@@ -42,7 +42,13 @@ fn merges(gh: &FakeGitHub) -> Vec<String> {
 }
 
 fn pr_of(d: &ovenspring_daemon::Daemon, key: &str) -> u64 {
-    d.issue(key).unwrap().unwrap().flow.pr.unwrap()
+    d.issue(key)
+        .unwrap()
+        .or_else(|| support::scripts::history_entry(d, key))
+        .unwrap()
+        .flow
+        .pr
+        .unwrap()
 }
 
 // AC: docs/design/factory-core-design.md § Acceptance Criteria > Issue: "The gate shall judge the
@@ -93,8 +99,10 @@ fn second_issue_returns_to_push_and_ci_when_the_base_moved_before_its_merge_call
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
-    d.begin_issue("ACME-124", "Import", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -176,7 +184,8 @@ fn a_base_that_moves_after_the_gate_looked_is_brought_in_before_merging() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -228,9 +237,14 @@ fn owner_merge_setting_never_merges_and_marks_merged_when_github_reports_it() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
-    d.begin_issue("ACME-124", "Import", vec!["ACME-123".into()])
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
+    d.begin_issue(&support::new_issue(
+        "ACME-124",
+        "Import",
+        vec!["ACME-123".into()],
+    ))
+    .unwrap();
     run_until(
         &mut d,
         60,
@@ -301,7 +315,8 @@ fn a_required_approval_the_branch_rules_do_not_show_holds_the_ready_notice_until
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     let ready = |channel: &RecordingChannel| {
         channel
             .sent()
@@ -358,7 +373,8 @@ fn a_change_to_the_agent_instructions_waits_for_the_owner_whatever_the_design_de
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -407,7 +423,8 @@ fn a_change_to_the_agreements_folder_the_owner_set_waits_for_the_owner() {
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -464,7 +481,8 @@ fn a_required_check_the_branch_rules_do_not_show_holds_the_ready_notice_until_it
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Export", vec![]).unwrap();
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
     run_until(
         &mut d,
         60,
@@ -519,7 +537,7 @@ fn touching_payments(
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue("ACME-123", "Refund an order", vec![])
+    d.begin_issue(&support::new_issue("ACME-123", "Refund an order", vec![]))
         .unwrap();
     (d, gh, channel)
 }
