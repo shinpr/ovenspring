@@ -32,7 +32,8 @@ No project-tier record exists (`docs/project-context/external-resources.md` is a
 #### Applicable Standards
 
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` (pedantic warn, unsafe forbidden), `cargo test --workspace`, `cargo deny check`, `cargo machete` `[explicit]` - Source: `.github/workflows/ci.yml`, `Cargo.toml`, `clippy.toml`
-- [x] Persisted records accept what earlier versions wrote, so a new field of the saved flow state needs a default `[implicit]` - Evidence: `crates/core/src/flow.rs` reads `IssueState` through `SavedIssueState` (`#[serde(from = "SavedIssueState")]`), whose later fields carry `#[serde(default)]` (`change_request_check`) - Confirmed: Yes
+- [x] State written by earlier versions needs no migration and no compatibility `[explicit]` - Source: `docs/prd/oven-spring-product-wide-prd.md` § Future / Out of Scope (the owner's words on GH-81)
+- [x] A field this version omits from a saved record when it holds its default needs that default when the record is read back `[implicit]` - Evidence: `crates/core/src/flow.rs` `IssueState.base_due` is skipped when `false` (`skip_serializing_if`), and `SavedIssueState.base_due` carries `#[serde(default)]` - Confirmed: Yes
 - [x] Integration tests drive the daemon against `FakeGitHub` and fake agents, and a comment above each test quotes the behavior and the AC `[implicit]` - Evidence: `crates/cli/tests/merge_gate_int.rs`, `crates/cli/tests/outside_change_int.rs`, `crates/cli/tests/sprint_int.rs` - Confirmed: Yes
 - [x] An item request that the code builds can read GitHub `[implicit]` - Evidence: `crates/daemon/src/issues.rs` `fix_ci_request` reads the failed checks through `failed_checks` → `GitHub::checks` - Confirmed: Yes
 
@@ -174,7 +175,7 @@ No Ripple Effect:
 | `gate::View { contains_base, … }` | `gate::View { behind, … }` | Yes | Internal; `gate_view` is the only producer |
 | `GitHub::pull_for_branch` (newest, any state) | `GitHub::open_pull_for_branch` (open only) | Yes | Two callers, and both already keep only an open result; `FakeGitHub` updated |
 | `Fact::PushConflict` | `Fact::PushConflict { base: bool }` | Yes | Internal; `Daemon::push` is the only producer; facts are not persisted |
-| `IssueState` | `IssueState.base_due: bool` | No | `SavedIssueState` field with `#[serde(default)]`, so a 0.4.5 record reads `false` |
+| `IssueState` | `IssueState.base_due: bool` | No | Omitted from the saved record when `false`; `SavedIssueState` reads a missing field as `false` (`#[serde(default)]`) |
 | `Daemon::bring_in(worktree, branch)` | `Daemon::bring_in(worktree, branch, target: Option<&str>)` | Yes | Two callers: `push`, `push_agreements` |
 | `push_agreements(worktree, branch)` | `push_agreements(worktree, branch, target: Option<&str>)` | Yes | Two callers: `open_agreements_pr`, and the agreements gate |
 
@@ -270,7 +271,7 @@ On Error: a GitHub read error while naming the target propagates, as fix_ci_requ
 | `mergeStateStatus` | GitHub GraphQL → `Standing.merge` | transformed | JSON string, e.g. `"BEHIND"` | `"BLOCKED"`→Blocked, `"UNKNOWN"`→Computing, `"BEHIND"`→Behind, any other value→Allowed | Only the mapping of `BEHIND` changes |
 | `Standing.merge` | `gate_view` → `View` | transformed | — | — | Behind → `behind = true`, `github_blocks = false`; Blocked → `github_blocks = true`; Computing → skip the poll |
 | `base.ref` | GitHub REST → `Pull.base` → the target helper → `bring_in` refs and the `merge-base` request | preserved | JSON string; empty or absent → `None` | `None` → `config.repo.base_branch` | Already parsed by `RawPull::into_pull` |
-| `base_due` | flow transition → issue record file (`flow.base_due`) → `push`, `MergeBase` request | preserved | JSON boolean inside `flow`; absent in 0.4.5 records | serde default `false` | Set by `Fact::Gate(Return::Push)` and `Fact::PushConflict { base: true }`; cleared by `Fact::Pushed` |
+| `base_due` | flow transition → issue record file (`flow.base_due`) → `push`, `MergeBase` request | preserved | JSON boolean inside `flow`; omitted when `false` | missing → `false` (serde default) | Set by `Fact::Gate(Return::Push)` and `Fact::PushConflict { base: true }`; cleared by `Fact::Pushed` |
 
 ### State Transitions and Invariants
 
@@ -317,7 +318,7 @@ Flow stages are unchanged; the push after the gate's return still goes `Pushing 
 
 ### Migration Strategy
 
-`flow.base_due` defaults to `false` for records written by 0.4.5. Suppose 0.4.5 left an issue in `pushing` because its gate returned it for a moved base. That issue is pushed with only its head. The gate then asks GitHub, and returns the issue again (setting `base_due`) only if GitHub reports a conflict or `BEHIND`. An issue that 0.4.5 left in `merge-base` gets the new request text, which names only `origin/<branch>` because its pull request is open. Its next push then follows the same rule. No other state changes shape.
+None. State written by earlier versions needs no migration and no compatibility (`docs/prd/oven-spring-product-wide-prd.md` § Future / Out of Scope). `flow.base_due` is the only field added to the saved state. Its default exists because this version omits the field when it is `false`, not to read records written by an earlier version.
 
 ## Security Considerations
 
