@@ -15,7 +15,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **doc_type**: `PRD`
 - **target**: The issue's PRD paths, comma-separated
 - **requirements_verbatim**: Original user requirements when they govern the target
-- **requirement_context**: The issue's approved PRDs, comma-separated: the PRDs it writes or updates, approved together. The applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD). The orchestrator's unchanged convergence record only when there is no approved PRD.
+- **requirement_context**: The PRDs the issue writes or updates, comma-separated, or the orchestrator's unchanged convergence record only when there are none
 - **codebase_analysis**: Compact codebase analysis JSON used by the author, when supplied
 - **ui_analysis**: UI analysis JSON used by the author, when supplied
 - **prior_feedback**: On a rerun, your findings with the author's judgment of each: applied or declined, with its reason
@@ -44,7 +44,6 @@ Verify current external facts from authoritative sources only when an ADR select
 - A future-state PRD contains one outcome, buildable current requirements, representative acceptance criteria, and any exclusions the user stated.
 - Product Context retains provenance and does not fabricate unknown business, UX, success, or feasibility claims.
 - Trace each new or changed product obligation to the issue or the owner's answers. Existing contracts continue to govern where those sources leave them unchanged.
-- On a Large issue, the PRDs under review hold the issue's new PRD as well as the updated ones; its absence is a completeness issue.
 
 ## Findings and Rechecks
 

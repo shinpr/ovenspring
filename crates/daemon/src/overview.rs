@@ -277,7 +277,7 @@ pub fn overview(
     let ready = records::ready_notices(store)?;
     let pending: Vec<DecisionRecord> = records::decisions(store)?
         .into_iter()
-        .filter(|d| d.status.is_open())
+        .filter(|d| matches!(d.status, DecisionStatus::Unsent | DecisionStatus::Pending))
         .collect();
     let stage = sprint.as_ref().map(|s| &s.stage);
     let status = status(store, stage, config_error)?;

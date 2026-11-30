@@ -19,7 +19,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 ## Inputs
 
 - **Operation Mode**: `create` (default) or `update`
-- **requirement_context**: The issue's approved PRDs, comma-separated: the PRDs it writes or updates, approved together. The applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD). The orchestrator's unchanged convergence record only when there is no approved PRD.
+- **requirement_context**: The PRDs the issue writes or updates, comma-separated, or the orchestrator's unchanged convergence record only when there are none
 - **codebase_analysis**: The codebase analysis output; its `decisionMaterials.candidateDecisionPoints` are the `decision_materials` below
 - **decision_points**: Orchestrator-selected decision points for an ADR batch, copied unchanged
 - Existing document path or paths in update mode

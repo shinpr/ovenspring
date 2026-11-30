@@ -19,7 +19,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 ## Inputs
 
 - **Operation Mode**: `create` (default) or `update`
-- **requirement_context**: The issue's approved PRDs, comma-separated: the PRDs it writes or updates, approved together. The applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD). The orchestrator's unchanged convergence record only when there is no approved PRD.
+- **requirement_context**: The PRDs the issue writes or updates, comma-separated, or the orchestrator's unchanged convergence record only when there are none
 - **structural_scale**: Orchestrator-selected `Medium` or `Large` scale for a Design Doc
 - **codebase_analysis**: Applicable focus areas and existing-behavior safeguards for a Design Doc
 - Existing document path or paths in update mode
@@ -29,6 +29,8 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **ui_analysis**: UI analysis JSON, when the issue has a UI Spec
 
 Use the outcome, scope, and exclusions from the requirement context and the orchestrator-selected Structural Scale and document route. Write a contradiction with a governing source as the blocking condition (Output) instead of silently changing that classification.
+
+When several PRDs govern the change, their applicable requirements are in scope, including those of governing PRDs the requirement context does not name.
 
 Create/update mode requires a current PRD carrier or convergence record. A scope-preserving update may preserve its existing carrier.
 

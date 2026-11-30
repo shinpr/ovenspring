@@ -218,7 +218,7 @@ The reply's destination always comes from a record in the isolated directory, re
 
 #### `overview::waits`
 - **Responsibility**: The single reading of all waits, wait records included, for the dashboard and the reminder.
-- **Interface**: `pub(crate) struct Wait { pub shown: Waiting, pub message: Option<MessageRef> }`. `pub(crate) fn waits(pending: &[DecisionRecord], issues: &[IssueRecord], ready: &ReadyNotices, purpose: Option<&str>) -> Vec<Wait>`, `pending` holding every open decision (`Unsent`, `Attaching`, `Pending`). It is pure. `message` is the decision's `message` when `status == Pending`; an `Attaching` PRD approval can hold the message its post returned before its files are shared, which is not an asking message, so it is listed undelivered and not reminded (every-prd-of-an-issue design). For a `ReadyForOwner` issue, it is `ready[key].message` when that entry's `since` equals the issue's `ready_since`. Otherwise it is `None`. `shown` is built as `waiting` builds it today, except `shown.delivered = message.is_some()`. For a decision, this is the same as today (`Pending` ⇔ message recorded).
+- **Interface**: `pub(crate) struct Wait { pub shown: Waiting, pub message: Option<MessageRef> }`. `pub(crate) fn waits(pending: &[DecisionRecord], issues: &[IssueRecord], ready: &ReadyNotices, purpose: Option<&str>) -> Vec<Wait>`. It is pure. `message` is the decision's `message` when `status == Pending`. For a `ReadyForOwner` issue, it is `ready[key].message` when that entry's `since` equals the issue's `ready_since`. Otherwise it is `None`. `shown` is built as `waiting` builds it today, except `shown.delivered = message.is_some()`. For a decision, this is the same as today (`Pending` ⇔ message recorded).
 - **Dependencies**: decision records, issue records, ready notices. `merge_agreements` stays outside it, so the agreements pull request is never reminded.
 
 #### `Daemon::deliver_waits` (owner.rs)
@@ -295,10 +295,10 @@ Invariants:
 #### `overview::waits`
 
 ```yaml
-Input: open DecisionRecords (Unsent, Attaching, Pending), IssueRecords, ReadyNotices, sprint purpose
+Input: Pending/Unsent DecisionRecords, IssueRecords, ReadyNotices, sprint purpose
 Output: Vec<Wait{shown: Waiting, message: Option<MessageRef>}>, sorted by issue key
 Guarantees:
-  - Decision: message = record.message only when status == Pending (an Attaching record's message is neither delivered nor a reminder destination)
+  - Decision: message = record.message only when status == Pending
   - ReadyForOwner issue: message = ready[key].message only when ready[key].since == ready_since
   - shown.delivered == message.is_some(); every other shown value is today's Waiting
   - merge_agreements is not part of waits (the dashboard chains it before waits, as today)

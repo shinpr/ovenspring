@@ -194,16 +194,10 @@ pub struct ChannelError(pub String);
 
 pub trait Channel: Send + Sync {
     fn post_decision(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError>;
-    /// Posts the decision without its buttons, so nothing can be pressed until `show_buttons`.
-    fn post_without_buttons(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError>;
-    /// Shows the decision's buttons on its message `m`, posted without them.
-    fn show_buttons(&self, m: &MessageRef, d: &DecisionRequest) -> Result<(), ChannelError>;
     fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError>;
     fn reply(&self, thread: &MessageRef, text: &str) -> Result<MessageRef, ChannelError>;
     /// Attaches the documents to a message's thread, each `(file name, content)`, all shared in
-    /// one step so the owner reads every document they are asked to approve. An error before the
-    /// share leaves nothing shared; an error from the share itself leaves the outcome unknown, so
-    /// callers read every error as not shared.
+    /// one step, so the owner reads what they are asked to approve.
     fn attach(&self, thread: &MessageRef, files: &[(String, String)]) -> Result<(), ChannelError>;
     /// Tells one person something only they see, such as why their press did nothing.
     fn tell(&self, user: &str, text: &str) -> Result<(), ChannelError>;
@@ -233,16 +227,6 @@ pub struct Unconnected;
 
 impl Channel for Unconnected {
     fn post_decision(&self, _: &DecisionRequest) -> Result<MessageRef, ChannelError> {
-        Err(ChannelError(
-            "Slack is not connected; connect it in the dashboard's settings".into(),
-        ))
-    }
-
-    fn post_without_buttons(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError> {
-        self.post_decision(d)
-    }
-
-    fn show_buttons(&self, _: &MessageRef, _: &DecisionRequest) -> Result<(), ChannelError> {
         Err(ChannelError(
             "Slack is not connected; connect it in the dashboard's settings".into(),
         ))

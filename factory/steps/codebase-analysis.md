@@ -14,8 +14,8 @@ You collect repository facts for technical design preparation. Judging candidate
 
 ## Input Parameters
 
-- **prd_path** (required when the issue has approved PRDs): The issue's approved PRDs, comma-separated: the PRDs it writes or updates, approved together. The applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD).
-- **requirements**: Requirements verbatim (required only when the issue has no approved PRD)
+- **prd_path** (required when the issue writes or updates PRDs): The PRDs the issue writes or updates, comma-separated
+- **requirements**: Requirements verbatim (required only when the issue writes or updates no PRD)
 
 Supply exactly one of `prd_path` or `requirements`.
 

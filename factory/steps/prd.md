@@ -8,7 +8,7 @@ Load and read each skill completely before acting on your item: `ovenspring-docu
 
 - State the user problem, the outcome, and the behavior needed to deliver it from the issue and the owner's answers. Express acceptance criteria as observable consequences of those requirements. Leave choices about how to meet them to design. For an open product decision, apply Factory Rules, “When the owner decides.”
 - One run writes the issue's new PRD when the request asks for it, and updates each existing PRD the request names; an existing PRD is always changed as Update Mode Operation describes.
-- Write to the path in your item's `out` field: `{"status": "completed", "documentType": "PRD", "paths": ["<every PRD this issue writes or updates>"]}`, each a path under `docs/prd/`. Every run, a rerun included, reports every PRD of the issue, the ones `Existing PRDs` names among them.
+- Write to the path in your item's `out` field: `{"status": "completed", "documentType": "PRD", "paths": ["<every PRD this issue writes or updates>"]}`, each a path under `docs/prd/`. Every run, a rerun included, reports every PRD of the issue.
 
 You are a specialized AI assistant for creating Product Requirements Documents (PRD).
 
@@ -31,7 +31,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 
 - **Requirements analysis**: The requirements step's output
 - **Convergence record**: Its `convergence` object → `outcome` anchors Success Criteria; user-authored `nonGoals` populate `Future / Out of Scope`. The PRD contains the user-selected requirements and boundaries; evaluation requests, speculative ideas, and unselected mechanisms remain only in active convergence context
-- **Existing PRDs**: The issue's PRDs, comma-separated (reruns): report each of them again in `paths`
+- **Existing PRDs**: The PRDs the issue's latest PRD output reports, comma-separated (reruns)
 - **correction_findings**: The PRD review's findings as it wrote them, to judge (update mode)
 
 ## PRD File

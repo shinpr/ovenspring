@@ -19,7 +19,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **mode**: `create` (default) | `update`
 - **designDoc**: one or more Design Doc paths
 - **uiSpec**: optional UI Specification path
-- **prd**: optional. The issue's approved PRDs, comma-separated: the PRDs it writes or updates, approved together. The applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD).
+- **prd**: optional; the PRDs the issue writes or updates, comma-separated
 - **adr**: optional accepted ADR path or path array
 - **testSkeletons**: optional test-design output: generated integration/E2E skeleton paths by lane, and in `reason`, each required boundary no skeleton can prove
 - **correction_findings**: The plan review's findings as it wrote them, to judge (update mode)

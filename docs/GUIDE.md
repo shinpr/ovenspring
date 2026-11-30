@@ -140,7 +140,7 @@ Each review keeps a note that the sprint's work read and found true, rewrites on
 |---|---|---|
 | Sprint proposal | No sprint is running | **Approve**, or reply |
 | Question | Product behavior that nothing in the repository decides, a requirement the code shows could be smaller, or a review finding that would change the outcome | Reply in the thread, or **Cancel issue** |
-| PRD approval | An issue contains several independently valuable outcomes, or changes behavior existing PRDs state; every PRD it writes or updates is attached, and the request is sent again when a file could not be attached | **Approve**, or reply |
+| PRD approval | An issue contains several independently valuable outcomes, or changes behavior existing PRDs state; every PRD it writes or updates is attached | **Approve**, or reply |
 | Prototype approval | An issue adds a new screen; the message links to the prototype on the dashboard | **Approve**, or reply |
 | Design approval | A design adds an external connection or changes infrastructure, CI, the schema or an external contract; the design is attached | **Approve**, or reply |
 | Merge request | A pull request touches a held category or a change a person reviews | **Preview**, **Approve merge**, **Hold**, or reply to talk it over |

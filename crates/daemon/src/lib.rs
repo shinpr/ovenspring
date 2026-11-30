@@ -111,8 +111,6 @@ pub struct Timing {
     pub bot_absent: Duration,
     /// Between reminders of what waits on the owner.
     pub remind: Duration,
-    /// After a PRD approval's post or share failed, before an incomplete one is sent again.
-    pub resend_wait: Duration,
 }
 
 impl Default for Timing {
@@ -125,7 +123,6 @@ impl Default for Timing {
             bot_pending: Duration::from_secs(30 * 60),
             bot_absent: Duration::from_secs(3 * 60),
             remind: Duration::from_secs(60 * 60),
-            resend_wait: Duration::from_secs(300),
         }
     }
 }
@@ -203,8 +200,6 @@ pub struct Daemon {
     /// Each item's transient launch failures in a row, which `RETRIES` bounds.
     transient_failures: HashMap<String, u32>,
     not_before: HashMap<String, Instant>,
-    /// When a PRD approval left incomplete may be sent again; none, as after a start, at once.
-    pub(crate) next_resend: std::cell::Cell<Option<Instant>>,
     exits: (Sender<Exit>, Receiver<Exit>),
     pub(crate) timing: Timing,
     last_poll: Option<Instant>,
@@ -319,7 +314,6 @@ impl Daemon {
             attempts: HashMap::new(),
             transient_failures: HashMap::new(),
             not_before: HashMap::new(),
-            next_resend: std::cell::Cell::new(None),
             exits: channel(),
             timing: parts.timing,
             last_poll: None,

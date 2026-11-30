@@ -119,14 +119,6 @@ impl Channel for RecordingChannel {
         Ok(self.record(Sent::Decision(d.clone())))
     }
 
-    fn post_without_buttons(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError> {
-        self.post_decision(d)
-    }
-
-    fn show_buttons(&self, _: &MessageRef, _: &DecisionRequest) -> Result<(), ChannelError> {
-        Ok(())
-    }
-
     fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError> {
         Ok(self.record(Sent::Notice(n.clone())))
     }

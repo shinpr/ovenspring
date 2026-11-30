@@ -95,12 +95,14 @@ fn prototype(record: &IssueRecord) -> Option<PrototypeOutput> {
     }
 }
 
-/// The documents a step's output reports, comma-separated; for the PRD, the issue's whole batch.
+/// The documents a step's output reports, comma-separated.
 fn document(record: &IssueRecord, step: Step) -> Option<String> {
-    let documents = match (step, record.output(step)) {
-        (Step::Prd, _) => record.prds().to_vec(),
-        (_, Some(StepOutput::Document(d))) => d.path.map_or(d.paths, |path| vec![path]),
-        _ => return None,
+    let documents = if step == Step::Prd {
+        record.prd_paths(step)
+    } else if let Some(StepOutput::Document(d)) = record.output(step) {
+        d.path.map_or(d.paths, |path| vec![path])
+    } else {
+        return None;
     };
     (!documents.is_empty()).then(|| documents.join(", "))
 }
@@ -396,7 +398,7 @@ fn executor_scope(
             .collect()
     };
     if record.flow.documents.prd_approved {
-        sources.extend(record.prds().iter().cloned());
+        sources.extend(record.prd_paths(Step::Prd));
     }
     v.push(("governing_sources", text(sources.join(", "))));
     v
@@ -792,7 +794,7 @@ impl Ctx<'_> {
             Step::CodeReview | Step::SecurityReview => self.code_review(),
             Step::FixCi | Step::MergeBase => {
                 vec![(
-                    "governingDocuments",
+                    "governing_sources",
                     Some(governing_documents(r, self.issue)),
                 )]
             }
@@ -931,17 +933,21 @@ mod tests {
     }
 
     // Behavior: a planned issue's review findings go to `review-response`, filed without a task ->
-    //     its sources are its task files and, once approved, every PRD of the batch.
+    //     its sources are its task files and, once approved, every PRD its PRD output reports.
     #[test]
     fn a_planned_issues_correction_is_given_every_approved_prd() {
         let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
         record.flow.tasks = vec![PlannedTask {
             path: "plans/tasks/ACME-1-task-01.md".into(),
         }];
-        record.prds = vec![
-            "docs/prd/ACME-1-prd.md".into(),
-            "docs/prd/product.md".into(),
-        ];
+        let dir = tempfile::tempdir().unwrap();
+        let prd = dir.path().join("prd.json");
+        let output = json!({"status": "completed", "documentType": "PRD",
+            "paths": ["docs/prd/ACME-1-prd.md", "docs/prd/product.md"]});
+        std::fs::write(&prd, output.to_string()).unwrap();
+        record
+            .outputs
+            .insert(Step::Prd.to_string(), prd.display().to_string());
         let filing = Filing {
             step: Step::ReviewResponse,
             role: Role::Executor,

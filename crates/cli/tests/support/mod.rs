@@ -407,7 +407,6 @@ pub const QUICK: ovenspring_daemon::Timing = ovenspring_daemon::Timing {
     bot_pending: std::time::Duration::ZERO,
     bot_absent: std::time::Duration::ZERO,
     remind: std::time::Duration::from_secs(60 * 60),
-    resend_wait: std::time::Duration::from_secs(1),
 };
 
 /// Services with the given GitHub and recording channel and tracker.

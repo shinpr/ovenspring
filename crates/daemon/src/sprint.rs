@@ -23,7 +23,7 @@ use ovenspring_store::{Store, StoreError, item_name};
 use serde_json::json;
 
 use crate::issues::{IssueRecord, LocalBranch};
-use crate::owner::{DecisionRecord, Proposal};
+use crate::owner::{DecisionRecord, DecisionStatus, Proposal};
 use crate::pulls::{Gated, OwnerApprovals, Subject};
 use crate::worktree::{git, git_as, git_remote};
 use crate::{Daemon, DaemonError, records};
@@ -273,7 +273,7 @@ impl Daemon {
             }
         }
         for mut d in self.decisions()? {
-            let open = d.status.is_open();
+            let open = matches!(d.status, DecisionStatus::Pending | DecisionStatus::Unsent);
             let about_the_stop = matches!(
                 d.kind,
                 DecisionKind::Spec | DecisionKind::Recovery | DecisionKind::Stopped
@@ -281,7 +281,7 @@ impl Daemon {
             let about_the_sprint =
                 d.issue.is_none() && d.sprint.as_deref() == Some(state.id.as_str());
             if open && about_the_stop && about_the_sprint {
-                self.supersede(&mut d, crate::owner::SETTLED_ANOTHER_WAY)?;
+                self.supersede(&mut d)?;
             }
         }
         self.event(&json!({"event": "resumed", "sprint": state.id}))?;

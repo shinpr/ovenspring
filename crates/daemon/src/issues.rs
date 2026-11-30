@@ -135,14 +135,6 @@ pub struct IssueRecord {
     /// that ended before releases existed has none.
     #[serde(default)]
     pub release_due: bool,
-    /// The existing PRDs the accepted requirements output named to update.
-    #[serde(default)]
-    pub prd_updates: Vec<String>,
-    /// The PRDs this issue writes or updates: every path an accepted PRD output reported, then
-    /// each `prdUpdates` path, each once. A path is never removed, so a rerun that omits one
-    /// leaves it here.
-    #[serde(default)]
-    pub prds: Vec<String>,
 }
 
 /// What happens to a checkout's local branch when the checkout is removed.
@@ -231,8 +223,6 @@ impl IssueRecord {
             canceled: None,
             release_due: false,
             change: None,
-            prd_updates: Vec::new(),
-            prds: Vec::new(),
         }
     }
 
@@ -278,29 +268,13 @@ impl IssueRecord {
         }
     }
 
-    /// The issue's PRD batch: empty until a PRD output is accepted.
-    pub fn prds(&self) -> &[String] {
-        &self.prds
-    }
-
-    /// Keeps the PRD paths of the accepted `output` of `step`, which its agent can still rewrite:
-    /// the PRDs the requirements name to update; and, added to the batch with every path already
-    /// there kept, the PRDs a PRD output reports, then those named to update.
-    pub(crate) fn keep_prds(&mut self, step: Step, output: &StepOutput) {
-        let paths = output.prd_paths(step).into_iter().map(str::to_owned);
-        if step == Step::Requirements {
-            self.prd_updates = paths.collect();
-            return;
-        }
-        let mut written: Vec<String> = paths.collect();
-        if !written.is_empty() {
-            written.extend(self.prd_updates.iter().cloned());
-        }
-        for path in written {
-            if !self.prds.contains(&path) {
-                self.prds.push(path);
-            }
-        }
+    /// The PRD paths the latest output of `step` names: the PRDs the issue writes or updates
+    /// (`prd`), or the existing PRDs to update (`requirements`).
+    pub fn prd_paths(&self, step: Step) -> Vec<String> {
+        self.output(step).map_or_else(Vec::new, |output| {
+            let paths = output.prd_paths(step).into_iter();
+            paths.map(str::to_owned).collect()
+        })
     }
 
     /// Owes a reply to each accepted comment the latest `review-response` judged. A disposition
@@ -938,11 +912,11 @@ impl Daemon {
         }
         Ok(match filing.step {
             Step::Requirements => format!("Settle the requirements of {key}: {}.", record.title),
-            Step::Prd => prd_request(key, record.flow.scale, &record.prd_updates),
-            // The scope check can make an issue Large after the requirements output the review reads.
-            Step::PrdReview if record.flow.scale == Some(Scale::Large) => {
-                format!("Review the PRDs of {key}, a Large issue{round}.")
-            }
+            Step::Prd => prd_request(
+                key,
+                record.flow.scale,
+                &record.prd_paths(Step::Requirements),
+            ),
             Step::PrdReview => format!("Review the PRD of {key}{round}."),
             Step::CodebaseAnalysis => format!("Analyze the code {key} concerns."),
             Step::ScopeCheck => format!("Settle {key}'s scope with its codebase analysis."),
@@ -1134,9 +1108,6 @@ impl Daemon {
                     && r.flow.corrected() == Some(ovenspring_core::flow::Corrected::PrComments)
                     && key == Step::ReviewResponse.as_str();
                 r.outputs.insert(key, item.front.out.clone());
-                if let Fact::Done { output, .. } = &fact {
-                    r.keep_prds(step, output);
-                }
                 if batch_judgment {
                     r.owe_replies();
                 }
@@ -2260,51 +2231,11 @@ fn answers_each_filed_finding(
 mod tests {
     use std::fs;
 
-    use ovenspring_core::output::{Scale, StepOutput};
+    use ovenspring_core::output::Scale;
     use ovenspring_core::step::Step;
     use serde_json::json;
 
     use super::{TreeIndex, answers_each_filed_finding, prd_request, remove_in_own_folder};
-
-    fn output(step: Step, output: serde_json::Value) -> StepOutput {
-        StepOutput::parse(step, output).unwrap()
-    }
-
-    // Behavior: the requirements name two PRDs to update -> a PRD output reports the issue's new
-    //     PRD in `path` and one of them in `paths` -> a correction reports only the other -> the
-    //     batch holds all three, each once, in the order first reported.
-    #[test]
-    fn the_prd_batch_keeps_every_prd_an_output_reports_or_omits() {
-        let mut record =
-            super::IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
-        let requirements = json!({
-            "scopeEvidence": {}, "costEvidence": {},
-            "convergence": {"outcome": "o", "requirements": [], "nonGoals": []},
-            "structuralScale": "large", "decision": "proceed",
-            "prdUpdates": ["docs/prd/export-prd.md", "docs/prd/oven-spring-prd.md"]
-        });
-        record.keep_prds(
-            Step::Requirements,
-            &output(Step::Requirements, requirements),
-        );
-        assert_eq!(record.prds(), [] as [String; 0]);
-
-        let first = json!({"status": "completed", "documentType": "PRD",
-            "path": "docs/prd/ACME-1-prd.md", "paths": ["docs/prd/export-prd.md"]});
-        record.keep_prds(Step::Prd, &output(Step::Prd, first));
-        let correction = json!({"status": "completed", "documentType": "PRD",
-            "paths": ["docs/prd/oven-spring-prd.md"]});
-        record.keep_prds(Step::Prd, &output(Step::Prd, correction));
-
-        assert_eq!(
-            record.prds(),
-            [
-                "docs/prd/ACME-1-prd.md",
-                "docs/prd/export-prd.md",
-                "docs/prd/oven-spring-prd.md"
-            ]
-        );
-    }
 
     // Behavior: the PRD request names every `prdUpdates` path; a Large issue also writes its own
     //     PRD, and with no update it only writes it.

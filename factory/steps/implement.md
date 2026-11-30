@@ -18,7 +18,7 @@ Workflow callers use the applicable canonical fields below:
 
 - **task_file**: Task file path for planned execution
 - **direct_scope**: The convergence record's outcome and exclusions, or another implementation objective for prompt-only execution
-- **governing_sources**: Authoritative requirement or artifact paths and unchanged governing values. When they include the issue's approved PRDs, the applicable requirements of every listed PRD are in scope, not only those of the first, and so are those of any other PRD under docs/prd/ that governs the behavior this issue changes although the issue did not change it (such as the product-wide PRD).
+- **governing_sources**: Authoritative requirement or artifact paths and unchanged governing values
 - **observable_verification**: Behavior, artifact state, or command result that proves the direct scope complete
 - **correction_findings**: Findings as their check wrote them, or the pull request's new comments, to judge (review-response)
 - **incompleteImplementations**: Complete incomplete-implementation items rerouted from the quality check

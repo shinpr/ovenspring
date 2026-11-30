@@ -44,7 +44,7 @@ The daemon authorizes the Slack user and resolves the configured channel and thr
 | Thread root | Recipient |
 |---|---|
 | Open issue or sprint decision that takes text | The step waiting on that exact decision, through its ordinary answer transition. |
-| Preparation, a no-issues proposal, a settled decision, a PRD approval whose files are not all shared (`attaching`, or superseded for that reason; every-prd-of-an-issue design), a button-only merge request, or Ready to merge | A conversation turn with the post as context. Text under a merge request can discuss the work. Its approval button still applies only to the displayed head. |
+| Preparation, a no-issues proposal, a settled decision, a button-only merge request, or Ready to merge | A conversation turn with the post as context. Text under a merge request can discuss the work. Its approval button still applies only to the displayed head. |
 | An established conversation or an explicit general mention | A conversation turn. An explicit mention can start a discussion without a known subject. |
 | Other roots, including error and pause notices | Their ordinary controls apply. A plain reply alone has no work effect. A reminder posted in a thread inherits the root's route. |
 

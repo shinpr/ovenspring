@@ -484,50 +484,6 @@ fn a_decision_is_posted_with_its_id_in_its_metadata() {
     );
 }
 
-// Behavior: a decision posted without buttons offers nothing to press -> showing its buttons
-//     updates that message to the one `post_decision` sends, its id still in the metadata.
-#[test]
-fn a_decision_posted_without_buttons_shows_them_only_when_asked() {
-    let t = Recorded::new()
-        .on(
-            (Method::Post, &format!("{API}/chat.postMessage")),
-            200,
-            &json!({"ok": true, "ts": "1.0"}),
-        )
-        .on(
-            (
-                Method::Get,
-                &format!("{API}/chat.getPermalink?channel={CHANNEL}&message_ts=1.0"),
-            ),
-            200,
-            &json!({"ok": true, "permalink": "https://norsica.slack.test/p1"}),
-        )
-        .on(
-            (Method::Post, &format!("{API}/chat.update")),
-            200,
-            &json!({"ok": true}),
-        );
-    let prd = decision(DecisionKind::Prd, "The requirements are written down.");
-    let slack = slack(&t);
-
-    let m = slack.post_without_buttons(&prd).unwrap();
-    slack.show_buttons(&m, &prd).unwrap();
-
-    let sent = t.sent();
-    let posted = sent[0].body.clone().unwrap();
-    assert_eq!(buttons(&posted["blocks"]), []);
-    let updated = sent.last().unwrap().body.clone().unwrap();
-    assert_eq!(
-        (&updated["channel"], &updated["ts"]),
-        (&json!(CHANNEL), &json!("1.0"))
-    );
-    assert_eq!(
-        buttons(&updated["blocks"]),
-        [("approve".to_owned(), prd.id.clone())]
-    );
-    assert_eq!(updated["metadata"], posted["metadata"]);
-}
-
 /// A ready-to-merge notice marked as the factory marks it, recorded at Unix time 1_795_000_000.
 fn marked_notice() -> Notice {
     Notice {
@@ -1384,9 +1340,8 @@ fn what_arrived_while_no_connection_was_open_is_read_when_one_opens() {
 const PRD_A: (&str, &str) = ("ACME-130-prd.md", "# ACME-130 PRD\n");
 const PRD_B: (&str, &str) = ("product-wide-prd.md", "# Product-wide PRD\n");
 
-/// Slack's routes for uploading the two PRDs: each file gets its own upload address and ID, and
-/// the second upload answers `second_upload`.
-fn two_uploads(second_upload: u16) -> Recorded {
+/// Slack's routes for uploading the two PRDs: each file gets its own upload address and ID.
+fn two_uploads() -> Recorded {
     let address = |(name, content): (&str, &str)| {
         format!(
             "{API}/files.getUploadURLExternal?filename={name}&length={}",
@@ -1407,7 +1362,7 @@ fn two_uploads(second_upload: u16) -> Recorded {
         .on((Method::Post, "https://files.slack.test/upload/a"), 200, &json!({}))
         .on(
             (Method::Post, "https://files.slack.test/upload/b"),
-            second_upload,
+            200,
             &json!({}),
         )
         .on(
@@ -1447,7 +1402,7 @@ fn calls(t: &Recorded) -> Vec<String> {
 //     IDs with their titles in the thread.
 #[test]
 fn every_attached_file_is_uploaded_then_all_are_shared_in_one_call() {
-    let t = two_uploads(200);
+    let t = two_uploads();
 
     slack(&t).attach(&thread(), &files()).unwrap();
 
@@ -1474,25 +1429,5 @@ fn every_attached_file_is_uploaded_then_all_are_shared_in_one_call() {
             "channel_id": CHANNEL,
             "thread_ts": "1.0",
         }))
-    );
-}
-
-// Behavior: the first file uploads, the second upload fails -> the error is returned and nothing
-//     is shared.
-#[test]
-fn a_failed_upload_shares_none_of_the_files() {
-    let t = two_uploads(500);
-
-    let attached = slack(&t).attach(&thread(), &files());
-
-    assert!(attached.is_err(), "{attached:?}");
-    assert_eq!(
-        calls(&t),
-        [
-            format!("GET {API}/files.getUploadURLExternal"),
-            "POST https://files.slack.test/upload/a".to_owned(),
-            format!("GET {API}/files.getUploadURLExternal"),
-            "POST https://files.slack.test/upload/b".to_owned(),
-        ]
     );
 }
