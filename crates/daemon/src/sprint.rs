@@ -483,12 +483,14 @@ impl Daemon {
             }
             records::keep_in_history(&self.store, &record)?;
         }
-        record.sprint = Some(sprint.to_owned());
-        self.save_issue(&record)?;
+        let to = Some(sprint.to_owned());
         if held {
-            self.apply(record.key(), Fact::TakenUp)?;
+            // In the save that takes it up: a record of `sprint` that says held would count as
+            // settled there, and the sprint would never take it up.
+            return self.apply_with(record.key(), Fact::TakenUp, |r| r.sprint = to);
         }
-        Ok(())
+        record.sprint = to;
+        self.save_issue(&record)
     }
 
     /// Starts queued issues whose dependencies are merged, while fewer than
@@ -500,14 +502,23 @@ impl Daemon {
         let mut active = under_way(&records).count();
         // Every issue ends in a push: none starts while GitHub is not connected.
         let startable = self.services.github.is_some();
-        for r in records
-            .iter()
-            .filter(|r| startable && r.flow.stage == Stage::Queued)
-        {
-            if active >= limit {
-                break;
+        for r in records.iter().filter(|r| r.flow.stage == Stage::Queued) {
+            let theirs = match r.sprint.as_deref() {
+                Some(id) => records::sprint_issues(&self.store, id)?,
+                None => Vec::new(),
+            };
+            // Read from the sprint's issues on every pass, so an issue begun after its dependency
+            // ended, one filed in the sprint as it ended included, learns of it too.
+            if let Some(dependency) = lost_dependency(r, &theirs) {
+                let told = self.apply(r.key(), Fact::DependencyLost { dependency });
+                self.settle(
+                    r.key(),
+                    "telling it an issue it depends on will not merge",
+                    told,
+                )?;
+                continue;
             }
-            if sprint_dependencies(&self.store, r)?.is_empty() {
+            if startable && active < limit && unmerged_dependencies(r, &theirs).is_empty() {
                 let started = self.apply(r.key(), Fact::DependenciesMerged);
                 self.settle(r.key(), "starting it", started)?;
                 active += 1;
@@ -871,17 +882,21 @@ fn plan_settled(sprint: &SprintState, issues: &[IssueRecord]) -> bool {
     })
 }
 
-/// The issues `record` depends on that are not merged, read among the issues of its own sprint,
-/// the ended ones in its history included: dependencies are keys of the same plan.
-pub(crate) fn sprint_dependencies(
-    store: &Store,
-    record: &IssueRecord,
-) -> Result<Vec<String>, DaemonError> {
-    let theirs = match record.sprint.as_deref() {
-        Some(id) => records::sprint_issues(store, id)?,
-        None => Vec::new(),
-    };
-    Ok(unmerged_dependencies(record, &theirs))
+/// An issue `record` depends on that finished without merging, dropped or held for the review,
+/// read among `issues`, the issues of its own sprint (dependencies are keys of the same plan): it
+/// would wait on it for good.
+fn lost_dependency(record: &IssueRecord, issues: &[IssueRecord]) -> Option<String> {
+    record
+        .depends_on
+        .iter()
+        .find(|dep| {
+            issues.iter().any(|r| {
+                r.key() == dep.as_str()
+                    && r.flow.stage.is_finished()
+                    && r.flow.stage != Stage::Merged
+            })
+        })
+        .cloned()
 }
 
 /// The issues that have started and not ended: each holds one of `limits.issues_at_once`.

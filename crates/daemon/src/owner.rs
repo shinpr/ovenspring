@@ -195,6 +195,20 @@ pub(crate) fn approval_path(id: &str) -> String {
     format!("approvals/{id}.json")
 }
 
+/// `event`, naming the issue and the sprint of decision `d` it is about, so the records of both
+/// hold it.
+fn about(d: &DecisionRecord, mut event: serde_json::Value) -> serde_json::Value {
+    if let Some(fields) = event.as_object_mut() {
+        if let Some(issue) = &d.issue {
+            fields.insert("issue".into(), json!(issue));
+        }
+        if let Some(sprint) = &d.sprint {
+            fields.insert("sprint".into(), json!(sprint));
+        }
+    }
+    event
+}
+
 impl Daemon {
     pub fn decisions(&self) -> Result<Vec<DecisionRecord>, DaemonError> {
         crate::records::decisions(&self.store)
@@ -745,7 +759,10 @@ impl Daemon {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
         self.save_decision(d)?;
-        self.event(&json!({"event": "decision-superseded", "id": d.id}))
+        self.event(&about(
+            d,
+            json!({"event": "decision-superseded", "id": d.id}),
+        ))
     }
 
     pub(crate) fn is_owner(&self, user: &str) -> bool {
@@ -780,7 +797,10 @@ impl Daemon {
         {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
-        self.event(&json!({"event": "decision-answered", "id": d.id}))?;
+        self.event(&about(
+            &d,
+            json!({"event": "decision-answered", "id": d.id}),
+        ))?;
         Ok(d)
     }
 
@@ -814,9 +834,10 @@ impl Daemon {
                 Some(key),
             ) => return self.cancel_from(d, &key, user),
             _ => {
-                return self.event(
-                    &json!({"event": "decision-action", "decision": id, "action": button.id()}),
-                );
+                return self.event(&about(
+                    &d,
+                    json!({"event": "decision-action", "decision": id, "action": button.id()}),
+                ));
             }
         }
         let at = jiff::Timestamp::now().to_string();

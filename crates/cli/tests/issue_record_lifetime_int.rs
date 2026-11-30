@@ -340,6 +340,44 @@ fn an_unremovable_comment_source_is_one_cleanup_error_and_the_record_still_moves
     removable_again(&comments);
 }
 
+// AC: "When an issue's release runs, the system shall remove ... its task files
+//     (`plans/tasks/<key>-task-*.md`) ... If a removal fails, then the system shall record one
+//     `cleanup-error` naming the issue and the path, and the release shall still move the record to
+//     history"; security review S002: removal stays inside the state directory.
+// Behavior: an agent-writable `plans/tasks` is replaced by a link to a folder outside the state
+//     directory holding `<key>-task-1.md` -> the owner cancels -> the outside file is still there,
+//     one `cleanup-error` names the issue and the task folder, and the record moves to history.
+// @dependency: Daemon::tick, release_issue (remove_run_files), state directory
+#[test]
+fn a_task_folder_replaced_by_a_link_leads_no_deletion_outside_the_state_directory() {
+    let env = Env::new();
+    let mut f = factory(&env, straight(KEY));
+    begin(&mut f, KEY);
+    until_stage(&mut f.d, KEY, &Stage::WaitingReview);
+    let outside = env.dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let elsewhere = outside.join(format!("{KEY}-task-1.md"));
+    write_file(&elsewhere, "# Task 1: Not the factory's\n");
+    let tasks = env.state().join("plans/tasks");
+    if tasks.exists() {
+        std::fs::remove_dir_all(&tasks).unwrap();
+    }
+    std::fs::create_dir_all(tasks.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &tasks).unwrap();
+
+    support::request_cancel(f.d.store(), KEY, WORDS);
+    let working = working_record(&env, KEY);
+    run_until(&mut f.d, 30, |_| {}, |_| !working.exists());
+
+    assert!(elsewhere.exists());
+    let errors = cleanup_errors(&env);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["issue"], KEY);
+    let error = errors[0]["error"].as_str().unwrap();
+    assert!(error.contains(&tasks.display().to_string()), "{error}");
+    assert_moved(&env, KEY, &Stage::Dropped);
+}
+
 // AC: "When an issue's work ends ... the system shall remove its snapshot `sources/issues/<key>.md`
 //     before it saves the record in the ended stage ... If the removal fails, then the record shall
 //     keep its previous stage ... An owner's cancel is applied again while the record keeps their
@@ -349,7 +387,7 @@ fn an_unremovable_comment_source_is_one_cleanup_error_and_the_record_still_moves
 //     stage with `canceled` holding the owner's words, and each failing pass records
 //     `operation-failed`. The second failure in a row stops the issue -> the path is made removable
 //     -> on the first pass after that the issue is Dropped and its snapshot is absent.
-// @dependency: Daemon::tick, take_cancels, reconcile_issue, stops (settle), state directory
+// @dependency: Daemon::tick, take_cancels, stops (settle), state directory
 #[test]
 fn an_unremovable_snapshot_holds_a_cancel_until_it_can_be_removed() {
     let env = Env::new();
@@ -391,7 +429,7 @@ fn an_unremovable_snapshot_holds_a_cancel_until_it_can_be_removed() {
     let stopped = f.d.issue(KEY).unwrap().unwrap();
     assert_eq!(
         stopped.stopped.as_ref().map(|s| s.operation.as_str()),
-        Some("filing its step, committing or pushing"),
+        Some("canceling it"),
         "{:?}",
         stopped.flow.stage
     );
@@ -416,6 +454,38 @@ fn an_unremovable_snapshot_holds_a_cancel_until_it_can_be_removed() {
         env.history(SPRINT, KEY).unwrap().canceled.as_deref(),
         Some(WORDS)
     );
+}
+
+// AC: "If the removal fails, then the record shall keep its previous stage, and the ending shall be
+//     applied on the first pass after the file can be removed ... An owner's cancel is applied again
+//     while the record keeps their words"; Factory Core Design › Worktrees and apps: a cancel and its
+//     release go on while the factory is paused.
+// Behavior: the snapshot path made unremovable and the factory paused -> the owner cancels -> the
+//     issue keeps its stage with `canceled` holding the owner's words -> the path is made removable
+//     while the factory stays paused -> on the next pass the issue is Dropped and released.
+// @dependency: Daemon::tick (paused), take_cancels, release_owed, state directory
+#[test]
+fn a_cancel_held_by_an_unremovable_snapshot_applies_while_the_factory_is_paused() {
+    let env = Env::new();
+    let mut f = factory(&env, straight(KEY));
+    report_open(&f, &[KEY]);
+    begin(&mut f, KEY);
+    until_stage(&mut f.d, KEY, &Stage::WaitingReview);
+    let held = snapshot(&env, KEY);
+    unremovable(&held);
+    std::fs::write(f.d.halt_file(), "paused by the owner\n").unwrap();
+    support::request_cancel(f.d.store(), KEY, WORDS);
+    f.d.tick().unwrap();
+    let waiting = f.d.issue(KEY).unwrap().unwrap();
+    assert_eq!(waiting.flow.stage, Stage::WaitingReview);
+    assert_eq!(waiting.canceled.as_deref(), Some(WORDS));
+
+    removable_again(&held);
+    f.d.tick().unwrap();
+
+    assert!(f.d.halt_file().exists(), "still paused");
+    assert!(!working_record(&env, KEY).exists());
+    assert_moved(&env, KEY, &Stage::Dropped);
 }
 
 // AC: same AC, "A merge of a held issue leaves it Held until then" and "If the removal fails"
@@ -604,6 +674,12 @@ fn enter_proposing(f: &mut Factory, env: &Env) {
 
 /// The lead's open `sprint-plan` item finishes proposing `keys`; one tick takes it in.
 fn complete_sprint_plan(f: &mut Factory, keys: &[&str]) {
+    let issues: Vec<(&str, &[&str])> = keys.iter().map(|key| (*key, &[][..])).collect();
+    complete_sprint_plan_with(f, &issues);
+}
+
+/// [`complete_sprint_plan`] with each key's dependencies.
+fn complete_sprint_plan_with(f: &mut Factory, issues: &[(&str, &[&str])]) {
     let store = f.d.store();
     let path = store
         .active_items()
@@ -616,10 +692,9 @@ fn complete_sprint_plan(f: &mut Factory, keys: &[&str]) {
         })
         .expect("an open sprint-plan item");
     let item = store.read_item(&path).unwrap();
-    let issues: Vec<(&str, &[&str])> = keys.iter().map(|key| (*key, &[][..])).collect();
     std::fs::write(
         &item.front.out,
-        serde_json::to_vec(&sprint_plan(&issues)).unwrap(),
+        serde_json::to_vec(&sprint_plan(issues)).unwrap(),
     )
     .unwrap();
     store
@@ -936,6 +1011,50 @@ fn a_proposal_begun_while_an_ended_issues_release_is_held_reads_no_snapshot_of_i
     assert_moved(&env, KEY, &Stage::Dropped);
 }
 
+// AC: "cancellation reaches unfinished work and history holds the record as it ended" (Design ›
+//     Acceptance Criteria, cancel); PRD AC-067, AC-079.
+// Behavior: an issue dropped with its release held -> a cancel request for that same run, with other
+//     words, accepted while the run was live (written as the dashboard writes it, since the
+//     dashboard now refuses it), is taken while the release is still due -> the record keeps the
+//     words of the cancel that dropped it, and its history entry, once released, holds those words.
+// @dependency: Daemon::tick, take_cancels, cancel_issue, release_owed
+#[test]
+fn a_cancel_taken_after_its_run_ended_leaves_the_ending_as_it_was() {
+    let env = Env::new();
+    let go = env.dir.path().join("go");
+    let mut f = dropped_with_its_release_held(&env, straight(KEY), &go);
+
+    let begun_at = f.d.issue(KEY).unwrap().unwrap().begun_at;
+    f.d.store()
+        .write_isolated(
+            &format!("cancels/{KEY}.json"),
+            &ovenspring_daemon::records::CancelRequest {
+                words: "Some other words.".into(),
+                at: "2026-11-30T09:00:00Z".into(),
+                begun_at,
+            },
+        )
+        .unwrap();
+    f.d.tick().unwrap();
+
+    assert!(f.d.issue(KEY).unwrap().unwrap().release_due, "still due");
+    assert_eq!(
+        f.d.issue(KEY).unwrap().unwrap().canceled.as_deref(),
+        Some(WORDS)
+    );
+    std::fs::write(&go, "").unwrap();
+    run_until(
+        &mut f.d,
+        30,
+        |_| {},
+        |_| !working_record(&env, KEY).exists(),
+    );
+    assert_eq!(
+        env.history(SPRINT, KEY).unwrap().canceled.as_deref(),
+        Some(WORDS)
+    );
+}
+
 // AC: "When an approved proposal includes an issue whose work ended in an earlier sprint and whose
 //     snapshot intake wrote after that run's release, the system shall begin a new working record for
 //     it in the new sprint from that snapshot, starting from the kept branch when one exists"; "When
@@ -1148,6 +1267,106 @@ fn a_held_issue_merged_during_the_planners_run_is_filed_in_the_new_sprint_withou
     report(&f, &[(KEY, CHANGED), (OTHER, BODY), (LATER, BODY)]);
 
     assert_filed_as_merged_once_approved(&mut f, &env);
+}
+
+// AC: "When an approved proposal includes a key that has no working record and no snapshot under
+//     `sources/issues/` and has a history entry (a held run the plan carried forward that the owner
+//     merged or canceled before approval ...) ... so the new sprint lists it with its earlier
+//     outcome and settles"; PRD AC-067: the issues that depend on a canceled issue go to the lead.
+// Behavior: a Held issue of sprint A is carried into B's plan, and B's other issue depends on it ->
+//     the owner cancels the held issue after `PlanDone` and its release finishes -> on approval the
+//     key is filed in B as Dropped, and the dependent, begun in B after that ending, is told
+//     `DependencyLost` (its exception step goes to the lead) instead of staying Queued -> once the
+//     dependent is canceled, B reaches `IssuesSettled`.
+// @dependency: Daemon::tick, start_sprint_issues, schedule, take_cancels, release_owed, FakeGitHub
+#[test]
+fn the_dependent_of_a_held_issue_canceled_before_approval_learns_of_it_and_the_sprint_settles() {
+    let env = Env::new();
+    let mut f = held_in_sprint(&env);
+    enter_proposing(&mut f, &env);
+    f.d.stop_launches();
+    complete_sprint_plan_with(&mut f, &[(KEY, &[]), (OTHER, &[KEY])]);
+    assert_eq!(
+        f.d.sprint().unwrap().unwrap().stage,
+        SprintStage::AwaitingApproval
+    );
+    support::request_cancel(f.d.store(), KEY, WORDS);
+    run_until(
+        &mut f.d,
+        30,
+        |_| {},
+        |_| !working_record(&env, KEY).exists(),
+    );
+    let proposal =
+        f.d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == DecisionKind::Sprint && x.status == DecisionStatus::Pending)
+            .expect("the proposal waits for the owner");
+
+    f.channel.push_event(ChannelEvent::Action {
+        decision: proposal.id,
+        button: Button::Approve,
+        user: OWNER.into(),
+    });
+    run_until(&mut f.d, 30, |_| {}, |_| env.history(NEXT, KEY).is_some());
+
+    assert_eq!(env.history(NEXT, KEY).unwrap().flow.stage, Stage::Dropped);
+    run_until(
+        &mut f.d,
+        30,
+        |_| {},
+        |_| {
+            !events_where(&env, |e| {
+                e["event"] == "fact" && e["issue"] == OTHER && e["fact"] == "DependencyLost"
+            })
+            .is_empty()
+        },
+    );
+    support::request_cancel(f.d.store(), OTHER, WORDS);
+    run_until(
+        &mut f.d,
+        60,
+        |_| {},
+        |_| {
+            !events_where(&env, |e| {
+                e["event"] == "sprint-fact" && e["sprint"] == NEXT && e["fact"] == "IssuesSettled"
+            })
+            .is_empty()
+        },
+    );
+}
+
+// AC: Design › Selected Design §7: `ended_at` is "set by `save_issue` when the stage is finished",
+//     and a run's page shows when it ended; PRD AC-079.
+// Behavior: an issue is held, then the owner cancels it later -> its history entry says Dropped,
+//     and its `ended_at` is later than the time it was held.
+// @dependency: Daemon::tick, apply_with, save_issue, take_cancels, release_owed
+#[test]
+fn a_held_issue_canceled_later_ends_at_the_time_of_its_cancel() {
+    let env = Env::new();
+    let mut f = held_in_sprint(&env);
+    let held_at: jiff::Timestamp =
+        f.d.issue(KEY)
+            .unwrap()
+            .unwrap()
+            .ended_at
+            .unwrap()
+            .parse()
+            .unwrap();
+
+    support::request_cancel(f.d.store(), KEY, WORDS);
+    run_until(
+        &mut f.d,
+        30,
+        |_| {},
+        |_| !working_record(&env, KEY).exists(),
+    );
+
+    let ended = env.history(SPRINT, KEY).unwrap();
+    assert_eq!(ended.flow.stage, Stage::Dropped);
+    let ended_at: jiff::Timestamp = ended.ended_at.unwrap().parse().unwrap();
+    assert!(ended_at > held_at, "{ended_at} is not after {held_at}");
 }
 
 /// A filter command that notes each issue it judges in `.ovenspring/calls`, drops an issue whose
@@ -1580,6 +1799,52 @@ fn a_resumed_sprint_leaves_its_issue_decisions_open_and_its_items_name_only_spri
     assert_eq!(status(&stop.id), DecisionStatus::Superseded);
     assert_eq!(status(&open.id), DecisionStatus::Pending);
     assert_eq!(f.d.sprint().unwrap().unwrap().stage, SprintStage::Running);
+}
+
+// AC: "When the owner presses a Slack ... button posted before the key's working record began ...
+//     no app shall start", and the cancel refusal for another run (Design › Acceptance Criteria);
+//     security review S003: a decision of a run that ended must not stay open for a later run of
+//     the key.
+// Behavior: `KEY` waits on a pending Spec decision -> the ending's save is made and the daemon
+//     stops before it superseded the issue's decisions (the record written Dropped with its release
+//     due) -> the release runs -> the decision is superseded and the record moves to history.
+// @dependency: Daemon::tick, release_owed, supersede_open_decisions
+#[test]
+fn a_release_supersedes_the_decisions_an_interrupted_ending_left_open() {
+    let env = Env::new();
+    let mut f = asking_in_running(&env);
+    run_until(
+        &mut f.d,
+        30,
+        |_| {},
+        |d| pending_spec(d, Some(KEY)).is_some(),
+    );
+    let open = pending_spec(&f.d, Some(KEY)).unwrap();
+    let mut ended = f.d.issue(KEY).unwrap().unwrap();
+    ended.flow.stage = Stage::Dropped;
+    ended.release_due = true;
+    f.d.store()
+        .write_record(&format!("issues/{KEY}.json"), &ended)
+        .unwrap();
+
+    run_until(
+        &mut f.d,
+        30,
+        |_| {},
+        |_| !working_record(&env, KEY).exists(),
+    );
+
+    let after =
+        f.d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.id == open.id)
+            .unwrap();
+    assert_eq!(after.status, DecisionStatus::Superseded);
+    assert_eq!(
+        env.history(RUNNING, KEY).unwrap().flow.stage,
+        Stage::Dropped
+    );
 }
 
 /// `RUNNING` runs with `KEY` and `OTHER` begun in it. Each issue's requirements ask the owner a
@@ -2206,8 +2471,8 @@ fn a_launch_shows_the_task_number_of_its_own_runs_installation_only() {
 // Behavior: over `worked_in_two_sprints`, with A's release given a deletion that fails off the loop
 //     and is logged while B works -> sprint A's export holds A's launches, A's `issue-begun`, A's
 //     fact events and that `cleanup-error`, and nothing of B. Once the owner approves B's Merge
-//     decision, sprint B's export holds B's own launches, `issue-begun`, fact events, Merge decision
-//     and its approval, and nothing of A. The `issue:K` export holds both runs' lines. Fact lines
+//     decision, sprint B's export holds B's own launches, `issue-begun`, fact events, Merge decision,
+//     its approval and its `decision-answered` event, and nothing of A. The `issue:K` export holds both runs' lines. Fact lines
 //     are compared whole against each run's own lines.
 // @dependency: Daemon::tick, dashboard server (download), append_event sprint stamping
 #[test]
@@ -2238,6 +2503,7 @@ fn a_sprint_export_holds_only_its_own_run_of_a_key_and_the_issue_export_holds_ev
             cleanup_error: true,
             decisions: vec![],
             approvals: vec![],
+            answered: vec![],
         }
     );
     assert_eq!(
@@ -2249,6 +2515,7 @@ fn a_sprint_export_holds_only_its_own_run_of_a_key_and_the_issue_export_holds_ev
             cleanup_error: false,
             decisions: vec![json!(merge)],
             approvals: vec![json!(merge)],
+            answered: vec![json!(merge)],
         }
     );
     assert_eq!(
@@ -2260,6 +2527,7 @@ fn a_sprint_export_holds_only_its_own_run_of_a_key_and_the_issue_export_holds_ev
             cleanup_error: true,
             decisions: vec![json!(merge)],
             approvals: vec![json!(merge)],
+            answered: vec![json!(merge)],
         }
     );
 }
@@ -2314,6 +2582,8 @@ struct Holdings {
     /// The ids of its decisions, and the decisions its approvals answer.
     decisions: Vec<Value>,
     approvals: Vec<Value>,
+    /// The decisions its `decision-answered` events name.
+    answered: Vec<Value>,
 }
 
 /// `KEY`'s fact lines, each whole and without the `type` a download adds, sorted.
@@ -2363,6 +2633,11 @@ fn exported(dash: &Dashboard, scope: &str) -> Holdings {
         cleanup_error: lines.iter().any(|l| l["event"] == "cleanup-error"),
         decisions: of_type("decision", "id"),
         approvals: of_type("approval", "decision"),
+        answered: lines
+            .iter()
+            .filter(|l| l["event"] == "decision-answered")
+            .map(|l| l["id"].clone())
+            .collect(),
     }
 }
 

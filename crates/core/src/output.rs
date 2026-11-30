@@ -1272,12 +1272,28 @@ fn every(field: &str, texts: &[String]) -> Result<(), String> {
     texts.iter().try_for_each(|t| filled(field, t))
 }
 
+/// A tracker's issue key: letters, digits, `-` and `_`. The daemon names files by it, so nothing
+/// else, a path separator or `..` above all, can be one.
+fn issue_key(field: &str, key: &str) -> Result<(), String> {
+    filled(field, key)?;
+    if key
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Ok(())
+    } else {
+        Err(format!("{field}: {key} is not an issue key"))
+    }
+}
+
 fn check_plan(p: &SprintPlanOutput) -> Result<(), String> {
     filled("purpose", &p.purpose)?;
     every("key_results", &p.key_results)?;
     for i in &p.issues {
-        filled("issues.key", &i.key)?;
-        every("issues.depends_on", &i.depends_on)?;
+        issue_key("issues.key", &i.key)?;
+        i.depends_on
+            .iter()
+            .try_for_each(|d| issue_key("issues.depends_on", d))?;
     }
     runnable(&p.issues)?;
     filled("message", &p.message)

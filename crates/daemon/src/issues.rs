@@ -368,6 +368,7 @@ fn files_named(
     prefix: &str,
     fits: impl Fn(&str) -> bool,
 ) -> std::io::Result<Vec<PathBuf>> {
+    own_folder(dir)?;
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -386,6 +387,19 @@ fn files_named(
         }
     }
     Ok(out)
+}
+
+/// Whether `dir` is a folder itself, or absent: a link standing at its path, which an agent can
+/// put under `plans/`, would lead the daemon's deletions outside the state directory.
+fn own_folder(dir: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(std::io::Error::other(
+            "it is not a folder: something else stands at its path",
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 impl Daemon {
@@ -470,6 +484,8 @@ impl Daemon {
                 // and the ending fact comes again.
                 self.remove_run_snapshot(key)?;
                 record.release_due = true;
+                // The run's end is this ending's time, not the time it was held before it.
+                record.ended_at = None;
             }
             // Saved with the stage, so a stop before the post cannot pass off the previous
             // entry's message as this one's.
@@ -614,9 +630,9 @@ impl Daemon {
         Ok(record)
     }
 
-    /// After an issue ends: a merged one is closed on the tracker and its GitHub branch deleted;
-    /// the issues waiting on a dropped one learn of it. Issues a merge unblocks start from
-    /// `schedule`, within `limits.issues_at_once`.
+    /// After an issue ends: a merged one is closed on the tracker and its GitHub branch deleted.
+    /// The issues waiting on it act from `schedule`: those a merge unblocks start within
+    /// `limits.issues_at_once`, and those waiting on one that will not merge learn of it.
     fn notify_dependents(&mut self, key: &str) -> Result<(), DaemonError> {
         let Some(me) = self.issue(key)? else {
             return Ok(());
@@ -635,17 +651,6 @@ impl Daemon {
                 }
             }
             self.delete_branch(("issue", key), &me.branch())?;
-            return Ok(());
-        }
-        for other in self.issues()? {
-            if other.flow.stage == Stage::Queued && other.depends_on.iter().any(|d| d == key) {
-                self.apply(
-                    other.key(),
-                    Fact::DependencyLost {
-                        dependency: key.into(),
-                    },
-                )?;
-            }
         }
         Ok(())
     }
@@ -671,8 +676,17 @@ impl Daemon {
 
     /// Cancels each issue the owner asked the dashboard to cancel. Each request is taken once, so
     /// one issue's failure leaves the others' cancels standing; a cancel whose ending could not
-    /// apply is applied again from its saved words by `reconcile`.
+    /// apply is applied again from its saved words on each later pass, paused or not.
     pub(crate) fn take_cancels(&mut self) -> Result<(), DaemonError> {
+        // First the cancels taken on earlier passes, so one that fails just below is tried again
+        // only on a later pass. Here rather than in `reconcile`, so a cancel still applies while
+        // the factory is paused.
+        for record in self.issues()? {
+            if record.canceled.is_some() && !record.flow.stage.has_ended() {
+                let applied = self.apply(record.key(), Fact::Canceled);
+                self.settle(record.key(), "canceling it", applied)?;
+            }
+        }
         for (key, request) in crate::records::take_cancel_requests(&self.store)? {
             // A request for a run that another run of the key has since replaced is dropped: the
             // page it came from showed a run that has ended.
@@ -687,8 +701,10 @@ impl Daemon {
     }
 
     /// The owner's cancel ends the issue wherever it is; the tracker is told their words.
+    /// An issue whose work already ended keeps the ending it had: a cancel reaches only work that
+    /// has not ended.
     pub(crate) fn cancel_issue(&mut self, key: &str, words: &str) -> Result<(), DaemonError> {
-        if self.issue(key)?.is_none() {
+        if self.issue(key)?.is_none_or(|r| r.flow.stage.has_ended()) {
             return Ok(());
         }
         self.update_issue(key, |r| r.canceled = Some(words.to_owned()))?;
@@ -1516,7 +1532,12 @@ impl Daemon {
             }
             let key = record.key();
             // The issue's launches work in its checkout, so they stop before it goes.
-            let released = self.end_work(key).and_then(|()| self.release_issue(key));
+            // Its open decisions go too, in case the ending stopped before it superseded them:
+            // none of this run's decisions may still be pending once another run can begin.
+            let released = self
+                .end_work(key)
+                .and_then(|()| self.supersede_open_decisions(key))
+                .and_then(|()| self.release_issue(key));
             self.settle(key, "releasing what it used on disk", released)?;
         }
         Ok(())
@@ -1635,7 +1656,12 @@ impl Daemon {
             }
         }
         for path in paths {
-            match fs::remove_file(&path) {
+            // Checked again just before each removal, since an agent can write there meanwhile.
+            let removed = path
+                .parent()
+                .map_or(Ok(()), own_folder)
+                .and_then(|()| fs::remove_file(&path));
+            match removed {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     failures.push(StoreError::io(&path)(e));
                 }
@@ -1811,10 +1837,9 @@ impl Daemon {
         held: bool,
     ) -> Result<(), DaemonError> {
         let key = record.key().to_owned();
-        // The owner's cancel is taken once and its words saved first: an ending that could not
-        // apply is applied again from them.
+        // Canceled, with the ending still to apply: `take_cancels` applies it, and nothing more
+        // is filed for the issue.
         if record.canceled.is_some() && !record.flow.stage.has_ended() {
-            self.apply(&key, Fact::Canceled)?;
             return Ok(());
         }
         for filing in flow::calls_for(&record.flow) {

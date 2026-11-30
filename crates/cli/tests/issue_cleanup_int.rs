@@ -987,10 +987,12 @@ fn an_app_that_cannot_be_stopped_is_logged_once_and_the_rest_is_still_released()
 // @dependency: daemon, dashboard server, real git, FakeGitHub, RecordingTracker, RecordingChannel
 
 // AC: "If the prototype was never committed, then the system shall answer 404 'This issue has no
-//     prototype.'" — Design › AC › Prototype after the end.
+//     prototype.'" — Design › AC › Prototype after the end. With
+//     `docs/design/issue-record-lifetime-design.md` › Data Contracts › Dashboard API: "prototype is
+//     set for a history entry only while its copy exists".
 // Behavior: ACME-123 writes a prototype file in its checkout but never commits it -> the owner
-//     cancels -> `GET /api/v1/issues/ACME-123/prototype` answers 404 with that message, and
-//     `history/<sprint>/ACME-123.html` does not exist.
+//     cancels -> `GET /api/v1/issues/ACME-123/prototype` answers 404 with that message,
+//     `history/<sprint>/ACME-123.html` does not exist, and the issue's page advertises no prototype.
 // @dependency: daemon, dashboard server, real git
 #[test]
 fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released() {
@@ -1025,6 +1027,9 @@ fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released()
             .join(format!("history/{SPRINT}/ACME-123.html"))
             .exists()
     );
+    let page = dash.get(&format!("/api/v1/issues/ACME-123?sprint={SPRINT}"));
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(page.json()["prototype"], Value::Null, "{}", page.body);
 }
 
 // ---------------------------------------------------------------------------------------------

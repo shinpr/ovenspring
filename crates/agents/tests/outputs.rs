@@ -47,6 +47,9 @@ fn sprint_samples() -> Samples {
                 json!({"purpose": "p", "key_results": ["k"], "issues": [{"key": "ACME-1", "depends_on": ["ACME-2"]}, {"key": "ACME-2", "depends_on": ["ACME-1"]}], "message": "m"}),
                 json!({"purpose": "p", "key_results": ["k"], "issues": [{"key": "ACME-1", "depends_on": ["ACME-1"]}], "message": "m"}),
                 json!({"purpose": "p", "key_results": ["k"], "issues": [{"key": "ACME-1"}, {"key": "ACME-1"}], "message": "m"}),
+                // The daemon names files by a planned key.
+                json!({"purpose": "p", "key_results": ["k"], "issues": [{"key": "../../notes"}], "message": "m"}),
+                json!({"purpose": "p", "key_results": ["k"], "issues": [{"key": "ACME-1", "depends_on": ["ACME/2"]}], "message": "m"}),
             ],
         ),
         (

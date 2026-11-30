@@ -4871,7 +4871,7 @@ fn a_later_run_of_a_key_gets_first_plan_checks_even_after_an_earlier_implement_e
         script.insert(format!("{step}@{KEY}"), runs);
     }
     let env = Env::new();
-    let mut later = LaterRun::of_a_dropped_implement(&env, KEY, script);
+    let mut later = LaterRun::of_a_dropped_implement(&env, KEY, script, Earlier::Launched);
     later.run_until(&env, |env| {
         filed_steps(env, KEY).contains(&"security-review".to_owned())
     });
@@ -4901,33 +4901,56 @@ fn a_later_run_of_a_key_gets_first_plan_checks_even_after_an_earlier_implement_e
 // @dependency: as above
 #[test]
 fn a_later_runs_empty_first_plan_goes_to_the_lead_even_after_an_earlier_implement_ended() {
-    const KEY: &str = "ACME-177";
-    let mut script = designed(KEY, &[], &[]);
+    empty_first_plan_goes_to_the_lead("ACME-177", Earlier::Launched);
+}
+
+// AC: as above, the empty `decompose`, when the earlier run's `implement` item was archived with no
+//     launch recorded (its setup or process start failed before the launch line was written).
+// Behavior: as above, with the earlier run's `implement` launch lines absent from `launches.jsonl`
+//     before the new run begins.
+// Observable result: as above.
+// @lane: integration
+// @dependency: as above
+#[test]
+fn a_later_runs_empty_first_plan_goes_to_the_lead_after_an_earlier_implement_left_no_launch() {
+    empty_first_plan_goes_to_the_lead("ACME-178", Earlier::Unrecorded);
+}
+
+/// Whether the earlier run's launches are in `launches.jsonl`.
+#[derive(Clone, Copy)]
+enum Earlier {
+    Launched,
+    /// Its `implement` item stays archived, with no launch line naming it.
+    Unrecorded,
+}
+
+fn empty_first_plan_goes_to_the_lead(key: &str, earlier: Earlier) {
+    let mut script = designed(key, &[], &[]);
     script.insert(
-        format!("decompose@{KEY}"),
+        format!("decompose@{key}"),
         json!([
-            decompose_run(KEY, &[("T1", "none")]),
+            decompose_run(key, &[("T1", "none")]),
             {"output": {"status": "completed", "paths": []}}
         ]),
     );
     script.insert(
-        format!("implement@{KEY}"),
-        json!([{"change": {"path": format!("src/{KEY}-T1.ts"), "content": "export\n"},
+        format!("implement@{key}"),
+        json!([{"change": {"path": format!("src/{key}-T1.ts"), "content": "export\n"},
                 "status": "blocked"}]),
     );
     let env = Env::new();
-    let mut later = LaterRun::of_a_dropped_implement(&env, KEY, script);
+    let mut later = LaterRun::of_a_dropped_implement(&env, key, script, earlier);
     later.run_until(&env, |env| {
-        let steps = filed_steps(env, KEY);
+        let steps = filed_steps(env, key);
         steps.iter().filter(|s| *s == "decompose").count() == 2
             && steps.last().map(String::as_str) != Some("decompose")
     });
 
-    let steps = filed_steps(&env, KEY);
+    let steps = filed_steps(&env, key);
     let last_decompose = steps.iter().rposition(|s| s == "decompose").unwrap();
     assert_eq!(steps.get(last_decompose + 1..).unwrap(), ["exception"]);
     assert_eq!(
-        stage(&later.d, KEY),
+        stage(&later.d, key),
         Stage::Exception {
             cause: Cause::Step {
                 step: Step::Decompose
@@ -4938,7 +4961,7 @@ fn a_later_runs_empty_first_plan_goes_to_the_lead_even_after_an_earlier_implemen
     let unreadable = env
         .events()
         .iter()
-        .filter(|e| e["event"] == "task-files-unreadable" && e["issue"] == KEY)
+        .filter(|e| e["event"] == "task-files-unreadable" && e["issue"] == key)
         .count();
     assert_eq!(unreadable, 1);
 }
@@ -4959,6 +4982,7 @@ impl LaterRun {
         env: &Env,
         key: &str,
         mut script: serde_json::Map<String, Value>,
+        earlier: Earlier,
     ) -> Self {
         script.insert(
             format!("exception@{key}"),
@@ -4993,6 +5017,13 @@ impl LaterRun {
             .join(format!("history/{}/{key}.json", support::SPRINT));
         later.run_until(env, |_| ended.exists() && !working.exists());
         assert_eq!(stage(&later.d, key), Stage::Dropped);
+        if let Earlier::Unrecorded = earlier {
+            let launches = env.state().join("launches.jsonl");
+            let implement = format!("implement-{key}");
+            let text = std::fs::read_to_string(&launches).unwrap();
+            let kept: Vec<&str> = text.lines().filter(|l| !l.contains(&implement)).collect();
+            std::fs::write(&launches, kept.join("\n") + "\n").unwrap();
+        }
 
         *tracker.issues.lock().unwrap() = vec![ovenspring_integrations::tracker::TrackerIssue {
             key: key.into(),

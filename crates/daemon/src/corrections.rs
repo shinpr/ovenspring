@@ -44,6 +44,8 @@ pub struct ShownDecision {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueView {
     pub issue: String,
+    /// When the run shown began: an action reaches only that run.
+    pub begun_at: String,
     pub title: String,
     pub stage: Stage,
     /// The head the factory last pushed.
@@ -127,10 +129,12 @@ pub enum Target {
     /// The words are kept with the issue, which has not started or is held.
     Kept {
         issue: String,
+        begun_at: String,
     },
     /// The issue goes back to `author`, which starts over.
     Rework {
         issue: String,
+        begun_at: String,
         author: Step,
     },
 }
@@ -139,6 +143,8 @@ pub enum Target {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemRef {
     pub issue: String,
+    /// When the run the item belongs to began.
+    pub begun_at: String,
     pub name: String,
     pub step: Step,
     pub unit: Option<usize>,
@@ -146,11 +152,20 @@ pub struct ItemRef {
 
 impl Target {
     fn issue(&self) -> Option<&str> {
+        self.run().map(|(issue, _)| issue)
+    }
+
+    /// The issue the action reaches and when the run it was shown began.
+    fn run(&self) -> Option<(&str, &str)> {
         match self {
             Target::Decision { .. } => None,
-            Target::Item(ItemRef { issue, .. })
-            | Target::Kept { issue }
-            | Target::Rework { issue, .. } => Some(issue),
+            Target::Item(ItemRef {
+                issue, begun_at, ..
+            })
+            | Target::Kept { issue, begun_at }
+            | Target::Rework {
+                issue, begun_at, ..
+            } => Some((issue, begun_at)),
         }
     }
 }
@@ -185,6 +200,7 @@ fn resolve(exposed: &Exposed, action: &ConversationAction) -> Result<Target, Str
             if view.stage.has_ended() {
                 return Err(format!("{issue} has ended, so nothing was changed."));
             }
+            let begun_at = view.begun_at.clone();
             let resolved = match target {
                 CorrectionTarget::Assignment(reference) => view
                     .assignments
@@ -195,21 +211,25 @@ fn resolve(exposed: &Exposed, action: &ConversationAction) -> Result<Target, Str
                             name, step, unit, ..
                         } => Target::Item(ItemRef {
                             issue: issue.clone(),
+                            begun_at: begun_at.clone(),
                             name: name.clone(),
                             step: *step,
                             unit: *unit,
                         }),
                         Assignment::Queued | Assignment::Held => Target::Kept {
                             issue: issue.clone(),
+                            begun_at: begun_at.clone(),
                         },
                         Assignment::Author { step } => Target::Rework {
                             issue: issue.clone(),
+                            begun_at: begun_at.clone(),
                             author: *step,
                         },
                     }),
                 CorrectionTarget::Work(revision) => {
                     view.revisions.contains(revision).then(|| Target::Rework {
                         issue: issue.clone(),
+                        begun_at: begun_at.clone(),
                         author: match revision {
                             Revision::Replan => Step::WorkPlan,
                             Revision::Redesign => Step::Design,
@@ -370,6 +390,7 @@ impl Daemon {
         }
         IssueView {
             issue: key.to_owned(),
+            begun_at: record.begun_at.clone(),
             title: record.title.clone(),
             stage: stage.clone(),
             head: record.pushed_sha.clone(),
@@ -451,15 +472,24 @@ impl Daemon {
             c.effect = None;
             return Ok(());
         };
+        // Checked when it was judged, and again each time it is carried out: a retry can come
+        // after the run it was shown ended and another run of the key began.
+        if let Some((key, begun_at)) = effect.target.run()
+            && self.issue(key)?.is_none_or(|r| r.begun_at != begun_at)
+        {
+            c.effect = None;
+            c.report(&format!("{key} has ended, so nothing was changed."));
+            return Ok(());
+        }
         let outcome = match &effect.target {
             Target::Decision { id } => self.answer_with(id, &message),
             Target::Item(item) => self
                 .owner_source(c, &item.issue, &message)
                 .and_then(|source| self.replace_item(item, &source)),
-            Target::Kept { issue } => self
+            Target::Kept { issue, .. } => self
                 .owner_source(c, issue, &message)
                 .and_then(|source| self.keep_words(issue, &source)),
-            Target::Rework { issue, author } => self
+            Target::Rework { issue, author, .. } => self
                 .owner_source(c, issue, &message)
                 .and_then(|source| self.rework(issue, *author, &source)),
         };
@@ -543,6 +573,7 @@ impl Daemon {
             name,
             step,
             unit,
+            ..
         } = target;
         let (step, unit) = (*step, *unit);
         let file = self.store.active_dir().join(format!("{name}.md"));
@@ -673,6 +704,8 @@ impl Daemon {
 mod tests {
     use super::*;
 
+    const BEGUN: &str = "2026-11-29T09:00:00Z";
+
     fn view(
         issue: &str,
         stage: Stage,
@@ -681,6 +714,7 @@ mod tests {
     ) -> IssueView {
         IssueView {
             issue: issue.into(),
+            begun_at: BEGUN.into(),
             title: "Export order history".into(),
             stage,
             head: None,
@@ -753,6 +787,7 @@ mod tests {
                 correct("ACME-1", assignment("20261129-101500-design-ACME-1")),
                 Ok(Target::Item(ItemRef {
                     issue: "ACME-1".into(),
+                    begun_at: BEGUN.into(),
                     name: "20261129-101500-design-ACME-1".into(),
                     step: Step::Design,
                     unit: None,
@@ -762,18 +797,21 @@ mod tests {
                 correct("ACME-2", assignment("queued")),
                 Ok(Target::Kept {
                     issue: "ACME-2".into(),
+                    begun_at: BEGUN.into(),
                 }),
             ),
             (
                 correct("ACME-3", assignment("held")),
                 Ok(Target::Kept {
                     issue: "ACME-3".into(),
+                    begun_at: BEGUN.into(),
                 }),
             ),
             (
                 correct("ACME-4", assignment("implement")),
                 Ok(Target::Rework {
                     issue: "ACME-4".into(),
+                    begun_at: BEGUN.into(),
                     author: Step::Implement,
                 }),
             ),
@@ -781,6 +819,7 @@ mod tests {
                 correct("ACME-4", CorrectionTarget::Work(Revision::Replan)),
                 Ok(Target::Rework {
                     issue: "ACME-4".into(),
+                    begun_at: BEGUN.into(),
                     author: Step::WorkPlan,
                 }),
             ),

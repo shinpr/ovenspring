@@ -2104,6 +2104,81 @@ fn an_answer_chosen_for_a_question_settled_meanwhile_changes_nothing_and_says_so
     );
 }
 
+// AC: docs/design/issue-record-lifetime-design.md § Acceptance Criteria: "When the owner replies
+//     without a mention under a factory message about a key, and that message was posted before the
+//     key's working record began ... No correction from that turn shall reach the current run"; § 9:
+//     "a message posted for one run acts only on that run".
+// Behavior: the owner corrects ACME-130's requirements under its preparation notice -> the lead
+//     gives the correction to the work turn -> the words cannot be written, so the chosen action
+//     stays kept -> another run of ACME-130 replaces the one the turn was shown (its working record
+//     begins anew, as a cancel, a reopen and a new sprint leave it) -> the words can be written again
+//     -> the thread is told ACME-130 has ended, no item is filed or replaced, and the new run holds
+//     none of the owner's words.
+// @lane: integration
+// @dependency: Slack channel, daemon, store, fake agent
+#[test]
+fn a_kept_correction_does_not_reach_a_later_run_of_its_issue() {
+    let env = Env::new();
+    let (mut d, stub, slack, notice) = preparation_told(&env, Map::new());
+    let thread = notice["ts"].as_str().unwrap().to_owned();
+    let (first, _) = work_turn(&d, "requirements").unwrap();
+    let mut more = Map::new();
+    more.insert(
+        "conversation".into(),
+        json!([{"wait": true, "output": {"action": "correct", "issue": "ACME-130", "assignment": first}}]),
+    );
+    env.script_agents(&Value::Object(preparation_script(more)));
+    deliver(
+        &slack,
+        &[message(
+            OWNER,
+            "Archived orders stay out of the export.",
+            "1800000400.000001",
+            Some(&thread),
+        )],
+    );
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    let answers = env.state().join("sources/answers");
+    let _ = std::fs::remove_dir_all(&answers);
+    std::fs::write(&answers, "not a directory").unwrap();
+    release(&env, "none", "conversation");
+    let kept = || {
+        let c: Value = serde_json::from_str(
+            &std::fs::read_to_string(env.isolated().join(format!("conversations/{thread}.json")))
+                .unwrap(),
+        )
+        .unwrap();
+        !c["effect"].is_null()
+    };
+    run_until(&mut d, 30, |_| {}, |_| kept());
+    let mut later = d.issue("ACME-130").unwrap().unwrap();
+    later.begun_at = "2099-01-01T00:00:00Z".into();
+    later.answers.clear();
+    d.store()
+        .write_record("issues/ACME-130.json", &later)
+        .unwrap();
+    let filed = support::scripts::filed_steps(&env, "ACME-130");
+
+    std::fs::remove_file(&answers).unwrap();
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |_| !thread_posts(&stub, &thread).is_empty(),
+    );
+    ticks(&mut d, 3);
+
+    assert_eq!(
+        thread_posts(&stub, &thread),
+        ["ACME-130 has ended, so nothing was changed."]
+    );
+    assert_eq!(support::scripts::filed_steps(&env, "ACME-130"), filed);
+    assert_eq!(
+        d.issue("ACME-130").unwrap().unwrap().answers,
+        [] as [String; 0]
+    );
+}
+
 // AC: docs/design/owner-replies-design.md § Test Boundaries, Restart: "Interrupt an action between
 //     source persistence, applying its effect and delivering its receipt. After restart observe one
 //     effective answer or replacement and a recoverable receipt."

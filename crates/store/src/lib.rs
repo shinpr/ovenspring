@@ -134,7 +134,6 @@ impl Store {
             "worktrees",
             "apps",
             "removing",
-            "prototypes",
             "issues",
             "sprints",
             "sources/issues",

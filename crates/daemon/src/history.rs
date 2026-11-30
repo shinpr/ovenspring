@@ -189,7 +189,7 @@ fn items_of(
 }
 
 /// The issue's ended items, at their archived paths, in the order they first launched. With
-/// `since`, an item whose first launch started before it is left out: the working record's
+/// `since`, only the items whose first launch started at or after it: the working record's
 /// `begun_at` leaves out the key's earlier runs.
 pub(crate) fn ended_items_of(
     store: &Store,
@@ -219,10 +219,11 @@ pub(crate) fn ended_items_of(
             names.push(name);
         }
     }
-    let paths = store
-        .archived_items()?
-        .into_iter()
-        .filter(|path| !earlier.contains(ovenspring_store::item_name(path).as_str()));
+    // With `since`, only what the run launched is its own: an item an earlier run archived before
+    // any launch was recorded names no run.
+    let paths = store.archived_items()?.into_iter().filter(|path| {
+        since.is_none() || names.contains(&ovenspring_store::item_name(path).as_str())
+    });
     in_launch_order(store, key, paths, &names)
 }
 
@@ -439,8 +440,11 @@ pub fn issue_detail(
         title: record.title.clone(),
         tracker: record.url.clone(),
         pull_request: record.pr_url.clone(),
+        // A past run's prototype is only its kept copy, which a release can fail to keep.
         prototype: match record.output(Step::Prototype) {
-            Some(StepOutput::Prototype(p)) => Some(p.reference_strength),
+            Some(StepOutput::Prototype(p)) if live || kept_prototype(store, &record) => {
+                Some(p.reference_strength)
+            }
             _ => None,
         },
         // What the owner is asked is about the working record: never on a past run's page.
@@ -513,11 +517,7 @@ pub fn prototype_html(
     let Some(path) = prototype_path(&record) else {
         return Ok(None);
     };
-    let Some(kept) = record
-        .sprint
-        .as_deref()
-        .map(|id| store.root().join(records::history_prototype(id, key)))
-    else {
+    let Some(kept) = kept_prototype_path(store, &record) else {
         return Ok(None);
     };
     let working = records::issue(store, key)?.is_some_and(|w| w.sprint == record.sprint);
@@ -534,6 +534,20 @@ pub fn prototype_html(
         return Ok(None);
     }
     Ok(fs::read_to_string(kept).ok())
+}
+
+/// Where the copy of `record`'s prototype is kept in its sprint's history.
+fn kept_prototype_path(store: &Store, record: &IssueRecord) -> Option<PathBuf> {
+    let id = record.sprint.as_deref()?;
+    Some(
+        store
+            .root()
+            .join(records::history_prototype(id, record.key())),
+    )
+}
+
+fn kept_prototype(store: &Store, record: &IssueRecord) -> bool {
+    kept_prototype_path(store, record).is_some_and(|p| p.is_file())
 }
 
 /// The file at `path` inside `dir`, when there is one and it does not lead out of `dir`.
@@ -927,6 +941,8 @@ fn installation(record: &IssueRecord, all: &[Launch], facts: &[FactEvent]) -> Op
 struct LaunchContext {
     record: Option<IssueRecord>,
     installation: Option<Installation>,
+    /// The run is the working record.
+    working: bool,
 }
 
 fn launch_context(
@@ -940,9 +956,15 @@ fn launch_context(
     };
     let record = records::run(store, key, l.sprint.as_deref())?;
     let installation = record.as_ref().and_then(|r| installation(r, all, facts));
+    let working = match &record {
+        Some(r) => records::issue(store, key)?
+            .is_some_and(|w| w.sprint == r.sprint && w.begun_at == r.begun_at),
+        None => false,
+    };
     Ok(LaunchContext {
         record,
         installation,
+        working,
     })
 }
 
@@ -951,6 +973,7 @@ impl LaunchContext {
         IssueContext {
             record: self.record.as_ref(),
             installation: self.installation.as_ref(),
+            working: self.working,
         }
     }
 }
@@ -983,6 +1006,7 @@ impl Installation {
 struct IssueContext<'a> {
     record: Option<&'a IssueRecord>,
     installation: Option<&'a Installation>,
+    working: bool,
 }
 
 fn detail(item: Option<&Item>, record: Option<&IssueRecord>, view: TaskView) -> RunDetail {
@@ -1073,9 +1097,12 @@ fn heading_of(path: &str) -> Option<String> {
 
 fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> LaunchRow {
     let item = item_named(store, &l.item);
-    let view = issue
+    let mut view = issue
         .installation
         .map_or(TaskView::UNRECORDED, |i| i.view(l, all));
+    // Only the working run's task files hold what its installation wrote; a run that ended or
+    // moved on vouches for none of them, whatever is left at their paths.
+    view.named &= issue.working;
     let result = result_of(l, all, item.as_ref());
     LaunchRow {
         id: id_of(l),
@@ -1933,7 +1960,7 @@ mod tests {
     }
 
     #[test]
-    fn a_released_issues_runs_read_its_task_list_from_its_sprint_history() {
+    fn a_released_issues_runs_read_its_task_list_from_its_sprint_history_without_task_names() {
         let plan = Plan::new();
         plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
         plan.planned("2026-11-27T09:00:30Z");
@@ -1950,9 +1977,10 @@ mod tests {
         };
 
         assert_eq!(detail("decompose-1"), (Some(2), None));
-        assert_eq!(detail("implement-1"), (None, Some(task(2, Some("Second")))));
+        // The task file is still at its path, as when the release could not remove it.
+        assert_eq!(detail("implement-1"), (None, Some(task(2, None))));
         let rows = plan.rows();
         assert_eq!(rows["decompose-1"], (Some(2), None));
-        assert_eq!(rows["implement-1"], (None, Some(task(2, Some("Second")))));
+        assert_eq!(rows["implement-1"], (None, Some(task(2, None))));
     }
 }
