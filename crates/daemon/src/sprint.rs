@@ -5,6 +5,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 
+use jiff::SignedDuration;
+use jiff::civil::DateTime;
 use ovenspring_core::config::MergeBy;
 use ovenspring_core::flow::{Fact, Stage};
 use ovenspring_core::gate::{Return, Wait};
@@ -50,6 +52,11 @@ impl Daemon {
         Ok(())
     }
 
+    fn new_sprint_id(&self) -> Result<String, DaemonError> {
+        let earlier = records::sprint_ids(&self.store)?;
+        Ok(sprint_id(jiff::ZonedDateTime::now().datetime(), &earlier))
+    }
+
     /// The running sprint's purpose, for every launch's prompt.
     pub(crate) fn sprint_purpose(&self) -> Option<String> {
         let s = self.sprint().ok()??;
@@ -67,9 +74,7 @@ impl Daemon {
         {
             return Ok(());
         }
-        let id = jiff::ZonedDateTime::now()
-            .strftime("%Y%m%d-%H%M%S")
-            .to_string();
+        let id = self.new_sprint_id()?;
         let (state, actions) = sprint::begin(&id);
         self.save_sprint(&state)?;
         self.event(&json!({"event": "sprint-begun", "sprint": id}))?;
@@ -848,9 +853,7 @@ impl Daemon {
             None => LocalBranch::Keep,
         };
         self.remove_checkout(("sprint", &state.id), &checkout, branch)?;
-        let id = jiff::ZonedDateTime::now()
-            .strftime("%Y%m%d-%H%M%S")
-            .to_string();
+        let id = self.new_sprint_id()?;
         let (next, actions) = sprint::begin(&id);
         self.save_sprint(&next)?;
         self.event(&json!({"event": "sprint-begun", "sprint": id, "after": state.id}))?;
@@ -923,4 +926,56 @@ pub(crate) fn unmerged_dependencies(record: &IssueRecord, issues: &[IssueRecord]
         })
         .cloned()
         .collect()
+}
+
+const SPRINT_ID_FORMAT: &str = "%Y%m%d-%H%M%S";
+
+/// The id of a sprint beginning at `now`, at least a second after the latest of `earlier`: a sprint
+/// can end within the second it began, and ids must stay unique and in the order sprints began.
+fn sprint_id(now: DateTime, earlier: &[String]) -> String {
+    let after_latest = earlier
+        .iter()
+        .filter_map(|id| DateTime::strptime(SPRINT_ID_FORMAT, id).ok())
+        .max()
+        .and_then(|latest| latest.checked_add(SignedDuration::from_secs(1)).ok());
+    after_latest
+        .map_or(now, |after| now.max(after))
+        .strftime(SPRINT_ID_FORMAT)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> DateTime {
+        DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).unwrap()
+    }
+
+    #[test]
+    fn a_sprint_beginning_in_the_second_the_latest_began_takes_the_next_second() {
+        let earlier = ["20261129-071704".to_owned(), "20261129-071705".to_owned()];
+
+        let id = sprint_id(at("2026-11-29 07:17:05.900"), &earlier);
+
+        assert_eq!(id, "20261129-071706");
+    }
+
+    #[test]
+    fn a_sprint_beginning_after_the_latest_takes_its_own_time() {
+        let earlier = ["20261129-071705".to_owned()];
+
+        let id = sprint_id(at("2026-11-29 08:00:00.100"), &earlier);
+
+        assert_eq!(id, "20261129-080000");
+    }
+
+    #[test]
+    fn an_earlier_id_that_is_not_a_time_does_not_hide_the_latest_sprint() {
+        let earlier = ["20261129-071705".to_owned(), "s1".to_owned()];
+
+        let id = sprint_id(at("2026-11-29 07:17:05.900"), &earlier);
+
+        assert_eq!(id, "20261129-071706");
+    }
 }
