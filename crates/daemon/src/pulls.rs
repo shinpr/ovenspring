@@ -472,17 +472,6 @@ impl Daemon {
         let pull = self.github()?.pull(pr)?;
         match pull.state {
             PullState::Merged => return Ok(Observed::Fact(Fact::MergedOnGitHub)),
-            // A push still due finds the branch's open pull request itself: a recorded one another
-            // replaced (a push opened it and stopped before recording it) is not the issue's close.
-            PullState::Closed
-                if record.flow.stage == Stage::Pushing
-                    && self
-                        .github()?
-                        .open_pull_for_branch(&record.branch())?
-                        .is_some() =>
-            {
-                return Ok(Observed::Nothing);
-            }
             PullState::Closed => return Ok(Observed::Fact(Fact::PullClosed)),
             PullState::Open => {}
         }

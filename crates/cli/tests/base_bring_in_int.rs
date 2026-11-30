@@ -605,37 +605,6 @@ fn a_push_that_finds_its_pull_request_already_open_records_it_and_brings_in_no_b
     assert!(!contains(&env, &pushed(&env, "ACME-123")[0], &base));
 }
 
-// 5a, from a record an earlier version saved.
-// AC: same as 5a, "(including the replacement after `PullClosed`)".
-// Behavior: an earlier version kept the closed pull request's number through the lead's retry: the
-//     record is in `Stage::Pushing` with `flow.pr` naming a closed pull request, the replacement
-//     that push opened is open for the branch, and `develop` has a commit the branch lacks -> the
-//     daemon starts.
-// Assert: no `exception` item; no `open_pull` call; `flow.pr` is the replacement's number; the
-//     pushed head does not contain the `develop` commit.
-#[test]
-fn a_saved_push_naming_a_closed_pull_request_records_the_replacement_open_for_the_branch() {
-    let env = Env::new();
-    env.configure(CONFIG);
-    env.add_branch("develop");
-    let gh = Arc::new(always_passing(&env, requiring_test()));
-    let closed = gh.add_pull("ovenspring/ACME-123", "develop");
-    gh.close_as_owner(closed);
-    seed_pushing(&env, Some(closed));
-    let replacement = gh.add_pull("ovenspring/ACME-123", "develop");
-    let base = push_as_person(&env, "develop", "docs/BASE.md", "the base moved\n");
-    let mut d = in_daemon(&env, &gh);
-
-    run_until(&mut d, 30, |_| {}, |_| !pushed(&env, "ACME-123").is_empty());
-    assert_eq!(
-        filed_items(&env, "ACME-123", "exception"),
-        Vec::<String>::new()
-    );
-    assert_eq!(opened(&gh), 0);
-    assert_eq!(pr_of(&d, "ACME-123"), replacement);
-    assert!(!contains(&env, &pushed(&env, "ACME-123")[0], &base));
-}
-
 // 5b.
 // AC: same as 5a, "(including the replacement after `PullClosed`)"; design I003.
 // Behavior: ACME-123's pull request is closed -> the lead retries -> the push opens a replacement
