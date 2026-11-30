@@ -30,6 +30,11 @@ struct RawLogin {
 }
 
 #[derive(Deserialize)]
+struct RawAssignee {
+    id: u64,
+}
+
+#[derive(Deserialize)]
 struct RawSummary {
     #[serde(default)]
     blocked_by: u64,
@@ -49,6 +54,8 @@ struct RawIssue {
     labels: Vec<RawLabel>,
     #[serde(default)]
     comments: u64,
+    #[serde(default)]
+    assignees: Vec<RawAssignee>,
     /// Present on pull requests, which the issues list also returns.
     #[serde(default)]
     pull_request: Option<serde_json::Value>,
@@ -96,8 +103,19 @@ impl<T: Transport> GitHubApi<T> {
 impl<T: Transport> Tracker for GitHubApi<T> {
     fn open_issues(&self) -> Result<Vec<TrackerIssue>, HttpError> {
         let raw: Vec<RawIssue> = self.get_all(&self.repo_url("/issues?state=open"))?;
+        // The token's account is asked for only when some issue has an assignee.
+        let mut me = None;
         let mut out = Vec::new();
         for i in raw.into_iter().filter(|i| i.pull_request.is_none()) {
+            let held = if i.assignees.is_empty() {
+                false
+            } else {
+                let me = match me {
+                    Some(id) => id,
+                    None => *me.insert(crate::github::GitHub::viewer(self)?.id),
+                };
+                i.assignees.iter().any(|a| a.id != me)
+            };
             let comments = if i.comments > 0 {
                 self.issue_comments(i.number)?
             } else {
@@ -115,7 +133,7 @@ impl<T: Transport> Tracker for GitHubApi<T> {
                 body: i.body.unwrap_or_default(),
                 url: i.html_url,
                 state: i.state,
-                started: false,
+                held,
                 labels: i.labels.into_iter().map(|l| l.name).collect(),
                 comments,
                 depends_on,

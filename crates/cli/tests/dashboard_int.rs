@@ -1191,7 +1191,7 @@ fn an_issue_is_read_back_from_the_records_its_run_left() {
         body: "As CSV.".into(),
         url: "https://linear.app/acme/issue/ACME-123".into(),
         state: "Todo".into(),
-        started: false,
+        held: false,
         labels: vec![],
         comments: vec![],
         depends_on: vec![],

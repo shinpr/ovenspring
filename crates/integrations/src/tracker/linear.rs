@@ -1,5 +1,5 @@
 //! Linear as the tracker, over its GraphQL API: the configured team's issues in unstarted or
-//! started states, with the issues that block them.
+//! started states, with their assignee and the issues that block them.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -15,7 +15,8 @@ const OPEN_ISSUES: &str = r#"query OpenIssues($team: String!, $after: String) {
     nodes {
       identifier title description url
       creator { name }
-      state { name type }
+      state { name }
+      assignee { id }
       labels { nodes { name } }
       comments { nodes { body user { name } } }
       inverseRelations { nodes { type issue { identifier state { type } } } }
@@ -24,7 +25,7 @@ const OPEN_ISSUES: &str = r#"query OpenIssues($team: String!, $after: String) {
   }
 }"#;
 
-const ISSUE_ID: &str = r"query IssueId($key: String!) { issue(id: $key) { id } }";
+const ISSUE_ID: &str = r"query IssueId($key: String!) { issue(id: $key) { id assignee { id } } }";
 
 const STATES: &str = r"query States($team: String!, $type: String!) {
   workflowStates(filter: {team: {key: {eq: $team}}, type: {eq: $type}}) { nodes { id position } }
@@ -66,13 +67,6 @@ struct Named {
 }
 
 #[derive(Deserialize)]
-struct NamedState {
-    name: String,
-    #[serde(rename = "type")]
-    kind: String,
-}
-
-#[derive(Deserialize)]
 struct StateType {
     #[serde(rename = "type")]
     kind: String,
@@ -107,7 +101,8 @@ struct RawIssue {
     #[serde(default)]
     description: Option<String>,
     url: String,
-    state: NamedState,
+    state: Named,
+    assignee: Option<Id>,
     labels: Nodes<Named>,
     comments: Nodes<RawComment>,
     inverse_relations: Nodes<Relation>,
@@ -136,6 +131,12 @@ struct State {
 #[derive(Deserialize)]
 struct Id {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct AssignedIssue {
+    id: String,
+    assignee: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -220,6 +221,12 @@ impl<T: Transport> Linear<T> {
             })
     }
 
+    /// The id of the user the key belongs to: the account the factory acts as.
+    fn viewer(&self) -> Result<String, HttpError> {
+        let viewer: Id = self.query(VIEWER, &json!({}), "viewer")?;
+        Ok(viewer.id)
+    }
+
     fn issue_id(&self, key: &str) -> Result<String, HttpError> {
         let id: Id = self.query(ISSUE_ID, &json!({"key": key}), "issue")?;
         Ok(id.id)
@@ -253,6 +260,8 @@ impl<T: Transport> Linear<T> {
 
 impl<T: Transport> Tracker for Linear<T> {
     fn open_issues(&self) -> Result<Vec<TrackerIssue>, HttpError> {
+        // The key's user is asked for only when some issue has an assignee.
+        let mut me: Option<String> = None;
         let mut out = Vec::new();
         let mut after: Option<String> = None;
         loop {
@@ -261,14 +270,24 @@ impl<T: Transport> Tracker for Linear<T> {
                 &json!({"team": self.team, "after": after}),
                 "issues",
             )?;
-            out.extend(page.nodes.into_iter().map(|i| {
-                TrackerIssue {
+            for i in page.nodes {
+                let held = match i.assignee {
+                    None => false,
+                    Some(assignee) => {
+                        let me = match &me {
+                            Some(id) => id,
+                            None => &*me.insert(self.viewer()?),
+                        };
+                        assignee.id != *me
+                    }
+                };
+                out.push(TrackerIssue {
                     key: i.identifier,
                     title: i.title,
                     author: i.creator.map(|u| u.name).unwrap_or_default(),
                     body: i.description.unwrap_or_default(),
                     url: i.url,
-                    started: i.state.kind == "started",
+                    held,
                     state: i.state.name,
                     labels: i.labels.nodes.into_iter().map(|l| l.name).collect(),
                     comments: i
@@ -292,8 +311,8 @@ impl<T: Transport> Tracker for Linear<T> {
                         })
                         .map(|r| r.issue.identifier)
                         .collect(),
-                }
-            }));
+                });
+            }
             match page.page_info {
                 PageInfo {
                     has_next_page: true,
@@ -311,11 +330,19 @@ impl<T: Transport> Tracker for Linear<T> {
 
     fn start(&self, key: &str) -> Result<(), HttpError> {
         let state = self.first_state("started")?;
-        let viewer: Id = self.query(VIEWER, &json!({}), "viewer")?;
-        let id = self.issue_id(key)?;
+        let issue: AssignedIssue = self.query(ISSUE_ID, &json!({"key": key}), "issue")?;
+        // Linear has one assignee: a person already assigned keeps the issue's assignment.
+        if issue.assignee.is_some() {
+            return self.mutate(
+                UPDATE_STATE,
+                &json!({"id": issue.id, "state": state}),
+                "issueUpdate",
+            );
+        }
+        let me = self.viewer()?;
         self.mutate(
             START,
-            &json!({"id": id, "state": state, "assignee": viewer.id}),
+            &json!({"id": issue.id, "state": state, "assignee": me}),
             "issueUpdate",
         )
     }

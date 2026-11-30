@@ -445,6 +445,44 @@ fn an_issue_admitted_during_proposing_is_published_afterward_and_triggers_one_pr
     assert_eq!(sprint_plan_filed(&env), 1);
 }
 
+// AC: issue intake PRD AC-080: an issue a person holds "is not a candidate: ... the filter command
+//     is not run on it".
+// Behavior: with a filter configured, the tracker lists ACME-130, held by a person, and ACME-131,
+//     free -> the command is run on ACME-131 alone and only ACME-131 is published.
+// @lane: integration
+// @dependency: Daemon::tick, Store, RecordingTracker
+#[test]
+fn the_filter_is_never_run_on_an_issue_a_person_holds() {
+    let env = Env::new();
+    let script = "input=$(cat)\nprintf '%s\\n' \"$input\" >> .ovenspring/calls\nexit 0\n";
+    let held = TrackerIssue {
+        held: true,
+        ..issue("ACME-130")
+    };
+    let (mut daemon, _, _) =
+        filtered_daemon(&env, script, vec![held, issue("ACME-131")], Vec::new());
+
+    support::run_until(
+        &mut daemon,
+        5,
+        |_| {},
+        |daemon| has_open_issue(daemon, "ACME-131"),
+    );
+
+    let judged: Vec<String> = std::fs::read_to_string(env.filter_file("calls"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["key"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(judged, ["ACME-131"]);
+    assert_not_published(&env, &daemon, "ACME-130");
+}
+
 // AC: "While no filter is configured, the system shall publish every candidate without running
 //     anything"
 // Behavior: with no filter configured, one tick -> each tracker issue's snapshot equals its

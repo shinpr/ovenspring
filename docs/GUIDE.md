@@ -55,7 +55,8 @@ Connect has four blocks. GitHub, Issues and Slack are checked against the real s
 
 - A Linear API key needs read and write access to the team: the factory moves issues between states and comments on them.
 - With Linear, the factory reads the team's issues in unstarted and started states, such as Todo and In Progress. Issues in Backlog or Triage are not read, so move an issue to Todo when it is ready for the factory.
-- With GitHub Issues, every open issue is a candidate. The lead takes into a sprint only the issues its purpose needs.
+- An open issue is a candidate only while it has no assignee or is assigned only to the account the factory acts as: on GitHub Issues the token's account (your `gh` login's when the token is left empty), on Linear the user the API key belongs to. An issue assigned to anyone else, even alongside the factory's account, is that person's: no agent reads it and no sprint includes it, until it is unassigned or assigned only to the factory's account. With Linear this holds in started states too, so an issue you reopen into In Progress is a candidate. The lead takes into a sprint only the candidates its purpose needs.
+- The factory never takes an issue away from a person. When it starts an issue it assigns its own account only where that removes no one (on Linear, only when the issue has no assignee). If someone assigns themselves to an issue the factory has already proposed or started, the factory keeps working on it and leaves their assignment in place.
 - Dependencies come from the tracker: Linear's "blocked by" relations, and GitHub's blocked-by relationships between issues. An issue waits until the issues it depends on have merged.
 
 **Slack.** Oven Spring talks to Slack over Socket Mode, so it needs no public address.

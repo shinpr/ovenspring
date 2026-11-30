@@ -18,9 +18,9 @@ pub struct TrackerIssue {
     pub body: String,
     pub url: String,
     pub state: String,
-    /// Someone is already working on it (Linear's `started` states); the factory takes such an
-    /// issue only when it is the one that started it.
-    pub started: bool,
+    /// Someone other than the account the factory acts as is assigned to it, alone or alongside
+    /// the factory: a person holds the issue, so the factory does not take it in.
+    pub held: bool,
     pub labels: Vec<String>,
     pub comments: Vec<TrackerComment>,
     /// Keys of the open issues that block this one.
@@ -107,8 +107,9 @@ pub trait Tracker: Send + Sync {
     /// Open issues that are not done or canceled, with their blockers.
     fn open_issues(&self) -> Result<Vec<TrackerIssue>, HttpError>;
     fn comment(&self, key: &str, body: &str) -> Result<(), HttpError>;
-    /// The factory has taken the issue: it is assigned to whoever the factory acts as and, where
-    /// the tracker has states, moved to a started one.
+    /// The factory has taken the issue: where the tracker has states it is moved to a started
+    /// one, and the account the factory acts as is assigned to it without removing or replacing
+    /// anyone already assigned.
     fn start(&self, key: &str) -> Result<(), HttpError>;
     fn set_state(&self, key: &str, state: TrackerState) -> Result<(), HttpError>;
 }
