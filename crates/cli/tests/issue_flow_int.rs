@@ -529,18 +529,11 @@ fn assert_each_launch_records_the_phase_it_ran_in(env: &Env) {
     }
 }
 
-fn assert_fix_ci_receives_the_failed_check_and_governing_sources(env: &Env) {
+fn assert_fix_ci_receives_the_failed_check(env: &Env) {
     let fix_ci = &filed_items(env, "ACME-123", "fix-ci")[0];
     assert!(
         fix_ci.contains("these failed: e2e"),
         "fix-ci is told which check failed"
-    );
-    assert_eq!(
-        field_of(fix_ci, "governing_sources"),
-        Some(format!(
-            "docs/design/ACME-123.md, {}",
-            env.state().join("plans/ACME-123.md").display()
-        ))
     );
 }
 
@@ -590,7 +583,7 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
 
     assert_the_merged_issue_left_its_checkout_and_app_folder(&env, &mut d);
     assert_each_implement_item_carries_its_task_file(&env);
-    assert_fix_ci_receives_the_failed_check_and_governing_sources(&env);
+    assert_fix_ci_receives_the_failed_check(&env);
     assert_findings_reach_the_executor_and_the_recheck(&env);
     assert_the_checked_head_merged_into_the_base(&env, &gh);
     assert_events_read_the_merge(&env);

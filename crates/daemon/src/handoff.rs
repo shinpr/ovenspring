@@ -794,7 +794,7 @@ impl Ctx<'_> {
             Step::CodeReview | Step::SecurityReview => self.code_review(),
             Step::FixCi | Step::MergeBase => {
                 vec![(
-                    "governing_sources",
+                    "governingDocuments",
                     Some(governing_documents(r, self.issue)),
                 )]
             }
