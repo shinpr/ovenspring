@@ -21,6 +21,7 @@ use ovenspring_store::{StoreError, item_name};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::handoff::{CommentCorrectionPurpose, comment_correction_purpose};
 use crate::worktree::{git, git_as};
 use crate::{Daemon, DaemonError};
 
@@ -1109,9 +1110,10 @@ impl Daemon {
                 }
                 // Replies are owed from the batch's judgment only; the judgment of what the
                 // correction's check maintained is kept under its own key.
-                let batch_judgment = step == Step::ReviewResponse
-                    && r.flow.corrected() == Some(ovenspring_core::flow::Corrected::PrComments)
-                    && key == Step::ReviewResponse.as_str();
+                let batch_judgment = comment_correction_purpose(
+                    &r.flow,
+                    step,
+                ) == Some(CommentCorrectionPurpose::BatchJudgment);
                 r.outputs.insert(key, item.front.out.clone());
                 if batch_judgment {
                     r.owe_replies();
@@ -1182,8 +1184,8 @@ impl Daemon {
         let record = self.record_of(key)?;
         // The change-request check judges the correction's recorded diff; without it, a judgment
         // of the correction cannot be told from one of the worktree.
-        if step == Step::CodeReview
-            && record.flow.change_request_check == Some(flow::ChangeRequestCheck::Filed)
+        if comment_correction_purpose(&record.flow, step)
+            == Some(CommentCorrectionPurpose::ChangeRequestCheck)
             && crate::handoff::correction_trees(&record, &self.config.repo.base_branch).is_none()
         {
             let error = "the correction's diff was not recorded, so its check had nothing to judge";
@@ -2020,8 +2022,7 @@ fn refs_of(record: &IssueRecord, step: Step, issue: &str) -> Vec<String> {
     if JUDGING.contains(&step) {
         refs.extend(record.outputs.values().cloned());
     }
-    let corrects_comments = matches!(step, Step::ReviewResponse | Step::CodeReview)
-        && record.flow.corrected() == Some(flow::Corrected::PrComments);
+    let corrects_comments = comment_correction_purpose(&record.flow, step).is_some();
     // The lead judges the whole batch, also while a check inside its correction is open.
     let leads_comments =
         step == Step::Exception && record.flow.correction == Some(flow::Correction::PrComments);
@@ -2236,30 +2237,19 @@ impl TreeIndex {
 /// the once-only check of what it applied from a reviewer's change request, and the completion of
 /// what that check found incomplete. `None` for any other step or correction.
 fn comment_correction_request(record: &IssueRecord, step: Step) -> Option<String> {
-    if record.flow.corrected() != Some(ovenspring_core::flow::Corrected::PrComments) {
-        return None;
-    }
     let key = record.key();
-    let checked =
-        record.flow.change_request_check == Some(ovenspring_core::flow::ChangeRequestCheck::Filed);
-    if step == Step::CodeReview {
-        return Some(format!(
+    match comment_correction_purpose(&record.flow, step)? {
+        CommentCorrectionPurpose::ChangeRequestCheck => Some(format!(
             "Check whether the correction of {key}'s pull request comments addresses each change a reviewer requested that the executor applied, as `prior_feedback` gives them. The comments source gives the text of the review each one belongs to."
-        ));
-    }
-    if step != Step::ReviewResponse {
-        return None;
-    }
-    Some(if checked {
-        format!(
+        )),
+        CommentCorrectionPurpose::ChangeRequestResponse => Some(format!(
             "Complete the correction of {key}'s pull request comments where the review of the correction found it incomplete; each finding names what remains."
-        )
-    } else {
-        format!(
+        )),
+        CommentCorrectionPurpose::BatchJudgment => Some(format!(
             "Judge the new comments on {key}'s pull request {}, each as a finding, and correct the implementation for those you apply.",
             record.pr_url.as_deref().unwrap_or_default()
-        )
-    })
+        )),
+    }
 }
 
 /// Whether a recheck's output answers each of its filed `prior_feedback` entries once, and
@@ -2315,15 +2305,15 @@ mod tests {
     use std::fs;
 
     use ovenspring_core::flow::{
-        Cause, Correction, OwnersWord, PlannedTask, SendBacks, Stage, Work,
+        Cause, ChangeRequestCheck, Correction, OwnersWord, PlannedTask, SendBacks, Stage, Work,
     };
     use ovenspring_core::output::Scale;
     use ovenspring_core::step::{Check, Document, Step};
     use serde_json::json;
 
     use super::{
-        IssueRecord, TreeIndex, answers_each_filed_finding, exception_request, prd_request,
-        refs_of, remove_in_own_folder,
+        IssueRecord, TreeIndex, answers_each_filed_finding, comment_correction_request,
+        exception_request, prd_request, refs_of, remove_in_own_folder,
     };
 
     /// An issue the lead has for `cause`, with two send-backs of the Design Doc, three of its
@@ -2428,6 +2418,40 @@ mod tests {
                 "{correction:?} {check:?}"
             );
         }
+    }
+
+    #[test]
+    fn comment_correction_refs_and_requests_follow_the_saved_step_purpose() {
+        let comments = "sources/comments/ACME-1-1.md".to_owned();
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        record.comments_source = Some(comments.clone());
+        record.pr_url = Some("https://github.com/acme/orders/pull/1".into());
+        record.flow.correction = Some(Correction::PrComments);
+        record.flow.change_request_check =
+            Some(ChangeRequestCheck::Owed(["review-301".to_owned()].into()));
+        record.flow.stage = Stage::running(Step::ReviewResponse);
+        assert!(refs_of(&record, Step::ReviewResponse, "issues/ACME-1.md").contains(&comments));
+        let batch = comment_correction_request(&record, Step::ReviewResponse).unwrap();
+        assert!(batch.contains("Judge the new comments"), "{batch}");
+        assert!(batch.contains("/pull/1"), "{batch}");
+
+        record.flow.stage = Stage::running(Step::CodeReview);
+        record.flow.change_request_check = Some(ChangeRequestCheck::Filed);
+        assert!(refs_of(&record, Step::CodeReview, "issues/ACME-1.md").contains(&comments));
+        let check = comment_correction_request(&record, Step::CodeReview).unwrap();
+        assert!(check.contains("change a reviewer requested"), "{check}");
+
+        record.flow.stage = Stage::running(Step::ReviewResponse);
+        assert!(refs_of(&record, Step::ReviewResponse, "issues/ACME-1.md").contains(&comments));
+        let response = comment_correction_request(&record, Step::ReviewResponse).unwrap();
+        assert!(response.contains("where the review of the correction found it incomplete"));
+
+        // The ordinary review round after the push has no comment-correction purpose.
+        record.flow.correction = None;
+        record.flow.change_request_check = None;
+        record.flow.stage = Stage::Reviewing;
+        assert!(!refs_of(&record, Step::CodeReview, "issues/ACME-1.md").contains(&comments));
+        assert_eq!(comment_correction_request(&record, Step::CodeReview), None);
     }
 
     // Behavior: the PRD request names every `prdUpdates` path; a Large issue also writes its own

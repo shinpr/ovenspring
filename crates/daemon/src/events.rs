@@ -13,7 +13,7 @@ use ts_rs::TS;
 
 use crate::DaemonError;
 use crate::download::mask;
-use crate::errors::{ErrorKey, Errors};
+use crate::errors::{ErrorKey, ErrorLineKind, Errors, Phase, error_line};
 use crate::records::{self, LaunchLine};
 
 /// The lines a page shows before the owner asks for older ones.
@@ -358,14 +358,15 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
     // The start line's time, and the listed lines, of each occurrence.
     let mut occurrences: HashMap<Occurrence, (String, Vec<usize>)> = HashMap::new();
     for (seq, line) in (0u64..).zip(lines) {
+        let parsed = error_line(line);
+        if matches!(parsed.map(|e| e.kind), Some(ErrorLineKind::Notice { .. })) {
+            continue;
+        }
         let kind = line
             .get("event")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        if kind == "error-notice" {
-            continue;
-        }
         let at = line
             .get("at")
             .and_then(Value::as_str)
@@ -373,18 +374,18 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
             .to_owned();
         let subject = subjects.of(line);
         let failure = line.get("failure");
-        let text = |field: &str| failure?.get(field)?.as_str().map(str::to_owned);
-        let error = match (text("key"), text("since")) {
-            (Some(name), Some(since)) => name.parse::<ErrorKey>().ok().map(|key| {
-                let occurrence = (name, since);
-                let cause = text("cause").unwrap_or_default();
-                (key, occurrence, cause)
-            }),
-            _ => None,
-        };
-        let error = match error {
-            None => None,
-            Some((key, occurrence, _)) if kind == "error-cleared" => Some(EventError::Cleared {
+        let parsed_error = parsed.map(|parsed| {
+            let occurrence = (parsed.key.to_string(), parsed.since.to_owned());
+            let cause = failure
+                .and_then(|f| f.get("cause"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            (parsed.key, occurrence, cause, parsed.kind)
+        });
+        let error = match parsed_error {
+            None | Some((_, _, _, ErrorLineKind::Notice { .. })) => None,
+            Some((key, occurrence, _, ErrorLineKind::Cleared)) => Some(EventError::Cleared {
                 key,
                 started_at: occurrence.1.clone(),
                 times: line
@@ -395,9 +396,7 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
                 removed: line.get("removed") == Some(&Value::Bool(true)),
                 told: told.of(&occurrence, "cleared", failure),
             }),
-            Some((key, occurrence, cause))
-                if failure.and_then(|f| f.get("start")) == Some(&Value::Bool(true)) =>
-            {
+            Some((key, occurrence, cause, ErrorLineKind::Failure { start: true })) => {
                 let open = errors
                     .open()
                     .get(&key)
@@ -413,7 +412,7 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
                     told,
                 })
             }
-            Some((key, occurrence, cause)) => {
+            Some((key, occurrence, cause, ErrorLineKind::Failure { start: false })) => {
                 let Some((started_at, members)) = occurrences.get_mut(&occurrence) else {
                     // A failure whose start was never appended belongs to no error.
                     out.push(Listed {
@@ -541,15 +540,21 @@ enum Recorded {
 
 fn told(lines: &[Value]) -> Notices {
     let mut out = HashMap::new();
-    for line in lines
-        .iter()
-        .filter(|l| l.get("event") == Some(&Value::from("error-notice")))
-    {
+    for line in lines {
         let text = |pointer: &str| line.pointer(pointer).and_then(Value::as_str);
-        let (Some(key), Some(since), Some(phase)) =
-            (text("/failure/key"), text("/failure/since"), text("/phase"))
-        else {
+        let Some(parsed) = error_line(line) else {
             continue;
+        };
+        let phase = match parsed.kind {
+            ErrorLineKind::Notice {
+                phase: Some(Phase::Started),
+            } => "started",
+            ErrorLineKind::Notice {
+                phase: Some(Phase::Cleared),
+            } => "cleared",
+            ErrorLineKind::Failure { .. }
+            | ErrorLineKind::Cleared
+            | ErrorLineKind::Notice { phase: None } => continue,
         };
         let recorded = match text("/outcome") {
             Some("told") => Recorded::Told {
@@ -558,7 +563,10 @@ fn told(lines: &[Value]) -> Notices {
             Some("failed") => Recorded::Failed,
             _ => Recorded::Dropped,
         };
-        let id = ((key.to_owned(), since.to_owned()), phase.to_owned());
+        let id = (
+            (parsed.key.to_string(), parsed.since.to_owned()),
+            phase.to_owned(),
+        );
         // A told record wins over the others.
         if matches!(recorded, Recorded::Told { .. }) || !out.contains_key(&id) {
             out.insert(id, recorded);
@@ -612,5 +620,115 @@ fn masked(value: &Value, secrets: &[&str]) -> Value {
                 .collect(),
         ),
         plain @ (Value::Null | Value::Bool(_) | Value::Number(_)) => plain.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{EventError, EventsQuery, NoticeState, page};
+    use crate::errors::{ErrorKey, Errors};
+
+    #[test]
+    fn event_history_and_restored_errors_keep_distinct_occurrences_in_sync() {
+        const FIRST: &str = "2026-11-30T10:00:00Z";
+        const REPEAT: &str = "2026-11-30T10:01:00Z";
+        const SECOND: &str = "2026-11-30T10:03:00Z";
+        const CLEARED: &str = "2026-11-30T10:04:00Z";
+        const SECRET: &str = "held-token-4f8a";
+
+        let lines = vec![
+            json!({"event": "filter-failed", "issue": "ACME-1", "at": FIRST,
+                   "failure": {"key": "filter", "since": FIRST, "cause": "first failure",
+                               "start": true, "notice": "waiting"}}),
+            json!({"event": "filter-failed", "issue": "ACME-1", "at": REPEAT,
+                   "failure": {"key": "filter", "since": FIRST, "cause": "first failure"}}),
+            json!({"event": "error-notice", "at": "2026-11-30T10:01:30Z",
+                   "failure": {"key": "filter", "since": FIRST}, "phase": "started",
+                   "outcome": "told"}),
+            json!({"event": "filter-failed", "issue": "ACME-1", "at": SECOND,
+                   "failure": {"key": "filter", "since": SECOND, "cause": "second failure",
+                               "start": true, "notice": "waiting"}}),
+            json!({"event": "error-notice", "at": "2026-11-30T10:03:30Z",
+                   "failure": {"key": "filter", "since": SECOND}, "phase": "started",
+                   "outcome": "told"}),
+            json!({"event": "error-cleared", "issue": "ACME-1", "at": CLEARED, "count": 2,
+                   "failure": {"key": "filter", "since": FIRST, "notice": "waiting"}}),
+            json!({"event": "error-notice", "at": "2026-11-30T10:04:30Z",
+                   "failure": {"key": "filter", "since": FIRST}, "phase": "cleared",
+                   "outcome": "failed"}),
+            json!({"event": "mystery-kind", "issue": "ACME-1",
+                   "note": format!("owner holds {SECRET}"), "at": "2026-11-30T10:05:00Z"}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let store = ovenspring_store::Store::open(dir.path()).unwrap();
+        let content = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(store.root().join("events.jsonl"), format!("{content}\n")).unwrap();
+
+        let restored = Errors::from_lines(&lines);
+        let current = restored.open().get(&ErrorKey::Filter).unwrap();
+        assert_eq!((current.since.as_str(), current.count), (SECOND, 1));
+
+        let events = page(&store, &EventsQuery::default(), true, &[SECRET]).unwrap();
+        assert_eq!(events.errors_now.len(), 1);
+        assert_eq!(events.errors_now[0].since, SECOND);
+
+        let old_start = events
+            .lines
+            .iter()
+            .find(|line| line.kind == "filter-failed" && line.at == FIRST)
+            .unwrap();
+        assert!(matches!(
+            &old_start.error,
+            Some(EventError::Started {
+                key: ErrorKey::Filter,
+                times: 2,
+                last,
+                open: false,
+                told: NoticeState::Told { at },
+                ..
+            }) if last == REPEAT && at == "2026-11-30T10:01:30Z"
+        ));
+
+        let clear = events
+            .lines
+            .iter()
+            .find(|line| line.kind == "error-cleared")
+            .unwrap();
+        assert!(matches!(
+            &clear.error,
+            Some(EventError::Cleared {
+                key: ErrorKey::Filter,
+                started_at,
+                times: 2,
+                told: NoticeState::Failed,
+                ..
+            }) if started_at == FIRST
+        ));
+
+        let new_start = events
+            .lines
+            .iter()
+            .find(|line| line.kind == "filter-failed" && line.at == SECOND)
+            .unwrap();
+        assert!(matches!(
+            &new_start.error,
+            Some(EventError::Started {
+                key: ErrorKey::Filter,
+                open: true,
+                told: NoticeState::Told { at },
+                ..
+            }) if at == "2026-11-30T10:03:30Z"
+        ));
+        assert_eq!(
+            events.lines[0].fields["note"],
+            json!("owner holds [masked]")
+        );
+        assert_eq!(events.lines[0].kind, "mystery-kind");
     }
 }

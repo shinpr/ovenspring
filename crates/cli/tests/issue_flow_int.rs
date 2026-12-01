@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ovenspring_core::flow::{Approve, Cause, ChangeRequestCheck, Stage, Step};
+use ovenspring_core::flow::{Approve, Cause, ChangeRequestCheck, Correction, Stage, Step};
 use ovenspring_core::output::Disposition;
 use ovenspring_core::phase::{Following, Upcoming};
 use ovenspring_daemon::issues::Change;
@@ -2727,21 +2727,93 @@ fn each_judged_comment_is_answered_after_the_push_of_its_tested_correction() {
 }
 
 // AC: R5: quality checks the correction of the comments the executor applied.
-// Behavior: two writer comments judged, the first applied with a change to its test, the
-//     correction asking for a test review -> quality is handed the applied comment.
+// Behavior: a saved issue is in the quality step of a pull request comment correction; its
+//     review-response output applies one finding and declines another -> a regular daemon tick
+//     files quality, whose correction_findings path resolves to the applied finding only.
 // @lane: integration
-// @dependency: daemon, flow, handoff, fake agent, FakeGitHub
+// @dependency: daemon tick, flow, handoff, store, fake agent, FakeGitHub
 #[test]
 fn quality_after_a_tested_comment_correction_checks_the_applied_comment() {
-    let (env, _gh) = run_tested_comment_correction(false);
+    let env = Env::new();
+    env.configure("");
+    env.script_agents(&json!({"quality@ACME-123": [{"hang": true}]}));
 
-    let scope = handoffs(&env, "quality", None, "correction_findings");
-    let ids: Vec<&Value> = scope
-        .iter()
-        .flat_map(|s| s.as_array().unwrap())
-        .map(|f| &f["id"])
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    let mut record = support::new_issue("ACME-123", "Export", vec![]);
+    record.flow.stage = Stage::running(Step::Quality);
+    record.flow.correction = Some(Correction::PrComments);
+    record.findings.insert(
+        "comments".into(),
+        vec![
+            json!({"id": "review-comment-1", "body": "Include the refund."}),
+            json!({"id": "review-comment-2", "body": "Also rename the endpoint."}),
+        ],
+    );
+    let comments = store.source("sources/comments/ACME-123-1.md");
+    std::fs::create_dir_all(comments.parent().unwrap()).unwrap();
+    std::fs::write(&comments, "## Review comments\n").unwrap();
+    record.comments_source = Some(comments.display().to_string());
+
+    let response = store.output_path("review-response-ACME-123");
+    std::fs::create_dir_all(response.parent().unwrap()).unwrap();
+    std::fs::write(
+        &response,
+        json!({
+            "status": "completed",
+            "taskName": "comments",
+            "changeSummary": "Include refunds",
+            "requiresTestReview": false,
+            "dispositions": [
+                {"id": "review-comment-1", "disposition": "apply", "reason": "The refund must count."},
+                {"id": "review-comment-2", "disposition": "decline", "reason": "Renaming widens the change."}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    record.outputs.insert(
+        Step::ReviewResponse.to_string(),
+        response.display().to_string(),
+    );
+    store.write_record("issues/ACME-123.json", &record).unwrap();
+
+    let gh = Arc::new(always_passing(&env, requiring_test()));
+    let mut d = daemon(
+        &env,
+        services(
+            gh,
+            Arc::new(RecordingChannel::default()),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.tick().unwrap();
+
+    let quality_items: Vec<_> = store
+        .active_items()
+        .unwrap()
+        .into_iter()
+        .filter_map(|path| {
+            let item = store.read_item(&path).unwrap();
+            (item.front.issue.as_deref() == Some("ACME-123") && item.front.step == Step::Quality)
+                .then_some((path, item))
+        })
         .collect();
-    assert_eq!(ids, [&json!("review-comment-1")], "{scope:?}");
+    assert_eq!(quality_items.len(), 1, "{quality_items:?}");
+    let (_, item) = &quality_items[0];
+    let path = item
+        .body
+        .lines()
+        .find_map(|line| line.strip_prefix("correction_findings: "))
+        .expect("quality item references correction_findings");
+    let findings: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let ids: Vec<&str> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["review-comment-1"], "{findings:?}");
+    d.stop_launches();
 }
 
 // AC: GH-17: "A reply that cannot be posted leaves a record."

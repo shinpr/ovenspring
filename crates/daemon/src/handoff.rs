@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use ovenspring_core::flow::{ChangeRequestCheck, Corrected, Filing, IssueState};
+use ovenspring_core::flow::{ChangeRequestCheck, Corrected, Filing, IssueState, Stage};
 use ovenspring_core::output::{
     CheckResult, CorrectionOwner, Disposition, FindingDisposition, Review, StepOutput, output_key,
 };
@@ -40,22 +40,55 @@ pub(crate) const COMMENTS_CHECK: &str = "comments-check";
 /// and the check's `prior_feedback` read.
 pub(crate) const COMMENTS_CHECK_JUDGMENT: &str = "comments-check-judgment";
 
-/// Whether the once-only check of the comment correction has been filed.
-fn comments_checked(flow: &IssueState) -> bool {
-    flow.change_request_check == Some(ChangeRequestCheck::Filed)
+/// The distinct work performed within a pull request comment correction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommentCorrectionPurpose {
+    /// Judge the new comment batch and apply or decline its findings.
+    BatchJudgment,
+    /// Check the correction of the applied findings from a person's change request.
+    ChangeRequestCheck,
+    /// Complete what that check found incomplete.
+    ChangeRequestResponse,
+}
+
+/// The purpose derived from the saved flow state and its current step.
+pub(crate) fn comment_correction_purpose(
+    flow: &IssueState,
+    step: Step,
+) -> Option<CommentCorrectionPurpose> {
+    if !matches!(&flow.stage, Stage::Running { step: current } if *current == step)
+        || flow.corrected() != Some(Corrected::PrComments)
+    {
+        return None;
+    }
+    let check_filed = flow.change_request_check == Some(ChangeRequestCheck::Filed);
+    if step == Step::ReviewResponse {
+        Some(if check_filed {
+            CommentCorrectionPurpose::ChangeRequestResponse
+        } else {
+            CommentCorrectionPurpose::BatchJudgment
+        })
+    } else if step == Step::CodeReview && check_filed {
+        Some(CommentCorrectionPurpose::ChangeRequestCheck)
+    } else {
+        None
+    }
 }
 
 /// The output key a finished step's output is kept under, given the flow it finished in.
 pub(crate) fn kept_under(flow: &IssueState, step: Step, unit: Option<usize>) -> String {
-    match (step, flow.corrected()) {
-        (Step::ReviewResponse, Some(Corrected::Check(Check::TestReview))) => {
-            TEST_REVIEW_JUDGMENT.to_owned()
-        }
-        (Step::CodeReview, Some(Corrected::PrComments)) => COMMENTS_CHECK.to_owned(),
-        (Step::ReviewResponse, Some(Corrected::PrComments)) if comments_checked(flow) => {
-            COMMENTS_CHECK_JUDGMENT.to_owned()
-        }
-        _ => output_key(step, unit),
+    if (step, flow.corrected())
+        == (
+            Step::ReviewResponse,
+            Some(Corrected::Check(Check::TestReview)),
+        )
+    {
+        return TEST_REVIEW_JUDGMENT.to_owned();
+    }
+    match comment_correction_purpose(flow, step) {
+        Some(CommentCorrectionPurpose::ChangeRequestCheck) => COMMENTS_CHECK.to_owned(),
+        Some(CommentCorrectionPurpose::ChangeRequestResponse) => COMMENTS_CHECK_JUDGMENT.to_owned(),
+        Some(CommentCorrectionPurpose::BatchJudgment) | None => output_key(step, unit),
     }
 }
 
@@ -274,7 +307,12 @@ fn corrected_checks(record: &IssueRecord) -> Vec<String> {
             .union(&flow.round.maintained)
             .map(|r| String::from(*r))
             .collect(),
-        Some(Corrected::PrComments) if comments_checked(flow) => vec![COMMENTS_CHECK.to_owned()],
+        Some(Corrected::PrComments)
+            if comment_correction_purpose(flow, Step::ReviewResponse)
+                == Some(CommentCorrectionPurpose::ChangeRequestResponse) =>
+        {
+            vec![COMMENTS_CHECK.to_owned()]
+        }
         Some(Corrected::PrComments) => vec![COMMENTS.to_owned()],
         Some(Corrected::Check(check)) => vec![check.step().to_string()],
         None => vec![],
@@ -601,7 +639,8 @@ impl Ctx<'_> {
             "governingDocuments",
             Some(governing_documents(r, self.issue)),
         )];
-        if self.filing.step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments)
+        if comment_correction_purpose(&r.flow, self.filing.step)
+            == Some(CommentCorrectionPurpose::ChangeRequestCheck)
         {
             // The once-only check of a comment correction reviews only the correction. Without
             // its recorded trees the entry is left out and the daemon fails the check whatever it
@@ -689,7 +728,9 @@ impl Ctx<'_> {
         if initial {
             return;
         }
-        if step == Step::CodeReview && r.flow.corrected() == Some(Corrected::PrComments) {
+        if comment_correction_purpose(&r.flow, step)
+            == Some(CommentCorrectionPurpose::ChangeRequestCheck)
+        {
             return; // The comment correction's check is given its feedback by `code_review`.
         }
         let key = output_key(step, self.filing.unit);

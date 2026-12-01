@@ -112,6 +112,41 @@ pub enum Phase {
     Cleared,
 }
 
+/// The shared identity and record type of an error line. Each reader keeps its own transition and
+/// presentation state after these boundary fields are decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ErrorLine<'a> {
+    pub key: ErrorKey,
+    pub since: &'a str,
+    pub kind: ErrorLineKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ErrorLineKind {
+    Failure { start: bool },
+    Cleared,
+    Notice { phase: Option<Phase> },
+}
+
+/// Reads the occurrence identity and row type shared by error restoration and the Events page.
+pub(crate) fn error_line(line: &Value) -> Option<ErrorLine<'_>> {
+    let failure = line.get("failure")?;
+    let key = failure.get("key")?.as_str()?.parse().ok()?;
+    let since = failure.get("since")?.as_str()?;
+    let kind = match line.get("event").and_then(Value::as_str) {
+        Some("error-notice") => ErrorLineKind::Notice {
+            phase: line
+                .get("phase")
+                .and_then(|value| Phase::deserialize(value).ok()),
+        },
+        Some("error-cleared") => ErrorLineKind::Cleared,
+        _ => ErrorLineKind::Failure {
+            start: failure.get("start").and_then(Value::as_bool) == Some(true),
+        },
+    };
+    Some(ErrorLine { key, since, kind })
+}
+
 /// An error going on: from its start line to its cleared line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Occurrence {
@@ -192,30 +227,28 @@ impl Errors {
             }
             return;
         }
+        let Some(parsed) = error_line(line) else {
+            return;
+        };
+        let key = parsed.key;
+        let since = parsed.since.to_owned();
         let Some(failure) = line.get("failure") else {
             return;
         };
-        let (Some(key), Some(since)) = (
-            text(failure, "key").and_then(|k| k.parse::<ErrorKey>().ok()),
-            text(failure, "since"),
-        ) else {
-            return;
-        };
         // The transition the line records, which waits for its notice when the line says so.
-        let transition = match text(line, "event").as_deref() {
-            Some("error-notice") => {
-                let phase = line.get("phase").and_then(|p| Phase::deserialize(p).ok());
+        let transition = match parsed.kind {
+            ErrorLineKind::Notice { phase } => {
                 self.waiting
                     .retain(|w| !(w.key == key && w.since == since && Some(w.phase) == phase));
                 None
             }
-            Some("error-cleared") => {
+            ErrorLineKind::Cleared => {
                 if self.open.get(&key).is_some_and(|o| o.since == since) {
                     self.open.remove(&key);
                 }
                 Some(Phase::Cleared)
             }
-            _ if failure.get("start").and_then(Value::as_bool) == Some(true) => {
+            ErrorLineKind::Failure { start: true } => {
                 // The start commits its pause, whatever later clears the occurrence.
                 if key.cli().is_some()
                     && let Some(reason) = text(failure, "reason")
@@ -240,7 +273,7 @@ impl Errors {
                 );
                 Some(Phase::Started)
             }
-            _ => {
+            ErrorLineKind::Failure { start: false } => {
                 // A repeat whose start was never appended is not this occurrence's.
                 if let Some(o) = self.open.get_mut(&key).filter(|o| o.since == since) {
                     o.count += 1;
