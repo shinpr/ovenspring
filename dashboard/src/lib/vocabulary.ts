@@ -494,12 +494,11 @@ const UPCOMING: Record<Upcoming, string> = {
   rechecks: 'the reviews check again',
   'design-then-rechecks': 'the corrected design and its checks, then the reviews check again',
   'quality-then-push': 'the quality checks, then the push and the replies to the comments',
-  'correction-review':
-    'a review of the correction when a change a reviewer requested is applied, then the quality checks, the push and the replies to the comments',
+  'correction-then-replies':
+    'any correction is finished, checked and pushed, then the comments get replies',
   'push-and-replies': 'the push and the replies to the comments',
   'test-recheck': 'the test review checks the correction',
   push: 'the push',
-  'replies-and-gate': 'the replies to the comments and the merge checks',
   'commit-again': 'the commit again',
   'push-again': 'the push again',
 }

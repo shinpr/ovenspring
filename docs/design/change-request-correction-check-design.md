@@ -86,7 +86,7 @@ On #54 the reviewer asked that a failed settings save leave the destination and 
 - FR5: These batches keep today's flow: no applied finding, or applied findings that come only from ordinary comments, `COMMENTED` reviews or bots.
 - FR6: Neither correction of a checked batch passes a test review (#44).
 - FR7: After the push, each judged comment of the batch gets one reply with its batch judgment, and an applied comment's reply names the commit that applied it. Reviewers who requested changes are asked to review again (unchanged).
-- FR8: While the check runs, the issue is in the Merge phase. During the executor's judgment of a batch that holds a change-request finding, the Next line says that a review of the correction follows when a change a reviewer requested is applied, and that the quality checks and the push follow otherwise when a correction is applied. It does not promise a review for every applied comment. During the check, the Next line says the quality checks and the push follow.
+- FR8: While the check runs, the issue is in the Merge phase. During the executor's judgment, the Next line says in one sentence that any correction is finished, checked and pushed before the comments get replies. It promises neither a correction nor a review. During the check, the Next line says the quality checks and the push follow.
 
 #### Non-Functional Requirements
 
@@ -113,7 +113,7 @@ On #54 the reviewer asked that a failed settings save leave the destination and 
 
 ### FR8: what the owner sees
 
-- [ ] **AC8** **While** the check runs, the issue's phase shall be Merge and its activity "reviews running", and its Next line shall read "the quality checks, then the push and the replies to the comments". **While** the executor judges a batch that holds a change-request finding and an ordinary comment, the Next line shall say that the review of the correction follows when a change a reviewer requested is applied, that the quality checks and the push follow otherwise when a correction is applied, and that the replies and the merge checks follow when nothing is applied.
+- [ ] **AC8** **While** the check runs, the issue's phase shall be Merge and its activity "reviews running", and its Next line shall read "the quality checks, then the push and the replies to the comments". **While** the executor judges a batch that holds a change-request finding and an ordinary comment, the Next line shall read "any correction is finished, checked and pushed, then the comments get replies", whichever is applied.
 
 ### GitHub mapping
 
@@ -133,11 +133,11 @@ Line references are to `origin/main` at e201c3d (GH-52 merged), which the issue 
 | Existing | crates/integrations/src/github.rs | `Comment`, `RawComment`, `comments()`: gain change-request membership |
 | Existing | crates/integrations/src/comments.rs | `as_findings`: finding gains `change_request`; `render`: change-request bodies outside the batch as context |
 | Existing | crates/core/src/flow.rs | `Fact` comment payloads, `IssueState.change_request_check`, `judge_comments`, `judgment_route`/`judged`, `checked`, `retry`, `redirect_author`, `after_commit` |
-| Existing | crates/core/src/phase.rs | `Upcoming::CorrectionReview`, `after_judgment`, `following` for the check |
+| Existing | crates/core/src/phase.rs | `Upcoming::CorrectionThenReplies`, `after_judgment`, `following` for the check |
 | Existing | crates/daemon/src/pulls.rs | `new_comments` returns the batch's change-request ids; facts carry them |
 | Existing | crates/daemon/src/handoff.rs | `kept_under` (check and gap keys), `corrected_checks`, `code_review`, `review_scope`, a change-request `prior_feedback` |
 | Existing | crates/daemon/src/issues.rs | `owe_replies` call keyed to the batch judgment, references, request texts |
-| Existing | dashboard/src/lib/vocabulary.ts, dashboard/src/api/types.gen.ts | words for `correction-review` |
+| Existing | dashboard/src/lib/vocabulary.ts, dashboard/src/api/types.gen.ts | words for `correction-then-replies` |
 | Existing | crates/cli/tests/support/fake_github.rs | the fake models change-request membership |
 | Existing | docs/design/factory-core-design.md, docs/design/correction-under-way-design.md, docs/design/owner-interface-design.md | the comments route, `code-review` continuation and `Upcoming` code statements (Implementation Order, item 6) |
 
@@ -173,7 +173,7 @@ Line references are to `origin/main` at e201c3d (GH-52 merged), which the issue 
 | crates/core/src/flow.rs:done/checked for Step::CodeReview | How a code-review result is routed outside a review round | transform | `checked` routes `code-review` under a filed change-request check to `correction_reviewed`: Clear → `quality`; MaintainedApply → `review-response`, unless held (`factory-core-design.md` § Steps, Escalation); Blocked → `step_failed(code-review)`. An output that does not reconcile exactly the received findings has already become `Fact::Stuck` in `check_reconciliation`. `retry` reruns `code-review` itself under a filed check. The round's routing is unchanged. | flow.rs:822-833, 898-901, 1130-1134; step.rs:259-301 |
 | crates/daemon/src/handoff.rs:review_scope/prior_feedback | What the code reviewer receives for the check | transform | Under `Corrected::PrComments`, `code_review()` gives `governingDocuments`, `implementationFiles` naming the correction's diff between its recorded trees, and `prior_feedback` built from the batch judgment's applied change-request findings. `review_scope` adds nothing for this check. The comments source file, which holds each change request's body, is among the item's references. | handoff.rs:168-212, 214-219, 517-548, 576-620; factory/steps/code-review.md § Correction Re-review |
 | crates/daemon/src/issues.rs:owe_replies | Replies owed after a gap correction | transform | Replies are owed from the batch's judgment only. The gap correction's judgment is kept under its own key, so the batch judgment stays under `review-response` for `owe_replies` and quality's `executor_applied`, and every comment keeps its one reply. An applied reply's commit is the first commit after the judgment, which for a checked batch is the quality commit after the gap correction. | issues.rs:173-196, 201-207, 860-873; handoff.rs:237-257 |
-| crates/core/src/phase.rs:phase_of/activity | What the owner sees while the check runs | preserve | Since GH-52, every step inside `Correction::PrComments` takes the Merge phase (`phase.rs:241-262`), so the check shows Merge with the activity "reviews running". The Next line gains `correction-review` for the judgment and `quality-then-push` for the check (Selected Design, item 7). | phase.rs:82-112, 192-228, 246-252; dashboard/src/lib/vocabulary.ts:34-64, 124-133, 217-298 |
+| crates/core/src/phase.rs:phase_of/activity | What the owner sees while the check runs | preserve | Since GH-52, every step inside `Correction::PrComments` takes the Merge phase (`phase.rs:241-262`), so the check shows Merge with the activity "reviews running". The Next line gives `correction-then-replies` for the judgment and `quality-then-push` for the check (Selected Design, item 7). | phase.rs:82-112, 192-228, 246-252; dashboard/src/lib/vocabulary.ts:34-64, 124-133, 217-298 |
 | crates/core/src/flow.rs:IssueState serde | Persisted flow state compatibility | transform | One new optional field, `change_request_check`, is added to `IssueState` and `SavedIssueState`. A missing field reads as `None`, which means today's route. No `Correction` variant is added, so earlier saved values keep their meaning. | flow.rs:240-253, 308-340, 286-294 |
 | docs/design/factory-core-design.md | Documented contract of the PR-comment path | transform | The AC line for AC-022/AC-024, the `code-review` and `review-response` rows, the recheck rule, the state line and § Review comments state the check (Implementation Order, item 6). | factory-core-design.md:113, 407, 410, 419, 454, 553-555; docs/prd/code-and-pull-request-review-prd.md:35-37 (AC-022, AC-024) |
 | docs/design/correction-under-way-design.md, docs/design/owner-interface-design.md | Documented route and `Position.next` contract of GH-52 | transform | AC10, `judgment_route`, the comment-correction item, the Next-line mapping, `Upcoming`, the state transitions and the test notes state the conditional check. The API row refers to `Upcoming` instead of listing the codes (Implementation Order, item 6). The stub-repair route (GH-52 AC1) is preserved. | correction-under-way-design.md:87, 258, 310, 318-321, 423-430, 459-461, 492, 520; owner-interface-design.md:227 |
@@ -188,7 +188,7 @@ Direct Impact:
   - crates/integrations/src/github.rs (Comment.change_request; comments() mapping; RawComment.pull_request_review_id)
   - crates/integrations/src/comments.rs (as_findings adds change_request; render adds change-request context)
   - crates/core/src/flow.rs (Fact::CommentsArrived / BotWaitEnded payload; ChangeRequestCheck; routes)
-  - crates/core/src/phase.rs (Upcoming::CorrectionReview; following for the check)
+  - crates/core/src/phase.rs (Upcoming::CorrectionThenReplies; following for the check)
   - crates/daemon/src/pulls.rs (new_comments returns NewComments)
   - crates/daemon/src/handoff.rs (check and gap output keys; check inputs; gap findings)
   - crates/daemon/src/issues.rs (owe_replies keyed to the batch judgment; references; request texts; check_reconciliation rejects a withdrawn applied entry from code-review)
@@ -218,7 +218,7 @@ No Ripple Effect:
 | `Fact::BotWaitEnded { comments: bool }` | `Fact::BotWaitEnded { comments: Option<NewComments> }` | Yes | Same |
 | `Daemon::new_comments -> Result<bool, _>` | `-> Result<Option<NewComments>, _>` | Yes | Two callers in pulls.rs |
 | `JudgmentRoute` | `+ ReviewCorrection` | Yes | Exhaustive matches in `judged` and `after_judgment` |
-| `Upcoming` | `+ CorrectionReview` (`"correction-review"`) | Yes | ts-rs regenerates; `UPCOMING` map gains the entry; the `Position.next` contract in `correction-under-way-design.md` gains the member, and `owner-interface-design.md` points to that contract instead of listing the codes |
+| `Upcoming` | `+ CorrectionThenReplies` (`"correction-then-replies"`), `- RepliesAndGate` | Yes | ts-rs regenerates; `UPCOMING` map follows; the `Position.next` contract in `correction-under-way-design.md` lists the members, and `owner-interface-design.md` points to that contract instead of listing the codes |
 | `IssueState` | `+ change_request_check: Option<ChangeRequestCheck>` | No | Missing field reads as `None` (today's route) |
 | `kept_under(corrected, step, unit)` | `kept_under(flow: &IssueState, step, unit)`: `CodeReview` under `PrComments` → `"comments-check"`; `ReviewResponse` under `PrComments` with a filed check → `"comments-check-judgment"` | Yes | One caller (`take_finished`); other keys unchanged |
 
@@ -286,7 +286,7 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
 
 #### Flow (`crates/core/src/flow.rs`, `crates/core/src/phase.rs`)
 - **Responsibility**: Decide whether the batch's check runs, at most once, and what follows it; tell the dashboard what follows.
-- **Interface**: `ChangeRequestCheck`, `JudgmentRoute::ReviewCorrection`, `Upcoming::CorrectionReview`.
+- **Interface**: `ChangeRequestCheck`, `JudgmentRoute::ReviewCorrection`, `Upcoming::CorrectionThenReplies`.
 - **Dependencies**: none new.
 
 #### Handoff and records (`crates/daemon/src/handoff.rs`, `crates/daemon/src/issues.rs`)
@@ -308,7 +308,7 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
    `new_comments` returns `Some(NewComments { change_requests, from_bot })` when comments were accepted: the keys of the accepted comments with `change_request`, and whether any accepted comment has `author_is_bot`. It returns `None` when nothing was accepted. `poll_bots` emits `Fact::BotWaitEnded { comments: new_comments(..)? }`, and the waiting-stage poll emits `Fact::CommentsArrived(c)` for `Some(c)`. `judge_comments(s, c)` sets `correction = PrComments` and `change_request_check = (!c.change_requests.is_empty()).then(|| ChangeRequestCheck::Owed(c.change_requests))`. It then runs `review-response`, through `send_back` when `c.from_bot`, so a batch with a bot's comment can be held (`factory-core-design.md` § Steps, Escalation).
 
 3. **The once-only check in the routes.** `judgment_route`: for `(Corrected::PrComments, applied)`:
-   - `Owed(_)` and applied → `JudgmentRoute::ReviewCorrection`. This route means "the check when an applied finding is one of the owed change-request ids, otherwise `quality`". The executor's judgment alone decides between the two, and `judged` applies it with the ids in the state. The Next line reads the same route and words both of its branches (item 7), so it never promises a review for every applied comment;
+   - `Owed(_)` and applied → `JudgmentRoute::ReviewCorrection`. This route means "the check when an applied finding is one of the owed change-request ids, otherwise `quality`". The executor's judgment alone decides between the two, and `judged` applies it with the ids in the state. The Next line reads the same route and gives one sentence that holds for both of its branches (item 7), so it never promises a review for every applied comment;
    - `Filed` → `JudgmentRoute::Quality`, applied or not, because the first correction is already in the worktree and must be pushed;
    - otherwise as today: applied → `Quality`, none applied → `Answer`.
 
@@ -350,7 +350,7 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
      - `review-response` under `PrComments` with a filed check: "Complete the correction of {key}'s pull request comments where the review of the correction found it incomplete; each finding names what remains."
      - The batch judgment's text is unchanged.
 
-7. **What the owner sees.** `after_judgment(ReviewCorrection)` → `Upcoming::CorrectionReview`. `following()` gives a running `code-review` under `Correction::PrComments` `Following::to(Upcoming::QualityThenPush)`, which is what follows once the check passes. The other steps' `following` is unchanged. `ReviewCorrection` has two branches, and the Upcoming value words both: `vocabulary.ts` `UPCOMING['correction-review']` = "a review of the correction when a change a reviewer requested is applied, then the quality checks, the push and the replies to the comments". `nextInPhase` is unchanged. While the executor judges a mixed batch, it reads: "a review of the correction when a change a reviewer requested is applied, then the quality checks, the push and the replies to the comments, if a correction is applied; otherwise the replies to the comments and the merge checks." Applying only ordinary feedback therefore goes to quality and the push, as the line says. No new `Following` field is needed. The phase stays Merge through GH-52's `Correction::phase`. The activity stays "reviews running".
+7. **What the owner sees.** `after_judgment` gives `Upcoming::CorrectionThenReplies` for every judgment in a comment correction, `ReviewCorrection` included. `following()` gives a running `code-review` under `Correction::PrComments` `Following::to(Upcoming::QualityThenPush)`, which is what follows once the check passes. The other steps' `following` is unchanged. `vocabulary.ts` words the code as "any correction is finished, checked and pushed, then the comments get replies". That holds whether the correction goes through the review, goes straight to quality, or nothing is applied. `nextInPhase` and the `Following` fields are unchanged. The phase stays Merge through GH-52's `Correction::phase`. The activity stays "reviews running".
 
 Added design surfaces:
 
@@ -370,10 +370,10 @@ Added design surfaces:
   - **Current evidence**: FR4 (once per batch) and FR3 (the gap correction goes to quality even if it applies nothing).
   - **Lower-surface insufficiency**: Without a filed state, the gap judgment would reach the check again, or, applying nothing, the `Answer` route, which never pushes the first correction. A new `Correction` variant would change the meaning of saved values, widen every `Correction` match, and still need the ids.
   - **Subtraction result**: AC3 and AC4 fail.
-- **Addition**: `JudgmentRoute::ReviewCorrection` and `Upcoming::CorrectionReview`.
-  - **Current evidence**: GH-52 made `judgment_route` the single decision that both the flow and the Next line read. FR8 requires the Next line to state what follows.
-  - **Lower-surface insufficiency**: Deciding in `judged` alone would leave the Next line saying "quality checks, then push" while a review follows.
-  - **Subtraction result**: AC8 fails, and the shared-route contract of `correction-under-way-design.md` is broken.
+- **Addition**: `JudgmentRoute::ReviewCorrection`.
+  - **Current evidence**: GH-52 made `judgment_route` the single decision that both the flow and the Next line read. FR1 adds the check as a destination of that judgment.
+  - **Lower-surface insufficiency**: Deciding in `judged` alone would put a route of the flow outside `judgment_route`.
+  - **Subtraction result**: The shared-route contract of `correction-under-way-design.md` is broken.
 - **Addition**: output keys `comments-check` and `comments-check-judgment`.
   - **Current evidence**: The check's reconciliation must be read for the gap correction without overwriting the batch's findings or the review round's `code-review` output. The gap correction's judgment must be kept without replacing the batch judgment, which `owe_replies`, quality's `executor_applied` and the check's `prior_feedback` read under `review-response` (finding I002).
   - **Lower-surface insufficiency**: Keeping the check under `code-review` collides with the round's key, which `review_scope` reads. Keeping it under `comments` would let a stray findings result replace the batch's findings, and `owe_replies` reads those. Keeping the gap judgment under `review-response` drops the resolved applied findings from quality's scope. Merging the two judgments in `executor_applied` instead would add a second reading rule there, where a separate key reuses the `TEST_REVIEW_JUDGMENT` pattern.
@@ -479,7 +479,7 @@ Invariants:
 | check output | `code-review` item `out` → `record.outputs["comments-check"]` | preserved | path to the output JSON | `raw_output("comments-check")` → `prior_feedback_reconciliation` | Kept only after `check_reconciliation` accepts it; read by `maintained_findings` for the gap correction |
 | gap judgment | `review-response` item `out` → `record.outputs["comments-check-judgment"]` | preserved | path to the output JSON | `output_at(ReviewResponse, "comments-check-judgment")` | Kept apart, so `record.outputs["review-response"]` stays the batch judgment |
 | correction diff | `record.change` → `implementationFiles`, `evidence.correction` | transformed | text naming `git diff <before> <after>` (two tree ids) | read by the agent | From `recorded_change`; omitted when `None` |
-| `Upcoming::CorrectionReview` | core → API → dashboard | preserved | `"correction-review"` | ts-rs union member; `UPCOMING` map key | Next line wording |
+| `Upcoming::CorrectionThenReplies` | core → API → dashboard | preserved | `"correction-then-replies"` | ts-rs union member; `UPCOMING` map key | Next line wording |
 
 ### State Transitions and Invariants
 
@@ -538,7 +538,7 @@ System Invariants:
    - Technical Reason: The check's inputs (the diff from `recorded_change`), the gap correction's findings and its own output key, the replies, the references, the request texts, and `check_reconciliation`'s rule against a withdrawn applied finding in a `code-review` output.
    - Prerequisites / Dependent Elements: items 1 and 3 / the CLI integration test.
 5. **Dashboard words (`types.gen.ts`, `vocabulary.ts`)**
-   - Technical Reason: `Upcoming::CorrectionReview` must be worded, and the exhaustive `Record` fails tsc until it is.
+   - Technical Reason: `Upcoming::CorrectionThenReplies` must be worded, and the exhaustive `Record` fails tsc until it is.
    - Prerequisites / Dependent Elements: item 1.
 6. **Documents (`docs/design/factory-core-design.md`, `docs/design/correction-under-way-design.md`, `docs/design/owner-interface-design.md`)**
    - Technical Reason: These merged designs state the comments route, the `code-review` step's continuation and the closed `Upcoming` set that this design changes. The implementation rewrites each passage below to the stated content, so that no governing document keeps the old route or the old code set. Passages not named here keep their wording. In particular, the review round's `code-review` behavior, the no-application `Answer` route, the ordinary-comment route, and GH-52's stub-repair route stay as written. In the stub-repair route the redone `implement` keeps its `test-review`, and finishing the repair files no `code-review` or `security-review` (GH-52 AC1).
@@ -553,11 +553,11 @@ System Invariants:
      - AC10: when a comment `review-response` applies a comment and reports `requiresTestReview: true`, no `test-review` is filed. The next step is `quality`, or `code-review` when an applied finding is a change-request finding owed the check (GH-58 AC6). The gap judgment after the check also goes to `quality` with no `test-review`.
      - § Route functions, `judgment_route`: the enum gains `ReviewCorrection`, and the `PrComments` rule becomes the one in Selected Design item 3 of this document. With an `Owed` check and something applied → `ReviewCorrection`. With a `Filed` check → `Quality`, applied or not. Otherwise applied → `Quality`, and nothing applied → `Answer`.
      - Selected Design item 3, last sentence: "A `review-response` for the comments themselves goes to `quality`, or first to the once-only check of a change request (GH-58); neither files `test-review` (AC10)."
-     - Selected Design item 7, the `review-response` mapping: `ReviewCorrection` → `correction-review`. The `code-review` entry adds: a running `code-review` under `PrComments` → `follows = quality-then-push`.
-     - § Data Contracts, `Position.next`: `Upcoming` gains `"correction-review"`.
+     - Selected Design item 7, the `review-response` mapping: every judgment under `PrComments` → `correction-then-replies`. The `code-review` entry adds: a running `code-review` under `PrComments` → `follows = quality-then-push`.
+     - § Data Contracts, `Position.next`: `Upcoming` has `"correction-then-replies"`.
      - § State Transitions: after `PrComments,None → review-response applied → quality (no test-review)`, add `PrComments,Owed → review-response applies a change-request finding → code-review (Filed) → clear → quality | maintained → review-response → quality (no test-review, no second code-review)`.
-     - Implementation Order, the AC10 test note: a comment `review-response` with `requiresTestReview: true` → `Quality`, or `ReviewCorrection` → `code-review` under an `Owed` check. The Next-line test note: a comment `review-response` → `if_applied = quality-then-push`, or `correction-review` under an `Owed` check; `follows = replies-and-gate`, or `quality-then-push` under a `Filed` check.
-   - `owner-interface-design.md`, `GET /overview` row: replace the parenthesized list of `next` codes with "codes from `Upcoming` in the `Position.next` contract". The row already points to that contract, so both endpoints document one `Following` type, and `correction-review` is admitted through it.
+     - Implementation Order, the AC10 test note: a comment `review-response` with `requiresTestReview: true` → `Quality`, or `ReviewCorrection` → `code-review` under an `Owed` check. The Next-line test note: every judgment under `PrComments` → `follows = correction-then-replies`.
+   - `owner-interface-design.md`, `GET /overview` row: replace the parenthesized list of `next` codes with "codes from `Upcoming` in the `Position.next` contract". The row already points to that contract, so both endpoints document one `Following` type, and `correction-then-replies` is admitted through it.
    - Prerequisites / Dependent Elements: items 1–5. The passages state what those items build.
 
 ### Migration Strategy
@@ -597,7 +597,7 @@ N/A. There is no database. The persisted issue record is JSON, and a serde round
 
 - **Correctness definition**: For every comment batch, the items filed and their order are as follows. A batch that applies a change-request finding gets `review-response`, then one `code-review`, then (only when the check maintains a finding) one more `review-response`, then `quality`, commit and push. It gets no `test-review`. Each judged comment gets one reply with its batch judgment and the applying commit. Every other batch gets exactly today's sequence.
 - **Verification method**:
-  - flow `drive()` tests assert the action and step sequence: AC2–AC6, AC10 (an earlier saved JSON). For AC8, a mixed batch (`Owed` with one change-request id) is driven twice through the same route: once applying the change-request finding (→ `code-review`), and once applying only the conversation comment (→ `quality`). `following()` is asserted to give `follows: replies-and-gate`, `if_applied: correction-review` in both;
+  - flow `drive()` tests assert the action and step sequence: AC2–AC6, AC10 (an earlier saved JSON). For AC8, a mixed batch (`Owed` with one change-request id) is driven twice through the same route: once applying the change-request finding (→ `code-review`), and once applying only the conversation comment (→ `quality`). `following()` is asserted to give `follows: correction-then-replies` before both;
   - a dashboard vocabulary test asserts the mixed-batch Next line wording (AC8);
   - a handoff unit test asserts the check's `prior_feedback` ids, reasons, `evidence.finding` (with `change_request`), the omitted `implementationFiles` when `recorded_change` is `None`, and that a gap judgment kept under `comments-check-judgment` leaves `executor_applied` on the batch judgment (AC1, AC3);
   - a daemon test files a check with `prior_feedback` and finishes it with an output that has no reconciliation, another that answers one of two entries, and another that answers its one applied entry `withdrawn`. Each gives `Fact::Stuck`, and its output is not kept (AC4). The last case also runs with a document review step's item, which still accepts it (the unchanged document rechecks);
