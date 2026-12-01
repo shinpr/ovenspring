@@ -15,7 +15,7 @@ Five principles decide every dashboard screen below.
 ### Requirement Context
 
 - Feature PRDs: [setup](../prd/install-and-set-up-prd.md), [agent configuration](../prd/agent-configuration-prd.md), [issue intake](../prd/issue-intake-filter-prd.md), [sprint management](../prd/sprint-management-prd.md), [merging](../prd/merge-gate-prd.md), [owner decisions in Slack](../prd/owner-decisions-in-slack-prd.md), [recovery](../prd/factory-recovery-prd.md), [dashboard progress](../prd/dashboard-progress-prd.md), [record export](../prd/record-export-prd.md), [events and error notices](../prd/events-and-error-notices-prd.md), and [product-wide requirements](../prd/oven-spring-product-wide-prd.md#functional-requirements)
-- Feature scope: AC-029 to AC-035 (Slack), AC-002, AC-043 to AC-050, AC-053, AC-056, AC-057, AC-059 and AC-060 (dashboard, setup and goal), AC-076 to AC-078 (the Events page, error notices and their switch), and the owner-facing parts of AC-007 to AC-012, AC-027, AC-031, AC-037, AC-052, AC-058 and AC-072 (the issue filter's drops and failures).
+- Feature scope: AC-029 to AC-035 (Slack), AC-002, AC-043 to AC-050, AC-053, AC-056, AC-057, AC-059 and AC-060 (dashboard, setup and goal), AC-076 to AC-078 (the Events page, error notices and their switch), how the owner enters the kinds of change in AC-069 (GH-18), and the owner-facing parts of AC-007 to AC-012, AC-027, AC-031, AC-037, AC-052, AC-058 and AC-072 (the issue filter's drops and failures).
 
 ### Design Source
 
@@ -23,14 +23,15 @@ Five principles decide every dashboard screen below.
 |--------|------|---------|
 | Prototype code | `docs/ui-spec/assets/dashboard/index.html` (one page) | The layout and wording reference; this document governs where they differ |
 | Prototype code | `docs/ui-spec/assets/events/prototype.html` (one page) | The Events page (S-08), the Error notices row in Settings, and the wording of the Slack error notices (M-13, M-14); approved by the owner (GH-9) |
+| Prototype code | `docs/ui-spec/assets/person-reviews/prototype.html` (one page) | The Changes a person reviews row in Settings and its form; approved by the owner (GH-18) |
 
 ## Prototype Management
 
-- **Attachment path**: `docs/ui-spec/assets/dashboard/`; and `docs/ui-spec/assets/events/prototype.html` for S-08, the Error notices row of S-05 Connections and the wording of M-13 and M-14. Where the two prototypes overlap (the header, the goal band, the Settings page around the new row), the events prototype decides only what it adds: the Events link in the navigation and the Error notices row.
+- **Attachment path**: `docs/ui-spec/assets/dashboard/`; and `docs/ui-spec/assets/events/prototype.html` for S-08, the Error notices row of S-05 Connections and the wording of M-13 and M-14. Where the two prototypes overlap (the header, the goal band, the Settings page around the new row), the events prototype decides only what it adds: the Events link in the navigation and the Error notices row. `docs/ui-spec/assets/person-reviews/prototype.html` is for the Changes a person reviews row of S-05 Merging, and decides only that row and its form.
 - **Version identification**: file date; later changes to the dashboard's look update the file first.
 - **Compliance premise**: the dashboard's tokens (`dashboard/tokens/tokens.json`); no external design system.
 - **Sample content**: data, names and numbers are fictional.
-- **Not part of the product**: the prototype's top control bar (factory situation, Explain each element), its explanation notes and its "How this was designed" page. In the events prototype: its control bar, its "Why this is here" notes, the pages that read "Unchanged by this issue", and the chrome of its "The Slack notices" page (whose message texts are the wording of M-13 and M-14).
+- **Not part of the product**: the prototype's top control bar (factory situation, Explain each element), its explanation notes and its "How this was designed" page. In the events prototype: its control bar, its "Why this is here" notes, the pages that read "Unchanged by this issue", and the chrome of its "The Slack notices" page (whose message texts are the wording of M-13 and M-14). In the person-reviews prototype: its control bar, its sample kinds, the pages that read "Unchanged by this issue", the Settings page around the row (its other rows are incomplete and cannot be changed there), and its key handler for Enter (the product's form submits natively).
 - **Relationship to canonical spec**: the prototype decides structure, layout, spacing and the words on screen; where this document paraphrases on-screen copy, the prototype's wording applies. This document decides behavior, states, triggers and data, and wins where the two differ on those.
 
 The Slack surface has no prototype; its messages are specified in Slack Messages below.
@@ -41,8 +42,9 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 |-------------------------------|-----------------------------|-------|
 | Design Origin | `docs/ui-spec/assets/dashboard/index.html` | This specification's prototype |
 | Design Origin | `docs/ui-spec/assets/events/prototype.html` (`#/events`, `#/settings/connections` row `row-notices`, `#/slack`) | The Events page, the Error notices row, the Slack error notices (GH-9) |
+| Design Origin | `docs/ui-spec/assets/person-reviews/prototype.html` (`personReviews()`, `kindGroup()`; the states under Show) | The Changes a person reviews row and its form (GH-18) |
 | Design System | None; tokens in `dashboard/tokens/tokens.json` | Fonts: Hanken Grotesk, IBM Plex Mono (SIL OFL), bundled in the binary |
-| Visual Verification Environment | Storybook: stories for the golden states and the main component states in this document; for GH-9, the Events golden states 9 to 15 below | `dashboard/` |
+| Visual Verification Environment | Storybook: stories for the golden states and the main component states in this document; for GH-9, the Events golden states 9 to 15 below; for GH-18, golden states 16 and 17 | `dashboard/` |
 
 ## AC Traceability (Prototype)
 
@@ -68,6 +70,11 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | AC-077 | One notice when an error starts and one when it clears, however often it repeats | M-13, M-14; S-08 ErrorsNow and the folded start line | `#/slack`; `#/events` Errors now | Adopted; notices go to Slack only, each message is posted once and one Slack did not accept is not posted again (Slack Messages, Delivery), M-14 is a reply in its start's thread and the start then gets a ✅ reaction, an error that pauses the factory is told by M-08 alone, M-14 drops the prototype's "judged now" sentence, and Errors now on S-08 shows what is going on |
 | AC-078 | Error notices on or off in Settings, on by default; off stops only the notices | S-05 Connections, ErrorNoticesRow; S-08 notices-off state | `#/settings/connections` `row-notices`; situation "Error notices turned off" | Adopted |
 | AC-076 | Settings changes shown as events | S-08, EventLine | `#/events` "Settings changed: …" | Adopted |
+| AC-069 | The owner's kinds, each with its name and words, and what happens to such a change under each merge setting | S-05 Merging, PersonReviewsRow closed | person-reviews prototype `personReviews()`; Show "Two kinds saved", "No kinds saved"; Who merges | Adopted |
+| GH-18, entering a kind | The owner adds a kind without entering its name and description as one colon-separated line | S-05 Merging, PersonReviewsRow form | person-reviews prototype `kindGroup()`; Show "Adding the first kind", "Changing the saved kinds" | Adopted; the group is a native one named by its title, with the same rendering |
+| GH-18, a missing part | When a kind's name or description is missing, Settings says which | S-05 Merging, PersonReviewsRow refused | person-reviews prototype `check()`; Show "A name missing, and a description missing" | Adopted |
+| AC-069, distinct names | No two kinds have the same name | S-05 Merging, PersonReviewsRow refused | person-reviews prototype `check()`; Show "Two kinds with the same name" | Adopted |
+| S-05, an unsaved change | Leaving with an unsaved change says it was not saved | S-05, the notice above the section | person-reviews prototype `goTo()`; Show "Left Merging with an unsaved change" | Adopted |
 
 ## Screen List and Transitions
 
@@ -191,7 +198,7 @@ App
       +-- Activity (S-04): ActivityFilters, Group "Under way", Group "Earlier" > HourGroup > RunLine
       +-- Events (S-08): Contact, page title and intro, ErrorsNow > ErrorItem, Group "What the factory did" > EventFilters, DayGroup > EventLine, "Show older events"
       +-- RunPanel (D-01)
-      +-- Settings (S-05): SettingsNav, Group per section > SettingRow / RoleBlock (RoleEditor); Connections > ErrorNoticesRow
+      +-- Settings (S-05): SettingsNav, Group per section > SettingRow / RoleBlock (RoleEditor); Connections > ErrorNoticesRow; Merging > PersonReviewsRow
       +-- Prototype (S-06), Goal (S-07)
 ```
 
@@ -415,7 +422,7 @@ Label (bold) with one line of what it changes (muted) · the whole current value
 |---------|------|
 | Connections | GitHub (repository, acting account, "Connected when last saved"); Issue tracker (Linear team or GitHub Issues; Filter command, empty for no filter, summarized as "Issues filtered by <command>" or "Every open issue reaches the agents"); Slack (channel, tokens set); Who the factory answers (member IDs; removing yourself warns). A saved token or key shows as "Saved, ending in" its last four characters, with Replace; its field opens only on Replace, with "Keep the saved one" to go back. A saved GitHub token is replaced, not removed |
 | Agents | Roles (RoleBlock per role); Permission mode (Auto default, Bypass with its warning); MCP servers agents may use (where each is defined; a server that reaches GitHub, the tracker or Slack warns); Working agreements folder and Knowledge folder (each a folder in the repository git tracks, `.ovenspring/agreements` and `.ovenspring/knowledge` by default; AC-070) |
-| Merging | Base branch; Who merges; Always held for you (fixed, no Change); Changes a person reviews (one line per kind, `name: the changes it covers`, the name in bold and the words in body type; its line under the name says it waits for your approval when the factory merges, and that the ready-to-merge message names it when you merge; AC-069); Review bots; Also held when a pull request changes these files (one row per category: Schema changes, External connections, Infrastructure, CI changes, External contracts), last, so its heading groups only its rows |
+| Merging | Base branch; Who merges; Always held for you (fixed, no Change); Changes a person reviews (PersonReviewsRow; AC-069); Review bots; Also held when a pull request changes these files (one row per category: Schema changes, External connections, Infrastructure, CI changes, External contracts), last, so its heading groups only its rows |
 | Safety and limits | Denied commands (the always-denied list shown above the owner's); Issues at once; Round limits (review rounds, CI fixes; "no limit"); Escalation (the number, or "off"; its line under the name: "The lead asks you when the same work is sent back this many times."; the field's hint: "1 or more. Empty to turn it off."; AC-083) |
 | Running the product | The row "Commands": "Prepare: / Start: / Ready when this answers:" or "Nothing to run." with the reason; Change offers the same choice as setup, and "Check and save" starts the product once before saving |
 | Messages | (Not built in this release: see Open Items) |
@@ -437,6 +444,59 @@ These two texts are the owner's own words (`sources/answers/GH-9-prototype-14.md
 | Save refused | The server refused | The reason under the radios; the choice kept | Save again | SettingRow |
 
 Turning notices off or on is recorded as an event: "Settings changed: Error notices are now off." / "… now on."
+
+### Component: PersonReviewsRow
+
+A SettingRow in Merging, between Always held for you and Review bots, labelled "Changes a person reviews". The person-reviews prototype's `personReviews()` and `kindGroup()` give the row's and the form's layout and words.
+
+**Closed row.** The line under the name says "Each waits for your approval before the factory merges it." when the factory merges, and "The ready-to-merge message names each, so you know where to look." when the owner merges. The summary has one line per saved kind: its name in bold, a colon, then its description in body type. The name and description are the two saved values, never joined and split at a colon, so a name may contain one. Line breaks in a description are saved, and show as spaces in the summary. Kinds keep the order in which Settings lists the saved values today (by name). With none saved it says "None" (muted).
+
+**Form.** One group per kind, then "Add a kind of change", then SettingRow's Save, Cancel and "Applies from the next run." Each group shows:
+
+- Its title, "Kind <n>", its position in the form; the kinds after a removed one are renumbered.
+- "Remove" on the title's line.
+- **Name**: one line of text, with the hint "A short name, such as payments."
+- **Description**: two rows of text at first, where Enter adds a line break, with the hint "The changes it covers, such as how customers are charged or refunded."
+
+Both fields hold the kind's saved values, or nothing in a kind just added, and use the body face.
+
+#### State x Display Matrix (PersonReviewsRow)
+
+| State | Trigger | Display | Interaction / Recovery | Evidence |
+|-------|---------|---------|------------------------|----------|
+| Kinds saved | One or more are saved | The closed row with its kinds | Change | AC-069; prototype "Two kinds saved" |
+| None saved | None is saved | The closed row with "None" | Change | Prototype "No kinds saved" |
+| Editing, first kind | Change with none saved | One blank group, "Kind 1" | Type, Add, Remove, Save, Cancel | GH-18; prototype "Adding the first kind" |
+| Editing, saved kinds | Change with kinds saved | One group per saved kind, filled in | Type, Add, Remove, Save, Cancel | GH-18; prototype "Changing the saved kinds" |
+| No groups left | The last group is removed | "Add a kind of change", then Save and Cancel | Add; Save saves no kinds; Cancel keeps the saved ones | Prototype `remove()`, `save()` |
+| Refused | Save with a refusal in the table below | Every refusal at once, each under its own field; a kind can have one under Name and one under Description | Correct the kind or remove it, then save again | GH-18; prototype `check()` and its two refused states |
+| Refused for another reason | The save fails for a reason that is not in the table, including any refusal from the server | The reason under the buttons, announced as an alert, with the form kept as entered | Save again | SettingRow |
+| Left with an unsaved change | Another Settings section is opened while the form has an unsaved change | Above that section: "Your unsaved change to Changes a person reviews was not saved." | Open the row again | SettingRow; prototype "Left Merging with an unsaved change" |
+
+#### Refusals (PersonReviewsRow)
+
+Save trims each name and description and skips a kind with both blank, as a blank line is skipped today. Clearing both fields of a saved kind therefore removes it. The rest are checked in form order. Name shows the first reason that applies, in this order; Description is checked separately.
+
+| Field | When | Text under the field |
+|-------|------|----------------------|
+| Name | It is blank and the description is not | "The name is missing. Enter a name for this kind of change." |
+| Name | An earlier kind in the form has exactly this name; case counts | "Another kind already has this name. Enter a different name." |
+| Description | It is blank and the name is not | "The description is missing. Describe which changes this kind covers." |
+
+When a save is refused, none of its changes are saved. A refusal stays with its kind when other kinds are added or removed. It goes away when its kind is removed, without moving to another kind or under the buttons. Otherwise it stays, even while its field is edited, until the next save replaces it or the form closes.
+
+#### Interaction Definition (PersonReviewsRow)
+
+| Criterion ID / Reference | EARS Condition | User Action | System Response | State Transition | Error Handling |
+|-------|---------------|-------------|-----------------|-----------------|----------------|
+| GH-18, entering a kind | When the owner opens the form | Change | The form starts from the saved kinds, or one blank kind; focus goes to the first kind's Name | Closed → Editing | - |
+| GH-18, entering a kind | When the owner adds a kind | "Add a kind of change" | A blank group is added last; focus goes to its Name. Adding alone is not an unsaved change | Editing, Refused or No groups left → the form with one more group | Refusals already shown stay |
+| AC-069 | When the owner removes a kind | Remove | The group goes away. Focus goes to the Name of the kind that took its place, else of the one before it, else to "Add a kind of change". Removing a kind with text in either field is an unsaved change; removing a blank one is not, and leaves an earlier unsaved change as it was. The saved kinds change only on Save | The form with one group fewer, or No groups left | Only the removed kind's refusals go away |
+| GH-18, entering a kind | When the owner saves and nothing is refused | Save, or Enter in Name | The names and descriptions are saved as separate values and replace the saved kinds; the form closes and focus goes to Change | Editing, Refused or No groups left → Kinds saved or None saved | Refused for another reason |
+| GH-18, a missing part; AC-069, distinct names | When the owner saves and a kind is refused | Save, or Enter in Name | Every refusal shows and focus goes to the first invalid field in form order, on each refused save | Editing or Refused → Refused | As in Refusals above |
+| GH-18, a missing part | While refusals show, when the owner types in any field | Typing | Focus stays in that field, so everything typed goes there, even when an earlier field is invalid. Typing is an unsaved change | Refused → Refused | - |
+| S-05, an unsaved change | When the owner cancels | Cancel | The changes are dropped without a notice; the form closes and focus goes to Change | Editing, Refused or No groups left → Closed | - |
+| S-05, an unsaved change | When the owner opens another Settings section while the form is open | A link in the Settings navigation | The changes are dropped; the notice shows only when there was an unsaved change | Form open → another section | - |
 
 ### Component: RoleBlock and RoleEditor
 
@@ -539,6 +599,8 @@ The factory responds only to the owners set in Settings. Approvals are buttons; 
 | EventsPage, ErrorsNow, EventFilters, EventLine | New | Page under `app/events/`, using `api/usePoll`, `components/Contact`, `components/ExternalLink`, and Activity's way of keeping filters in the URL query and its select styling | The filter row's layout and spacing and the event line grid are the page's own CSS from the events prototype, not Activity's `.filters` grid |
 | SprintRow, This sprint group | Extend | `app/sprints/SprintsView.tsx` | Each sprint carries the anchor `sprint-<id>` that S-08's "Sprint" link opens |
 | ErrorNoticesRow | Reuse | `components/SettingRow`, `components/Choices` (RadioGroup, legend visible) | Same form as Who merges |
+| PersonReviewsRow: the row, its fields and buttons | Reuse | `components/SettingRow`, `components/Field` (`controlClass`), `components/Button` (`link` for Remove, plain for Add) | SettingRow's focus after a refusal and its unsaved-change notice must behave as PersonReviewsRow says: SettingRow moves focus once for each refused save, and gives its form's children a way to report a change |
+| PersonReviewsRow: the group for one kind | New | - (in `app/settings/`) | No Settings form repeats a group of fields, and only this row needs to. `LinesSetting` stays for the rows with one value per line; its `show` prop goes, as only this row used it |
 | GoalBand | Reuse | `components/GoalBand` | Links to S-07 to rewrite the goal |
 | Button, Field, Choices, Warning | Reuse | `components/*` | Selects, radios and checkboxes drawn from tokens (no operating-system defaults) |
 | SettingRow, RoleEditor, AgentsSettings | Reuse | `components/*` | Per-CLI model and effort |
@@ -615,6 +677,8 @@ The wordmark is the `Wordmark` component, drawn in `color-text`; the favicon is 
 13. **S-08 The events could not be read**.
 14. **S-08 Lost contact**.
 15. **S-05 Connections** with the Error notices row open.
+16. **S-05 Merging, light**: the Changes a person reviews form open on two saved kinds.
+17. **S-05 Merging, dark, 320px wide**: that form refused, with the first kind's description and the second kind's name missing. Both errors show under their fields, and focus is on the first kind's Description.
 
 ### Layout Constraints
 
@@ -640,6 +704,7 @@ The wordmark is the `Wordmark` component, drawn in `color-text`; the favicon is 
 | EventLine, ErrorItem links | in order | Enter | Key → S-02 (only a key the factory has a record of is a link); Sprint → that sprint on S-03 when S-03 lists it, named as EventLine says ("Sprint: <purpose>" or "Sprint begun <date, clock>") to screen readers; a sprint S-03 does not list is not a link and needs no key, since its name is visible text; tracker link → new tab |
 | "Show older events" | after the last line | Enter / Space | Shows older lines; focus stays on the button, or moves to the first new line when the button goes away |
 | ErrorNoticesRow | in order | Arrow keys, Enter | Arrow keys move between On and Off; Save with Enter |
+| PersonReviewsRow | In each kind: Remove, Name, Description; then Add, Save, Cancel | Enter; Space on buttons | On opening, focus goes to the first Name, after that kind's Remove. Enter in Name saves; in Description it adds a line break; on a button it presses it. Focus after Add, Remove, Save and Cancel is as PersonReviewsRow says |
 
 ### Screen Reader
 
@@ -656,6 +721,9 @@ The wordmark is the `Wordmark` component, drawn in `color-text`; the favicon is 
 | Event lists | list | - | none (new lines are not announced) |
 | Error / Cleared | text | the word itself | none |
 | Error notices radios | radiogroup in a fieldset | the visible legend "Error notices" | none |
+| PersonReviewsRow, each kind | group (a `fieldset` named by its title through `aria-labelledby`) | "Kind <n>" | none |
+| PersonReviewsRow, Remove | button | "Remove kind <n>" | none |
+| PersonReviewsRow, Name and Description | textbox | "Name", "Description"; the hint, then any error, as its description; marked invalid while it has an error | none (a refused save moves focus to the first invalid field) |
 
 ### Contrast Requirements
 

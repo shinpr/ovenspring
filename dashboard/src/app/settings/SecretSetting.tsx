@@ -55,7 +55,7 @@ export function SecretSetting({ label, help, saved, value, onChange, error }: Pr
             {...control}
             ref={replace}
             aria-label={`Replace ${label}`}
-            className={styles['secretAction']}
+            className={styles['startAction']}
             onClick={() => switchTo(true)}
           >
             Replace

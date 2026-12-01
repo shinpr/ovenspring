@@ -214,7 +214,7 @@ With `merge.by = "factory"`, the gate merges one pull request at a time, and onl
 
 **Held categories** are changes you approve before they merge: `schema`, `external-connection`, `infrastructure`, `ci` and `external-contract`. A change falls into one when its design declared it, or when a changed path matches the patterns you set for that category in Settings. A change under `.ovenspring/` at the repository root, in the agreements or knowledge folder, or to an `AGENTS.md` or `CLAUDE.md` at any depth, is always held. For the pull request a sprint review opens, [Close sprint](#a-sprint-from-your-side) is that approval.
 
-**Changes a person reviews** cover what paths can't name. Under Merging in Settings, describe each kind in your words, for example `payments: changes to how prices, discounts or refunds are calculated`. The design and the code review judge which kinds a change falls under, and such a change waits for your approval of its commit as a held one does.
+**Changes a person reviews** cover what paths can't name. Under Merging in Settings, give each kind a name and a description in your words, for example the name `payments` and the description `changes to how prices, discounts or refunds are calculated`. The design and the code review judge which kinds a change falls under, and such a change waits for your approval of its commit as a held one does.
 
 With `merge.by = "owner"`, the factory never merges. It tells you in Slack when a pull request is ready, naming each change a person reviews that it falls under, and continues once you merge it on GitHub.
 

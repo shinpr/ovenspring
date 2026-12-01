@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
+import type { Config, Settings } from '../../api/types.gen.ts'
 import { settings, skills } from '../../fixtures/settings.ts'
 import { SettingsView } from './SettingsView.tsx'
 import type { Save } from './sections.tsx'
@@ -11,6 +12,10 @@ const meta = {
 
 export default meta
 type Story = StoryObj<typeof meta>
+
+function withPersonReviews(kinds: Config['person_reviews']): Settings {
+  return { ...settings, config: { ...settings.config, person_reviews: kinds } }
+}
 
 /** Golden state 7: Agents, with the reviewer's form open on Codex; one form opens at a time. */
 export const Agents: Story = {
@@ -87,30 +92,323 @@ export const Folders: Story = {
   },
 }
 
-/** Changes a person reviews: the owner names each and says, in their own words, what it covers. */
+/**
+ * Changes a person reviews: the owner adds a kind in its own fields. The saved kinds stay as they
+ * were, with a colon in a name and a line break in a description.
+ */
 export const PersonReviews: Story = {
-  args: { section: 'merging' },
+  args: {
+    section: 'merging',
+    settings: withPersonReviews({
+      payments: 'How customers are charged or refunded',
+      'api: public': 'Anything other teams call',
+      storage: 'How orders are stored\nHow long they are kept',
+    }),
+  },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('payments', { selector: 'b' })).toBeVisible()
+    for (const [name, line] of [
+      ['payments', 'payments: How customers are charged or refunded'],
+      ['api: public', 'api: public: Anything other teams call'],
+      ['storage', 'storage: How orders are stored How long they are kept'],
+    ] as const) {
+      const bold = canvas.getByText(name, { selector: 'b' })
+      await expect(bold).toBeVisible()
+      await expect(bold.parentElement).toHaveTextContent(line)
+    }
     await userEvent.click(canvas.getByRole('button', { name: 'Change Changes a person reviews' }))
+    const names = canvas.getAllByRole('textbox', { name: 'Name' })
+    await expect(names[0]).toHaveFocus()
+    await expect(names.map((el) => (el instanceof HTMLInputElement ? el.value : null))).toEqual([
+      'payments',
+      'api: public',
+      'storage',
+    ])
+    const descriptions = canvas.getAllByRole('textbox', { name: 'Description' })
+    await expect(
+      descriptions.map((el) => (el instanceof HTMLTextAreaElement ? el.value : null))
+    ).toEqual([
+      'How customers are charged or refunded',
+      'Anything other teams call',
+      'How orders are stored\nHow long they are kept',
+    ])
+    await userEvent.click(canvas.getByRole('button', { name: 'Add a kind of change' }))
+    const added = within(canvas.getByRole('group', { name: 'Kind 4' }))
+    await userEvent.type(added.getByRole('textbox', { name: 'Name' }), 'auth')
     await userEvent.type(
-      canvas.getByRole('textbox', { name: /a name, a colon/ }),
-      '{enter}auth: sign-in, sessions and who may see what'
+      added.getByRole('textbox', { name: 'Description' }),
+      'sign-in, sessions and who may see what'
     )
     await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).toHaveBeenCalledOnce()
     await expect(args.save).toHaveBeenCalledWith('general', {
       baseBranch: 'main',
       mergeBy: 'factory',
       held: { schema: ['db/migrations/**'] },
       personReviews: {
         payments: 'How customers are charged or refunded',
+        'api: public': 'Anything other teams call',
+        storage: 'How orders are stored\nHow long they are kept',
         auth: 'sign-in, sessions and who may see what',
       },
       agreementsPath: '.ovenspring/agreements',
       knowledgePath: '.ovenspring/knowledge',
       githubToken: null,
     })
+  },
+}
+
+/**
+ * With none saved, the form opens on a blank kind. Focus follows Add and Remove, and Enter in a
+ * Name saves, leaving out the kind left blank.
+ */
+export const PersonReviewsFirst: Story = {
+  args: { section: 'merging', settings: withPersonReviews({}) },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const kind = (n: number) => within(canvas.getByRole('group', { name: `Kind ${n}` }))
+    const nameOf = (n: number) => kind(n).getByRole('textbox', { name: 'Name' })
+    const add = () => canvas.getByRole('button', { name: 'Add a kind of change' })
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Changes a person reviews' }))
+    await expect(nameOf(1)).toHaveFocus()
+    await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 1' }))
+    await expect(canvas.queryByRole('group')).toBeNull()
+    await expect(add()).toHaveFocus()
+    await userEvent.click(add())
+    await expect(nameOf(1)).toHaveFocus()
+    await userEvent.click(add())
+    await expect(nameOf(2)).toHaveFocus()
+
+    await userEvent.type(
+      kind(1).getByRole('textbox', { name: 'Description' }),
+      'How customers are charged'
+    )
+    await userEvent.type(nameOf(1), 'payments{Enter}')
+    await expect(args.save).toHaveBeenCalledOnce()
+    await expect(args.save).toHaveBeenCalledWith(
+      'general',
+      expect.objectContaining({ personReviews: { payments: 'How customers are charged' } })
+    )
+  },
+}
+
+/** Each removal renumbers the kinds left and moves focus; saving with none left saves no kinds. */
+export const PersonReviewsRemoved: Story = {
+  args: {
+    section: 'merging',
+    settings: withPersonReviews({
+      auth: 'How people sign in',
+      payments: 'How customers are charged',
+      storage: 'How orders are stored',
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const expectKinds = async (names: readonly string[]): Promise<void> => {
+      await expect(canvas.queryAllByRole('group')).toHaveLength(names.length)
+      for (const [index, name] of names.entries()) {
+        const kind = within(canvas.getByRole('group', { name: `Kind ${index + 1}` }))
+        await expect(kind.getByRole('textbox', { name: 'Name' })).toHaveValue(name)
+        await expect(kind.getByRole('button', { name: `Remove kind ${index + 1}` })).toBeVisible()
+      }
+    }
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Changes a person reviews' }))
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 2' }))
+    await expectKinds(['auth', 'storage'])
+    await expect(canvas.getByDisplayValue('storage')).toHaveFocus()
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 2' }))
+    await expectKinds(['auth'])
+    await expect(canvas.getByDisplayValue('auth')).toHaveFocus()
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 1' }))
+    await expectKinds([])
+    await expect(canvas.getByRole('button', { name: 'Add a kind of change' })).toHaveFocus()
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).toHaveBeenCalledOnce()
+    await expect(args.save).toHaveBeenCalledWith(
+      'general',
+      expect.objectContaining({ personReviews: {} })
+    )
+  },
+}
+
+/**
+ * Golden state 17: each missing part is named under its own field. Focus goes to the first invalid
+ * field on each refused save, and otherwise stays where the owner types.
+ */
+export const PersonReviewsMissingParts: Story = {
+  args: { section: 'merging', settings: withPersonReviews({}) },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Changes a person reviews' }))
+    await userEvent.type(canvas.getByRole('textbox', { name: 'Name' }), 'payments')
+    await userEvent.click(canvas.getByRole('button', { name: 'Add a kind of change' }))
+    const first = within(canvas.getByRole('group', { name: 'Kind 1' }))
+    const second = within(canvas.getByRole('group', { name: 'Kind 2' }))
+    const description = first.getByRole('textbox', { name: 'Description' })
+    const name = second.getByRole('textbox', { name: 'Name' })
+    await userEvent.type(
+      second.getByRole('textbox', { name: 'Description' }),
+      'How people sign in, and how long they stay signed in'
+    )
+    const expectBothRefused = async (): Promise<void> => {
+      await expect(
+        first.getByText('The description is missing. Describe which changes this kind covers.')
+      ).toBeVisible()
+      await expect(
+        second.getByText('The name is missing. Enter a name for this kind of change.')
+      ).toBeVisible()
+      await expect(description).toBeInvalid()
+      await expect(description).toHaveAccessibleDescription(
+        'The changes it covers, such as how customers are charged or refunded. The description is missing. Describe which changes this kind covers.'
+      )
+      await expect(name).toBeInvalid()
+      await expect(name).toHaveAccessibleDescription(
+        'A short name, such as payments. The name is missing. Enter a name for this kind of change.'
+      )
+    }
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(description).toHaveFocus())
+    await expectBothRefused()
+
+    // The name is focused once: typing into it must not depend on focusing it again.
+    await userEvent.click(name)
+    await userEvent.keyboard('sign-in')
+    await expect(name).toHaveFocus()
+    await expect(name).toHaveValue('sign-in')
+    await expect(description).toHaveValue('')
+    await expectBothRefused()
+
+    await userEvent.clear(name)
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(description).toHaveFocus())
+    await expectBothRefused()
+    await expect(args.save).not.toHaveBeenCalled()
+  },
+}
+
+/**
+ * Every refusal shows at once, each with its own kind as kinds are removed and added. A refusal
+ * from the server shows under the buttons, and the form keeps what was entered.
+ */
+export const PersonReviewsRefusals: Story = {
+  args: {
+    section: 'merging',
+    settings: withPersonReviews({}),
+    save: fn<Save>(async () => ({ person_reviews: 'These kinds cannot be saved.' })),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const kind = (n: number) => within(canvas.getByRole('group', { name: `Kind ${n}` }))
+    const nameOf = (n: number) => kind(n).getByRole('textbox', { name: 'Name' })
+    const descriptionOf = (n: number) => kind(n).getByRole('textbox', { name: 'Description' })
+    const add = () => canvas.getByRole('button', { name: 'Add a kind of change' })
+    const nameHint = 'A short name, such as payments.'
+    const descriptionHint = 'The changes it covers, such as how customers are charged or refunded.'
+    const missingDescription =
+      'The description is missing. Describe which changes this kind covers.'
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Changes a person reviews' }))
+    const entered = [
+      ['   ', 'How people sign in'],
+      ['refunds', ''],
+      ['Refunds', 'How refunds are shown'],
+      ['refunds ', 'How refunds are paid'],
+    ] as const
+    for (const [index, [name, description]] of entered.entries()) {
+      if (index > 0) {
+        await userEvent.click(add())
+      }
+      await userEvent.type(nameOf(index + 1), name)
+      if (description !== '') {
+        await userEvent.type(descriptionOf(index + 1), description)
+      }
+    }
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(nameOf(1)).toBeInvalid())
+    for (const [n, name, description] of [
+      [1, 'The name is missing. Enter a name for this kind of change.', ''],
+      [2, '', missingDescription],
+      [3, '', ''],
+      [4, 'Another kind already has this name. Enter a different name.', ''],
+    ] as const) {
+      await expect(nameOf(n)).toHaveAccessibleDescription(`${nameHint} ${name}`.trim())
+      await expect(descriptionOf(n)).toHaveAccessibleDescription(
+        `${descriptionHint} ${description}`.trim()
+      )
+    }
+    await expect(args.save).not.toHaveBeenCalled()
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 1' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 3' }))
+    await userEvent.click(add())
+    for (const [n, value, name, description] of [
+      [1, 'refunds', '', missingDescription],
+      [2, 'Refunds', '', ''],
+      [3, '', '', ''],
+    ] as const) {
+      await expect(nameOf(n)).toHaveValue(value)
+      await expect(nameOf(n)).toHaveAccessibleDescription(`${nameHint} ${name}`.trim())
+      await expect(descriptionOf(n)).toHaveAccessibleDescription(
+        `${descriptionHint} ${description}`.trim()
+      )
+    }
+    await expect(canvas.queryByRole('alert')).toBeNull()
+
+    await userEvent.type(descriptionOf(1), 'How refunds are paid')
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+
+    await expect(await canvas.findByRole('alert')).toHaveTextContent('These kinds cannot be saved.')
+    await expect(args.save).toHaveBeenCalledOnce()
+    await expect(args.save).toHaveBeenCalledWith(
+      'general',
+      expect.objectContaining({
+        personReviews: {
+          refunds: 'How refunds are paid',
+          Refunds: 'How refunds are shown',
+        },
+      })
+    )
+    await expect(canvas.getAllByRole('group')).toHaveLength(3)
+    for (const [n, name, description] of [
+      [1, 'refunds', 'How refunds are paid'],
+      [2, 'Refunds', 'How refunds are shown'],
+      [3, '', ''],
+    ] as const) {
+      await expect(nameOf(n)).toHaveValue(name)
+      await expect(nameOf(n)).toBeValid()
+      await expect(descriptionOf(n)).toHaveValue(description)
+      await expect(descriptionOf(n)).toBeValid()
+    }
+  },
+}
+
+/** Golden state 16: the form open on two saved kinds. */
+export const PersonReviewsOpen: Story = {
+  args: {
+    section: 'merging',
+    settings: withPersonReviews({
+      payments: 'How customers are charged or refunded',
+      'sign-in': 'How people sign in, and how long they stay signed in',
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Changes a person reviews' }))
+    for (const [title, name, description] of [
+      ['Kind 1', 'payments', 'How customers are charged or refunded'],
+      ['Kind 2', 'sign-in', 'How people sign in, and how long they stay signed in'],
+    ] as const) {
+      const kind = within(canvas.getByRole('group', { name: title }))
+      await expect(kind.getByRole('textbox', { name: 'Name' })).toHaveValue(name)
+      await expect(kind.getByRole('textbox', { name: 'Description' })).toHaveValue(description)
+    }
   },
 }
 

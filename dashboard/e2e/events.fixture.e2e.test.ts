@@ -28,7 +28,15 @@ import {
 } from '../src/fixtures/events.ts'
 import { ended, inReview } from '../src/fixtures/issue.ts'
 import { working } from '../src/fixtures/overview.ts'
-import { serve } from './support.ts'
+import {
+  type Box,
+  expectSameBox,
+  expectSameParts,
+  loadFont,
+  measure,
+  serve,
+  words,
+} from './support.ts'
 
 /** A copy of a situation's lines a test can change while the page polls. */
 const copy = (fixture: EventsFixture): EventsFixture => structuredClone(fixture)
@@ -435,10 +443,6 @@ test.describe('error notices are turned off from Settings and a refused save kee
 // @dependency: dashboard production bundle, fixture API, the prototype file, Playwright clock
 
 const PROTOTYPE = new URL('../../docs/ui-spec/assets/events/prototype.html', import.meta.url).href
-const HANKEN = new URL(
-  '../node_modules/@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2',
-  import.meta.url
-).href
 
 /** The UI Spec's stated changes to the prototype's words, each with the passage that states it. */
 const OVERRIDES: ReadonlyArray<{ passage: string; prototype: string; product: string }> = [
@@ -453,10 +457,6 @@ const OVERRIDES: ReadonlyArray<{ passage: string; prototype: string; product: st
     product: 'No new issue or change is read from it until it is fixed.',
   },
 ]
-
-/** The words a locator shows, as the owner sees them: hidden notes left out, spaces normalized. */
-const words = async (shown: Locator): Promise<string> =>
-  (await shown.allInnerTexts()).join(' ').replace(/\s+/g, ' ').trim()
 
 async function prototype(page: Page, situation: Situation): Promise<void> {
   await page.goto(PROTOTYPE)
@@ -495,8 +495,6 @@ function overridden(text: string, used: Set<string>): string {
   }
   return result
 }
-
-type Box = { x: number; width: number; y: number; height: number }
 
 /** Each event line's clock, subject and sentence boxes. */
 async function lineBoxes(scope: Locator): Promise<Box[][]> {
@@ -567,15 +565,6 @@ async function emptyLayout(page: Page): Promise<Record<'filters' | 'empty', Box>
   const empty = list.locator('p')
   await expect(empty).toHaveCount(1)
   return { filters: await fromTitle(page, filters), empty: await fromTitle(page, empty) }
-}
-
-function expectSameBox(ours: Box, theirs: Box, name: string): void {
-  for (const side of ['x', 'y', 'width', 'height'] as const) {
-    expect(
-      Math.abs(ours[side] - theirs[side]),
-      `${name} ${side}: ours ${ours[side]}, prototype ${theirs[side]}`
-    ).toBeLessThanOrEqual(1)
-  }
 }
 
 /**
@@ -654,12 +643,7 @@ test.describe('Events match the binding prototype in every golden state', () => 
     const WHAT = 'A message in Slack when an error starts and when it clears.'
     const reference = await context.newPage()
     await reference.goto(`${PROTOTYPE}#/settings/connections`)
-    // The prototype names the product's font without loading it; opened from its file, it would
-    // measure its words in a fallback font.
-    await reference.addStyleTag({
-      content: `@font-face { font-family: "Hanken Grotesk Variable"; font-weight: 100 900; src: url("${HANKEN}") format("woff2"); }`,
-    })
-    await reference.evaluate(() => document.fonts.ready)
+    await loadFont(reference)
     const theirs = reference.locator('#row-notices')
     await theirs.getByRole('button', { name: 'Change' }).click()
     await serve(page)
@@ -680,31 +664,8 @@ test.describe('Events match the binding prototype in every golden state', () => 
       cancel: row.getByRole('button', { name: 'Cancel' }),
       applies: row.getByText('Applies at once.'),
     })
-    const measure = async (row: Locator): Promise<Record<string, { text: string; box: Box }>> => {
-      const origin = await row.boundingBox()
-      const result: Record<string, { text: string; box: Box }> = {}
-      for (const [name, shown] of Object.entries(parts(row))) {
-        const box = await shown.boundingBox()
-        expect(box, `15: ${name} shown`).not.toBeNull()
-        result[name] = {
-          text: await words(shown),
-          box: {
-            x: (box?.x ?? 0) - (origin?.x ?? 0),
-            y: (box?.y ?? 0) - (origin?.y ?? 0),
-            width: box?.width ?? 0,
-            height: box?.height ?? 0,
-          },
-        }
-      }
-      return result
-    }
-    const built = await measure(ours)
-    const approved = await measure(theirs)
-
-    for (const [name, { text, box }] of Object.entries(approved)) {
-      expect(built[name]?.text, `15: ${name} words`).toBe(text)
-      expectSameBox(built[name]?.box ?? box, box, `15: ${name}`)
-    }
+    const approved = await measure(theirs, parts(theirs), '15: prototype')
+    expectSameParts(await measure(ours, parts(ours), '15: product'), approved, '15')
   })
 
   test.afterAll(() => {
