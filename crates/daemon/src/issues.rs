@@ -21,7 +21,8 @@ use ovenspring_store::{StoreError, item_name};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::worktree::{git, git_as};
+use crate::handoff::{CommentCorrectionPurpose, comment_correction_purpose};
+use crate::worktree::{git, git_as_with_reflog_action};
 use crate::{Daemon, DaemonError};
 
 /// An ended run of the issue's build or review, as the board archive keeps it.
@@ -116,6 +117,9 @@ pub struct IssueRecord {
     /// What the repository said when it last refused the factory's commit or push.
     #[serde(default)]
     pub refusal: Option<String>,
+    /// The commit operation whose Git, record and event writes may have been interrupted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_commit: Option<PendingCommit>,
     /// The findings each check last reported, by output key, as its source wrote them: what
     /// `prior_feedback` and `correction_findings` carry.
     #[serde(default)]
@@ -190,6 +194,14 @@ pub struct Resume {
     pub question: Option<String>,
 }
 
+/// A commit operation is persisted before Git runs and kept until its flow fact is applied. Its
+/// unique reflog action identifies the exact commit if the process stops before recording it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingCommit {
+    pub after: CommitPoint,
+    pub reflog_action: String,
+}
+
 impl IssueRecord {
     /// A new run of `key` in `sprint`, begun now.
     pub fn new(key: &str, title: &str, depends_on: Vec<String>, sprint: &str) -> IssueRecord {
@@ -218,6 +230,7 @@ impl IssueRecord {
             summaries: Vec::new(),
             last_commit: None,
             refusal: None,
+            pending_commit: None,
             findings: BTreeMap::new(),
             stopped: None,
             recovery_log: None,
@@ -241,6 +254,11 @@ impl IssueRecord {
 
     pub fn key(&self) -> &str {
         &self.flow.key
+    }
+
+    /// Whether both records describe the same run as listed in the same sprint.
+    pub(crate) fn same_sprint_run(&self, other: &Self) -> bool {
+        self.key() == other.key() && self.sprint == other.sprint && self.begun_at == other.begun_at
     }
 
     /// When this run began; `None` for a record begun before runs kept their beginning, read as
@@ -500,6 +518,14 @@ impl Daemon {
             let (state, actions) = flow::next(&record.flow, &fact, self.flow_limits());
             let from = record.flow.stage.clone();
             record.flow = state;
+            if matches!(
+                (&from, &fact),
+                (Stage::Committing { after: waiting }, Fact::Committed { after: made })
+                    if waiting == made
+            ) && record.pending_commit.as_ref().is_some()
+            {
+                record.pending_commit = None;
+            }
             if record.flow.resume().is_none() {
                 record.stopped = None;
             }
@@ -525,7 +551,7 @@ impl Daemon {
             }
             self.event(&json!(crate::records::FactEvent {
                 issue: key.to_owned(),
-                fact: crate::records::fact_name(&fact),
+                fact: fact.name().to_owned(),
                 from,
                 to: record.flow.stage.clone(),
                 sprint: None,
@@ -811,9 +837,6 @@ impl Daemon {
         let resumed = record.resume.as_ref().filter(|r| r.step == step);
         let prepare = resumed.is_none() && record.in_dialogue(step);
         let resume = resumed.and_then(|r| r.session.clone());
-        if record.resume.is_some() {
-            self.update_issue(key, |r| r.resume = None)?;
-        }
         let worktree = self.worktree_of(key);
         let mut request = self.request_text(&record, filing)?;
         let prior_runs = if matches!(step, Step::WorkPlan | Step::PlanReview) {
@@ -863,6 +886,11 @@ impl Daemon {
             body: format!("{request}\n\n## Result\n"),
         };
         let path = self.store.file_item(&name, &item)?;
+        // Keep the saved session until the work item is on disk. If the record write fails or the
+        // daemon stops between these writes, reconciliation sees the item and consumes it there.
+        if record.resume.is_some() {
+            self.update_issue(key, |r| r.resume = None)?;
+        }
         let filed = if prepare {
             json!({"event": "filed", "issue": key, "item": name, "step": step, "turn": "prepare"})
         } else {
@@ -1104,9 +1132,10 @@ impl Daemon {
                 }
                 // Replies are owed from the batch's judgment only; the judgment of what the
                 // correction's check maintained is kept under its own key.
-                let batch_judgment = step == Step::ReviewResponse
-                    && r.flow.corrected() == Some(ovenspring_core::flow::Corrected::PrComments)
-                    && key == Step::ReviewResponse.as_str();
+                let batch_judgment = comment_correction_purpose(
+                    &r.flow,
+                    step,
+                ) == Some(CommentCorrectionPurpose::BatchJudgment);
                 r.outputs.insert(key, item.front.out.clone());
                 if batch_judgment {
                     r.owe_replies();
@@ -1177,8 +1206,8 @@ impl Daemon {
         let record = self.record_of(key)?;
         // The change-request check judges the correction's recorded diff; without it, a judgment
         // of the correction cannot be told from one of the worktree.
-        if step == Step::CodeReview
-            && record.flow.change_request_check == Some(flow::ChangeRequestCheck::Filed)
+        if comment_correction_purpose(&record.flow, step)
+            == Some(CommentCorrectionPurpose::ChangeRequestCheck)
             && crate::handoff::correction_trees(&record, &self.config.repo.base_branch).is_none()
         {
             let error = "the correction's diff was not recorded, so its check had nothing to judge";
@@ -1425,6 +1454,15 @@ impl Daemon {
             return Ok(committed);
         };
         let worktree = self.worktree_of(key);
+        let pending = record
+            .pending_commit
+            .as_ref()
+            .filter(|pending| pending.after == after);
+        if let Some(pending) = pending
+            && let Some(sha) = Self::commit_from_attempt(pending, &worktree)?
+        {
+            return self.finish_commit(&record, pending.after, &sha);
+        }
         // The design commit takes only the Design Doc directory: implementation in the worktree,
         // staged or not, waits for a passing quality run. Once a refusal's quality run passed on
         // the whole worktree, the retried commit takes all of it, the run's corrections included.
@@ -1450,42 +1488,123 @@ impl Daemon {
                 &[&["diff", "--cached", "--name-only"][..], &scope].concat(),
             )
         });
-        let made = match staged {
-            Ok(s) if s.is_empty() => {
-                // The branch head, which a merge brought in before a push may have moved past
-                // the factory's last commit.
-                let head = git(&worktree, &["rev-parse", "HEAD"]).ok();
-                self.update_issue(key, |r| r.committed(head.as_deref()))?;
-                self.event(&json!({"event": "nothing-to-commit", "issue": key, "after": after.to_string()}))?;
-                return Ok(committed);
-            }
-            Ok(_) => {
-                let account = self.github()?.viewer()?;
-                let message = commit_message(&record, after);
-                let commit = [&["commit", "-q", "-m", message.as_str()][..], &scope].concat();
-                git_as(&worktree, &account, &commit)
-                    .and_then(|_| git(&worktree, &["rev-parse", "HEAD"]))
-            }
-            Err(e) => Err(e),
-        };
-        match made {
-            Ok(sha) => {
-                self.update_issue(key, |r| {
-                    r.summaries.clear();
-                    r.last_commit = Some(sha.clone());
-                    r.refusal = None;
-                    r.committed(Some(&sha));
-                })?;
-                self.event(
-                    &json!({"event": "committed", "issue": key, "after": after.to_string(), "sha": sha}),
-                )?;
-                Ok(committed)
-            }
+        let staged = match staged {
+            Ok(staged) => staged,
             Err(e) => {
+                self.update_issue(key, |r| r.pending_commit = None)?;
+                self.refused(key, "commit", &e.to_string())?;
+                return Ok(Fact::CommitFailed { after });
+            }
+        };
+        if staged.is_empty() {
+            // The branch head, which a merge brought in before a push may have moved past
+            // the factory's last commit.
+            let head = git(&worktree, &["rev-parse", "HEAD"]).ok();
+            self.update_issue(key, |r| {
+                r.pending_commit = None;
+                r.committed(head.as_deref());
+            })?;
+            self.event(
+                &json!({"event": "nothing-to-commit", "issue": key, "after": after.to_string()}),
+            )?;
+            return Ok(committed);
+        }
+        let account = self.github()?.viewer()?;
+        let message = commit_message(&record, after);
+        let before = git(&worktree, &["rev-parse", "HEAD"])?;
+        let pending = record
+            .pending_commit
+            .as_ref()
+            .filter(|pending| pending.after == after)
+            .cloned()
+            .unwrap_or_else(|| PendingCommit {
+                after,
+                reflog_action: format!(
+                    "ovenspring commit {key} {} {before} {}",
+                    after,
+                    jiff::Timestamp::now().as_nanosecond()
+                ),
+            });
+        self.update_issue(key, |r| r.pending_commit = Some(pending.clone()))?;
+        let commit = [
+            &[
+                "-c",
+                "core.logAllRefUpdates=true",
+                "commit",
+                "-q",
+                "-m",
+                message.as_str(),
+            ][..],
+            &scope,
+        ]
+        .concat();
+        let made =
+            git_as_with_reflog_action(&worktree, &account, &commit, Some(&pending.reflog_action))
+                .and_then(|_| git(&worktree, &["rev-parse", "HEAD"]));
+        match made {
+            Ok(sha) => self.finish_commit(&record, after, &sha),
+            Err(e) => {
+                if let Some(sha) = Self::commit_from_attempt(&pending, &worktree)? {
+                    return self.finish_commit(&record, after, &sha);
+                }
+                self.update_issue(key, |r| r.pending_commit = None)?;
                 self.refused(key, "commit", &e.to_string())?;
                 Ok(Fact::CommitFailed { after })
             }
         }
+    }
+
+    /// Publish the Git result to the issue and then to history. Only a restart between these
+    /// writes needs to check whether the event already reached disk.
+    fn finish_commit(
+        &self,
+        record: &IssueRecord,
+        after: CommitPoint,
+        sha: &str,
+    ) -> Result<Fact, DaemonError> {
+        let key = record.key();
+        let point = after.to_string();
+        if record.last_commit.as_deref() == Some(sha) {
+            let recorded = crate::records::lines(&self.store, "events.jsonl")?
+                .iter()
+                .any(|line| {
+                    line["event"] == "committed"
+                        && line["after"] == point
+                        && line["issue"] == key
+                        && line["sha"] == sha
+                });
+            if recorded {
+                return Ok(Fact::Committed { after });
+            }
+        } else {
+            self.update_issue(key, |r| {
+                r.summaries.clear();
+                r.last_commit = Some(sha.to_owned());
+                r.refusal = None;
+                r.committed(Some(sha));
+            })?;
+        }
+        self.event(&json!({"event": "committed", "issue": key, "after": point, "sha": sha}))?;
+        Ok(Fact::Committed { after })
+    }
+
+    /// Identifies the commit made by a persisted attempt through the operation-specific reflog
+    /// action written by the factory's Git command.
+    fn commit_from_attempt(
+        pending: &PendingCommit,
+        worktree: &Path,
+    ) -> Result<Option<String>, DaemonError> {
+        let reflog = git(worktree, &["reflog", "--format=%H%x00%gs", "HEAD"])?;
+        let prefix = format!("{}: ", pending.reflog_action);
+        for entry in reflog.lines() {
+            let Some((sha, subject)) = entry.split_once('\0') else {
+                continue;
+            };
+            if !sha.is_empty() && subject.starts_with(&prefix) {
+                return Ok(Some(sha.to_owned()));
+            }
+        }
+        Ok(None)
     }
 
     /// Keeps what the repository said when it refused the factory's `what` (commit or push).
@@ -1888,25 +2007,51 @@ impl Daemon {
         if record.canceled.is_some() && !record.flow.stage.has_ended() {
             return Ok(());
         }
+        let mut resume_pending = record.resume.is_some();
         for filing in flow::calls_for(&record.flow) {
             if present.contains(&(key.clone(), filing.step, filing.unit)) {
+                if resume_pending {
+                    self.update_issue(&key, |current| current.resume = None)?;
+                    resume_pending = false;
+                }
                 continue;
             }
             self.file_step(&key, &filing)?;
+            resume_pending = false;
             self.event(&json!({"event": "reconciled", "issue": key, "step": filing.step}))?;
         }
         if held {
             return Ok(());
         }
-        if record.flow.stage == Stage::Pushing
-            && let Some(fact) = self.push(&key)?
-        {
-            self.apply(&key, fact)?;
-        }
-        // A commit the daemon had not made when it stopped is made now.
-        if let Stage::Committing { after } = &record.flow.stage {
-            let fact = self.commit(&key, *after)?;
-            self.apply(&key, fact)?;
+        match &record.flow.stage {
+            Stage::Pushing => {
+                if let Some(fact) = self.push(&key)? {
+                    self.apply(&key, fact)?;
+                }
+            }
+            Stage::Committing { after } => {
+                let fact = self.commit(&key, *after)?;
+                self.apply(&key, fact)?;
+            }
+            Stage::Queued
+            | Stage::Running { .. }
+            | Stage::Asking { .. }
+            | Stage::LeadAsking { .. }
+            | Stage::Stopped { .. }
+            | Stage::AwaitingRecovery { .. }
+            | Stage::AwaitingApproval { .. }
+            | Stage::Reviewing
+            | Stage::Ci
+            | Stage::WaitingBots
+            | Stage::WaitingReview
+            | Stage::Gate
+            | Stage::HeldForOwner
+            | Stage::ReadyForOwner
+            | Stage::BlockedOnGitHub
+            | Stage::Held
+            | Stage::Merged
+            | Stage::Dropped
+            | Stage::Exception { .. } => {}
         }
         Ok(())
     }
@@ -2015,8 +2160,7 @@ fn refs_of(record: &IssueRecord, step: Step, issue: &str) -> Vec<String> {
     if JUDGING.contains(&step) {
         refs.extend(record.outputs.values().cloned());
     }
-    let corrects_comments = matches!(step, Step::ReviewResponse | Step::CodeReview)
-        && record.flow.corrected() == Some(flow::Corrected::PrComments);
+    let corrects_comments = comment_correction_purpose(&record.flow, step).is_some();
     // The lead judges the whole batch, also while a check inside its correction is open.
     let leads_comments =
         step == Step::Exception && record.flow.correction == Some(flow::Correction::PrComments);
@@ -2231,30 +2375,19 @@ impl TreeIndex {
 /// the once-only check of what it applied from a reviewer's change request, and the completion of
 /// what that check found incomplete. `None` for any other step or correction.
 fn comment_correction_request(record: &IssueRecord, step: Step) -> Option<String> {
-    if record.flow.corrected() != Some(ovenspring_core::flow::Corrected::PrComments) {
-        return None;
-    }
     let key = record.key();
-    let checked =
-        record.flow.change_request_check == Some(ovenspring_core::flow::ChangeRequestCheck::Filed);
-    if step == Step::CodeReview {
-        return Some(format!(
+    match comment_correction_purpose(&record.flow, step)? {
+        CommentCorrectionPurpose::ChangeRequestCheck => Some(format!(
             "Check whether the correction of {key}'s pull request comments addresses each change a reviewer requested that the executor applied, as `prior_feedback` gives them. The comments source gives the text of the review each one belongs to."
-        ));
-    }
-    if step != Step::ReviewResponse {
-        return None;
-    }
-    Some(if checked {
-        format!(
+        )),
+        CommentCorrectionPurpose::ChangeRequestResponse => Some(format!(
             "Complete the correction of {key}'s pull request comments where the review of the correction found it incomplete; each finding names what remains."
-        )
-    } else {
-        format!(
+        )),
+        CommentCorrectionPurpose::BatchJudgment => Some(format!(
             "Judge the new comments on {key}'s pull request {}, each as a finding, and correct the implementation for those you apply.",
             record.pr_url.as_deref().unwrap_or_default()
-        )
-    })
+        )),
+    }
 }
 
 /// Whether a recheck's output answers each of its filed `prior_feedback` entries once, and
@@ -2310,15 +2443,15 @@ mod tests {
     use std::fs;
 
     use ovenspring_core::flow::{
-        Cause, Correction, OwnersWord, PlannedTask, SendBacks, Stage, Work,
+        Cause, ChangeRequestCheck, Correction, OwnersWord, PlannedTask, SendBacks, Stage, Work,
     };
     use ovenspring_core::output::Scale;
     use ovenspring_core::step::{Check, Document, Step};
     use serde_json::json;
 
     use super::{
-        IssueRecord, TreeIndex, answers_each_filed_finding, exception_request, prd_request,
-        refs_of, remove_in_own_folder,
+        IssueRecord, TreeIndex, answers_each_filed_finding, comment_correction_request,
+        exception_request, prd_request, refs_of, remove_in_own_folder,
     };
 
     /// An issue the lead has for `cause`, with two send-backs of the Design Doc, three of its
@@ -2423,6 +2556,40 @@ mod tests {
                 "{correction:?} {check:?}"
             );
         }
+    }
+
+    #[test]
+    fn comment_correction_refs_and_requests_follow_the_saved_step_purpose() {
+        let comments = "sources/comments/ACME-1-1.md".to_owned();
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        record.comments_source = Some(comments.clone());
+        record.pr_url = Some("https://github.com/acme/orders/pull/1".into());
+        record.flow.correction = Some(Correction::PrComments);
+        record.flow.change_request_check =
+            Some(ChangeRequestCheck::Owed(["review-301".to_owned()].into()));
+        record.flow.stage = Stage::running(Step::ReviewResponse);
+        assert!(refs_of(&record, Step::ReviewResponse, "issues/ACME-1.md").contains(&comments));
+        let batch = comment_correction_request(&record, Step::ReviewResponse).unwrap();
+        assert!(batch.contains("Judge the new comments"), "{batch}");
+        assert!(batch.contains("/pull/1"), "{batch}");
+
+        record.flow.stage = Stage::running(Step::CodeReview);
+        record.flow.change_request_check = Some(ChangeRequestCheck::Filed);
+        assert!(refs_of(&record, Step::CodeReview, "issues/ACME-1.md").contains(&comments));
+        let check = comment_correction_request(&record, Step::CodeReview).unwrap();
+        assert!(check.contains("change a reviewer requested"), "{check}");
+
+        record.flow.stage = Stage::running(Step::ReviewResponse);
+        assert!(refs_of(&record, Step::ReviewResponse, "issues/ACME-1.md").contains(&comments));
+        let response = comment_correction_request(&record, Step::ReviewResponse).unwrap();
+        assert!(response.contains("where the review of the correction found it incomplete"));
+
+        // The ordinary review round after the push has no comment-correction purpose.
+        record.flow.correction = None;
+        record.flow.change_request_check = None;
+        record.flow.stage = Stage::Reviewing;
+        assert!(!refs_of(&record, Step::CodeReview, "issues/ACME-1.md").contains(&comments));
+        assert_eq!(comment_correction_request(&record, Step::CodeReview), None);
     }
 
     // Behavior: the PRD request names every `prdUpdates` path; a Large issue also writes its own

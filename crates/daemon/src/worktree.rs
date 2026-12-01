@@ -24,6 +24,16 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, GitError> {
 /// Runs `git` with `account` as the author and committer of every commit it creates, without
 /// writing any config.
 pub fn git_as(dir: &Path, account: &Account, args: &[&str]) -> Result<String, GitError> {
+    git_as_with_reflog_action(dir, account, args, None)
+}
+
+/// Runs `git` as `account`, marking a commit's reflog entry with its persisted operation identity.
+pub(crate) fn git_as_with_reflog_action(
+    dir: &Path,
+    account: &Account,
+    args: &[&str],
+    action: Option<&str>,
+) -> Result<String, GitError> {
     let email = account.email();
     let mut command = Command::new("git");
     command
@@ -31,6 +41,9 @@ pub fn git_as(dir: &Path, account: &Account, args: &[&str]) -> Result<String, Gi
         .env("GIT_AUTHOR_EMAIL", &email)
         .env("GIT_COMMITTER_NAME", &account.login)
         .env("GIT_COMMITTER_EMAIL", &email);
+    if let Some(action) = action {
+        command.env("GIT_REFLOG_ACTION", action);
+    }
     run(command, dir, args)
 }
 
@@ -746,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "run by remote_in_child, which supplies its environment"]
+    #[ignore = "helper run automatically by the Git remote tests in a subprocess with its own environment"]
     fn child_remote_command() {
         let variable = |name| std::env::var(name).unwrap();
         let (repo, url, args) = (

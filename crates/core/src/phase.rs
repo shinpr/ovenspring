@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::flow::{
-    Cause, ChangeRequestCheck, CommitPoint, Correction, IssueState, JudgmentRoute, QualityRoute,
-    Stage, TaskRoute, judgment_route, quality_route, task_route,
+    Cause, CommitPoint, Correction, IssueState, JudgmentRoute, QualityRoute, Stage, TaskRoute,
+    judgment_route, quality_route, task_route,
 };
 use crate::output::Scale;
 use crate::step::{Check, Step};
@@ -330,8 +330,7 @@ impl IssueState {
             });
         }
         // The comment correction's check: once it passes, the quality checks and the push.
-        if step == Step::CodeReview && self.change_request_check == Some(ChangeRequestCheck::Filed)
-        {
+        if step == Step::CodeReview && self.change_request_check_filed() {
             return Some(Following::to(Upcoming::QualityThenPush));
         }
         step.check()
@@ -450,6 +449,7 @@ impl IssueState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::ChangeRequestCheck;
 
     fn at(stage: Stage) -> IssueState {
         IssueState {

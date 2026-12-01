@@ -11,6 +11,7 @@ use ovenspring_core::config::{
     ReviewConfig, Role, TrackerKind,
 };
 use ovenspring_core::output::Approval;
+use ovenspring_store::Store;
 use ovenspring_store::credentials::{self, Credentials};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,6 +64,65 @@ pub enum Credential {
     SlackAppToken,
     LinearApiKey,
     GithubToken,
+}
+
+const PENDING_CONNECTIONS: &str = "connection-save-state.json";
+
+/// Connections whose settings and credentials could not be proven to belong together after an
+/// interrupted settings save.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PendingConnections {
+    slack: bool,
+    tracker: bool,
+}
+
+impl PendingConnections {
+    pub fn slack(&self) -> bool {
+        self.slack
+    }
+
+    pub fn tracker(&self) -> bool {
+        self.tracker
+    }
+
+    pub fn all() -> Self {
+        Self {
+            slack: true,
+            tracker: true,
+        }
+    }
+
+    fn with(mut self, connection: PendingConnection, pending: bool) -> Self {
+        match connection {
+            PendingConnection::Slack => self.slack = pending,
+            PendingConnection::Tracker => self.tracker = pending,
+        }
+        self
+    }
+
+    fn write(self, store: &Store) -> Result<(), String> {
+        if self.slack || self.tracker {
+            store.write_record(PENDING_CONNECTIONS, &self).map(drop)
+        } else {
+            store.remove_record(PENDING_CONNECTIONS)
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PendingConnection {
+    Slack,
+    Tracker,
+}
+
+/// Reads which connection settings need an owner save before they can be used after a restart.
+pub fn pending_connections(store: &Store) -> Result<PendingConnections, String> {
+    store
+        .read_record(PENDING_CONNECTIONS)
+        .map(Option::unwrap_or_default)
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn state(context: &Context) -> Result<Settings, Refusal> {
@@ -337,16 +397,59 @@ pub(crate) fn save(
         return Err(Refusal::Invalid(BTreeMap::from([(key, message)])));
     }
     let connection = check_connection(context, section, &config, &held)?;
-    let saved = match &connection {
-        Some(connection) => crate::setup::save_connection(context, &held, connection),
-        None if held != before => {
-            credentials::write(&context.credentials, &held).map_err(|e| e.to_string())
-        }
-        None => Ok(()),
+    let pending_connection = match section {
+        SettingsSection::Slack => Some(PendingConnection::Slack),
+        SettingsSection::Tracker => Some(PendingConnection::Tracker),
+        SettingsSection::General
+        | SettingsSection::Agents
+        | SettingsSection::Roles
+        | SettingsSection::Limits
+        | SettingsSection::App
+        | SettingsSection::Guard
+        | SettingsSection::Review
+        | SettingsSection::Notices => None,
     };
-    saved.map_err(Refusal::Failed)?;
-    write_config(&context.repo, &config).map_err(Refusal::Failed)?;
+    if let Some(pair) = pending_connection {
+        let changed = (held != before).then_some((&before, &held));
+        save_pair(context, pair, &config, changed).map_err(Refusal::Failed)?;
+    } else {
+        if let Some(github) = connection {
+            crate::setup::save_connection(context, &held, &github).map_err(Refusal::Failed)?;
+        }
+        write_config(&context.repo, &config).map_err(Refusal::Failed)?;
+    }
     state(context)
+}
+
+/// Under the writer lock, keep a two-file update pending until the verified pair is on disk.
+fn save_pair(
+    context: &Context,
+    pair: PendingConnection,
+    config: &Config,
+    changed: Option<(&Credentials, &Credentials)>,
+) -> Result<(), String> {
+    let previous =
+        pending_connections(&context.store).unwrap_or_else(|_| PendingConnections::all());
+    let verified = previous.with(pair, false);
+    let Some((old, next)) = changed else {
+        write_config(&context.repo, config)?;
+        if verified != previous {
+            verified.write(&context.store)?;
+        }
+        return Ok(());
+    };
+    previous.with(pair, true).write(&context.store)?;
+    if let Err(e) = credentials::write(&context.credentials, next) {
+        previous.write(&context.store)?;
+        return Err(e.to_string());
+    }
+    if let Err(error) = write_config(&context.repo, config) {
+        credentials::write(&context.credentials, old)
+            .map_err(|e| format!("{error}; restoring the previous credentials failed: {e}"))?;
+        previous.write(&context.store)?;
+        return Err(error);
+    }
+    verified.write(&context.store)
 }
 
 /// The general, tracker and Slack sections connect the factory to a service: they are checked the
@@ -442,6 +545,8 @@ mod tests {
     use super::*;
     use crate::setup::{GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup};
 
+    use crate::test_support::{RefusedChecks, configured};
+
     struct ConnectedChecks;
 
     impl SetupChecks for ConnectedChecks {
@@ -474,75 +579,6 @@ mod tests {
         }
     }
 
-    /// Every service refuses, so a section saved through them would be refused.
-    struct RefusedChecks;
-
-    impl SetupChecks for RefusedChecks {
-        fn tracker(
-            &self,
-            _repo: &Path,
-            _tracker: &TrackerSetup,
-            _github: Option<&str>,
-        ) -> Result<String, String> {
-            Err("the tracker refused".into())
-        }
-
-        fn slack(&self, _slack: &SlackSetup) -> Result<String, String> {
-            Err("Slack refused".into())
-        }
-
-        fn github(
-            &self,
-            _repo: &Path,
-            _token: Option<&str>,
-            _base_branch: &str,
-        ) -> Result<GitHubConnection, String> {
-            Err("GitHub refused".into())
-        }
-    }
-
-    /// A configured repository under `temp`, its services checked by `checks`.
-    fn configured(temp: &Path, checks: Arc<dyn SetupChecks>) -> Context {
-        let repo = temp.join("repo");
-        let config_dir = repo.join(".ovenspring");
-        let home = temp.join("home");
-        let codex_home = home.join(".codex");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        std::fs::create_dir_all(&codex_home).unwrap();
-        std::fs::write(
-            config_dir.join("config.toml"),
-            r#"
-[roles.lead]
-cli = "codex"
-[roles.executor]
-cli = "codex"
-[roles.reviewer]
-cli = "codex"
-[roles.analyzer]
-cli = "codex"
-[tracker]
-kind = "github"
-[slack]
-channel = "C0123456789"
-owners = ["U0123456789"]
-"#,
-        )
-        .unwrap();
-        Context {
-            repo,
-            store: ovenspring_store::Store::open(temp.join("state")).unwrap(),
-            credentials: temp.join("credentials.toml"),
-            checks,
-            home,
-            codex_home,
-            version: crate::version::Sources {
-                executable: temp.join("ovenspring"),
-                latest_release: String::new(),
-                transport: Arc::new(ovenspring_integrations::http::Ureq::new()),
-            },
-        }
-    }
-
     #[test]
     fn tracker_settings_save_sets_and_clears_the_filter() {
         let temp = tempfile::tempdir().unwrap();
@@ -558,6 +594,17 @@ owners = ["U0123456789"]
         };
         let config_text = || std::fs::read_to_string(repo.join(".ovenspring/config.toml")).unwrap();
 
+        // A filter-only edit needs no write access to the connection marker.
+        let marker_tmp = context
+            .store
+            .root()
+            .join(PENDING_CONNECTIONS)
+            .with_extension("tmp");
+        std::fs::create_dir(&marker_tmp).unwrap();
+        assert!(
+            PendingConnections::all().write(&context.store).is_err(),
+            "the fixture must prevent a real connection marker write"
+        );
         let saved = save_filter(" scripts/issue-filter ");
         assert_eq!(
             saved.config.tracker.filter.as_deref(),
@@ -568,10 +615,15 @@ owners = ["U0123456789"]
             Some("scripts/issue-filter")
         );
 
+        std::fs::remove_dir(marker_tmp).unwrap();
+        PendingConnections::all().write(&context.store).unwrap();
         let cleared = save_filter("  ");
         assert_eq!(cleared.config.tracker.filter, None);
         assert_eq!(Config::read(&repo).unwrap().tracker.filter, None);
         assert!(!config_text().contains("filter"), "{}", config_text());
+        let pending = pending_connections(&context.store).unwrap();
+        assert!(!pending.tracker());
+        assert!(pending.slack());
     }
 
     // AC: docs/design/escalation-design.md § Integration Verification Points, item 9 (PRD AC-083).
@@ -638,5 +690,100 @@ owners = ["U0123456789"]
             before,
             "only [notices] changes"
         );
+    }
+
+    #[test]
+    fn failed_slack_save_restores_the_previous_verified_pair() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(ConnectedChecks));
+        let before_config = Config::read(&context.repo).unwrap();
+        let mut old = Credentials::default();
+        old.slack.bot_token = Some("xoxb-old-pair".into());
+        old.slack.app_token = Some("xapp-old-pair".into());
+        credentials::write(&context.credentials, &old).unwrap();
+        std::fs::create_dir(context.repo.join(".ovenspring/config.toml.saving")).unwrap();
+        let request = || {
+            serde_json::json!({
+                "channel": "C9999999999",
+                "owners": ["U9999999999"],
+                "botToken": "xoxb-retry-pair",
+                "appToken": "xapp-retry-pair"
+            })
+        };
+        let failed = save(&context, SettingsSection::Slack, request());
+        assert!(matches!(failed, Err(Refusal::Failed(_))));
+        assert_eq!(Config::read(&context.repo).unwrap(), before_config);
+        let restored = credentials::read(&context.credentials).unwrap();
+        assert!(matches!(
+            restored.slack.bot_token.as_deref(),
+            Some("xoxb-old-pair")
+        ));
+        assert!(matches!(
+            restored.slack.app_token.as_deref(),
+            Some("xapp-old-pair")
+        ));
+        let pending = pending_connections(&context.store).unwrap();
+        assert!(!pending.slack());
+    }
+
+    #[test]
+    fn failed_retries_keep_only_the_previously_interrupted_pair_pending() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(ConnectedChecks));
+        std::fs::create_dir(context.repo.join(".ovenspring/config.toml.saving")).unwrap();
+        let mut interrupted = Credentials::default();
+        interrupted.slack.bot_token = Some("xoxb-interrupted-pair".into());
+        interrupted.slack.app_token = Some("xapp-interrupted-pair".into());
+        credentials::write(&context.credentials, &interrupted).unwrap();
+        context
+            .store
+            .write_record(
+                PENDING_CONNECTIONS,
+                &PendingConnections {
+                    slack: true,
+                    tracker: false,
+                },
+            )
+            .unwrap();
+
+        let failed_retry = save(
+            &context,
+            SettingsSection::Slack,
+            serde_json::json!({
+                "channel": "C9999999999", "owners": ["U9999999999"],
+                "botToken": "xoxb-retry", "appToken": "xapp-retry"
+            }),
+        );
+
+        assert!(matches!(failed_retry, Err(Refusal::Failed(_))));
+        let restored = credentials::read(&context.credentials).unwrap();
+        assert!(matches!(
+            restored.slack.bot_token.as_deref(),
+            Some("xoxb-interrupted-pair")
+        ));
+        assert!(matches!(
+            restored.slack.app_token.as_deref(),
+            Some("xapp-interrupted-pair")
+        ));
+        let pending = pending_connections(&context.store).unwrap();
+        assert!(pending.slack());
+        assert!(!pending.tracker());
+
+        let failed_tracker = save(
+            &context,
+            SettingsSection::Tracker,
+            serde_json::json!({
+                "kind": "linear",
+                "team": "TEAM-NEW",
+                "filter": null,
+                "apiKey": "lin_api-new-value"
+            }),
+        );
+        assert!(matches!(failed_tracker, Err(Refusal::Failed(_))));
+        let restored = credentials::read(&context.credentials).unwrap();
+        assert!(restored.linear.api_key.is_none());
+        let pending = pending_connections(&context.store).unwrap();
+        assert!(pending.slack());
+        assert!(!pending.tracker());
     }
 }

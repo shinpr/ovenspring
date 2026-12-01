@@ -19,6 +19,7 @@ use ovenspring_integrations::github::{GitHub, GitHubApi};
 use ovenspring_integrations::http::Ureq;
 use ovenspring_integrations::tracker::Tracker;
 use ovenspring_integrations::tracker::linear::Linear;
+use ovenspring_server::settings::{PendingConnections, pending_connections};
 use ovenspring_store::credentials::{Credentials, credentials_path};
 use ovenspring_store::{Store, isolated_dir_for, state_dir_for};
 
@@ -239,49 +240,38 @@ pub fn run(repo: &Path) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
-    let mut daemon: Option<Daemon> = None;
+    let mut factory: Option<RunningFactory> = None;
     let mut refused = String::new();
-    let mut connections = String::new();
     while !stop.load(Ordering::Relaxed) {
-        match daemon.as_mut() {
-            Some(d) => {
-                // A connection or its credentials changed from the dashboard: the services are
-                // rebuilt, so the next poll and launch use them.
-                let now = connection_key(d.config(), &credentials);
-                if now != connections {
-                    match ovenspring_store::credentials::read(&credentials) {
-                        Ok(held) => {
-                            let services = services_for(repo, d.store(), d.config(), &held);
-                            d.replace_services(services);
-                        }
-                        Err(e) => eprintln!("ovenspring: {e}"),
-                    }
-                    connections = now;
-                }
-                if let Err(e) = d.tick() {
-                    eprintln!("ovenspring: {e}");
-                }
+        if let Some(running) = &mut factory {
+            // A slow Settings check can span several passes. Keep working with the last
+            // applied settings until the writer has finished both files.
+            if let Some(Err(error)) =
+                server.try_with_connection_writes(|| running.refresh(repo, &credentials))
+            {
+                eprintln!("ovenspring: {error}");
             }
-            None if repo.join(CONFIG_FILE).exists() => {
-                match factory(&paths, &store, &credentials) {
-                    Ok(d) => {
-                        connections = connection_key(d.config(), &credentials);
-                        daemon = Some(d);
-                    }
-                    // Shown on the dashboard's setup screen; logged once per change.
-                    Err(e) if e.to_string() != refused => {
-                        refused = e.to_string();
-                        eprintln!("ovenspring: no work starts: {refused}");
-                    }
-                    Err(_) => {}
-                }
+            if let Err(error) = running.daemon.tick_after_config_reload() {
+                eprintln!("ovenspring: {error}");
             }
-            None => {}
+        } else if repo.join(CONFIG_FILE).exists()
+            && let Some(result) = server
+                .try_with_connection_writes(|| RunningFactory::open(&paths, &store, &credentials))
+        {
+            match result {
+                Ok(running) => factory = Some(running),
+                // The setup screen already shows this reason.
+                Err(e) if e.to_string() != refused => {
+                    refused = e.to_string();
+                    eprintln!("ovenspring: no work starts: {refused}");
+                }
+                Err(_) => {}
+            }
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    if let Some(d) = daemon.as_mut() {
-        d.stop_launches();
+    if let Some(running) = &mut factory {
+        running.daemon.stop_launches();
     }
     // The port is free before the lock says this daemon ended, so a `start` that follows `stop` at
     // once serves at the same address.
@@ -299,66 +289,217 @@ fn homes() -> Result<(PathBuf, PathBuf)> {
     Ok((home, codex_home))
 }
 
-/// The factory over a valid configuration, with the credentials setup stored.
-fn factory(paths: &Paths, store: &Store, credentials: &Path) -> Result<Daemon> {
-    let config = Config::load(&paths.repo)?;
-    let held = ovenspring_store::credentials::read(credentials)?;
-    let codex_user = backend::read_codex_user_config(&paths.codex_home, &paths.home);
-    let services = services_for(&paths.repo, store, &config, &held);
-    let mut daemon = Daemon::new(Parts {
-        paths: paths.clone(),
-        factory: crate::setup_checks::repo_id(&paths.repo)
-            .map(|r| format!("{}/{}", r.owner, r.name)),
-        config,
-        store: Store::open(store.root())?,
-        codex_user,
-        services,
-        timing: Timing::default(),
-        delete_folder: Arc::new(|folder: &Path| fs::remove_dir_all(folder)),
-    });
-    daemon.recover()?;
-    Ok(daemon)
+/// The daemon and the connection state that its clients actually use.
+struct RunningFactory {
+    daemon: Daemon,
+    inputs: ConnectionInputs,
+    pending: PendingConnections,
+    active: ActiveServices,
 }
 
-/// What the services are built from: the tracker, the Slack channel and the credentials file.
-fn connection_key(config: &Config, credentials: &Path) -> String {
-    format!(
-        "{:?} {:?} {} {}",
-        config.tracker.kind,
-        config.tracker.team,
-        config.slack.channel,
-        fs::read_to_string(credentials).unwrap_or_default()
+impl RunningFactory {
+    fn open(paths: &Paths, store: &Store, credentials: &Path) -> Result<Self> {
+        let config = Config::load(&paths.repo)?;
+        let held = ovenspring_store::credentials::read(credentials)?;
+        let connections = connection_inputs(&config, &held);
+        let pending = pending_or_withheld(store);
+        let codex_user = backend::read_codex_user_config(&paths.codex_home, &paths.home);
+        let (services, channel) = services_for(
+            &paths.repo,
+            store,
+            ServiceSnapshot {
+                connections: &connections,
+                pending,
+                previous: None,
+            },
+        );
+        let active_services = ActiveServices::from(&services, channel);
+        let mut daemon = Daemon::new(Parts {
+            paths: paths.clone(),
+            factory: crate::setup_checks::repo_id(&paths.repo)
+                .map(|r| format!("{}/{}", r.owner, r.name)),
+            config,
+            store: Store::open(store.root())?,
+            codex_user,
+            services,
+            timing: Timing::default(),
+            delete_folder: Arc::new(|folder: &Path| fs::remove_dir_all(folder)),
+        });
+        daemon.recover()?;
+        Ok(Self {
+            daemon,
+            inputs: connections,
+            pending,
+            active: active_services,
+        })
+    }
+
+    fn refresh(&mut self, repo: &Path, credentials: &Path) -> Result<()> {
+        let held = ovenspring_store::credentials::read(credentials)?;
+        self.daemon.reload_settings()?;
+        let connections = connection_inputs(self.daemon.config(), &held);
+        let pending = pending_or_withheld(self.daemon.store());
+        if self.inputs != connections || self.pending != pending {
+            let (services, channel) = services_for(
+                repo,
+                self.daemon.store(),
+                ServiceSnapshot {
+                    connections: &connections,
+                    pending,
+                    previous: Some(&self.active),
+                },
+            );
+            self.active = ActiveServices::from(&services, channel.clone());
+            self.daemon.replace_services_for_channel(services, channel);
+            self.inputs = connections;
+            self.pending = pending;
+        }
+        Ok(())
+    }
+}
+
+fn pending_or_withheld(store: &Store) -> PendingConnections {
+    pending_connections(store).unwrap_or_else(|e| {
+        eprintln!("ovenspring: {e}");
+        PendingConnections::all()
+    })
+}
+
+struct ActiveServices {
+    channel: Arc<dyn Channel>,
+    channel_target: String,
+    tracker: Option<ConnectedTracker>,
+    secrets: Vec<String>,
+}
+
+impl ActiveServices {
+    fn from(services: &Services, channel_target: String) -> Self {
+        Self {
+            channel: Arc::clone(&services.channel),
+            channel_target,
+            tracker: services.tracker.clone(),
+            secrets: services.secrets.clone(),
+        }
+    }
+}
+
+fn services_for(repo: &Path, store: &Store, snapshot: ServiceSnapshot<'_>) -> (Services, String) {
+    let connections = snapshot.connections;
+    let pending = snapshot.pending;
+    let previous = snapshot.previous;
+    let (github, gh_token) = github_api(repo, connections.github.as_deref());
+    let mut secrets: Vec<_> = [
+        &connections.slack.bot_token,
+        &connections.slack.app_token,
+        &connections.tracker.api_key,
+        &connections.github,
+        &gh_token,
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    if (pending.slack() || pending.tracker())
+        && let Some(previous) = previous
+    {
+        for secret in &previous.secrets {
+            if !secrets.contains(secret) {
+                secrets.push(secret.clone());
+            }
+        }
+    }
+    let channel_target = if pending.slack() {
+        previous.map_or_else(
+            || connections.slack.channel.clone(),
+            |active| active.channel_target.clone(),
+        )
+    } else {
+        connections.slack.channel.clone()
+    };
+    (
+        Services {
+            github: github.clone().map(|g| g as Arc<dyn GitHub>),
+            channel: if pending.slack() {
+                previous.map_or_else(
+                    || Arc::new(Unconnected) as Arc<dyn Channel>,
+                    |active| Arc::clone(&active.channel),
+                )
+            } else {
+                channel_for(
+                    &connections.slack,
+                    ovenspring_daemon::records::last_activity(store),
+                )
+            },
+            tracker: if pending.tracker() {
+                previous.and_then(|active| active.tracker.clone())
+            } else {
+                tracker_client(&connections.tracker, github)
+            },
+            secrets,
+        },
+        channel_target,
     )
 }
 
-fn services_for(repo: &Path, store: &Store, config: &Config, held: &Credentials) -> Services {
-    let (github, gh_token) = github_api(repo, held);
-    let mut secrets: Vec<String> = held.values().into_iter().map(str::to_owned).collect();
-    secrets.extend(gh_token);
-    Services {
-        github: github.clone().map(|g| g as Arc<dyn GitHub>),
-        channel: channel_for(
-            config,
-            held,
-            ovenspring_daemon::records::last_activity(store),
-        ),
-        tracker: tracker_client(config, held, github),
-        secrets,
+#[derive(Clone, Copy)]
+struct ServiceSnapshot<'a> {
+    connections: &'a ConnectionInputs,
+    pending: PendingConnections,
+    previous: Option<&'a ActiveServices>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SlackConnection {
+    channel: String,
+    bot_token: Option<String>,
+    app_token: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TrackerConnection {
+    kind: TrackerKind,
+    team: Option<String>,
+    api_key: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ConnectionInputs {
+    slack: SlackConnection,
+    tracker: TrackerConnection,
+    github: Option<String>,
+}
+
+fn connection_inputs(config: &Config, held: &Credentials) -> ConnectionInputs {
+    ConnectionInputs {
+        slack: SlackConnection {
+            channel: config.slack.channel.clone(),
+            bot_token: held.slack.bot_token.clone(),
+            app_token: held.slack.app_token.clone(),
+        },
+        tracker: TrackerConnection {
+            kind: config.tracker.kind,
+            team: config.tracker.team.clone(),
+            api_key: held.linear.api_key.clone(),
+        },
+        github: held.github.token.clone(),
     }
 }
 
 /// The GitHub API for `origin`, with the token setup stored or, when none was entered, the token
 /// of the signed-in `gh`.
-fn github_api(repo: &Path, held: &Credentials) -> (Option<Arc<GitHubApi<Ureq>>>, Option<String>) {
+fn github_api(
+    repo: &Path,
+    configured: Option<&str>,
+) -> (Option<Arc<GitHubApi<Ureq>>>, Option<String>) {
     let Some(id) = crate::setup_checks::repo_id(repo) else {
         return (None, None);
     };
-    let using_gh_token = held.github.token.is_none();
-    let Some(token) = ovenspring_integrations::github::selected_token(held.github.token.clone())
+    let Some(token) =
+        ovenspring_integrations::github::selected_token(configured.map(str::to_owned))
     else {
         return (None, None);
     };
-    let secret = using_gh_token.then(|| token.clone());
+    let secret = configured.is_none().then(|| token.clone());
     (
         Some(Arc::new(GitHubApi::new(Ureq::new(), id, token))),
         secret,
@@ -368,15 +509,14 @@ fn github_api(repo: &Path, held: &Credentials) -> (Option<Arc<GitHubApi<Ureq>>>,
 /// The configured tracker: Linear with its stored key, or the repository's GitHub Issues through
 /// the GitHub token.
 fn tracker_client(
-    config: &Config,
-    held: &Credentials,
+    connection: &TrackerConnection,
     github: Option<Arc<GitHubApi<Ureq>>>,
 ) -> Option<ConnectedTracker> {
-    let kind = config.tracker.kind;
+    let kind = connection.kind;
     let client: Arc<dyn Tracker> = match kind {
         TrackerKind::Linear => {
-            let token = held.linear.api_key.clone()?;
-            let team = config.tracker.team.clone()?;
+            let token = connection.api_key.clone()?;
+            let team = connection.team.clone()?;
             Arc::new(Linear::new(Ureq::new(), token, team))
         }
         TrackerKind::Github => github?,
@@ -386,16 +526,12 @@ fn tracker_client(
 
 /// Slack with the stored tokens; without them, decisions wait, recorded as unsent, and the
 /// dashboard names the missing connection.
-fn channel_for(
-    config: &Config,
-    held: &Credentials,
-    last_activity: Option<i64>,
-) -> Arc<dyn Channel> {
-    let (Some(bot), Some(app)) = (held.slack.bot_token.clone(), held.slack.app_token.clone())
+fn channel_for(connection: &SlackConnection, last_activity: Option<i64>) -> Arc<dyn Channel> {
+    let (Some(bot), Some(app)) = (connection.bot_token.clone(), connection.app_token.clone())
     else {
         return Arc::new(Unconnected);
     };
-    let slack = Slack::new(Ureq::new(), bot, config.slack.channel.clone());
+    let slack = Slack::new(Ureq::new(), bot, connection.channel.clone());
     if let Some(t) = last_activity {
         slack.catch_up_from(t);
     }
@@ -433,13 +569,192 @@ owners = ["U0123456789"]
     #[test]
     fn filter_changes_do_not_rebuild_tracker_or_slack_connections() {
         let mut config = config();
-        let credentials = Path::new("missing-credentials.toml");
-        let original = connection_key(&config, credentials);
+        let held = Credentials::default();
+        let original = connection_inputs(&config, &held);
 
         config.tracker.filter = Some("./filter.sh".into());
-        assert_eq!(connection_key(&config, credentials), original);
+        assert!(connection_inputs(&config, &held) == original);
 
         config.tracker.team = Some("OTHER".into());
-        assert_ne!(connection_key(&config, credentials), original);
+        assert!(connection_inputs(&config, &held) != original);
+    }
+
+    #[test]
+    fn refresh_applies_new_settings_only_after_credentials_can_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let file = repo.join(CONFIG_FILE);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut settings = config();
+        fs::write(&file, settings.to_toml().unwrap()).unwrap();
+        let credentials = dir.path().join("credentials/held.toml");
+        let mut held = Credentials::default();
+        held.linear.api_key = Some("old-linear".into());
+        held.slack.bot_token = Some("old-slack".into());
+        ovenspring_store::credentials::write(&credentials, &held).unwrap();
+        let store = Store::open(dir.path().join("state")).unwrap();
+        let paths = Paths {
+            repo: repo.clone(),
+            home: dir.path().to_owned(),
+            codex_home: dir.path().join("codex"),
+            ovenspring: dir.path().join("ovenspring"),
+            agent_path: vec![],
+            dashboard: None,
+        };
+        let mut factory = RunningFactory::open(&paths, &store, &credentials).unwrap();
+        let tracker_before = factory.active.tracker.as_ref().unwrap().client.clone();
+
+        held.linear.api_key = Some("new-linear".into());
+        held.slack.bot_token = Some("new-slack".into());
+        settings.slack.channel = "C9999999999".into();
+        settings.tracker.team = Some("NEW".into());
+        fs::write(file, settings.to_toml().unwrap()).unwrap();
+        fs::write(&credentials, "[slack").unwrap();
+        assert!(factory.refresh(&repo, &credentials).is_err());
+        assert_eq!(factory.daemon.config().slack.channel, "C0123456789");
+
+        ovenspring_store::credentials::write(&credentials, &held).unwrap();
+        factory.refresh(&repo, &credentials).unwrap();
+
+        assert_eq!(factory.daemon.config().slack.channel, "C9999999999");
+        assert!(!Arc::ptr_eq(
+            &tracker_before,
+            &factory.active.tracker.unwrap().client
+        ));
+        assert_eq!(factory.active.channel_target, "C9999999999");
+        let applied = factory.inputs;
+        assert!(
+            applied.slack.channel == "C9999999999"
+                && applied.slack.bot_token.as_deref() == Some("new-slack")
+        );
+        assert!(
+            applied.tracker.team.as_deref() == Some("NEW")
+                && applied.tracker.api_key.as_deref() == Some("new-linear")
+        );
+    }
+
+    #[test]
+    fn interrupted_connection_pairs_keep_the_live_service_instances() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let store = Store::open(temp.path().join("state")).unwrap();
+        let previous_channel: Arc<dyn Channel> = Arc::new(Unconnected);
+        let previous_tracker = ConnectedTracker {
+            kind: TrackerKind::Linear,
+            client: Arc::new(Linear::new(
+                Ureq::new(),
+                "lin_api-old-value".into(),
+                "TEAM-OLD".into(),
+            )),
+        };
+        let previous = ActiveServices {
+            channel: Arc::clone(&previous_channel),
+            channel_target: "C0123456789".into(),
+            tracker: Some(previous_tracker.clone()),
+            secrets: vec![
+                "xoxb-old-value".into(),
+                "xapp-old-value".into(),
+                "lin_api-old-value".into(),
+            ],
+        };
+        let mut config = config();
+        config.slack.channel = "C9999999999".into();
+        config.tracker.team = Some("TEAM-NEW".into());
+        let mut held = Credentials::default();
+        held.slack.bot_token = Some("xoxb-new-value".into());
+        held.slack.app_token = Some("xapp-new-value".into());
+        held.linear.api_key = Some("lin_api-new-value".into());
+
+        let inputs = connection_inputs(&config, &held);
+        let (services, channel_target) = services_for(
+            &repo,
+            &store,
+            ServiceSnapshot {
+                connections: &inputs,
+                pending: PendingConnections::all(),
+                previous: Some(&previous),
+            },
+        );
+
+        assert!(Arc::ptr_eq(&services.channel, &previous_channel));
+        assert_eq!(channel_target, "C0123456789");
+        let current_tracker = services.tracker.unwrap();
+        assert!(Arc::ptr_eq(
+            &current_tracker.client,
+            &previous_tracker.client
+        ));
+        for secret in [
+            "xoxb-old-value",
+            "xapp-old-value",
+            "lin_api-old-value",
+            "xoxb-new-value",
+            "xapp-new-value",
+            "lin_api-new-value",
+        ] {
+            assert_eq!(
+                services
+                    .secrets
+                    .iter()
+                    .filter(|candidate| candidate.as_str() == secret)
+                    .count(),
+                1,
+                "the mask set retains each active or pending secret once"
+            );
+        }
+
+        let (restart_services, _) = services_for(
+            &repo,
+            &store,
+            ServiceSnapshot {
+                connections: &inputs,
+                pending: PendingConnections::all(),
+                previous: None,
+            },
+        );
+        assert!(!restart_services.channel.connected());
+        assert!(restart_services.tracker.is_none());
+    }
+
+    #[test]
+    fn github_client_is_built_from_available_credentials_and_the_current_origin() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q", "-b", "main"])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/acme/storefront.git",
+                ])
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut held = Credentials::default();
+        held.github.token = Some("test-token-value".into());
+        let inputs = connection_inputs(&config(), &held);
+
+        let (api, secret) = github_api(&repo, inputs.github.as_deref());
+
+        assert!(
+            api.is_some(),
+            "the configured token and valid origin build a client"
+        );
+        assert!(
+            secret.is_none(),
+            "a stored token is already included in held credentials"
+        );
     }
 }

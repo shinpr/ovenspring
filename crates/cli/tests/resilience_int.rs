@@ -15,13 +15,16 @@
     )
 )]
 
+#[path = "resilience/committing.rs"]
+mod committing;
 mod support;
 
 use ovenspring_core::step::Step;
 use std::sync::Arc;
 
 use ovenspring_core::flow::{IssueState, Stage};
-use ovenspring_daemon::issues::IssueRecord;
+use ovenspring_core::item::{Front, Item, Status};
+use ovenspring_daemon::issues::{IssueRecord, Resume};
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_integrations::channel::DecisionKind;
 use ovenspring_integrations::channel::{Button, ChannelEvent, NoticeKind};
@@ -30,7 +33,7 @@ use serde_json::{Value, json};
 use support::fake_github::FakeGitHub;
 use support::recording::RecordingTracker;
 use support::recording::{RecordingChannel, Sent};
-use support::scripts::requiring_test;
+use support::scripts::{requirements, requiring_test};
 use support::{Env, daemon, git, run_until, services, wait_until};
 
 fn ok_requirements() -> Value {
@@ -62,6 +65,135 @@ fn setup(
         ),
     );
     (d, channel)
+}
+
+fn recovery_daemon(
+    env: &Env,
+    gh: Arc<FakeGitHub>,
+    channel: Arc<RecordingChannel>,
+) -> ovenspring_daemon::Daemon {
+    daemon(
+        env,
+        services(gh, channel, Arc::new(RecordingTracker::default())),
+    )
+}
+
+fn block_active_board(store: &ovenspring_store::Store) -> (std::path::PathBuf, std::path::PathBuf) {
+    let active = store.active_dir();
+    let saved = active.with_file_name("active-before-publication");
+    std::fs::rename(&active, &saved).unwrap();
+    std::fs::write(&active, "block item publication").unwrap();
+    (active, saved)
+}
+
+fn recorded_work_launch(env: &Env, issue: &str, step: Step) -> Option<Value> {
+    let items: Vec<String> = launches_of(env, &format!("{step}-{issue}"))
+        .iter()
+        .filter_map(|launch| launch["item"].as_str().map(str::to_owned))
+        .collect();
+    env.records().into_iter().find(|launch| {
+        launch["prompt"].as_str().is_some_and(|prompt| {
+            prompt.lines().any(|line| {
+                line.strip_prefix("- Your item: ")
+                    .and_then(|path| {
+                        std::path::Path::new(path)
+                            .file_stem()
+                            .and_then(|name| name.to_str())
+                    })
+                    .is_some_and(|name| items.iter().any(|item| item == name))
+            })
+        })
+    })
+}
+
+fn work_launch(env: &Env, issue: &str, step: Step) -> Value {
+    recorded_work_launch(env, issue, step).unwrap()
+}
+
+fn assert_resumed_once_without_leaking(env: &Env, issue: &str) {
+    let requirements = work_launch(env, issue, Step::Requirements);
+    assert!(
+        requirements["argv"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .any(|pair| pair[0] == "--resume" && pair[1] == "fake-session"),
+        "{:?}",
+        requirements["argv"]
+    );
+    let next = work_launch(env, issue, Step::Implement);
+    assert!(
+        !next["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "--resume"),
+        "{:?}",
+        next["argv"]
+    );
+    assert_eq!(launches_of(env, &format!("requirements-{issue}")).len(), 1);
+    assert_eq!(launches_of(env, &format!("implement-{issue}")).len(), 1);
+}
+
+fn issue_item_count(daemon: &ovenspring_daemon::Daemon, issue: &str, step: Step) -> usize {
+    daemon
+        .store()
+        .active_items()
+        .unwrap()
+        .into_iter()
+        .chain(daemon.store().archived_items().unwrap())
+        .filter(|path| {
+            let item = daemon.store().read_item(path).unwrap();
+            item.front.issue.as_deref() == Some(issue) && item.front.step == step
+        })
+        .count()
+}
+
+fn answer_preparation_question(
+    daemon: &mut ovenspring_daemon::Daemon,
+    channel: &RecordingChannel,
+    issue: &str,
+) {
+    run_until(
+        daemon,
+        30,
+        |_| {},
+        |daemon| {
+            daemon.issue(issue).unwrap().unwrap().flow.stage
+                == Stage::Asking {
+                    step: Step::Requirements,
+                }
+        },
+    );
+    let question = daemon
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|decision| decision.kind == DecisionKind::Spec)
+        .unwrap();
+    channel.push_event(channel.reply_to(&question.id, "Stripe.", "U0123456789"));
+}
+
+fn assert_preparation_sent_once(env: &Env, channel: &RecordingChannel, issue: &str) {
+    assert_eq!(
+        channel
+            .sent()
+            .into_iter()
+            .filter(|message| matches!(message, Sent::Decision(decision) if decision.kind == DecisionKind::Spec))
+            .count(),
+        1,
+        "the answered preparation question was not resent"
+    );
+    assert_eq!(
+        env.events()
+            .iter()
+            .filter(|event| event["event"] == "filed"
+                && event["issue"] == issue
+                && event["turn"] == "prepare")
+            .count(),
+        1,
+        "the preparation turn was not repeated"
+    );
 }
 
 /// Start lines in `launches.jsonl` for items whose name contains `part`.
@@ -481,6 +613,174 @@ fn write_record(env: &Env, record: &IssueRecord) {
     store
         .write_record(&format!("issues/{}.json", record.key()), record)
         .unwrap();
+}
+
+// Behavior: an owner answers a preparation question, but item publication fails -> restart keeps
+// the answer and session, files only the work turn, and does not repeat the preparation or pass
+// that session to the next step.
+// @lane: integration
+// @dependency: daemon, flow, store, launcher, RecordingChannel
+#[test]
+fn an_answered_preparation_survives_a_failed_work_item_publication() {
+    let env = Env::new();
+    let key = "ACME-164";
+    let mut script = serde_json::Map::new();
+    script.insert(
+        format!("prepare:requirements@{key}"),
+        json!([{"output": {"message": "Which payment service do you use?", "question": true}}]),
+    );
+    script.insert(
+        format!("requirements@{key}"),
+        json!([requirements(key, "small")]),
+    );
+    script.insert(format!("implement@{key}"), json!([{"hang": true}]));
+    let (mut first, channel) = setup(&env, "", &Value::Object(script));
+    first
+        .begin_issue(&support::new_issue(key, "Sell on the site", vec![]))
+        .unwrap();
+    answer_preparation_question(&mut first, &channel, key);
+
+    let (active, saved_active) = block_active_board(first.store());
+    let failed_publication = first.tick();
+    std::fs::remove_file(active).unwrap();
+    std::fs::rename(saved_active, first.store().active_dir()).unwrap();
+    failed_publication.unwrap();
+
+    let record = first.issue(key).unwrap().unwrap();
+    assert_eq!(record.flow.stage, Stage::running(Step::Requirements));
+    assert_eq!(
+        record
+            .resume
+            .as_ref()
+            .and_then(|resume| resume.session.as_deref()),
+        Some("fake-session")
+    );
+    assert_eq!(record.answers.len(), 1);
+    assert!(
+        std::fs::read_to_string(&record.answers[0])
+            .unwrap()
+            .contains("Stripe.")
+    );
+    assert_eq!(launches_of(&env, &format!("requirements-{key}")).len(), 0);
+    assert_eq!(
+        env.events()
+            .iter()
+            .filter(|event| event["event"] == "filed"
+                && event["issue"] == key
+                && event["step"] == Step::Requirements.as_str()
+                && event["turn"] != "prepare")
+            .count(),
+        0,
+        "a work item must not be recorded before publication succeeds"
+    );
+    assert_eq!(
+        env.events()
+            .iter()
+            .filter(|event| event["event"] == "filed"
+                && event["issue"] == key
+                && event["turn"] == "prepare")
+            .count(),
+        1
+    );
+    drop(first);
+
+    let mut restarted = recovery_daemon(&env, passing_github(&env), channel.clone());
+    restarted.recover().unwrap();
+    run_until(
+        &mut restarted,
+        45,
+        |_| {},
+        |d| {
+            d.issue(key).unwrap().unwrap().flow.stage == Stage::running(Step::Implement)
+                && recorded_work_launch(&env, key, Step::Implement).is_some()
+        },
+    );
+
+    assert_resumed_once_without_leaking(&env, key);
+    assert!(restarted.issue(key).unwrap().unwrap().resume.is_none());
+    assert_preparation_sent_once(&env, &channel, key);
+    restarted.stop_launches();
+}
+
+// Behavior: the work item is on disk but the issue still has its resume -> restart consumes the
+// saved session without filing a duplicate, and the next step starts without that session.
+// @lane: integration
+// @dependency: daemon, flow, store, launcher
+#[test]
+fn a_published_work_item_consumes_resume_once_during_recovery() {
+    let env = Env::new();
+    let key = "ACME-165";
+    env.configure("");
+    let mut script = serde_json::Map::new();
+    script.insert(
+        format!("requirements@{key}"),
+        json!([requirements(key, "small")]),
+    );
+    script.insert(format!("implement@{key}"), json!([{"hang": true}]));
+    env.script_agents(&Value::Object(script));
+
+    let store = ovenspring_store::Store::open(env.state()).unwrap();
+    std::fs::create_dir_all(store.root().join("sources/answers")).unwrap();
+    let answer = store
+        .write_text("sources/answers/preparation.md", "Stripe.\n")
+        .unwrap();
+    let mut record = IssueRecord::new(key, "Sell on the site", vec![], support::SPRINT);
+    record.flow.stage = Stage::running(Step::Requirements);
+    record.resume = Some(Resume {
+        step: Step::Requirements,
+        session: Some("fake-session".into()),
+        question: None,
+    });
+    record.answers.push(answer.display().to_string());
+    store
+        .write_record(&format!("issues/{key}.json"), &record)
+        .unwrap();
+    let name = "20261201-requirements-ACME-165";
+    let item = Item {
+        front: Front {
+            step: Step::Requirements,
+            to: Step::Requirements.role(),
+            status: Status::Open,
+            issue: Some(key.into()),
+            sprint: None,
+            round: None,
+            unit: None,
+            refs: vec![answer.display().to_string()],
+            out: store.output_path(name).display().to_string(),
+            prepare: false,
+            resume: Some("fake-session".into()),
+        },
+        body: format!(
+            "Use the owner's answer at {}.\n\n## Result\n",
+            answer.display()
+        ),
+    };
+    store.file_item(name, &item).unwrap();
+
+    let mut restarted = recovery_daemon(
+        &env,
+        passing_github(&env),
+        Arc::new(RecordingChannel::default()),
+    );
+    restarted.recover().unwrap();
+    run_until(
+        &mut restarted,
+        45,
+        |_| {},
+        |d| {
+            d.issue(key).unwrap().unwrap().flow.stage == Stage::running(Step::Implement)
+                && recorded_work_launch(&env, key, Step::Implement).is_some()
+        },
+    );
+
+    assert_resumed_once_without_leaking(&env, key);
+    assert!(restarted.issue(key).unwrap().unwrap().resume.is_none());
+    assert_eq!(
+        issue_item_count(&restarted, key, Step::Requirements),
+        1,
+        "the published item was not duplicated"
+    );
+    restarted.stop_launches();
 }
 
 /// ACME-124 pushed and waits for checks on the pull request it opened; ACME-125 is planning and
