@@ -6501,3 +6501,78 @@ fn a_prd_path_rewritten_after_item_set_is_refused_when_the_daemon_reads_it() {
     assert!(error.contains("README.md"), "{error}");
     assert!(!filed_steps(&env, KEY).contains(&"prd".to_owned()));
 }
+
+// AC: "When the lead chooses `rescope` for an issue's exception, the system shall run
+//     `requirements` with the owner's answers, and the issue shall go on from its result."
+//     (docs/design/exception-rescope-design.md)
+// Behavior: ACME-132's PRD is approved -> `scope-check` asks, and the owner's reply in the
+//     question's thread changes what the PRD says -> `scope-check` ends blocked -> the lead
+//     rescopes -> `requirements` is given the reply, the PRD is updated and reviewed, and its
+//     approval is asked for again.
+// @lane: integration
+// @dependency: daemon, flow, issue record, decisions store, launcher, fake agent, FakeGitHub,
+//     RecordingChannel
+#[test]
+fn a_thread_reply_that_changes_the_approved_prd_takes_the_issue_back_to_its_requirements() {
+    const KEY: &str = "ACME-132";
+    const REPLY: &str = "Leave archived orders out of the export.";
+    let env = Env::new();
+    env.script_agents(&json!({
+        "requirements": [updating_the_product_wide_prd(KEY, "medium")],
+        "prd": [prd_run(&[PRODUCT_WIDE_PRD], "Export orders.\n", &[PRODUCT_WIDE_PRD])],
+        "prd-review": [support::scripts::document_pass()],
+        "codebase-analysis": [{"output": {}}],
+        "scope-check": [
+            {"output": {"decision": "ask", "structuralScale": "medium",
+                        "question": "Should the export hold archived orders?"}},
+            {"status": "blocked"},
+        ],
+        "exception": [{"output": {"action": "rescope", "note": "The reply changes the PRD."}}],
+    }));
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = prd_daemon(&env, channel.clone());
+    d.begin_issue(&support::new_issue(KEY, "Export orders", vec![]))
+        .unwrap();
+    let approved = approve_the_prd(&env, &mut d, &channel, "codebase-analysis");
+    let pending = |d: &ovenspring_daemon::Daemon, kind: DecisionKind| {
+        d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == kind && x.status == DecisionStatus::Pending)
+    };
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| pending(d, DecisionKind::Spec).is_some(),
+    );
+
+    let question = pending(&d, DecisionKind::Spec).unwrap().id;
+    channel.push_event(channel.reply_to(&question, REPLY, OWNER));
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| pending(d, DecisionKind::Prd).is_some_and(|prd| prd.id != approved.id),
+    );
+
+    assert_eq!(
+        filed_steps(&env, KEY).get(4..).unwrap(),
+        [
+            "scope-check",
+            "scope-check",
+            "exception",
+            "requirements",
+            "prd",
+            "prd-review"
+        ]
+    );
+    let rerun = &filed_items(&env, KEY, "requirements")[1];
+    let refs = field_of(rerun, "refs").unwrap();
+    assert!(
+        refs.split(", ")
+            .filter(|r| r.contains("/sources/answers/"))
+            .any(|r| std::fs::read_to_string(r).unwrap().contains(REPLY)),
+        "{refs}"
+    );
+}

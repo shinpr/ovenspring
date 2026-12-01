@@ -19,6 +19,7 @@ Choose one action by what it makes the factory do:
 - `retry`: the step or the factory's operation that could not go on runs again; for a lost dependency, the issue starts again from requirements.
 - `replan`: the plan is written again.
 - `redesign`: the design is written again.
+- `rescope`: the requirements are settled again.
 - `drop`: the issue ends, is closed on the tracker, and the issues that depend on it learn of it.
 - `ask`: the owner receives `question`; the issue waits for the answer.
 - `recover`: the way forward needs what agents may not do, such as pushing, rewriting or deleting a branch, calling GitHub, changing the factory's records, or rebuilding a worktree that holds uncommitted work. Write `procedure` as a script that runs as it is written: its first line names its interpreter (such as `#!/usr/bin/env bash`), since the factory runs it as it is; write in `summary` what happened, what the procedure changes and whether it can be undone. The owner passes it in Slack, and only the factory runs it, in the issue's worktree. What an agent may fix in the worktree, fix yourself and choose `retry`.
@@ -28,5 +29,5 @@ Choose one action by what it makes the factory do:
 Write to the path in your item's `out` field:
 
 ```json
-{ "action": "retry | replan | redesign | drop | ask | recover", "note": "<the cause, its evidence, and why this action>", "question": "<for ask>", "procedure": "<for recover>", "summary": "<for recover>" }
+{ "action": "retry | replan | redesign | rescope | drop | ask | recover", "note": "<the cause, its evidence, and why this action>", "question": "<for ask>", "procedure": "<for recover>", "summary": "<for recover>" }
 ```

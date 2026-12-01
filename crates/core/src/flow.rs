@@ -2003,7 +2003,9 @@ fn after_exception(s: &mut IssueState, action: ExceptionAction, limits: Limits) 
                     | Cause::Push
                     | Cause::Operation { .. } => None,
                 },
+                // `Rescope` takes up requirements the owner changed: a correction they ask for.
                 ExceptionAction::Retry
+                | ExceptionAction::Rescope
                 | ExceptionAction::Drop
                 | ExceptionAction::Ask
                 | ExceptionAction::Recover => None,
@@ -2028,9 +2030,12 @@ fn carry_out(s: &mut IssueState, action: ExceptionAction) -> Vec<Action> {
         // The stopped daemon operation runs again from the state it stopped in.
         return return_to(s, *stage);
     }
-    // Sending the work back to its plan or design abandons the refused commit's correction: its
-    // quality run never passed, so no later commit is that commit's retry.
-    if matches!(action, ExceptionAction::Replan | ExceptionAction::Redesign) {
+    // Sending the work back to its plan, design or requirements abandons the refused commit's
+    // correction: its quality run never passed, so no later commit is that commit's retry.
+    if matches!(
+        action,
+        ExceptionAction::Replan | ExceptionAction::Redesign | ExceptionAction::Rescope
+    ) {
         s.refused = None;
     }
     match action {
@@ -2042,6 +2047,10 @@ fn carry_out(s: &mut IssueState, action: ExceptionAction) -> Vec<Action> {
         ExceptionAction::Redesign => {
             redirect_author(s, Document::Design, &failed);
             run(s, Step::Design)
+        }
+        ExceptionAction::Rescope => {
+            start_over(s);
+            run(s, Step::Requirements)
         }
         ExceptionAction::Drop => drop_issue(s),
         ExceptionAction::Ask => lead_asks(s),
@@ -4519,6 +4528,7 @@ mod tests {
         for (action, step) in [
             ("replan", "work-plan"),
             ("redesign", "design"),
+            ("rescope", "requirements"),
             ("retry", "implement"),
         ] {
             let (s, _) = next(
@@ -4542,6 +4552,39 @@ mod tests {
                 Action::NotifyDependents
             ]
         );
+    }
+
+    // Behavior: the design's author fails on its check's findings during a round's correction, with
+    //     a refused commit -> the lead rescopes the issue -> none of them is carried on.
+    #[test]
+    fn a_rescope_carries_on_no_correction_under_way() {
+        let s = IssueState {
+            correction: Some(Correction::Round),
+            check: Some(Check::DesignReview),
+            attempts: 1,
+            refused: Some((CommitPoint::Quality, 1)),
+            round: Round {
+                number: 2,
+                ..Round::default()
+            },
+            review_round: 2,
+            ..at(Stage::Exception {
+                cause: Cause::Step { step: Step::Design },
+                resume: None,
+            })
+        };
+
+        let (n, _) = next(
+            &s,
+            &done("exception", json!({"action": "rescope", "note": "n"})),
+            Limits::default(),
+        );
+
+        assert_eq!(
+            (n.correction, n.check, n.attempts, n.refused),
+            (None, None, 0, None)
+        );
+        assert_eq!((n.round, n.review_round), (Round::default(), 0));
     }
 
     // Behavior: a review round is correcting findings and a refused commit is being corrected ->
@@ -5435,7 +5478,9 @@ mod tests {
             },
             ..at(held_for(Step::Design))
         };
-        for action in ["retry", "replan", "redesign", "drop", "ask", "recover"] {
+        for action in [
+            "retry", "replan", "redesign", "rescope", "drop", "ask", "recover",
+        ] {
             let (asked, actions) = next(&s, &lead(action), escalation_at(3));
             assert_eq!(names(&actions), ["AskOwner"], "{action}");
             assert_eq!(
@@ -5618,6 +5663,22 @@ mod tests {
         assert_eq!(
             (s.stage, s.send_backs),
             (Stage::Pushing, SendBacks::default())
+        );
+    }
+
+    // AC: GH-88 (PRD AC-084): corrections the owner asks for are not counted.
+    #[test]
+    fn a_rescope_is_neither_counted_nor_held() {
+        let s = at(Stage::Exception {
+            cause: Cause::Step {
+                step: Step::ScopeCheck,
+            },
+            resume: None,
+        });
+        let (s, _) = next(&s, &lead("rescope"), escalation_at(1));
+        assert_eq!(
+            (s.stage, s.send_backs),
+            (running("requirements"), SendBacks::default())
         );
     }
 

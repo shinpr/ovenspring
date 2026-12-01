@@ -139,7 +139,7 @@ Each review keeps a note that the sprint's work read and found true, rewrites on
 | Message | When | How you answer |
 |---|---|---|
 | Sprint proposal | No sprint is running | **Approve**, or reply |
-| Question | Product behavior that nothing in the repository decides, a requirement the code shows could be smaller, a review finding that would change the outcome, or work sent back as many times as the [Escalation](#when-something-goes-wrong) you set | Reply in the thread, or **Cancel issue** |
+| Question | A decision only you can make, such as product behavior that nothing in the repository decides, or work that has reached the [Escalation](#when-something-goes-wrong) number you set | Reply in the thread, or **Cancel issue** |
 | PRD approval | An issue contains several independently valuable outcomes, or changes behavior existing PRDs state; every PRD it writes or updates is attached | **Approve**, or reply |
 | Prototype approval | An issue adds a new screen; the message links to the prototype on the dashboard | **Approve**, or reply |
 | Design approval | A design adds an external connection or changes infrastructure, CI, the schema or an external contract; the design is attached | **Approve**, or reply |
@@ -224,17 +224,14 @@ With `merge.by = "owner"`, the factory never merges. It tells you in Slack when 
 
 When an issue or the sprint can't go on, the lead handles it, and you hear about it when it needs you. Unrelated work keeps going.
 
-A step that fails, is blocked, or reaches a round limit you set becomes an **exception**: the lead reads what happened, looks for the cause at the level it sits (the issue's outcome, the design, the plan, the code or the environment), and then retries, replans, redesigns, drops the issue, or asks you. When work has been sent back as many times as the **Escalation** you set, the lead always asks you (see "Reviews or CI fixes keep repeating" below).
+A step that fails, is blocked, or reaches a round limit you set becomes an **exception**. The lead looks for the cause, then runs the step again, sends the issue back to an earlier step, drops it, or asks you.
 
 - **The provider is overloaded.** The run is retried a few times.
 - **Any other agent CLI failure**, such as a usage limit or an expired sign-in. A failure like this usually repeats on the next run, so the factory pauses itself and tells you why in Slack. Fix the cause, then `!resume`.
 - **The way forward needs a command agents may not run.** The lead writes a recovery procedure and you decide on it in Slack ([Recovery](#what-reaches-you-in-slack)).
 - **You act outside the factory.** Merging or closing a pull request yourself, pushing to its branch, or repairing the environment is fine. The factory reads the current state and continues from there.
 - **You want an issue gone.** Cancel it from its page on the dashboard, or with **Cancel issue** on a question, recovery or stop about it in Slack. The factory stops its work, closes the pull request but keeps the branch, and records the cancellation on the tracker, with your words when you cancel from the dashboard.
-- **Reviews or CI fixes keep repeating.** Rounds have no limit by default. Set **Round limits** in Settings, and reaching one makes it an exception, which the lead handles. To be asked yourself when the same work keeps being sent back, set **Escalation** in Settings › Safety and limits. It is off until you set it.
-  - **What counts.** Each document, each task, and the finished change with its CI fixes has its own count. It goes up when a review's findings (a review bot's included) or a CI failure send that work back, or when the lead has it redone or runs a step on it again. Corrections you or other people ask for don't count.
-  - **When you're asked.** At 3, the third send-back of the same work isn't carried out. The lead tells you in Slack where the issue stands and asks how to proceed. The issue waits for your answer, and unrelated work keeps going. If a round limit is reached at the same time, the lead still asks you.
-  - **After you answer.** The lead follows your answer, which isn't counted, and all of that issue's counts start again from zero.
+- **The same work keeps being sent back.** There is no limit by default. Under Safety and limits in Settings, **Round limits** sets how many rounds of reviews or CI fixes can run before the next one becomes an exception. To be asked yourself, set **Escalation**. At 3, when a review, a CI failure or the lead would send the same document, task or finished change back a third time, the lead asks you how to proceed and the issue waits for your answer. Corrections you or other people ask for don't count. After you answer, all of the issue's counts start again from zero.
 
 `ovenspring stop` ends the agents at work and the issues' running copies of the product. On the next `ovenspring start`, the steps that were running run again, and an implementation step first checks whether its work is already done.
 
