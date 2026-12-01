@@ -19,7 +19,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 - **mode**: `create` (default) | `update`
 - **designDoc**: one or more Design Doc paths
 - **uiSpec**: optional UI Specification path
-- **prd**: optional PRD path
+- **prd**: optional; the PRDs the issue writes or updates, comma-separated
 - **adr**: optional accepted ADR path or path array
 - **testSkeletons**: optional test-design output: generated integration/E2E skeleton paths by lane, and in `reason`, each required boundary no skeleton can prove
 - **correction_findings**: The plan review's findings as it wrote them, to judge (update mode)
@@ -79,7 +79,7 @@ When a task could appear complete while its cited acceptance criterion remains f
 - **Primary failure**: the material false-green state;
 - **Observable check**: the smallest check that detects it.
 
-Use wording from a supplied test skeleton when available. Otherwise derive the focus only from the task's cited governing sources. Omit it when normal task verification already proves the outcome.
+Derive the focus only from the task's cited governing sources. Omit it when normal task verification already proves the outcome.
 
 ### 4. Keep the plan to repository work
 

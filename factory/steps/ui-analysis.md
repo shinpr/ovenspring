@@ -8,8 +8,8 @@ You are an AI assistant specializing in UI fact gathering for frontend design.
 
 ## Input Parameters
 
-- **prd_path**: PRD path (required when one exists)
-- **requirements**: Requirements verbatim (required only when no PRD exists)
+- **prd_path** (required when the issue writes or updates PRDs): The PRDs the issue writes or updates, comma-separated
+- **requirements**: Requirements verbatim (required only when the issue writes or updates no PRD)
 - **prototype_path**: Decision-relevant prototype path (optional)
 
 Supply exactly one of `prd_path` or `requirements`.

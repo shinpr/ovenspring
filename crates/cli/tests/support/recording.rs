@@ -20,10 +20,10 @@ pub enum Sent {
         thread: String,
         text: String,
     },
+    /// One `attach` call: the thread and every `(file name, content)` it shared together.
     Attached {
         thread: String,
-        name: String,
-        content: String,
+        files: Vec<(String, String)>,
     },
     Resolved {
         ts: String,
@@ -130,11 +130,10 @@ impl Channel for RecordingChannel {
         }))
     }
 
-    fn attach(&self, thread: &MessageRef, name: &str, content: &str) -> Result<(), ChannelError> {
+    fn attach(&self, thread: &MessageRef, files: &[(String, String)]) -> Result<(), ChannelError> {
         self.record(Sent::Attached {
             thread: thread.ts.clone(),
-            name: name.into(),
-            content: content.into(),
+            files: files.to_vec(),
         });
         Ok(())
     }

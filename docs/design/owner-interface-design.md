@@ -194,7 +194,7 @@ browser ─▶ /api/v1/* (Host check) ─▶ state directory ─▶ JSON ─▶ 
       fn post_decision(&self, d: &DecisionRequest) -> Result<MessageRef, ChannelError>;
       fn post_notice(&self, n: &Notice) -> Result<MessageRef, ChannelError>;
       fn reply(&self, thread: &MessageRef, text: &str) -> Result<MessageRef, ChannelError>;
-      fn attach(&self, thread: &MessageRef, name: &str, content: &str) -> Result<(), ChannelError>;
+      fn attach(&self, thread: &MessageRef, files: &[(String, String)]) -> Result<(), ChannelError>; // (name, content) each; shared in one call
       fn tell(&self, user: &str, text: &str) -> Result<(), ChannelError>; // privately, to one user
       fn mark_resolved(&self, m: &MessageRef, resolution: &str) -> Result<(), ChannelError>;
       fn mark_ended(&self, m: &MessageRef) -> Result<(), ChannelError>; // ✅ on an error's start, text unchanged
@@ -217,7 +217,7 @@ browser ─▶ /api/v1/* (Host check) ─▶ state directory ─▶ JSON ─▶ 
 
 #### Slack message builders
 
-Each UI Spec message is one builder producing Block Kit: a section with the bold title, a `markdown` block with the conclusion and points, an `actions` block with buttons where the UI Spec gives actions, a context line saying how to answer, and the details, from the first heading on, as a reply in the thread, also in a `markdown` block. Slack takes at most 12,000 characters of `markdown` text in one message, so text longer than that continues in further replies in the thread. A PRD (M-11) or design (M-03) approval has the document it asks about attached in its thread (`files.getUploadURLExternal`, the content sent to the address it gives, `files.completeUploadExternal` with the thread), read from the issue's worktree when the request is sent, so the owner reads what they approve; a failed upload is logged and the request stands. Content written by the lead comes from its validated output (`message` fields); the factory's own notices are fixed English templates. Approve, Hold, Resolved and Cancel issue carry the decision id as plain text, which names one sha for a merge request and one copied procedure for a recovery (the sha is read from the decision, not the button); no button carries a command. Preview carries the issue key, since the ready-to-merge notice has no decision. A Preview button stays in Slack history after the issue ends; pressed then, it is answered that the issue has ended, and a start queued behind another reads the issue's stage again once its turn comes, so nothing starts in a released checkout.
+Each UI Spec message is one builder producing Block Kit: a section with the bold title, a `markdown` block with the conclusion and points, an `actions` block with buttons where the UI Spec gives actions, a context line saying how to answer, and the details, from the first heading on, as a reply in the thread, also in a `markdown` block. Slack takes at most 12,000 characters of `markdown` text in one message, so text longer than that continues in further replies in the thread. A PRD (M-11) or design (M-03) approval has the documents it asks about (every PRD the issue writes or updates, or the Design Doc) attached in its thread (`files.getUploadURLExternal` and the content sent to the address it gives, per file, then one `files.completeUploadExternal` with the thread listing every file), read from the issue's worktree when the request is sent, so the owner reads what they approve; a failed read or upload is logged and the request stands. Content written by the lead comes from its validated output (`message` fields); the factory's own notices are fixed English templates. Approve, Hold, Resolved and Cancel issue carry the decision id as plain text, which names one sha for a merge request and one copied procedure for a recovery (the sha is read from the decision, not the button); no button carries a command. Preview carries the issue key, since the ready-to-merge notice has no decision. A Preview button stays in Slack history after the issue ends; pressed then, it is answered that the issue has ended, and a start queued behind another reads the issue's stage again once its turn comes, so nothing starts in a released checkout.
 
 #### Dashboard server (`crates/server`)
 
@@ -313,7 +313,7 @@ Output:
 
 | Field | Boundary | Status | Serialized Format | Consumer Parse Rule | Detail |
 |-------|----------|--------|-------------------|---------------------|--------|
-| decision id | core → Slack button → channel | preserved | button `value` JSON `{"d":"<id>","sha":"<40-hex>"}` | JSON; id must exist; sha exact | |
+| decision id | core → Slack button → channel | preserved | button `value` = the decision id as plain text | the id selects the stored decision record, which must be open; a merge request's sha is read from that record | |
 | theme | browser only | preserved | `localStorage["ovenspring-theme"]` = `light|dark|auto` | enum; default `auto` | |
 
 ### State Transitions and Invariants

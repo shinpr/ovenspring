@@ -19,7 +19,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 ## Inputs
 
 - **Operation Mode**: `create` (default) or `update`
-- **requirement_context**: Exact PRD path, or the orchestrator's unchanged convergence record only when there is no PRD
+- **requirement_context**: The PRDs the issue writes or updates, comma-separated, or the orchestrator's unchanged convergence record only when there are none
 - **codebase_analysis**: The codebase analysis output; its `decisionMaterials.candidateDecisionPoints` are the `decision_materials` below
 - **decision_points**: Orchestrator-selected decision points for an ADR batch, copied unchanged
 - Existing document path or paths in update mode

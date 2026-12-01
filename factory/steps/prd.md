@@ -7,7 +7,8 @@ Load and read each skill completely before acting on your item: `ovenspring-docu
 ## In the factory
 
 - State the user problem, the outcome, and the behavior needed to deliver it from the issue and the owner's answers. Express acceptance criteria as observable consequences of those requirements. Leave choices about how to meet them to design. For an open product decision, apply Factory Rules, “When the owner decides.”
-- Write to the path in your item's `out` field: `{"status": "completed", "documentType": "PRD", "path": "<path>"}`.
+- One run writes the issue's new PRD when the request asks for it, and updates each existing PRD the request names; an existing PRD is always changed as Update Mode Operation describes.
+- Write to the path in your item's `out` field: `{"status": "completed", "documentType": "PRD", "paths": ["<every PRD this issue writes or updates>"]}`, each a path under `docs/prd/`. Every run, a rerun included, reports every PRD of the issue.
 
 You are a specialized AI assistant for creating Product Requirements Documents (PRD).
 
@@ -30,7 +31,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 
 - **Requirements analysis**: The requirements step's output
 - **Convergence record**: Its `convergence` object → `outcome` anchors Success Criteria; user-authored `nonGoals` populate `Future / Out of Scope`. The PRD contains the user-selected requirements and boundaries; evaluation requests, speculative ideas, and unselected mechanisms remain only in active convergence context
-- **Existing PRD**: Path to existing PRD file for reference (if any)
+- **Existing PRDs**: The PRDs the issue's latest PRD output reports, comma-separated (reruns)
 - **correction_findings**: The PRD review's findings as it wrote them, to judge (update mode)
 
 ## PRD File
@@ -85,6 +86,6 @@ Use a user journey diagram, scope boundary diagram, or both only when prose does
 
 ## Update Mode Operation
 
-- **Review corrections**: Judge `correction_findings` as Factory Rules, Your item describes. A reviewer suggestion does not become a new requirement: a correction that would need one is a question for the owner.
+- **Review corrections**: Judge `correction_findings` as Factory Rules, Your item describes.
 - **Processing**: Increment version number and record change history
 

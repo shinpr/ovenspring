@@ -14,12 +14,13 @@
     )
 )]
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use ovenspring_core::item::{Item, Status};
 use ovenspring_core::output::StepOutput;
+use ovenspring_core::step::Step;
 use sha2::{Digest, Sha256};
 
 pub mod credentials;
@@ -210,6 +211,44 @@ impl Store {
         self.root.join("worktrees").join(name)
     }
 
+    /// The PRD at `path` (relative to the issue's worktree), open for reading, refused unless it is
+    /// an existing file under the worktree's `docs/prd/` once links are followed. The prefix is the
+    /// canonical worktree joined with the literal `docs/prd`, so a `docs/prd` that is itself a link
+    /// out of the worktree refuses every file through it. An agent can change the worktree at any
+    /// moment, so the resolved path, which holds no link, is opened following none: the open file
+    /// is the one that was checked to be there.
+    pub fn open_prd(&self, issue: &str, path: &str) -> Result<File, StoreError> {
+        let refused = || {
+            StoreError::Refused(format!(
+                "{path} is not an existing file under docs/prd/ in the worktree of {issue}"
+            ))
+        };
+        let worktree = self.worktree(issue);
+        let root = fs::canonicalize(&worktree).map_err(|_| refused())?;
+        let file = fs::canonicalize(worktree.join(path)).map_err(|_| refused())?;
+        let inside = file.strip_prefix(&root).map_err(|_| refused())?;
+        if !inside.starts_with("docs/prd") {
+            return Err(refused());
+        }
+        open_without_links(&root, inside).map_err(|_| refused())
+    }
+
+    /// Refuses an output of `step` that names a PRD [`Store::open_prd`] refuses.
+    pub fn check_prds(
+        &self,
+        issue: Option<&str>,
+        step: Step,
+        output: &StepOutput,
+    ) -> Result<(), StoreError> {
+        for prd in output.prd_paths(step) {
+            let issue = issue.ok_or_else(|| {
+                StoreError::Refused(format!("a {step} output names PRDs but has no issue"))
+            })?;
+            self.open_prd(issue, prd)?;
+        }
+        Ok(())
+    }
+
     /// Where folders the factory no longer uses wait while their files are deleted.
     pub fn removing(&self) -> PathBuf {
         self.root.join("removing")
@@ -393,14 +432,15 @@ impl Store {
             let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
                 StoreError::Refused(format!("{} is not valid JSON: {e}", out.display()))
             })?;
-            let parsed = if current.front.prepare {
-                ovenspring_core::output::PrepareOutput::parse(value).map(|_| ())
-            } else {
-                StepOutput::parse(current.front.step, value).map(|_| ())
-            };
-            parsed.map_err(|e| {
+            let invalid = |e: String| {
                 StoreError::Refused(format!("{} is not a valid output: {e}", out.display()))
-            })?;
+            };
+            if current.front.prepare {
+                ovenspring_core::output::PrepareOutput::parse(value).map_err(invalid)?;
+            } else {
+                let output = StepOutput::parse(current.front.step, value).map_err(invalid)?;
+                self.check_prds(current.front.issue.as_deref(), current.front.step, &output)?;
+            }
         }
 
         self.update_item(path, |item| {
@@ -440,6 +480,26 @@ impl Store {
         line.push_str(&json);
         line.push('\n');
         f.write_all(line.as_bytes()).map_err(StoreError::io(&path))
+    }
+}
+
+/// Opens the regular file `path` names under the folder `root`, following no link on the way.
+/// Each folder is opened through the one before it, so no later swap can lead the open elsewhere.
+fn open_without_links(root: &Path, path: &Path) -> std::io::Result<File> {
+    use rustix::fs::{CWD, Mode, OFlags, openat};
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let folder = flags | OFlags::DIRECTORY;
+    let mut at = openat(CWD, root, folder, Mode::empty())?;
+    for part in path.parent().into_iter().flat_map(Path::components) {
+        at = openat(&at, part.as_os_str(), folder, Mode::empty())?;
+    }
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    // A named pipe put at the path would otherwise hold the open until something writes to it.
+    let file = File::from(openat(&at, name, flags | OFlags::NONBLOCK, Mode::empty())?);
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::ErrorKind::InvalidInput.into())
     }
 }
 
@@ -515,4 +575,34 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), StoreError> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, text).map_err(StoreError::io(&tmp))?;
     fs::rename(&tmp, path).map_err(StoreError::io(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_without_links;
+
+    // Security review S001: a file or folder can be swapped for a link after its path was resolved.
+    // Behavior: the resolved path's file, or a folder on the way to it, is now a link to outside
+    //     -> nothing is opened; the same path with neither swapped -> its file is.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_on_a_resolved_path_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("prd.md"), "secret").unwrap();
+        let root = dir.path().join("worktree");
+        std::fs::create_dir_all(root.join("docs/prd")).unwrap();
+        std::fs::write(root.join("docs/prd/prd.md"), "# PRD\n").unwrap();
+        symlink(outside.join("prd.md"), root.join("docs/prd/swapped.md")).unwrap();
+        symlink(&outside, root.join("docs/prd/folder")).unwrap();
+
+        let open = |path: &str| open_without_links(&root, path.as_ref());
+
+        assert!(open("docs/prd/swapped.md").is_err());
+        assert!(open("docs/prd/folder/prd.md").is_err());
+        let file = open("docs/prd/prd.md").unwrap();
+        assert_eq!(std::io::read_to_string(file).unwrap(), "# PRD\n");
+    }
 }

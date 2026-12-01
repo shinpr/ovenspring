@@ -270,6 +270,15 @@ impl IssueRecord {
         }
     }
 
+    /// The PRD paths the latest output of `step` names: the PRDs the issue writes or updates
+    /// (`prd`), or the existing PRDs to update (`requirements`).
+    pub fn prd_paths(&self, step: Step) -> Vec<String> {
+        self.output(step).map_or_else(Vec::new, |output| {
+            let paths = output.prd_paths(step).into_iter();
+            paths.map(str::to_owned).collect()
+        })
+    }
+
     /// Owes a reply to each accepted comment the latest `review-response` judged. A disposition
     /// naming no comment of the accepted batch gets none.
     pub(crate) fn owe_replies(&mut self) {
@@ -891,13 +900,11 @@ impl Daemon {
         }
         Ok(match filing.step {
             Step::Requirements => format!("Settle the requirements of {key}: {}.", record.title),
-            Step::Prd => match record.output(Step::Requirements) {
-                Some(StepOutput::Requirements(r)) if r.prd_update.is_some() => format!(
-                    "Update the PRD {} (update mode) for what {key} changes in the behavior it states.",
-                    r.prd_update.unwrap_or_default()
-                ),
-                _ => format!("Write the PRD of {key}."),
-            },
+            Step::Prd => prd_request(
+                key,
+                record.flow.scale,
+                &record.prd_paths(Step::Requirements),
+            ),
             Step::PrdReview => format!("Review the PRD of {key}{round}."),
             Step::CodebaseAnalysis => format!("Analyze the code {key} concerns."),
             Step::ScopeCheck => format!("Settle {key}'s scope with its codebase analysis."),
@@ -1506,6 +1513,9 @@ impl Daemon {
                 {
                     self.check_reconciliation(item, &raw)?;
                 }
+                self.store
+                    .check_prds(item.front.issue.as_deref(), step, &output)
+                    .map_err(|e| e.to_string())?;
                 Ok(output)
             });
         match parsed {
@@ -2065,6 +2075,23 @@ fn escalation_request(record: &IssueRecord, work: Work, failed: &[String]) -> St
     )
 }
 
+/// The PRD step's request outside a correction: an issue whose scale is Large writes its PRD, and
+/// every scale updates each of `updates`.
+fn prd_request(key: &str, scale: Option<Scale>, updates: &[String]) -> String {
+    if updates.is_empty() {
+        return format!("Write the PRD of {key}.");
+    }
+    let update = format!(
+        "these existing PRDs for what {key} changes in the behavior they state: {}.",
+        updates.join(", ")
+    );
+    if scale == Some(Scale::Large) {
+        format!("Write the PRD of {key}, and update {update}")
+    } else {
+        format!("Update {update}")
+    }
+}
+
 /// What the lead's `exception` is asked: the failure it takes, in the words that name it.
 /// `failed` names the failed checks a held `fix-ci` would correct.
 fn exception_request(record: &IssueRecord, failed: &[String]) -> String {
@@ -2285,12 +2312,13 @@ mod tests {
     use ovenspring_core::flow::{
         Cause, Correction, OwnersWord, PlannedTask, SendBacks, Stage, Work,
     };
+    use ovenspring_core::output::Scale;
     use ovenspring_core::step::{Check, Document, Step};
     use serde_json::json;
 
     use super::{
-        IssueRecord, TreeIndex, answers_each_filed_finding, exception_request, refs_of,
-        remove_in_own_folder,
+        IssueRecord, TreeIndex, answers_each_filed_finding, exception_request, prd_request,
+        refs_of, remove_in_own_folder,
     };
 
     /// An issue the lead has for `cause`, with two send-backs of the Design Doc, three of its
@@ -2395,6 +2423,25 @@ mod tests {
                 "{correction:?} {check:?}"
             );
         }
+    }
+
+    // Behavior: the PRD request names every `prdUpdates` path; a Large issue also writes its own
+    //     PRD, and with no update it only writes it.
+    #[test]
+    fn prd_request_text_names_every_prd_to_update() {
+        let two = ["docs/prd/export-prd.md", "docs/prd/oven-spring-prd.md"].map(String::from);
+        assert_eq!(
+            prd_request("ACME-1", Some(Scale::Large), &two),
+            "Write the PRD of ACME-1, and update these existing PRDs for what ACME-1 changes in the behavior they state: docs/prd/export-prd.md, docs/prd/oven-spring-prd.md."
+        );
+        assert_eq!(
+            prd_request("ACME-1", Some(Scale::Medium), &two),
+            "Update these existing PRDs for what ACME-1 changes in the behavior they state: docs/prd/export-prd.md, docs/prd/oven-spring-prd.md."
+        );
+        assert_eq!(
+            prd_request("ACME-1", Some(Scale::Large), &[]),
+            "Write the PRD of ACME-1."
+        );
     }
 
     // Security review S002: the task folder can be swapped for a link after the daemon listed it.

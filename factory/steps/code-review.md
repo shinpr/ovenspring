@@ -14,7 +14,7 @@ Verify by reading the changed code and tests. Running tests and quality checks i
 
 ## Inputs
 
-- **governingDocuments**: One or more Design Docs, or the resolved Work Plan when the caller has no Design Doc, as a list of document paths
+- **governingDocuments**: The PRDs the issue writes or updates, when it has them, and one or more Design Docs, or the resolved Work Plan when the caller has no Design Doc, as a list of document paths
 - **implementationFiles**: The implementation, test, schema, build, deployment, and runtime-configuration artifacts whose changes this review judges: the complete change, or one review unit of it
 - **Work Plan and task scope**: Use when supplied to identify the execution and review boundaries
 - **prior_feedback** (optional): Array of `{ id, disposition, reason?, evidence }` with the executor's judgment of each finding

@@ -169,12 +169,16 @@ fn spec_samples() -> Samples {
                 json!({"convergence": {"outcome": "o"}, "structuralScale": "unresolved",
                        "decision": "close", "evidence": "src/a.ts:3 already does it"}),
                 json!({"convergence": {"outcome": "o"}, "structuralScale": "medium", "decision": "ask", "question": "q"}),
+                json!({"scopeEvidence": {}, "costEvidence": {}, "convergence": {"outcome": "o"},
+                       "structuralScale": "small", "decision": "proceed", "prdUpdates": ["docs/prd/x.md", "docs/prd/y.md"]}),
             ],
             vec![
                 json!({"convergence": {"outcome": "o"}, "structuralScale": "small", "decision": "close"}),
                 json!({"convergence": {"outcome": "o"}, "structuralScale": "small", "decision": "ask"}),
                 json!({"convergence": {"outcome": ""}, "structuralScale": "small", "decision": "proceed"}),
                 json!({"decision": "proceed", "outcome": "o"}),
+                json!({"scopeEvidence": {}, "costEvidence": {}, "convergence": {"outcome": "o"},
+                       "structuralScale": "small", "decision": "proceed", "prdUpdates": "docs/prd/x.md"}),
             ],
         ),
         (
@@ -193,6 +197,8 @@ fn spec_samples() -> Samples {
             "prd",
             {
                 let (mut good, _) = document("PRD");
+                good[0] = json!({"status": "completed", "documentType": "PRD",
+                                 "paths": ["docs/prd/acme-130-prd.md", "docs/prd/product-wide-prd.md"]});
                 good.push(json!({"status": "completed", "question": "Should archived orders be exported?"}));
                 good
             },

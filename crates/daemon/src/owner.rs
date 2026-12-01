@@ -13,6 +13,7 @@ use ovenspring_integrations::channel::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::fs::File;
 use std::sync::{Arc, PoisonError};
 
 use crate::app::{App, READY_WAIT};
@@ -290,12 +291,8 @@ impl Daemon {
                     self.event(&json!({"event": "channel-error", "decision": d.id, "error": e.0}))?;
                 }
                 let attached = match self.document_of(&d) {
-                    Ok(Some((name, content))) => self
-                        .services
-                        .channel
-                        .attach(&m, &name, &content)
-                        .map_err(|e| e.0),
-                    Ok(None) => Ok(()),
+                    Ok(files) if files.is_empty() => Ok(()),
+                    Ok(files) => self.services.channel.attach(&m, &files).map_err(|e| e.0),
                     Err(e) => Err(e.to_string()),
                 };
                 if let Err(e) = attached {
@@ -309,38 +306,55 @@ impl Daemon {
         }
     }
 
-    /// The document a PRD or design approval asks about, as its file name and content
-    /// in the issue's worktree, so the owner reads what they approve.
-    fn document_of(&self, d: &DecisionRecord) -> Result<Option<(String, String)>, DaemonError> {
+    /// The documents a PRD or design approval asks about, each as its file name and content in
+    /// the issue's worktree, so the owner reads what they approve: every PRD the issue writes or
+    /// updates, or the Design Doc. A PRD is read from the file that was confirmed under the
+    /// worktree's `docs/prd/`.
+    fn document_of(&self, d: &DecisionRecord) -> Result<Vec<(String, String)>, DaemonError> {
         let Some(key) = d.issue.as_deref() else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let Some(record) = self.issue(key)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let path = match d.kind {
-            DecisionKind::Prd => match record.output(Step::Prd) {
-                Some(StepOutput::Document(doc)) => doc.path,
-                _ => None,
-            },
-            DecisionKind::Design => record.design_path(),
+        let files: Vec<(String, File)> = match d.kind {
+            DecisionKind::Prd => record
+                .prd_paths(Step::Prd)
+                .into_iter()
+                .map(|path| {
+                    let file = self.store.open_prd(key, &path)?;
+                    Ok((path, file))
+                })
+                .collect::<Result<_, StoreError>>()?,
+            DecisionKind::Design => record
+                .design_path()
+                .map(|path| {
+                    let file = self.worktree_of(key).join(&path);
+                    let open = File::open(&file).map_err(StoreError::io(&file))?;
+                    Ok::<_, StoreError>((path, open))
+                })
+                .transpose()?
+                .into_iter()
+                .collect(),
             DecisionKind::Sprint
             | DecisionKind::Spec
             | DecisionKind::Prototype
             | DecisionKind::Merge
             | DecisionKind::Review
             | DecisionKind::Recovery
-            | DecisionKind::Stopped => None,
+            | DecisionKind::Stopped => Vec::new(),
         };
-        let Some(path) = path else {
-            return Ok(None);
-        };
-        let file = self.worktree_of(key).join(&path);
-        let content = std::fs::read_to_string(&file).map_err(StoreError::io(&file))?;
-        let name = std::path::Path::new(&path)
-            .file_name()
-            .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-        Ok(Some((name, content)))
+        files
+            .into_iter()
+            .map(|(path, file)| {
+                let content =
+                    std::io::read_to_string(file).map_err(StoreError::io(path.as_ref()))?;
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                Ok((name, content))
+            })
+            .collect()
     }
 
     /// Sends each decision not yet delivered, and posts the ready-to-merge message of each wait
@@ -452,7 +466,7 @@ impl Daemon {
                 DecisionKind::Prd,
                 None,
                 vec![],
-                "The requirements of this issue are written down and reviewed; the PRD is attached in this thread. Approve them for the work to go on, or reply with what to change.".to_owned(),
+                "The requirements of this issue are written down and reviewed; each PRD it writes or updates is attached in this thread. Approve them for the work to go on, or reply with what to change.".to_owned(),
             ),
             Stage::AwaitingApproval {
                 of: Approve::Prototype,

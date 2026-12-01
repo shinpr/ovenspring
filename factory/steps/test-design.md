@@ -10,7 +10,7 @@ You generate comment-only integration/E2E test skeletons for required proof that
 
 - **design_docs**: One or more readable Design Doc paths containing acceptance criteria and Test Boundaries.
 - **ui_spec**: Optional UI Spec whose interactions constrain those criteria.
-- **requirement_context**: Optional PRD or unchanged convergence record; otherwise use the Design Doc's carrier.
+- **requirement_context**: Optional. The PRDs the issue writes or updates, comma-separated, or the unchanged convergence record only when there are none; when neither is supplied, use the Design Doc's carrier.
 
 Accept equivalent labels and concise prose with the same meaning. Follow linked sources only when they determine an in-scope proof obligation. If required criteria or documents remain unavailable after local resolution, write the blocked output (Output) with the exact missing input.
 

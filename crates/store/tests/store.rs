@@ -245,3 +245,115 @@ fn an_appended_line_starts_its_own_line_after_a_part_left_with_no_newline() {
         "{\"event\":\"first\"}\n{\"event\":\"cu\n{\"event\":\"after\"}\n"
     );
 }
+
+/// A store whose issue `ACME-142` has a worktree holding `docs/prd/ACME-142-prd.md`, and a file
+/// outside that worktree.
+fn store_with_prd() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("state")).unwrap();
+    let prd = store.worktree("ACME-142").join("docs/prd");
+    std::fs::create_dir_all(&prd).unwrap();
+    std::fs::write(prd.join("ACME-142-prd.md"), "# PRD\n").unwrap();
+    std::fs::write(dir.path().join("x.md"), "outside\n").unwrap();
+    (dir, store)
+}
+
+#[test]
+fn a_prd_file_under_the_worktrees_docs_prd_is_accepted() {
+    let (_dir, store) = store_with_prd();
+    let file = store
+        .open_prd("ACME-142", "docs/prd/ACME-142-prd.md")
+        .unwrap();
+    assert_eq!(std::io::read_to_string(file).unwrap(), "# PRD\n");
+}
+
+#[test]
+fn a_prd_path_that_climbs_out_of_docs_prd_is_refused() {
+    let (_dir, store) = store_with_prd();
+    let m = refused_path(store.open_prd("ACME-142", "../x.md"));
+    assert!(m.contains("../x.md"), "{m}");
+    let m = refused_path(store.open_prd("ACME-142", "docs/prd/../../../../x.md"));
+    assert!(m.contains("docs/prd/../../../../x.md"), "{m}");
+}
+
+#[test]
+fn a_missing_prd_file_is_refused() {
+    let (_dir, store) = store_with_prd();
+    let m = refused_path(store.open_prd("ACME-142", "docs/prd/missing.md"));
+    assert!(m.contains("docs/prd/missing.md"), "{m}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_docs_prd_to_a_file_outside_it_is_refused() {
+    let (dir, store) = store_with_prd();
+    let prd = store.worktree("ACME-142").join("docs/prd");
+    std::os::unix::fs::symlink(dir.path().join("x.md"), prd.join("linked.md")).unwrap();
+    let m = refused_path(store.open_prd("ACME-142", "docs/prd/linked.md"));
+    assert!(m.contains("docs/prd/linked.md"), "{m}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prd_reached_through_a_docs_prd_linked_out_of_the_worktree_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("state")).unwrap();
+    let elsewhere = dir.path().join("elsewhere/docs/prd");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("ACME-142-prd.md"), "# PRD\n").unwrap();
+    let docs = store.worktree("ACME-142").join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, docs.join("prd")).unwrap();
+
+    let m = refused_path(store.open_prd("ACME-142", "docs/prd/ACME-142-prd.md"));
+    assert!(m.contains("docs/prd/ACME-142-prd.md"), "{m}");
+}
+
+fn refused_path(r: Result<std::fs::File, StoreError>) -> String {
+    match r {
+        Err(StoreError::Refused(m)) => m,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_completed_prd_output_naming_a_path_outside_docs_prd_is_refused_and_named() {
+    let (_dir, store) = store_with_prd();
+    let name = "20261121-120400-prd-ACME-142";
+    let path = file(&store, name, (Role::Lead, "prd"), Status::Doing);
+    std::fs::write(
+        store.output_path(name),
+        r#"{"status": "completed", "documentType": "PRD", "paths": ["docs/prd/ACME-142-prd.md", "../x.md"]}"#,
+    )
+    .unwrap();
+
+    let m = refused(set(&store, &path, &[("status", "done")], name));
+    assert!(m.contains("../x.md"), "{m}");
+    assert_eq!(store.read_item(&path).unwrap().front.status, Status::Doing);
+
+    std::fs::write(
+        store.output_path(name),
+        r#"{"status": "completed", "documentType": "PRD", "paths": ["docs/prd/ACME-142-prd.md"]}"#,
+    )
+    .unwrap();
+    let item = set(&store, &path, &[("status", "done")], name).unwrap();
+    assert_eq!(item.front.status, Status::Done);
+}
+
+#[test]
+fn a_proceeding_requirements_output_whose_prd_updates_reach_outside_docs_prd_is_refused_and_named()
+{
+    let (_dir, store) = store_with_prd();
+    let name = "20261121-120400-requirements-ACME-142";
+    let path = file(&store, name, (Role::Lead, "requirements"), Status::Doing);
+    std::fs::write(
+        store.output_path(name),
+        r#"{"convergence": {"outcome": "o"}, "structuralScale": "medium", "decision": "proceed",
+            "prdUpdates": ["docs/prd/ACME-142-prd.md", "docs/design/x.md"]}"#,
+    )
+    .unwrap();
+
+    let m = refused(set(&store, &path, &[("status", "done")], name));
+    assert!(m.contains("docs/design/x.md"), "{m}");
+    assert_eq!(store.read_item(&path).unwrap().front.status, Status::Doing);
+}

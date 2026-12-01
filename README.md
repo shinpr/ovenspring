@@ -38,7 +38,7 @@ Beyond the goal, these decisions reach you in Slack:
 - product behavior that nothing in the repository decides
 - a design that adds an external connection or changes infrastructure, CI, the database schema, or a contract used outside the repository
 - a prototype of a new screen
-- the PRD of an issue that contains several independently valuable outcomes
+- the PRDs an issue writes or updates, when it contains several independently valuable outcomes or changes behavior existing PRDs state
 - the merge of a change in a category you hold for yourself
 - a recovery step that needs more than the agents are allowed to do
 
