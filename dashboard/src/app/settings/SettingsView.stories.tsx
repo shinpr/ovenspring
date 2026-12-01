@@ -299,9 +299,11 @@ export const PersonReviewsMissingParts: Story = {
 export const PersonReviewsRefusals: Story = {
   args: {
     section: 'merging',
-    // Not one of the product's categories, so only the response can make the form refuse it.
-    settings: { ...withPersonReviews({}), factoryCategories: ['example-category'] },
-    save: fn<Save>(async () => ({ person_reviews: 'The kinds of change could not be used.' })),
+    settings: withPersonReviews({}),
+    save: fn<Save>(async () => ({
+      person_reviews:
+        "`schema`: give it a name of your own; the factory's own categories are held by path.",
+    })),
   },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
@@ -313,14 +315,12 @@ export const PersonReviewsRefusals: Story = {
     const descriptionHint = 'The changes it covers, such as how customers are charged or refunded.'
     const missingDescription =
       'The description is missing. Describe which changes this kind covers.'
-    const reserved =
-      "`example-category`: give it a name of your own; the factory's own categories are held by path."
 
     await userEvent.click(canvas.getByRole('button', { name: 'Change Changes a person reviews' }))
     const entered = [
       ['   ', 'How people sign in'],
       ['refunds', ''],
-      ['example-category', 'How the factory is set up'],
+      ['schema', 'How orders are stored'],
       ['Refunds', 'How refunds are shown'],
       ['refunds ', 'How refunds are paid'],
     ] as const
@@ -339,7 +339,7 @@ export const PersonReviewsRefusals: Story = {
     for (const [n, name, description] of [
       [1, 'The name is missing. Enter a name for this kind of change.', ''],
       [2, '', missingDescription],
-      [3, reserved, ''],
+      [3, '', ''],
       [4, '', ''],
       [5, 'Another kind already has this name. Enter a different name.', ''],
     ] as const) {
@@ -355,7 +355,7 @@ export const PersonReviewsRefusals: Story = {
     await userEvent.click(add())
     for (const [n, value, name, description] of [
       [1, 'refunds', '', missingDescription],
-      [2, 'example-category', reserved, ''],
+      [2, 'schema', '', ''],
       [3, 'Refunds', '', ''],
       [4, '', '', ''],
     ] as const) {
@@ -368,12 +368,10 @@ export const PersonReviewsRefusals: Story = {
     await expect(canvas.queryByRole('alert')).toBeNull()
 
     await userEvent.type(descriptionOf(1), 'How refunds are paid')
-    await userEvent.clear(nameOf(2))
-    await userEvent.type(nameOf(2), 'setup')
     await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
 
     await expect(await canvas.findByRole('alert')).toHaveTextContent(
-      'The kinds of change could not be used.'
+      "`schema`: give it a name of your own; the factory's own categories are held by path."
     )
     await expect(args.save).toHaveBeenCalledOnce()
     await expect(args.save).toHaveBeenCalledWith(
@@ -381,7 +379,7 @@ export const PersonReviewsRefusals: Story = {
       expect.objectContaining({
         personReviews: {
           refunds: 'How refunds are paid',
-          setup: 'How the factory is set up',
+          schema: 'How orders are stored',
           Refunds: 'How refunds are shown',
         },
       })
@@ -389,7 +387,7 @@ export const PersonReviewsRefusals: Story = {
     await expect(canvas.getAllByRole('group')).toHaveLength(4)
     for (const [n, name, description] of [
       [1, 'refunds', 'How refunds are paid'],
-      [2, 'setup', 'How the factory is set up'],
+      [2, 'schema', 'How orders are stored'],
       [3, 'Refunds', 'How refunds are shown'],
       [4, '', ''],
     ] as const) {

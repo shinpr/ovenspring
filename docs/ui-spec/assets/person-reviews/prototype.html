@@ -92,7 +92,6 @@ textarea.control{resize:vertical}
       <option value="first">Adding the first kind</option>
       <option value="missing">A name missing, and a description missing</option>
       <option value="same">Two kinds with the same name</option>
-      <option value="reserved">A name the factory already uses</option>
       <option value="left">Left Merging with an unsaved change</option>
     </select>
   </label>
@@ -116,7 +115,6 @@ textarea.control{resize:vertical}
 <script>
 const ROW = 'Changes a person reviews'
 const SECTIONS = {connections:'Connections', agents:'Agents', merging:'Merging', safety:'Safety and limits', product:'Running the product'}
-const RESERVED = ['schema', 'external-connection', 'infrastructure', 'ci', 'external-contract', 'factory-configuration']
 const SAMPLE = [
   {name:'payments', description:'How customers are charged or refunded'},
   {name:'sign-in', description:'How people sign in, and how long they stay signed in'},
@@ -144,8 +142,6 @@ function check(kinds) {
   for (const kind of kinds) {
     if (kind.name === '') {
       found[`name-${kind.id}`] = 'The name is missing. Enter a name for this kind of change.'
-    } else if (RESERVED.includes(kind.name)) {
-      found[`name-${kind.id}`] = `\`${kind.name}\`: give it a name of your own; the factory's own categories are held by path.`
     } else if (names.has(kind.name)) {
       found[`name-${kind.id}`] = 'Another kind already has this name. Enter a different name.'
     }
@@ -318,7 +314,6 @@ $('subnav').addEventListener('click', (event) => {
 const REFUSED = {
   missing: [['payments', ''], ['', 'How people sign in, and how long they stay signed in']],
   same: [['payments', 'How customers are charged or refunded'], ['payments', 'How prices and discounts are calculated']],
-  reserved: [['schema', 'Changes to how orders are stored']],
 }
 function show(state) {
   saved = state === 'none' || state === 'first' ? [] : SAMPLE.map((k) => ({...k}))

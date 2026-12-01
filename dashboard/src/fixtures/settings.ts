@@ -33,14 +33,6 @@ export const settings: Settings = {
     { kind: 'action', text: 'approving a pull request' },
     { kind: 'action', text: "GitHub's merge and review endpoints" },
   ],
-  factoryCategories: [
-    'schema',
-    'external-connection',
-    'infrastructure',
-    'ci',
-    'external-contract',
-    'factory-configuration',
-  ],
   held: [
     { credential: 'slack-bot-token', ending: 'Q7mT' },
     { credential: 'slack-app-token', ending: 'c2Vb' },

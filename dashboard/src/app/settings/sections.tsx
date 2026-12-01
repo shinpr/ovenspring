@@ -687,7 +687,6 @@ function PersonReviews({ settings, save }: SectionProps) {
           : 'The ready-to-merge message names each, so you know where to look.'
       }
       saved={config.person_reviews}
-      factoryCategories={settings.factoryCategories}
       onSave={(personReviews) => save('general', general(config, { personReviews }))}
     />
   )

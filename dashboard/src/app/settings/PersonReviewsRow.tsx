@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import type { Approval, Config } from '../../api/types.gen.ts'
+import type { Config } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import { controlClass, Field } from '../../components/Field/Field.tsx'
 import { type Reasons, SettingRow } from '../../components/SettingRow/SettingRow.tsx'
@@ -35,15 +35,12 @@ const nameKey = (id: number): string => `name-${id}`
 const descriptionKey = (id: number): string => `description-${id}`
 
 /** Why each of the trimmed `kinds` cannot be saved, by the key of the field it is about. */
-function refusals(kinds: readonly Kind[], factoryCategories: readonly Approval[]): Reasons {
+function refusals(kinds: readonly Kind[]): Reasons {
   const found: Record<string, string> = {}
   const names = new Set<string>()
   for (const { id, name, description } of kinds) {
     if (name === '') {
       found[nameKey(id)] = 'The name is missing. Enter a name for this kind of change.'
-    } else if (factoryCategories.includes(name)) {
-      found[nameKey(id)] =
-        `\`${name}\`: give it a name of your own; the factory's own categories are held by path.`
     } else if (names.has(name)) {
       found[nameKey(id)] = 'Another kind already has this name. Enter a different name.'
     }
@@ -111,13 +108,11 @@ interface Props {
   /** What naming a kind changes, in one line. */
   what: string
   saved: Kinds
-  /** The names the owner's kinds cannot use. */
-  factoryCategories: readonly Approval[]
   onSave: (kinds: Kinds) => Promise<Reasons>
 }
 
 /** The kinds of change a person reviews, each with its name and what it covers. */
-export function PersonReviewsRow({ what, saved, factoryCategories, onSave }: Props) {
+export function PersonReviewsRow({ what, saved, onSave }: Props) {
   const [draft, setDraft] = useState<Draft>({ next: 0, kinds: [] })
   const groups = useRef<HTMLDivElement>(null)
   const addButton = useRef<HTMLButtonElement>(null)
@@ -162,7 +157,7 @@ export function PersonReviewsRow({ what, saved, factoryCategories, onSave }: Pro
             description: description.trim(),
           }))
           .filter(({ name, description }) => name !== '' || description !== '')
-        const refused = refusals(kinds, factoryCategories)
+        const refused = refusals(kinds)
         return Object.keys(refused).length > 0
           ? refused
           : onSave(Object.fromEntries(kinds.map((k) => [k.name, k.description])))

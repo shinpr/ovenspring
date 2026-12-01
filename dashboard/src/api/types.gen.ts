@@ -648,11 +648,7 @@ problem: string | null,
 /**
  * What no agent runs, whatever the owner sets.
  */
-alwaysDenied: Array<Shown>, 
-/**
- * The factory's own category names, which the owner's kinds of change cannot use.
- */
-factoryCategories: Array<Approval>, held: Array<HeldCredential>, mcp: Array<Available>, 
+alwaysDenied: Array<Shown>, held: Array<HeldCredential>, mcp: Array<Available>, 
 /**
  * This folder's `origin` on GitHub, as `owner/name`.
  */
