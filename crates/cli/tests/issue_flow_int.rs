@@ -635,6 +635,36 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
     );
 }
 
+/// The issue worktree with the implementation ready for its quality commit.
+fn worktree_with_implementation(
+    env: &Env,
+    daemon: &ovenspring_daemon::Daemon,
+    key: &str,
+    source: &str,
+) -> PathBuf {
+    let worktree = ovenspring_daemon::worktree::ensure(
+        &env.repo,
+        daemon.store(),
+        key,
+        &daemon.config().repo.base_branch,
+    )
+    .unwrap();
+    std::fs::create_dir_all(worktree.join("src")).unwrap();
+    std::fs::write(worktree.join("src").join(source), "export\n").unwrap();
+    worktree
+}
+
+/// A small issue whose reviewed implementation is ready to publish as a pull request.
+fn begin_at_first_push(env: &Env, daemon: &mut ovenspring_daemon::Daemon, key: &str, title: &str) {
+    let worktree = worktree_with_implementation(env, daemon, key, &format!("{key}.ts"));
+    support::commit_all(&worktree, title);
+    let mut record = support::new_issue(key, title, vec![]);
+    record.last_commit = Some(git(&worktree, &["rev-parse", "HEAD"]));
+    record.flow.scale = Some(ovenspring_core::output::Scale::Small);
+    record.flow.stage = Stage::Pushing;
+    daemon.begin_issue(&record).unwrap();
+}
+
 // AC: "When the factory completes a post-implementation review round, the system shall show its
 //     number and the count of findings it hands to correction." (docs/design/
 //     events-and-error-notices-design.md § Acceptance Criteria > Events page; PRD AC-076). Design
@@ -654,43 +684,35 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
     let key = "ACME-130";
     let env = Env::new();
     env.configure("");
-    let mut script = designed(key, &[], &[("T1", "none")]);
     let resolved = |ids: &[&str]| -> Value {
         ids.iter()
             .map(|id| json!({"id": id, "prior_disposition": "apply", "status": "resolved", "evidence": "src/export.ts"}))
             .collect()
     };
-    script.insert(
-        format!("code-review@{key}"),
-        json!([
+    env.script_agents(&json!({
+        "quality": [quality_pass()],
+        "code-review": [
             {"output": {"verdict": "needs-improvement", "findings": [
                 {"id": "F001", "location": "src/export.ts:1", "description": "The last page is lost."},
                 {"id": "F002", "location": "src/export.ts:2", "description": "The header is missing."}]},
              "verdict": "findings"},
             {"output": {"verdict": "pass", "findings": [], "prior_feedback_reconciliation": resolved(&["F001", "F002"])},
              "verdict": "pass"}
-        ]),
-    );
-    script.insert(
-        format!("security-review@{key}"),
-        json!([
+        ],
+        "security-review": [
             {"wait": true, "output": {"status": "needs_revision", "findings": [
                 {"id": "F001", "location": "src/export.ts:3", "description": "The file name is not escaped."}]},
              "verdict": "findings"},
             {"output": {"status": "pass", "findings": [], "prior_feedback_reconciliation": resolved(&["F001"])},
              "verdict": "pass"}
-        ]),
-    );
-    script.insert(
-        format!("review-response@{key}"),
-        json!([{"change": {"path": "src/export.ts", "content": "fixed\n"},
+        ],
+        "review-response": [{"change": {"path": "src/export.ts", "content": "fixed\n"},
                 "output": {"status": "completed", "taskName": "round", "changeSummary": "Fix the export", "requiresTestReview": false,
                            "dispositions": [
                                {"id": "F001", "review": "code-review/1", "disposition": "apply", "reason": "AC 1 exports every page"},
                                {"id": "F002", "review": "code-review/1", "disposition": "apply", "reason": "AC 1 names the columns"},
-                               {"id": "F001", "review": "security-review", "disposition": "apply", "reason": "AC 2 names the file"}]}}]),
-    );
-    env.script_agents(&Value::Object(script));
+                               {"id": "F001", "review": "security-review", "disposition": "apply", "reason": "AC 2 names the file"}]}}]
+    }));
     env.tracker_issue(key, "Export orders", "Export every order.");
     let mut d = daemon(
         &env,
@@ -709,8 +731,13 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
             .collect()
     };
 
-    d.begin_issue(&support::new_issue(key, "Export orders", vec![]))
-        .unwrap();
+    worktree_with_implementation(&env, &d, key, "export.ts");
+    let mut record = support::new_issue(key, "Export orders", vec![]);
+    record.flow.scale = Some(ovenspring_core::output::Scale::Medium);
+    record.flow.stage = Stage::Committing {
+        after: ovenspring_core::flow::CommitPoint::Quality,
+    };
+    d.begin_issue(&record).unwrap();
     let held = env
         .fake_bin
         .parent()
@@ -1187,18 +1214,14 @@ fn the_lead_is_told_which_checks_failed_when_the_ci_fix_is_held() {
     assert!(!item.contains("test ("), "{item}");
 }
 
-/// ACME-123 and ACME-124 pass every step, except that ACME-123's review response applies its
-/// comment and the fix is committed and pushed.
+/// ACME-123 applies its reviewer's comment and passes quality before the second push.
 fn approval_script() -> Value {
-    let mut script = straight("ACME-123");
-    script.extend(straight("ACME-124"));
-    script.insert(
-        "review-response@ACME-123".into(),
-        json!([{"change": {"path": "src/ACME-123.ts", "content": "refunds\n"},
-                "output": {"status": "completed", "taskName": "comments", "changeSummary": "Count refunds in the total", "requiresTestReview": false,
-                           "dispositions": [{"id": "$COMMENT_1", "disposition": "apply", "reason": "the total must count refunds (AC 1)"}]}}]),
-    );
-    Value::Object(script)
+    json!({
+        "review-response@ACME-123": [{"change": {"path": "src/ACME-123.ts", "content": "refunds\n"},
+            "output": {"status": "completed", "taskName": "comments", "changeSummary": "Count refunds in the total", "requiresTestReview": false,
+                       "dispositions": [{"id": "$COMMENT_1", "disposition": "apply", "reason": "the total must count refunds (AC 1)"}]}}],
+        "quality@ACME-123": [quality_pass()]
+    })
 }
 
 /// Branch rules requiring `test` and one approval, dismissing stale approvals; on ACME-123
@@ -1316,14 +1339,8 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
         ),
     );
 
-    d.begin_issue(&support::new_issue(
-        "ACME-123",
-        "Export order history",
-        vec![],
-    ))
-    .unwrap();
-    d.begin_issue(&support::new_issue("ACME-124", "Import orders", vec![]))
-        .unwrap();
+    begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
+    begin_at_first_push(&env, &mut d, "ACME-124", "Import orders");
     // Whichever order the two land in, ACME-124's merge does not push ACME-123 again, so the
     // approvals given below stay on the head they were given for.
     run_until(
@@ -2566,15 +2583,18 @@ fn comments_script() -> serde_json::Map<String, Value> {
     let mut script = straight("ACME-160");
     script.insert(
         "review-response@ACME-160".into(),
-        json!([
-            {"change": {"path": "src/ACME-160.ts", "content": "refunds\n"},
-             "output": {"status": "completed", "taskName": "comments", "changeSummary": "Subtract refunds",
-                        "requiresTestReview": false, "dispositions": [
-                            {"id": "$COMMENT_1", "disposition": "apply", "reason": "the total must subtract refunds"},
-                            {"id": "$COMMENT_2", "disposition": "decline", "reason": "archived orders widen the outcome"}]}}
-        ]),
+        json!([refund_comment_judgment()]),
     );
     script
+}
+
+fn refund_comment_judgment() -> Value {
+    json!({"change": {"path": "src/ACME-160.ts", "content": "refunds\n"},
+         "output": {"status": "completed", "taskName": "comments", "changeSummary": "Subtract refunds",
+                    "requiresTestReview": false, "dispositions": [
+                        {"id": "$COMMENT_1", "disposition": "apply", "reason": "the total must subtract refunds"},
+                        {"id": "$COMMENT_2", "disposition": "decline", "reason": "archived orders widen the outcome"}]}}
+    )
 }
 
 /// A GitHub whose pull request for ACME-160 gets two comments from a writer and one from a reader.
@@ -2981,9 +3001,11 @@ fn retried_test_review(
 ) {
     const P: &str = "docs/ACME-160-person.md";
     let env = Env::new();
-    let Value::Object(mut script) = stub_repair_with_a_test_review_script() else {
-        unreachable!()
-    };
+    let mut script = comments_script();
+    script.insert(
+        "quality@ACME-160".into(),
+        json!([quality_pass(), refund_stub(), quality_pass()]),
+    );
     script.insert(
         "implement@ACME-160".into(),
         json!([
@@ -3052,50 +3074,38 @@ fn retried_test_review(
     check(&active_item(&d, Step::TestReview), &worktree);
 }
 
+fn refund_stub() -> Value {
+    json!({"output": {"status": "stub_detected", "incompleteImplementations": [
+        {"file": "src/ACME-160.ts", "reason": "refunds are a placeholder"}]}})
+}
+
 /// ACME-160's comment correction whose `quality` finds a stub: the redone `implement` changes a
 /// test and asks for a test review, whose finding the executor applies before the recheck passes.
 fn stub_repair_with_a_test_review_script() -> Value {
-    let mut script = comments_script();
-    script.insert(
-        "quality@ACME-160".into(),
-        json!([quality_pass(),
-               {"output": {"status": "stub_detected", "incompleteImplementations": [
-                   {"file": "src/ACME-160.ts", "reason": "refunds are a placeholder"}]}},
-               quality_pass()]),
-    );
-    script.insert(
-        "implement@ACME-160".into(),
-        json!([
-            support::scripts::implement_run("src/ACME-160.ts"),
+    json!({
+        "quality": [refund_stub(), quality_pass()],
+        "implement": [
             {"change": {"path": "tests/ACME-160_int.rs", "content": "asserts refunds\n"},
              "output": {"status": "completed", "taskName": "refunds", "changeSummary": "Complete refunds",
                         "testsAdded": ["tests/ACME-160_int.rs"], "requiresTestReview": true,
                         "newTestsPassed": true}}
-        ]),
-    );
-    script.insert(
-        "test-review@ACME-160".into(),
-        json!([
+        ],
+        "test-review": [
             {"output": {"status": "needs_revision", "testFiles": ["tests/ACME-160_int.rs"],
                         "reviewBasis": "skeleton", "qualityIssues": [
                             {"id": "T001", "description": "The refund case asserts nothing."}]}},
             {"output": {"status": "pass", "testFiles": ["tests/ACME-160_int.rs"], "reviewBasis": "skeleton",
                         "prior_feedback_reconciliation": [
                             {"id": "T001", "prior_disposition": "apply", "status": "resolved", "evidence": "asserted"}]}}
-        ]),
-    );
-    let comments_response = script["review-response@ACME-160"][0].clone();
-    script.insert(
-        "review-response@ACME-160".into(),
-        json!([
-            comments_response,
+        ],
+        "review-response": [
+            refund_comment_judgment(),
             {"change": {"path": "tests/ACME-160_int.rs", "content": "asserts the refunded total\n"},
              "output": {"status": "completed", "taskName": "tests", "changeSummary": "Assert the refund",
                         "requiresTestReview": false, "dispositions": [
                             {"id": "T001", "disposition": "apply", "reason": "the case must assert"}]}}
-        ]),
-    );
-    Value::Object(script)
+        ]
+    })
 }
 
 /// The test review's finding reaches the executor apart from the comments, its recheck gets the
@@ -3164,11 +3174,13 @@ fn assert_the_test_review_finding_stays_apart_from_the_comments(env: &Env) {
 #[test]
 fn comments_corrected_through_a_stub_repair_are_pushed_and_answered_without_a_review_round() {
     let env = Env::new();
-    let gh = run_acme_160(
-        &env,
-        &stub_repair_with_a_test_review_script(),
-        github_commenting_on_acme_160(&env),
-    );
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&stub_repair_with_a_test_review_script());
+    let gh = Arc::new(github_commenting_on_acme_160(&env));
+    let mut d = acme_160_daemon(&env, &gh);
+    begin_at_first_push(&env, &mut d, "ACME-160", "Order totals");
+    run_until(&mut d, 60, |_| {}, |_| gh.replies().len() == 2);
 
     // No review round between the comments' acceptance and the push.
     let events = env.events();
@@ -3190,7 +3202,12 @@ fn comments_corrected_through_a_stub_repair_are_pushed_and_answered_without_a_re
     assert!(reviews.is_empty(), "{reviews:?}");
 
     assert_the_test_review_finding_stays_apart_from_the_comments(&env);
-    assert_answered_after_the_push_of(&env, &gh, &applying_commit(&env));
+    let pushed_head = git(
+        &env.origin,
+        &["rev-parse", "refs/heads/ovenspring/ACME-160"],
+    );
+    assert_eq!(pushed_head, applying_commit(&env));
+    assert_answered_after_the_push_of(&env, &gh, &pushed_head);
 }
 
 // AC: AC-022 "answered in its thread with the commit that applied it"; GH-17, the owner's
