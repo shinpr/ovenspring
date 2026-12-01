@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use ovenspring_core::flow::{ChangeRequestCheck, Corrected, Filing, IssueState, Stage};
+use ovenspring_core::flow::{Corrected, Filing, IssueState, Stage};
 use ovenspring_core::output::{
     CheckResult, CorrectionOwner, Disposition, FindingDisposition, Review, StepOutput, output_key,
 };
@@ -61,7 +61,7 @@ pub(crate) fn comment_correction_purpose(
     {
         return None;
     }
-    let check_filed = flow.change_request_check == Some(ChangeRequestCheck::Filed);
+    let check_filed = flow.change_request_check_filed();
     if step == Step::ReviewResponse {
         Some(if check_filed {
             CommentCorrectionPurpose::ChangeRequestResponse
@@ -307,10 +307,7 @@ fn corrected_checks(record: &IssueRecord) -> Vec<String> {
             .union(&flow.round.maintained)
             .map(|r| String::from(*r))
             .collect(),
-        Some(Corrected::PrComments)
-            if comment_correction_purpose(flow, Step::ReviewResponse)
-                == Some(CommentCorrectionPurpose::ChangeRequestResponse) =>
-        {
+        Some(Corrected::PrComments) if flow.change_request_check_filed() => {
             vec![COMMENTS_CHECK.to_owned()]
         }
         Some(Corrected::PrComments) => vec![COMMENTS.to_owned()],

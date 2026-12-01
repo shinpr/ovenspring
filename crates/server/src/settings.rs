@@ -421,8 +421,7 @@ pub(crate) fn save(
     state(context)
 }
 
-/// Publish the two files under the writer lock. A restart can use this connection once both
-/// writes succeeded, or once a failed save restored the previous pair and its original marker.
+/// Under the writer lock, keep a two-file update pending until the verified pair is on disk.
 fn save_pair(
     context: &Context,
     pair: PendingConnection,
@@ -431,22 +430,26 @@ fn save_pair(
 ) -> Result<(), String> {
     let previous =
         pending_connections(&context.store).unwrap_or_else(|_| PendingConnections::all());
+    let verified = previous.with(pair, false);
+    let Some((old, next)) = changed else {
+        write_config(&context.repo, config)?;
+        if verified != previous {
+            verified.write(&context.store)?;
+        }
+        return Ok(());
+    };
     previous.with(pair, true).write(&context.store)?;
-    if let Some((_, next)) = changed
-        && let Err(e) = credentials::write(&context.credentials, next)
-    {
+    if let Err(e) = credentials::write(&context.credentials, next) {
         previous.write(&context.store)?;
         return Err(e.to_string());
     }
     if let Err(error) = write_config(&context.repo, config) {
-        if let Some((old, _)) = changed {
-            credentials::write(&context.credentials, old)
-                .map_err(|e| format!("{error}; restoring the previous credentials failed: {e}"))?;
-        }
+        credentials::write(&context.credentials, old)
+            .map_err(|e| format!("{error}; restoring the previous credentials failed: {e}"))?;
         previous.write(&context.store)?;
         return Err(error);
     }
-    previous.with(pair, false).write(&context.store)
+    verified.write(&context.store)
 }
 
 /// The general, tracker and Slack sections connect the factory to a service: they are checked the
@@ -591,6 +594,17 @@ mod tests {
         };
         let config_text = || std::fs::read_to_string(repo.join(".ovenspring/config.toml")).unwrap();
 
+        // A filter-only edit needs no write access to the connection marker.
+        let marker_tmp = context
+            .store
+            .root()
+            .join(PENDING_CONNECTIONS)
+            .with_extension("tmp");
+        std::fs::create_dir(&marker_tmp).unwrap();
+        assert!(
+            PendingConnections::all().write(&context.store).is_err(),
+            "the fixture must prevent a real connection marker write"
+        );
         let saved = save_filter(" scripts/issue-filter ");
         assert_eq!(
             saved.config.tracker.filter.as_deref(),
@@ -601,10 +615,15 @@ mod tests {
             Some("scripts/issue-filter")
         );
 
+        std::fs::remove_dir(marker_tmp).unwrap();
+        PendingConnections::all().write(&context.store).unwrap();
         let cleared = save_filter("  ");
         assert_eq!(cleared.config.tracker.filter, None);
         assert_eq!(Config::read(&repo).unwrap().tracker.filter, None);
         assert!(!config_text().contains("filter"), "{}", config_text());
+        let pending = pending_connections(&context.store).unwrap();
+        assert!(!pending.tracker());
+        assert!(pending.slack());
     }
 
     // AC: docs/design/escalation-design.md § Integration Verification Points, item 9 (PRD AC-083).

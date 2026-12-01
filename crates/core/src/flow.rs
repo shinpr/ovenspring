@@ -584,6 +584,11 @@ impl From<SavedIssueState> for IssueState {
 }
 
 impl IssueState {
+    /// Whether the once-only review of a PR comment correction has been filed.
+    pub fn change_request_check_filed(&self) -> bool {
+        self.change_request_check == Some(ChangeRequestCheck::Filed)
+    }
+
     /// An author runs again for applied findings, or a check rechecks after a correction.
     pub fn correcting(&self) -> bool {
         self.check.is_some() || self.correction.is_some()
@@ -1271,9 +1276,7 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> 
     if let Some(result) = output.check_result() {
         return match step.check() {
             Some(check) => checked(s, check, result, limits),
-            None if step == Step::CodeReview
-                && s.change_request_check == Some(ChangeRequestCheck::Filed) =>
-            {
+            None if step == Step::CodeReview && s.change_request_check_filed() => {
                 join_approvals(s, output);
                 correction_reviewed(s, result, limits)
             }
@@ -2171,7 +2174,7 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
         // The comment correction's check runs again, with the same inputs; it is not the round's.
         Cause::Step {
             step: Step::CodeReview,
-        } if s.change_request_check == Some(ChangeRequestCheck::Filed) => run(s, Step::CodeReview),
+        } if s.change_request_check_filed() => run(s, Step::CodeReview),
         Cause::Step {
             step: step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview),
         }

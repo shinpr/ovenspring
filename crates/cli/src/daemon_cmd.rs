@@ -335,8 +335,8 @@ impl RunningFactory {
     }
 
     fn refresh(&mut self, repo: &Path, credentials: &Path) -> Result<()> {
-        self.daemon.reload_settings()?;
         let held = ovenspring_store::credentials::read(credentials)?;
+        self.daemon.reload_settings()?;
         let connections = connection_inputs(self.daemon.config(), &held);
         let pending = pending_or_withheld(self.daemon.store());
         if self.inputs != connections || self.pending != pending {
@@ -580,7 +580,7 @@ owners = ["U0123456789"]
     }
 
     #[test]
-    fn refresh_builds_clients_with_the_new_credentials_and_the_newly_loaded_settings() {
+    fn refresh_applies_new_settings_only_after_credentials_can_be_read() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         let file = repo.join(CONFIG_FILE);
@@ -608,10 +608,15 @@ owners = ["U0123456789"]
         held.slack.bot_token = Some("new-slack".into());
         settings.slack.channel = "C9999999999".into();
         settings.tracker.team = Some("NEW".into());
-        ovenspring_store::credentials::write(&credentials, &held).unwrap();
         fs::write(file, settings.to_toml().unwrap()).unwrap();
+        fs::write(&credentials, "[slack").unwrap();
+        assert!(factory.refresh(&repo, &credentials).is_err());
+        assert_eq!(factory.daemon.config().slack.channel, "C0123456789");
+
+        ovenspring_store::credentials::write(&credentials, &held).unwrap();
         factory.refresh(&repo, &credentials).unwrap();
 
+        assert_eq!(factory.daemon.config().slack.channel, "C9999999999");
         assert!(!Arc::ptr_eq(
             &tracker_before,
             &factory.active.tracker.unwrap().client
