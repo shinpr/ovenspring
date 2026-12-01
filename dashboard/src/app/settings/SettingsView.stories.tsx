@@ -300,10 +300,7 @@ export const PersonReviewsRefusals: Story = {
   args: {
     section: 'merging',
     settings: withPersonReviews({}),
-    save: fn<Save>(async () => ({
-      person_reviews:
-        "`schema`: give it a name of your own; the factory's own categories are held by path.",
-    })),
+    save: fn<Save>(async () => ({ person_reviews: 'These kinds cannot be saved.' })),
   },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
@@ -320,7 +317,6 @@ export const PersonReviewsRefusals: Story = {
     const entered = [
       ['   ', 'How people sign in'],
       ['refunds', ''],
-      ['schema', 'How orders are stored'],
       ['Refunds', 'How refunds are shown'],
       ['refunds ', 'How refunds are paid'],
     ] as const
@@ -340,8 +336,7 @@ export const PersonReviewsRefusals: Story = {
       [1, 'The name is missing. Enter a name for this kind of change.', ''],
       [2, '', missingDescription],
       [3, '', ''],
-      [4, '', ''],
-      [5, 'Another kind already has this name. Enter a different name.', ''],
+      [4, 'Another kind already has this name. Enter a different name.', ''],
     ] as const) {
       await expect(nameOf(n)).toHaveAccessibleDescription(`${nameHint} ${name}`.trim())
       await expect(descriptionOf(n)).toHaveAccessibleDescription(
@@ -351,13 +346,12 @@ export const PersonReviewsRefusals: Story = {
     await expect(args.save).not.toHaveBeenCalled()
 
     await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 1' }))
-    await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 4' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Remove kind 3' }))
     await userEvent.click(add())
     for (const [n, value, name, description] of [
       [1, 'refunds', '', missingDescription],
-      [2, 'schema', '', ''],
-      [3, 'Refunds', '', ''],
-      [4, '', '', ''],
+      [2, 'Refunds', '', ''],
+      [3, '', '', ''],
     ] as const) {
       await expect(nameOf(n)).toHaveValue(value)
       await expect(nameOf(n)).toHaveAccessibleDescription(`${nameHint} ${name}`.trim())
@@ -370,26 +364,22 @@ export const PersonReviewsRefusals: Story = {
     await userEvent.type(descriptionOf(1), 'How refunds are paid')
     await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
 
-    await expect(await canvas.findByRole('alert')).toHaveTextContent(
-      "`schema`: give it a name of your own; the factory's own categories are held by path."
-    )
+    await expect(await canvas.findByRole('alert')).toHaveTextContent('These kinds cannot be saved.')
     await expect(args.save).toHaveBeenCalledOnce()
     await expect(args.save).toHaveBeenCalledWith(
       'general',
       expect.objectContaining({
         personReviews: {
           refunds: 'How refunds are paid',
-          schema: 'How orders are stored',
           Refunds: 'How refunds are shown',
         },
       })
     )
-    await expect(canvas.getAllByRole('group')).toHaveLength(4)
+    await expect(canvas.getAllByRole('group')).toHaveLength(3)
     for (const [n, name, description] of [
       [1, 'refunds', 'How refunds are paid'],
-      [2, 'schema', 'How orders are stored'],
-      [3, 'Refunds', 'How refunds are shown'],
-      [4, '', ''],
+      [2, 'Refunds', 'How refunds are shown'],
+      [3, '', ''],
     ] as const) {
       await expect(nameOf(n)).toHaveValue(name)
       await expect(nameOf(n)).toBeValid()
