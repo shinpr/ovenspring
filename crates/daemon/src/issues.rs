@@ -2289,7 +2289,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        IssueRecord, TreeIndex, answers_each_filed_finding, exception_request, held_step, refs_of,
+        IssueRecord, TreeIndex, answers_each_filed_finding, exception_request, refs_of,
         remove_in_own_folder,
     };
 
@@ -2313,51 +2313,29 @@ mod tests {
     }
 
     // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
-    // Behavior: a step is held -> the lead's request names the work, its count and the step, and
-    //     for fix-ci the failed checks, under either cause; each asks for the question.
+    // Behavior: a task's correction, or a CI fix past its limit, is held -> the lead's request
+    //     names the work, its count and the step, and asks for the question.
     #[test]
     fn the_request_of_a_held_step_names_the_work_its_count_and_the_step() {
-        let sent_back = |step| Cause::SentBack { step };
-        let checks = ["test (https://ci.test/1)".to_owned()];
-        for (cause, work, failed, named) in [
+        for (cause, work, named) in [
             (
-                sent_back(Step::Design),
-                Work::Document(Document::Design),
-                &[][..],
-                ["the Design Doc is now 2", "`design`"],
-            ),
-            (
-                sent_back(Step::ReviewResponse),
+                Cause::SentBack {
+                    step: Step::ReviewResponse,
+                },
                 Work::Task(0),
-                &[],
                 [
                     "plans/tasks/ACME-1-task-01.md is now 3",
                     "`review-response`",
                 ],
             ),
             (
-                sent_back(Step::FixCi),
-                Work::Change,
-                &checks,
-                [
-                    "the finished change is now 4",
-                    "`fix-ci`, for these failed checks: test (https://ci.test/1)",
-                ],
-            ),
-            (
                 Cause::Step { step: Step::FixCi },
                 Work::Change,
-                &checks,
-                [
-                    "the finished change is now 4",
-                    "`fix-ci`, for these failed checks: test (https://ci.test/1)",
-                ],
+                ["the finished change is now 4", "`fix-ci`"],
             ),
         ] {
             let record = with_the_lead(cause, OwnersWord::Awaited { work });
-            // What `request_text` looks the failed checks up by.
-            assert_eq!(held_step(&record) == Some(Step::FixCi), !failed.is_empty());
-            let request = exception_request(&record, failed);
+            let request = exception_request(&record, &[]);
             for words in named.into_iter().chain(["ACME-1", "choose `ask`"]) {
                 assert!(request.contains(words), "{words}: {request}");
             }
@@ -2383,28 +2361,11 @@ mod tests {
                 .outputs
                 .insert("exception".into(), output.display().to_string());
 
-            assert_eq!(held_step(&record), None);
             let request = exception_request(&record, &[]);
             assert!(request.contains("the Design Doc is now 2"), "{request}");
             assert!(request.contains("the lead's `redesign`"), "{request}");
             assert!(request.contains("choose `ask`"), "{request}");
         }
-    }
-
-    // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
-    #[test]
-    fn the_request_after_the_answer_names_the_held_step_that_retry_runs() {
-        let record = with_the_lead(Cause::SentBack { step: Step::Design }, OwnersWord::Given);
-        let request = exception_request(&record, &[]);
-        assert!(
-            request.contains("follow the answer in your refs"),
-            "{request}"
-        );
-        assert!(
-            request.contains("`retry` runs the held step, `design`"),
-            "{request}"
-        );
-        assert!(!request.contains("choose `ask`"), "{request}");
     }
 
     // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.

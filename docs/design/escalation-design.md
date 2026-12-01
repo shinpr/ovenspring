@@ -448,8 +448,8 @@ Each item is the single owner of its claim.
 
 **Daemon tests**
 
-7. **Question, wait and answer** (`issue_flow_int.rs`): with `escalation = 1`, a design review's findings post the lead's question and file no design item, while another issue merges. After a restart, the issue still waits. The answer reaches the lead's next item, and its retry files the design with the findings.
-8. **Inputs** (daemon unit tests): the awaiting request names the work, its count and what is held, with the failed checks for `fix-ci`, both for `SentBack` and for `Step { fix-ci }`. The request after the answer to a `SentBack` hold names the held step. `exception` gets the comments source for a comment batch. `from_bot` is right for bot and people-only batches.
+7. **Question, wait and answer** (`issue_flow_int.rs`): with `escalation = 1`, a design review's findings post the lead's question and file no design item, while another issue merges. After a restart, the issue still waits. The answer reaches the lead's next item, and its retry files the design with the findings. The lead's filed items name the work, its count and the held design, then what retry runs. With `escalation = 1`, the item filed for a CI failure names the check that failed on the pushed head.
+8. **Inputs** (daemon unit tests): the awaiting request names the work, its count and what is held where item 7 does not: a task, `Step { fix-ci }` and a held lead action. `exception` gets the comments source for a comment batch. `from_bot` is right for bot and people-only batches.
 
 **Setting tests**
 

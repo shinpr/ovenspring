@@ -1005,8 +1005,9 @@ fn assert_the_escalation_waits(
     spec[0].id.clone()
 }
 
-/// The lead's second item names the owner's answer, and the design filed after it is given the
-/// finding as the design review returned it.
+/// The lead's first item asks for the question about the held design; its second says what retry
+/// runs and names the owner's answer. The design filed after it is given the finding as the design
+/// review returned it.
 fn assert_the_retry_runs_the_held_design(env: &Env) {
     let steps = filed_steps(env, "ACME-123");
     assert!(
@@ -1014,6 +1015,20 @@ fn assert_the_retry_runs_the_held_design(env: &Env) {
         "{steps:?}"
     );
     let exceptions = filed_items(env, "ACME-123", "exception");
+    for words in [
+        "the Design Doc is now 1",
+        "what was held is the step `design`",
+        "choose `ask`",
+    ] {
+        assert!(exceptions[0].contains(words), "{words}: {}", exceptions[0]);
+    }
+    for words in [
+        "follow the answer in your refs",
+        "`retry` runs the held step, `design`",
+    ] {
+        assert!(exceptions[1].contains(words), "{words}: {}", exceptions[1]);
+    }
+    assert!(!exceptions[1].contains("choose `ask`"), "{}", exceptions[1]);
     let refs = exceptions[1]
         .lines()
         .find_map(|l| l.strip_prefix("refs: "))
@@ -1053,9 +1068,11 @@ fn assert_the_retry_runs_the_held_design(env: &Env) {
 //     before the reply, both before and after the restart: ACME-123 is in `LeadAsking`; one
 //     `design` and one `exception` are filed for it, `exception` last; its one spec decision is
 //     pending with the lead's question, posted once;
-//     after the reply: the second `exception` item's refs name the answer's source, which holds
-//     the owner's words; the step filed after that item is `design`, and its
-//     `correction_findings` hold the finding as the design review returned it.
+//     the first `exception` item names the Design Doc, its count and the held `design`, and asks
+//     for the question;
+//     after the reply: the second `exception` item says that retry runs the held `design`, and its
+//     refs name the answer's source, which holds the owner's words; the step filed after that item
+//     is `design`, and its `correction_findings` hold the finding as the design review returned it.
 // The number reaches the flow from the configuration file, and the wait is read back from the saved
 //     issue record: neither is set on the flow or the record by the test.
 // @lane: integration
@@ -1121,6 +1138,55 @@ fn a_send_back_that_reaches_escalation_waits_across_a_restart_and_runs_after_the
         |_| filed_items(&env, "ACME-123", "design").len() == 2,
     );
     assert_the_retry_runs_the_held_design(&env);
+}
+
+// AC: docs/design/escalation-design.md § Integration Verification Points, item 7.
+// Behavior: `[limits] escalation = 1`; ACME-123's pushed head fails `e2e` and passes `test` -> the
+//     lead's filed item names the held `fix-ci` and the check that failed on that head.
+// @lane: integration
+// @dependency: config, daemon, flow, board, fake agent, FakeGitHub
+#[test]
+fn the_lead_is_told_which_checks_failed_when_the_ci_fix_is_held() {
+    let env = Env::new();
+    env.configure(&format!("{CONFIG}\n[limits]\nescalation = 1\n"));
+    env.add_branch("develop");
+    let mut script = straight("ACME-123");
+    script.insert("exception@ACME-123".into(), json!([{"hang": true}]));
+    env.script_agents(&Value::Object(script));
+    let gh = FakeGitHub::new(
+        env.origin.clone(),
+        BranchRules {
+            required_checks: ["test".to_owned(), "e2e".to_owned()].into(),
+        },
+        fails_first("e2e", &["test"]),
+    );
+    let mut d = daemon(
+        &env,
+        services(
+            Arc::new(gh),
+            Arc::new(RecordingChannel::default()),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| !filed_items(&env, "ACME-123", "exception").is_empty(),
+    );
+
+    let item = &filed_items(&env, "ACME-123", "exception")[0];
+    assert!(
+        item.contains("the step `fix-ci`, for these failed checks: e2e ("),
+        "{item}"
+    );
+    assert!(!item.contains("test ("), "{item}");
 }
 
 /// ACME-123 and ACME-124 pass every step, except that ACME-123's review response applies its

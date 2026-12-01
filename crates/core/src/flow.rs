@@ -5366,24 +5366,28 @@ mod tests {
     // AC: GH-88 (PRD AC-085): nothing the lead returns moves a held send-back.
     #[test]
     fn every_lead_action_becomes_the_question_while_the_owners_answer_is_awaited() {
-        for (before, fact, held, work, _) in results_that_send_work_back() {
-            let s = held_at_three(&before, &fact, work);
-            assert_eq!(s.stage, held_for(held), "{fact:?}");
-            for action in ["retry", "replan", "redesign", "drop", "ask", "recover"] {
-                let (asked, actions) = next(&s, &lead(action), escalation_at(3));
-                assert_eq!(names(&actions), ["AskOwner"], "{action} of {held}");
-                assert_eq!(
-                    asked,
-                    IssueState {
-                        stage: Stage::LeadAsking {
-                            cause: Cause::SentBack { step: held },
-                            resume: None,
-                        },
-                        ..s.clone()
+        let s = IssueState {
+            check: Some(Check::DesignReview),
+            send_backs: send_backs(&[(Document::Design, 3)], &[], 0),
+            owners_word: OwnersWord::Awaited {
+                work: Work::Document(Document::Design),
+            },
+            ..at(held_for(Step::Design))
+        };
+        for action in ["retry", "replan", "redesign", "drop", "ask", "recover"] {
+            let (asked, actions) = next(&s, &lead(action), escalation_at(3));
+            assert_eq!(names(&actions), ["AskOwner"], "{action}");
+            assert_eq!(
+                asked,
+                IssueState {
+                    stage: Stage::LeadAsking {
+                        cause: Cause::SentBack { step: Step::Design },
+                        resume: None,
                     },
-                    "{action} of {held}"
-                );
-            }
+                    ..s.clone()
+                },
+                "{action}"
+            );
         }
     }
 
