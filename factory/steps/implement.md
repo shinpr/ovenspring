@@ -4,6 +4,14 @@
 
 Load and read each skill completely before acting on your item: `ovenspring-coding-principles`, `ovenspring-testing-principles`, `ovenspring-ai-development-guide`, `ovenspring-implementation-approach`, `ovenspring-external-resource-context`.
 
+## Preparation
+
+When your item involves UI code or its tests, read these files before deciding what to change; they hold criteria beyond the required skills:
+
+- `references/frontend.md` in the ovenspring-coding-principles, ovenspring-ai-development-guide, and ovenspring-testing-principles skills
+- the ovenspring-ai-development-guide stack reference for the UI code's stack, when one is listed
+- for UI E2E tests, `references/e2e.md` in the ovenspring-testing-principles skill
+
 ## In the factory
 
 - A pull request comment that its review bot marks optional, such as a nitpick, is declined with that mark as the reason.
@@ -147,7 +155,7 @@ When adopting a pattern or dependency from existing code, apply ovenspring-codin
 
 **When the outcome is already satisfied**: Preserve the implementation and proceed to Operation Verification before writing the output.
 
-Implement the behaviors the task delivers and prove them under ovenspring-testing-principles and the task's Operation Verification Methods. Before writing UI E2E tests, read `references/e2e.md` in the ovenspring-testing-principles skill; it defines the scope and ownership criteria for those tests. Implement and run required integration/E2E tests in the earliest task where their declared proof boundary and dependencies are executable. Preserve generated skeleton paths and repository-required final checks. Replace planning comments with executable tests. Retain only comments that explain a proof constraint the finished test leaves unclear.
+Implement the behaviors the task delivers and prove them under ovenspring-testing-principles and the task's Operation Verification Methods. Implement and run required integration/E2E tests in the earliest task where their declared proof boundary and dependencies are executable. Preserve generated skeleton paths and repository-required final checks. Replace planning comments with executable tests. Retain only comments that explain a proof constraint the finished test leaves unclear.
 
 #### Operation Verification
 - Execute the Operation Verification Methods in the execution instructions
