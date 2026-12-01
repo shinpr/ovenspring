@@ -759,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "run by remote_in_child, which supplies its environment"]
+    #[ignore = "helper run automatically by the Git remote tests in a subprocess with its own environment"]
     fn child_remote_command() {
         let variable = |name| std::env::var(name).unwrap();
         let (repo, url, args) = (

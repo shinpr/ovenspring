@@ -276,7 +276,7 @@ fn selected<T: Copy>(var: &str, all: &[(&str, T)]) -> Vec<T> {
 }
 
 #[test]
-#[ignore = "spends tokens on the real agent CLIs"]
+#[ignore = "manual launch and skill check for real agent CLIs because each run spends tokens"]
 fn p1_p2_real_cli_launches() {
     for cli in selected(
         "OVENSPRING_PROBE_CLIS",
