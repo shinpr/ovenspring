@@ -1,32 +1,34 @@
 # Oven Spring
 
-Oven Spring is a software factory that runs development in your repository. It plans each sprint from your product goal and the open issues in Linear or GitHub Issues, then carries each issue in the sprint through requirements, design, implementation, review, CI and merge with coding agents (Claude Code, Codex or OpenCode).
+Oven Spring is a software factory for your repository. Give it a product goal and the issues already in your tracker, and it proposes a sprint in Slack. Approve it or tell it what to change. Its coding agents then take each issue from requirements through review and merge.
 
-You set where the product is heading and answer, in Slack, the few decisions that need a person. Issues stay as their requesters wrote them. You don't write specs, split the work into tasks or assign it, and no one has to review a pull request before it merges.
+Issues stay as their requesters wrote them. You don't write specs, split the work into tasks or assign it. When something needs a person, such as product behavior nothing in the repository decides or a prototype of a new screen, the question reaches you in Slack.
+
+Only the work that depends on a decision waits for it. In the middle of this sprint, a prototype waits for the owner's approval while one issue is in review and another waits for CI:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/now-dark.png">
   <img src="assets/now-light.png" width="800" alt="The dashboard's Now screen: the product goal, a sprint with 2 of 7 issues ended, a prototype waiting for the owner's approval, two issues in progress, two waiting to start and two done">
 </picture>
 
-Oven Spring takes over the work that usually keeps a person in every loop:
+Oven Spring can merge the exact commit that passed your checks and approvals, or tell you in Slack when a pull request is ready for you to merge. Your CI, branch rules, review bots and reviewers apply to its pull requests as they do to anyone's. It is one executable that runs on your machine, with Linear or GitHub Issues and the agent CLI you already use: Claude Code, Codex or OpenCode.
 
-| What a person usually does | What Oven Spring does instead |
-|---|---|
-| Decides what to work on next | The lead, the agent that plans the work and talks to you, proposes a sprint from the goal and the open issues |
-| Turns an issue into a spec | The lead defines the outcome, the non-goals and each requirement with its source, and asks you only about behavior nothing in the repository decides |
-| Checks the design | A reviewer checks the design against the issue and relevant code, then compares it with existing designs |
-| Reviews the code | Separate code and security reviews, with each finding judged before anything changes |
-| Confirms the behavior works | Your CI, through the base branch's required checks |
-| Decides when to merge | A gate merges the exact commit that passed, and waits for your approval on the kinds of change you named |
-| Steps in when something goes wrong | The lead looks for the cause, then retries, replans, drops the issue or asks you |
-| Improves how the team works | Each sprint review revises the working agreements every agent reads |
+## How a sprint runs
 
-Agents don't decide when their own work merges. The merge gate merges only the commit whose checks passed, with every approval GitHub requires in place. A change to the database schema, infrastructure, CI, external connections or contracts, or any other kind you name, also waits for your approval in Slack. The path rules you set and what the design declares sort changes into the first five. The kinds you name are judged by the design and code reviews. A guard stops the agents' commands that push, merge, approve, or match the commands you deny. [Safeguards](docs/GUIDE.md#safeguards) in the guide has the details.
+The lead, the agent that plans the work and talks to you, proposes a sprint from the goal and the open issues: one purpose, the issues it needs in dependency order, and the key results that will show whether the purpose was reached. You approve it in Slack, or reply and the lead revises it.
 
-The gate trusts the base branch's required checks and adds none of its own. If they include no end-to-end tests, a regression that no other check covers can merge. [Before you start](docs/GUIDE.md#before-you-start) lists what to prepare.
+<img src="assets/slack-sprint-proposal.png" width="800" alt="A sprint proposal in Slack: the goal, the sprint's purpose, three measures of success and three issues in order, approved by the owner">
 
-Oven Spring works with existing repositories. Your CI, branch rules, review bots and reviewers apply to the factory's pull requests as they do to anyone's. It is one executable, and it runs on your machine with the agent CLIs you already use.
+<details>
+<summary>The proposal's thread gives the lead's reasons, down to the files it checked</summary>
+
+<img src="assets/slack-sprint-proposal-thread.png" width="580" alt="The proposal's thread: why this purpose, with the code each issue traces to; why the measures hold however the issues are fixed; and the order of the issues">
+
+</details>
+
+Issues then run in parallel, each on its own branch and worktree. Small changes go straight to implementation. Larger ones get a design, and it is reviewed before any code is written. After implementation, separate code and security reviews run, and for each finding the agent that wrote the code records what it fixed or why it declined the change.
+
+When every issue has ended, the sprint review reaches you in Slack. It judges each key result with its evidence and proposes changes to the working agreements every agent reads, and to the factory's knowledge of your codebase. You reply with what you think, or close the sprint. If the review changes the working agreements or the knowledge, closing the sprint opens a pull request with those changes. Once it merges, the agents read the revised versions in the next sprint, and its proposal follows.
 
 ## What you decide
 
@@ -42,21 +44,11 @@ Beyond the goal, these decisions reach you in Slack:
 - the merge of a change in a category you hold for yourself
 - a recovery step that needs more than the agents are allowed to do
 
-Only the work that depends on a decision waits for it.
+## When work merges
 
-## How a sprint runs
+Agents don't decide when their own work merges. If you let Oven Spring merge, a gate does, and besides the approvals GitHub requires, it waits for yours in Slack on a change to the database schema, infrastructure, CI, external connections or contracts, or any other kind you name. A guard stops the agents' commands that push, merge, approve, or match the commands you deny. [Safeguards](docs/GUIDE.md#safeguards) in the guide has the details.
 
-1. The lead proposes a sprint: one purpose, the issues it needs in dependency order, and the key results that will show whether the purpose was reached. You approve it in Slack, or reply and the lead revises it.
-2. Issues run in parallel, each on its own branch and worktree, and each moves through Requirements, Design, Build, Review and Merge. A small change skips Design. A larger one is designed and reviewed before any code is written, and its design documents merge with the code in the same pull request.
-3. When every issue has ended, you receive the sprint review in Slack. It judges each key result with its evidence and proposes changes to the working agreements and to the factory's knowledge, the notes about the codebase and its environment that the code itself doesn't show. You reply with what you think, or close the sprint, and the next proposal follows.
-
-A sprint proposal as it reaches the owner in Slack:
-
-<img src="assets/slack-sprint-proposal.png" width="800" alt="A sprint proposal in Slack: the goal, the sprint's purpose, three measures of success and three issues in order, approved by the owner">
-
-Its thread gives the lead's reasons, down to the files it checked, and why the one issue that needs the owner's choice goes first:
-
-<img src="assets/slack-sprint-proposal-thread.png" width="580" alt="The proposal's thread: why this purpose, with the code each issue traces to; why the measures hold however the issues are fixed; and the order of the issues">
+The gate trusts the base branch's required checks and adds none of its own. If they include no end-to-end tests, a regression that no other check covers can merge. [Before you start](docs/GUIDE.md#before-you-start) lists what to prepare.
 
 ## Requirements
 
