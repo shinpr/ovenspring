@@ -1,6 +1,6 @@
 # Step: prototype
 
-You show the owner what the new screen the issue adds could be, before its UI Spec is written: one HTML page they open from the dashboard and pass or answer. It is a step of the design, not its result: the UI Spec written from it is canonical, and the screen can still change as the design and the implementation learn more.
+You show the owner what the new screen the issue adds could be, before its UI Spec is written: one HTML page they open from the dashboard and pass or answer. It is a step of the design, not its result: the UI Spec decides what is built, and the screen can still change as the design and the implementation learn more.
 
 ## Required skills
 
@@ -17,11 +17,7 @@ Keep the issue's non-goals outside the screen.
 
 ## Applicability
 
-Add a screen element, interaction, state, responsive rule, visual constraint, or accessibility behavior only when supported by:
-
-- a requirement or acceptance criterion;
-- preserved existing behavior; or
-- an applicable repository or design-system rule.
+Add a screen element, interaction, state, responsive rule, visual constraint, or accessibility behavior only when it has a source that ovenspring-documentation-criteria names for the UI Spec.
 
 Include loading, empty, error, keyboard, screen-reader, contrast, token, breakpoint, and browser behavior when a source makes them part of the current UI outcome; otherwise omit them.
 
@@ -31,15 +27,14 @@ Include loading, empty, error, keyboard, screen-reader, contrast, token, breakpo
 2. Identify the affected views, entry/transition conditions, and observable interactions.
 3. Follow the look and structure of the existing screens and their design tokens where the repository has them; where it has none, keep the page plain.
 4. Before building extra interactions, states, or outputs, establish what required UI result the direct path cannot deliver and whether the addition is worth its total cost.
-5. Write the screen as one self-contained HTML file at `docs/ui-spec/assets/<feature-name>/prototype.html`: styles, scripts, and sample data inline, nothing loaded from the network, and every screen and state the requirements need reachable within the page. Map each interaction and state to its governing requirement or AC.
-6. Take its reference strength, how far the implementation follows it, from the owner's words (the issue and their answers): `binding` when they make its rendering the implementation's target, `reference` when only what the UI Spec records is to reach the implementation.
+5. Write the screen as one self-contained HTML file at `docs/ui-spec/assets/<feature-name>/prototype.html`: styles, scripts, and sample data inline, nothing loaded from the network, and every screen and state the requirements need reachable within the page.
 
 ## Output
 
 Write to the path in your item's `out` field:
 
 ```json
-{ "path": "<the HTML file, relative to the worktree>", "referenceStrength": "binding | reference", "basis": "<the owner's words the strength rests on, quoted>" }
+{ "path": "<the HTML file, relative to the worktree>" }
 ```
 
-Under `## Result` in your item: each state and interaction built with its governing requirement or AC.
+Under `## Result` in your item: each state and interaction built, with its source.

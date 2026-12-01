@@ -203,7 +203,7 @@ test('a cancel form opened for one run does not cancel the next run of the key',
 // @dependency: dashboard app (IssueView, PrototypePage, router), fixture API
 test("a run's prototype page frames that run's copy", async ({ page }) => {
   const sent = await serve(page, {
-    issueRuns: { [S]: { ...dropped, prototype: 'reference' } },
+    issueRuns: { [S]: { ...dropped, prototype: true } },
   })
   await page.goto(`/issues/${K}?sprint=${S}`)
 

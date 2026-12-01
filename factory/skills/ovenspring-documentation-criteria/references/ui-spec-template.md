@@ -19,8 +19,7 @@ The prototype is an **attachment** to this UI Spec. The canonical specification 
 
 - **Attachment path**: [docs/ui-spec/assets/{feature-name}/prototype.html]
 - **Compliance premise**: [e.g., design system compliance, component library usage]
-- **Reference strength**: [`binding` — implementation follows the attachment's rendering except where this document states otherwise | `reference` — only what this document records reaches implementation]
-- **Relationship to canonical spec**: Differences between prototype and this spec are resolved in favor of this document under either strength.
+- **How it is followed**: What this document records follows the prototype's layout, spacing, and on-screen words, except where this document says otherwise.
 
 ## External Resources Used
 
@@ -31,14 +30,6 @@ Lists each external resource this feature depends on with its feature-specific i
 | Design Origin | [feature-specific identifier] | [scope notes] |
 | Design System | [components used in this feature] | [variants, customizations] |
 | Visual Verification Environment | [story names / test paths / page routes] | [how this feature is rendered for review] |
-
-## AC Traceability (Prototype)
-
-Map acceptance criteria to prototype references, preserving existing AC IDs when present. Skip this section if no prototype is provided.
-
-| Criterion ID / Reference | Criterion Summary | Screen / State | Prototype Reference (element ID / path) | Adoption Decision |
-|-------|-----------|----------------|----------------------------------------|-------------------|
-| AC-001 | [EARS AC summary] | [Screen / state name] | [element or file reference] | Adopted / Not adopted |
 
 ## Screen List and Transitions
 
@@ -75,11 +66,11 @@ Add a screen-transition or component-tree Mermaid diagram only when the material
 
 #### State x Display Matrix
 
-The matrix contains one row for each state supported by the requirements, the owner's UI direction, preserved behavior, or repository/design-system rules.
+The matrix contains one row for each state that has a source.
 
-| State | Trigger | Display | Interaction / Recovery | Evidence |
+| State | Trigger | Display | Interaction / Recovery | Source |
 |-------|---------|---------|------------------------|----------|
-| [Applicable state] | [Condition that activates it] | [Rendered outcome] | [Available action or N/A] | [Requirement, UI evidence, or repository rule] |
+| [Applicable state] | [Condition that activates it] | [Rendered outcome] | [Available action or N/A] | [Its source] |
 
 #### Interaction Definition
 

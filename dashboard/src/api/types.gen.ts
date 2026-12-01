@@ -294,9 +294,9 @@ live: boolean,
  */
 begunAt: string, title: string, tracker: string | null, pullRequest: string | null, 
 /**
- * The reference strength of the issue's prototype, once it has one.
+ * The issue has a prototype to open.
  */
-prototype: ReferenceStrength | null, now: Position, 
+prototype: boolean, now: Position, 
 /**
  * What the owner is asked about this issue, while they are.
  */
@@ -515,13 +515,6 @@ since: string | null, wait: Wait | null, ended: Ending | null, endedAt: string |
  * What a preparation turn came to, read from its item as the daemon took it.
  */
 export type Preparation = "unsettled" | "nothing-to-ask" | "told" | "asked";
-
-/**
- * How far the implementation follows a prototype, as the UI Spec records it: `binding`, its
- * rendering is the implementation's target except where the UI Spec differs; `reference`, only
- * what the UI Spec records reaches the implementation.
- */
-export type ReferenceStrength = "binding" | "reference";
 
 export type RepoConfig = { base_branch: string, };
 

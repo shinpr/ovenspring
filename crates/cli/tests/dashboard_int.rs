@@ -1886,11 +1886,11 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
 }
 
 // AC: docs/design/owner-interface-design.md: "When a prototype is ready, its approval message shall
-//     link to the issue's prototype page in the dashboard and state its reference strength and
-//     why; the page shows the lead's HTML in a sandbox without the dashboard's origin (AC-031)"
+//     link to the issue's prototype page in the dashboard and say how far the implementation
+//     follows it; the page shows the lead's HTML in a sandbox without the dashboard's origin (AC-031)"
 // Behavior: an issue's `prototype` output names an HTML file in its worktree ->
 //     `GET /api/v1/issues/<key>/prototype` answers the page under a sandbox policy, and the issue
-//     carries the strength; an output naming a file outside the worktree is not served.
+//     says it has one; an output naming a file outside the worktree is not served.
 // @lane: integration
 // @dependency: dashboard server, history, store
 #[test]
@@ -1908,12 +1908,7 @@ fn a_prototype_is_served_sandboxed_from_its_issue_worktree_only() {
     std::fs::create_dir_all(dash.store.worktree("ACME-131")).unwrap();
     let issue = |key: &str, path: &str| {
         let out = dash.store.root().join(format!("{key}-prototype.json"));
-        std::fs::write(
-            &out,
-            json!({"path": path, "referenceStrength": "reference", "basis": "no design tokens"})
-                .to_string(),
-        )
-        .unwrap();
+        std::fs::write(&out, json!({"path": path}).to_string()).unwrap();
         let mut record = IssueRecord::new(key, "Orders", vec![], support::SPRINT);
         record
             .outputs
@@ -1944,7 +1939,7 @@ fn a_prototype_is_served_sandboxed_from_its_issue_worktree_only() {
         ),
         "the page runs in an opaque origin, away from the dashboard's API"
     );
-    assert_eq!(detail["prototype"], "reference");
+    assert_eq!(detail["prototype"], true);
     assert_eq!(escaped.status, 404, "{}", escaped.body);
 }
 

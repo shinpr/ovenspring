@@ -258,12 +258,7 @@ fn implement_with_page(page: &str) -> Value {
 /// ACME-123's `prototype` output names `PAGE`, as the prototype step leaves it.
 fn name_the_prototype(env: &Env, d: &Daemon) {
     let out = env.state().join("ACME-123-prototype.json");
-    std::fs::write(
-        &out,
-        json!({"path": PAGE, "referenceStrength": "reference", "basis": "No design tokens."})
-            .to_string(),
-    )
-    .unwrap();
+    std::fs::write(&out, json!({"path": PAGE}).to_string()).unwrap();
     let mut record = d.issue("ACME-123").unwrap().unwrap();
     record
         .outputs
@@ -1029,7 +1024,7 @@ fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released()
     );
     let page = dash.get(&format!("/api/v1/issues/ACME-123?sprint={SPRINT}"));
     assert_eq!(page.status, 200, "{}", page.body);
-    assert_eq!(page.json()["prototype"], Value::Null, "{}", page.body);
+    assert_eq!(page.json()["prototype"], false, "{}", page.body);
 }
 
 // AC: `docs/design/issue-record-lifetime-design.md` › Data Contracts › Dashboard API: "prototype
@@ -1077,7 +1072,7 @@ fn a_kept_prototype_the_dashboard_cannot_serve_is_not_offered_on_the_page() {
     );
     let page = dash.get(&format!("/api/v1/issues/ACME-123?sprint={SPRINT}"));
     assert_eq!(page.status, 200, "{}", page.body);
-    assert_eq!(page.json()["prototype"], Value::Null, "{}", page.body);
+    assert_eq!(page.json()["prototype"], false, "{}", page.body);
     assert_eq!(prototype_page(&dash).status, 404);
 }
 

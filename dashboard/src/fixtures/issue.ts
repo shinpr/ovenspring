@@ -10,7 +10,7 @@ export const inReview: IssueDetail = {
   title: 'Search products by their attributes',
   tracker: 'https://linear.app/acme/issue/ACME-141',
   pullRequest: 'https://github.com/acme/shop/pull/88',
-  prototype: null,
+  prototype: false,
   now: {
     section: 'in-progress',
     phase: 'review',

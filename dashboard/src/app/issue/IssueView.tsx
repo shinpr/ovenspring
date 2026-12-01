@@ -378,7 +378,7 @@ export function IssueView({ issue, runs, now, onOpenRun, onDownload, onCancel }:
             {`Pull request #${issue.pullRequest.split('/').pop() ?? ''}`}
           </ExternalLink>
         )}
-        {issue.prototype !== null && <Link to={prototypePath(issue)}>Prototype</Link>}
+        {issue.prototype && <Link to={prototypePath(issue)}>Prototype</Link>}
       </p>
       {cancelable && (
         <CancelPanel

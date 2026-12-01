@@ -216,9 +216,7 @@ fn spec_samples() -> Samples {
         ),
         (
             "prototype",
-            vec![
-                json!({"path": "docs/ui-spec/assets/orders/prototype.html", "referenceStrength": "reference", "basis": "no design tokens in the repository"}),
-            ],
+            vec![json!({"path": "docs/ui-spec/assets/orders/prototype.html"})],
             vec![json!({})],
         ),
         ("ui-analysis", vec![json!({})], vec![json!("text")]),
