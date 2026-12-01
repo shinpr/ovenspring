@@ -788,6 +788,7 @@ export function Safety(props: SectionProps) {
   const [atOnce, setAtOnce] = useState(String(limits.issues_at_once))
   const [review, setReview] = useState(String(limits.review_rounds ?? ''))
   const [fix, setFix] = useState(String(limits.fix_ci_rounds ?? ''))
+  const [escalation, setEscalation] = useState(String(limits.escalation ?? ''))
   const rounds = (v: number | null | undefined) =>
     v == null ? <span className={styles['muted']}>no limit</span> : v
   const saveLimits = (change: Partial<Limits>): Promise<Reasons> =>
@@ -873,6 +874,37 @@ export function Safety(props: SectionProps) {
               )}
             </Field>
           </>
+        )}
+      </SettingRow>
+      <SettingRow
+        name="Escalation"
+        what="When the same work has been sent back this many times, the lead asks you how to proceed, and the issue waits for your answer."
+        summary={limits.escalation ?? <span className={styles['muted']}>off</span>}
+        onOpen={() => setEscalation(String(limits.escalation ?? ''))}
+        onSave={async () => {
+          const n = count(escalation, true)
+          return n === 'invalid'
+            ? { 'limits.escalation': 'Enter a whole number, or leave it empty to turn it off.' }
+            : saveLimits({ escalation: n })
+        }}
+        fields={['limits.escalation']}
+      >
+        {(reasons) => (
+          <Field
+            label="Escalation"
+            hint="1 or more. Empty to turn it off."
+            error={reasons['limits.escalation']}
+          >
+            {(control) => (
+              <input
+                {...control}
+                className={`${controlClass} ${styles['number']}`}
+                inputMode="numeric"
+                value={escalation}
+                onChange={(e) => setEscalation(e.target.value)}
+              />
+            )}
+          </Field>
         )}
       </SettingRow>
     </>

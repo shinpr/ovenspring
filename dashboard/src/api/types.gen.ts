@@ -63,7 +63,7 @@ begunAt: string, };
 /**
  * What the lead's `exception` finds a way past.
  */
-export type Cause = { "cause": "step", step: Step, } | { "cause": "unsettled", step: Step, } | { "cause": "dependency-lost" } | { "cause": "pull-closed" } | { "cause": "push" } | { "cause": "operation", operation: string, };
+export type Cause = { "cause": "step", step: Step, } | { "cause": "unsettled", step: Step, } | { "cause": "sent-back", step: Step, } | { "cause": "dependency-lost" } | { "cause": "pull-closed" } | { "cause": "push" } | { "cause": "operation", operation: string, };
 
 export type Cli = "claude" | "codex" | "opencode";
 
@@ -393,7 +393,12 @@ review_rounds?: number | null,
 /**
  * No limit when unset.
  */
-fix_ci_rounds?: number | null, };
+fix_ci_rounds?: number | null, 
+/**
+ * How many times the same work is sent back before the lead asks the owner, the last one
+ * held for the answer. Off when unset.
+ */
+escalation?: number | null, };
 
 export type MergeBy = "factory" | "owner";
 

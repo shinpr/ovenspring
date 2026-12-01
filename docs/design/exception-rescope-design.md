@@ -23,12 +23,14 @@ A reply to an open question goes directly to the step that asked it, because tha
 ## Acceptance Criteria
 
 - [ ] **When** the lead chooses `rescope` for an issue's exception, the system shall run `requirements` with the owner's answers, and the issue shall go on from its result. No correction, check, review round or refused commit of the earlier work shall carry on.
+- [ ] **While** `Escalation` is set and no owner's answer is awaited, the system shall neither count nor hold a `rescope`.
 
 ## Design
 
 1. **Action**: `ExceptionAction` gains `Rescope` (`"rescope"`). In `flow.rs:after_exception`, it clears `refused` with `Replan` and `Redesign`, then calls `start_over` and `run(s, Step::Requirements)`. `file_step` already gives `requirements` the owner's answers and the issue's outputs, including the lead's note.
-2. **Sprint**: `sprint.rs:after_exception` handles `Rescope` like the other issue-only actions. The sprint exception's request names it with them.
-3. **`exception.md`**: the output shape lists `rescope`, and the actions add: "`rescope`: the requirements are settled again."
+2. **Escalation**: `flow.rs:after_exception` does not count `Rescope`. It takes up requirements the owner changed, and AC-084 excludes corrections the owner asks for. Counting it could hold the owner's own correction, which is not counted when they ask for it in a mention. The flow does not tell these apart from a `rescope` the lead chooses without new words from the owner. While an escalation's answer is awaited, `rescope` becomes the question, like every other action.
+3. **Sprint**: `sprint.rs:after_exception` handles `Rescope` like the other issue-only actions. The sprint exception's request names it with them.
+4. **`exception.md`**: the output shape lists `rescope`, and the actions add: "`rescope`: the requirements are settled again."
 
 Reply routes, conversations and `factory/rules.md` do not change.
 
@@ -46,6 +48,7 @@ One change. It also adds `rescope` to the exception actions in `docs/design/fact
 ## Verification Strategy
 
 - **Flow**: add `rescope` to `the_leads_way_forward_takes_the_issue_to_the_level_it_names`, which owns where each action leads. A separate test starts with a correction, check, review round and refused commit, and checks that none carries on.
+- **Escalation**, flow: at 1, `rescope` runs `requirements` with nothing counted. The existing test of every action while the answer is awaited includes `rescope`.
 - **Integration**: one test follows GH-88. With an approved PRD, `scope-check` asks, the owner replies in the question's thread, and the step ends `blocked`. The lead chooses `rescope`. `requirements` receives the reply and names the PRD to update, and the owner is asked to approve the updated PRD.
 - **Real launches**: with a GH-88-shaped answer, `scope-check` ends `blocked`, and the lead then chooses `rescope`. Scripted agents cannot show these choices.
 - The checks in `.github/workflows/ci.yml` pass.

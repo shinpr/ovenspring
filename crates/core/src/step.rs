@@ -303,7 +303,8 @@ impl Step {
 }
 
 /// A document an author step writes and its checks review.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Document {
     Prd,
     UiSpec,

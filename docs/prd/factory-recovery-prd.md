@@ -28,6 +28,13 @@ All requirements below are `desired-future`.
   - AC-037: When an agent CLI fails because its provider is overloaded, the factory retries it a bounded number of times; any other failure pauses the factory and tells the owner the cause and how to resume.
   - AC-039: When the factory restarts, steps that were running run again, and an implementation step first checks whether its done condition already holds; the factory keeps track of the pull requests it opened.
 
+- [ ] **Escalate work that keeps being sent back** (source: the owner's answers on GH-88)
+  - AC-083: The owner can set `Escalation` under Settings › Safety and limits, separately from Round limits: the number of send-backs at which the same work is escalated to them. It takes a whole number of 1 or more and is off until the owner sets it; while it is off, nothing is escalated because of it.
+  - AC-084: Within an issue, each document (such as the design or the plan), each task, and the finished change, including its CI fixes, has its own count. A count goes up when a review's findings or a CI failure send that work back, or when the lead has it redone or a step on it run again. Corrections the owner or other people ask for are not counted. The lead's retry, replan or redesign never restarts a count. When a new plan replaces the tasks, the new tasks start from zero; the replan adds to the plan's count, and a redesign adds to the design's, even when a code review led to it.
+  - AC-085: When a send-back makes a count reach the `Escalation` number, then that send-back is not carried out: the lead tells the owner in Slack where the issue stands and asks how to proceed, and the issue waits for the owner's answer while unrelated work continues. For example, at 3, the third send-back is escalated. The lead can still ask the owner earlier.
+  - AC-086: When the owner answers an escalation, then the lead follows the answer and all of that issue's counts start again from zero. Carrying out the answer is not counted. The same number applies after the restart: at 3, the third send-back of the same work after it is escalated.
+  - AC-087: Round limits keep their own counts, and reaching one still goes to the lead (AC-036). If the lead then sends the work back, that send-back is counted (AC-084). When a round limit and the `Escalation` number are reached at once, the owner is asked (AC-085).
+
 - [ ] **Recover or cancel blocked work**
   - AC-062: The factory never stops silently. When an issue or the sprint cannot go on, the lead takes it as an exception and finds the way forward; when the way out is the owner's, the owner learns what happened and what would resume it. While one issue or the sprint is stopped, every unrelated piece of work keeps going.
   - AC-063: Whatever a person does outside the factory, such as merging or closing a pull request, pushing to its branch or repairing the environment, the factory reads the current state of the repository and the pull request, and continues the normal flow from there.
@@ -43,6 +50,12 @@ All requirements below are `desired-future`.
 ### Security
 
 - What the factory trusts and runs (decisions, approvals, recovery procedures) is kept where agents' launches are not given access, and the launch hook denies any agent action that names it (AC-064).
+
+## Success Criteria
+
+### Qualitative Metrics
+
+8. With `Escalation` set, when the number of send-backs of the same work reaches it, the owner hears of it in Slack and the issue waits for their answer before that send-back is carried out, both the first time and after the count restarts (AC-085, AC-086; source: the owner's answers on GH-88).
 
 ## Appendix
 

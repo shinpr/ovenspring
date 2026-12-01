@@ -152,6 +152,8 @@ export function problemWords(cause: Failure): string {
   switch (cause.cause) {
     case 'step':
       return `${STEP_NAME[cause.step]} stopped`
+    case 'sent-back':
+      return 'Escalation reached'
     case 'dependency-lost':
       return 'dependency dropped'
     case 'pull-closed':
@@ -816,6 +818,7 @@ const SETTING: Record<string, string> = {
   'limits.issues_at_once': 'Issues at once',
   'limits.review_rounds': 'Review rounds',
   'limits.fix_ci_rounds': 'CI fixes',
+  'limits.escalation': 'Escalation',
   'repo.base_branch': 'Base branch',
   'merge.by': 'Who merges',
   'tracker.filter': 'The issue filter command',

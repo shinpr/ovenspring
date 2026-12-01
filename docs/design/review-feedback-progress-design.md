@@ -62,7 +62,7 @@ In GH-9 the design review ended with an applied finding maintained twice (`flow.
 
 - FR1: While the lead handles a review that ended with unsettled findings (an applied finding maintained twice, or past the owner's review round limit), the issue page and the overview row show normal in-progress styling and the words "addressing <review name> feedback", naming the reviews that hold the outstanding findings. This covers every review with a round limit: the PRD, UI Spec, decision record, design (including design check), plan, test, code and security reviews. Design comparison is not among them: its author's dispositions end the check and go to commit (`flow.rs:after_judgment`, `check_cleared` → `CommitPoint::DesignSync`), so it never re-reviews and cannot end unsettled. As for any running activity, the overview row and the issue page follow the lead's run, and the issue page names the lead. While that run is not running, neither view follows or names another run: not the review that just finished, a next review already running, or an earlier lead run on the same issue.
 - FR2: When the next review starts, the status shows that review in progress, as it does today.
-- FR3: An exception that is not an unsettled review shows as a failure, exactly as today. This includes a review that was blocked or stuck, a design comparison that fails to run, and every cause that is not a review, such as the CI fix limit.
+- FR3: An exception that is not an unsettled review shows as a failure, exactly as today. This includes a review that was blocked or stuck, a design comparison that fails to run, and every cause that is not a review, such as the CI fix limit or a step held at Escalation (`sent-back`).
 - FR4: A state that needs the owner still shows as "Waiting for you".
 
 #### Non-Functional Requirements
@@ -89,6 +89,7 @@ In GH-9 the design review ended with an applied finding maintained twice (`flow.
 ### Failures and owner input (FR3, FR4)
 
 - [ ] **If** a check result is `blocked`, a review of the round is stuck, a launch is stuck, or any non-review step fails (CI fix limit included), **then** the flow shall record `Cause::Step { step }`. The issue page shall then show "The lead is handling a problem: <Step name> stopped" in `color-fail`, and the overview "▲ Problem: <Step name> stopped", as today.
+- [ ] **If** a result's send-back is held (`factory-core-design.md` § Steps, Escalation), **then** the flow shall record `Cause::SentBack { step }` with the held step. While the lead handles it, the issue page shall show "The lead is handling a problem: Escalation reached" in `color-fail`, and the overview "▲ Problem: Escalation reached". A CI failure that also passes the CI fix limit, and a held action of the lead, keep their own cause and its words.
 - [ ] **If** a stored record or event line holds `{"cause":"step","step":"design-review"}` from before the change, **then** it shall load as `Cause::Step { step: DesignReview }`.
 - [ ] **While** the lead asks the owner after an unsettled review (`Stage::LeadAsking { cause: Unsettled, .. }`), the issue shall be in the "Waiting for you" section.
 
@@ -185,6 +186,7 @@ No Ripple Effect:
 ```
 flow.rs callers 1144/1193/1323/1413 → exception(Unsettled{step}) → Stage::Exception { cause: Unsettled{step}, resume: None }  (round state kept as today)
 other callers                       → step_failed               → Stage::Exception { cause: Step{step},      resume: None }
+send_back, when the step is held    → exception(SentBack{step}) → Stage::Exception { cause: SentBack{step},  resume: None }
         ↓ (issue record, events.jsonl)
 overview.rs position(): in progress and Exception{cause} → problem: Some(cause)   (unchanged)
                         in progress                      → feedback: flow.feedback()  (round state → review steps)
@@ -215,7 +217,7 @@ dashboard: failure(p) !== null → existing failure branch (problemWords)
   - `activityWords(p)` returns `Addressing ${reviewNames(p.feedback)} feedback` when `p.problem?.cause === 'unsettled'`. Each name is `STEP_NAME[step]` with its first letter lowercased, unless its first word is "PRD" or "UI". With several names, every name but the last drops its trailing " review", joined with " and " ("code and security review"). `reviewNames` stays private to the module.
   - `agentAtWork(p: Position)` is true for an unsettled cause, or for an activity outside `FACTORYS_OWN`. The lead's exception run is an agent at work.
   - `statusRun(p: Position, runs: readonly LaunchRow[]): LaunchRow | undefined`, beside `agentAtWork`, doc comment "The run the status names." When `p.problem?.cause === 'unsettled'`, it returns `runs.find(r => r.result === 'running' && r.step === 'exception')`, with no fallback. Otherwise it returns `runs.find(r => r.result === 'running') ?? runs[0]`, today's NowPage choice with its comment "a run that ended just now is the one its activity named". It is the one place that knows which run a status names, and both follow consumers below call it.
-  - `problemWords(cause: Failure)` keeps its arms. It has no `'unsettled'` arm because the type excludes it.
+  - `problemWords(cause: Failure)` keeps its arms, and its `'sent-back'` arm returns "Escalation reached". It has no `'unsettled'` arm because the type excludes it.
 
 #### Follow (`dashboard/src/app/now/NowPage.tsx`, `dashboard/src/app/issue/IssueView.tsx`)
 - **Responsibility**: the overview row and the issue page open, and the issue page names, the run that the displayed status names.

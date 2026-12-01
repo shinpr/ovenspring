@@ -5,7 +5,7 @@
 //! The steps and their order are the sources' implementation workflow by Structural Scale:
 //! routing that an output fixes is decided here, judgment is a lead launch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -204,6 +204,8 @@ pub enum Cause {
     /// Reviews still had findings when their loop ended: an applied finding maintained twice, or
     /// the owner's round limit.
     Unsettled { step: Step },
+    /// Sending work back to `step` reached Escalation, so the step was held.
+    SentBack { step: Step },
     /// An issue this one depends on was held or dropped.
     DependencyLost,
     /// Someone closed the pull request without merging it.
@@ -218,7 +220,9 @@ pub enum Cause {
 impl fmt::Display for Cause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Cause::Step { step } | Cause::Unsettled { step } => step.fmt(f),
+            Cause::Step { step } | Cause::Unsettled { step } | Cause::SentBack { step } => {
+                step.fmt(f)
+            }
             Cause::DependencyLost => f.write_str("an issue it depends on"),
             Cause::PullClosed => f.write_str("its pull request"),
             Cause::Push => f.write_str("the push"),
@@ -230,6 +234,34 @@ impl fmt::Display for Cause {
 impl Stage {
     pub fn running(step: Step) -> Stage {
         Stage::Running { step }
+    }
+
+    /// What the lead or the owner has the issue for, with the state a stopped daemon operation
+    /// returns to; none in every other stage.
+    fn problem(&self) -> Option<(&Cause, Option<&Stage>)> {
+        match self {
+            Stage::Exception { cause, resume }
+            | Stage::LeadAsking { cause, resume }
+            | Stage::Stopped { cause, resume }
+            | Stage::AwaitingRecovery { cause, resume } => Some((cause, resume.as_deref())),
+            Stage::Queued
+            | Stage::Running { .. }
+            | Stage::Asking { .. }
+            | Stage::AwaitingApproval { .. }
+            | Stage::Reviewing
+            | Stage::Committing { .. }
+            | Stage::Pushing
+            | Stage::Ci
+            | Stage::WaitingBots
+            | Stage::WaitingReview
+            | Stage::Gate
+            | Stage::BlockedOnGitHub
+            | Stage::HeldForOwner
+            | Stage::ReadyForOwner
+            | Stage::Held
+            | Stage::Merged
+            | Stage::Dropped => None,
+        }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -298,6 +330,62 @@ pub enum ChangeRequestCheck {
 pub struct NewComments {
     /// The finding ids of the batch's comments that belong to a person's Request changes review.
     pub change_requests: BTreeSet<String>,
+    /// The batch holds a configured bot's comment, so it counts as a review that sends work back.
+    pub from_bot: bool,
+}
+
+/// A piece of work whose send-backs are counted together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Work {
+    Document(Document),
+    /// A planned task (index into `tasks`).
+    Task(usize),
+    /// The finished change, its CI fixes included.
+    Change,
+}
+
+/// How many times each piece of work was sent back since the last answer to an escalation.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SendBacks {
+    documents: BTreeMap<Document, u32>,
+    tasks: BTreeMap<usize, u32>,
+    change: u32,
+}
+
+impl SendBacks {
+    pub fn of(&self, work: Work) -> u32 {
+        match work {
+            Work::Document(document) => self.documents.get(&document).copied().unwrap_or(0),
+            Work::Task(task) => self.tasks.get(&task).copied().unwrap_or(0),
+            Work::Change => self.change,
+        }
+    }
+
+    /// Adds one to the work's count and returns the new count.
+    fn add(&mut self, work: Work) -> u32 {
+        let count = match work {
+            Work::Document(document) => self.documents.entry(document).or_default(),
+            Work::Task(task) => self.tasks.entry(task).or_default(),
+            Work::Change => &mut self.change,
+        };
+        *count += 1;
+        *count
+    }
+}
+
+/// The owner's part in what the lead does next. `None` in every stage in which neither the lead
+/// nor the owner has the issue for a cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum OwnersWord {
+    /// The lead's send-backs are counted.
+    #[default]
+    None,
+    /// This work's send-back is held until the owner answers.
+    Awaited { work: Work },
+    /// The owner answered: what the lead does next is not counted.
+    Given,
 }
 
 /// Whose findings the step under way receives: the open check's, or else the outer correction's.
@@ -389,6 +477,8 @@ pub struct IssueState {
     /// Cleared by the next successful push.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base_due: bool,
+    pub send_backs: SendBacks,
+    pub owners_word: OwnersWord,
 }
 
 /// `IssueState` as saved by this version or an earlier one, which recorded the correction in
@@ -418,6 +508,10 @@ struct SavedIssueState {
     pr: Option<u64>,
     #[serde(default)]
     base_due: bool,
+    #[serde(default)]
+    send_backs: SendBacks,
+    #[serde(default)]
+    owners_word: OwnersWord,
 }
 
 /// Whose findings an earlier version's correction belonged to. A document check's and a test
@@ -483,6 +577,8 @@ impl From<SavedIssueState> for IssueState {
             fix_ci_round: saved.fix_ci_round,
             pr: saved.pr,
             base_due: saved.base_due,
+            send_backs: saved.send_backs,
+            owners_word: saved.owners_word,
         }
     }
 }
@@ -536,34 +632,14 @@ impl IssueState {
             fix_ci_round: 0,
             pr: None,
             base_due: false,
+            send_backs: SendBacks::default(),
+            owners_word: OwnersWord::None,
         }
     }
 
     /// The state a stopped daemon operation returns to, while the lead or the owner has the issue.
     pub fn resume(&self) -> Option<&Stage> {
-        match &self.stage {
-            Stage::Exception { resume, .. }
-            | Stage::LeadAsking { resume, .. }
-            | Stage::Stopped { resume, .. }
-            | Stage::AwaitingRecovery { resume, .. } => resume.as_deref(),
-            Stage::Queued
-            | Stage::Running { .. }
-            | Stage::Asking { .. }
-            | Stage::AwaitingApproval { .. }
-            | Stage::Reviewing
-            | Stage::Committing { .. }
-            | Stage::Pushing
-            | Stage::Ci
-            | Stage::WaitingBots
-            | Stage::WaitingReview
-            | Stage::Gate
-            | Stage::BlockedOnGitHub
-            | Stage::HeldForOwner
-            | Stage::ReadyForOwner
-            | Stage::Held
-            | Stage::Merged
-            | Stage::Dropped => None,
-        }
+        self.stage.problem().and_then(|(_, resume)| resume)
     }
 }
 
@@ -725,6 +801,8 @@ pub enum Action {
 pub struct Limits {
     pub review_rounds: Option<u32>,
     pub fix_ci_rounds: Option<u32>,
+    /// The number of send-backs at which the same work is escalated to the owner.
+    pub escalation: Option<u32>,
 }
 
 /// Code reviews of one issue that run at once (Post-Implementation Review Units).
@@ -796,6 +874,66 @@ fn run(s: &mut IssueState, step: Step) -> Vec<Action> {
     vec![Action::File(filing(s, step, None))]
 }
 
+/// The piece of work `step` is part of; none for a step that is not an issue's own work.
+fn work_of(s: &IssueState, step: Step) -> Option<Work> {
+    let task = || {
+        s.tasks
+            .get(s.task)
+            .map_or(Work::Change, |_| Work::Task(s.task))
+    };
+    Some(match step {
+        Step::Requirements | Step::Prd | Step::PrdReview => Work::Document(Document::Prd),
+        Step::Prototype | Step::UiAnalysis | Step::UiSpec | Step::UiSpecReview => {
+            Work::Document(Document::UiSpec)
+        }
+        Step::Adr | Step::AdrReview => Work::Document(Document::Adr),
+        Step::CodebaseAnalysis
+        | Step::ScopeCheck
+        | Step::Design
+        | Step::DesignVerify
+        | Step::DesignReview
+        | Step::DesignSync => Work::Document(Document::Design),
+        Step::TestDesign | Step::WorkPlan | Step::PlanReview | Step::Decompose => {
+            Work::Document(Document::WorkPlan)
+        }
+        Step::Implement | Step::TestReview => task(),
+        Step::ReviewResponse if s.check == Some(Check::TestReview) => task(),
+        Step::ReviewResponse
+        | Step::CodeReview
+        | Step::SecurityReview
+        | Step::RerunCheck
+        | Step::Quality
+        | Step::FixCi
+        | Step::MergeBase => Work::Change,
+        Step::Exception
+        | Step::SprintPlan
+        | Step::Facts
+        | Step::SprintReview
+        | Step::AgreementsCheck
+        | Step::Conversation
+        | Step::RunCommands => return None,
+    })
+}
+
+/// Adds a send-back to the work's count. When it reaches Escalation, the owner's answer is
+/// awaited.
+fn reaches_escalation(s: &mut IssueState, work: Work, limits: Limits) -> bool {
+    let count = s.send_backs.add(work);
+    let reached = limits.escalation.is_some_and(|n| count >= n);
+    if reached {
+        s.owners_word = OwnersWord::Awaited { work };
+    }
+    reached
+}
+
+/// Sends work back to `step`, or holds it for the owner.
+fn send_back(s: &mut IssueState, step: Step, limits: Limits) -> Vec<Action> {
+    if work_of(s, step).is_some_and(|work| reaches_escalation(s, work, limits)) {
+        return exception(s, Cause::SentBack { step });
+    }
+    run(s, step)
+}
+
 fn exception(s: &mut IssueState, cause: Cause) -> Vec<Action> {
     to_lead(s, cause, None)
 }
@@ -858,7 +996,7 @@ fn resume(s: &mut IssueState) -> Vec<Action> {
                 cause,
                 resume: None,
             };
-            after_exception(s, ExceptionAction::Retry)
+            carry_out(s, ExceptionAction::Retry)
         }
         Stage::Stopped { cause, .. } => exception(s, cause),
         Stage::Queued
@@ -998,6 +1136,9 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
         | Fact::PullClosed
         | Fact::Stopped { .. } => pull_request(&mut s, fact, limits),
     };
+    if s.stage.problem().is_none() {
+        s.owners_word = OwnersWord::None;
+    }
     (s, actions)
 }
 
@@ -1008,8 +1149,8 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
     let in_exception = matches!(s.stage, Stage::Exception { .. });
     match fact {
         Fact::Done { step, unit, output } if reviewing => match (step, Review::of(*step, *unit)) {
-            (Step::RerunCheck, _) => rerun_checked(s, output),
-            (_, Some(review)) => reviewed(s, review, output),
+            (Step::RerunCheck, _) => rerun_checked(s, output, limits),
+            (_, Some(review)) => reviewed(s, review, output, limits),
             _ => vec![],
         },
         Fact::Done { step, output, .. }
@@ -1022,6 +1163,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
             // empty list is a plan whose work the worktree already holds: its checks follow.
             s.tasks.clone_from(tasks);
             s.units = units.len().max(1);
+            s.send_backs.tasks.clear();
             s.task = 0;
             s.redo.clear();
             s.redoing = false;
@@ -1048,7 +1190,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
                 s.round.stuck = Some(*step);
             }
             s.round.stuck.get_or_insert(*step);
-            round_progress(s)
+            round_progress(s, limits)
         }
         // The lead could not find a way forward either: the way out is the owner's.
         Fact::Stuck { .. } if in_exception => lead_asks(s),
@@ -1087,7 +1229,16 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
 
 fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> Vec<Action> {
     if let Some(result) = output.check_result() {
-        return checked(s, step, output, result);
+        return match step.check() {
+            Some(check) => checked(s, check, result, limits),
+            None if step == Step::CodeReview
+                && s.change_request_check == Some(ChangeRequestCheck::Filed) =>
+            {
+                join_approvals(s, output);
+                correction_reviewed(s, result, limits)
+            }
+            None => vec![],
+        };
     }
     match output {
         StepOutput::Requirements(r) => requirements_done(s, r),
@@ -1115,7 +1266,7 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> 
                 }
             }
         },
-        StepOutput::Exception(e) => after_exception(s, e.action),
+        StepOutput::Exception(e) => after_exception(s, e.action, limits),
         StepOutput::DocumentReview(_)
         | StepOutput::Verifier(_)
         | StepOutput::DesignSync(_)
@@ -1405,28 +1556,16 @@ fn after_commit(s: &mut IssueState, after: CommitPoint, limits: Limits) -> Vec<A
 
 /// A check's result. Findings, and a maintained applied finding, go to the step that wrote what
 /// the check reviewed; a clear check moves on.
-fn checked(
-    s: &mut IssueState,
-    step: Step,
-    output: &StepOutput,
-    result: CheckResult,
-) -> Vec<Action> {
-    let Some(check) = step.check() else {
-        if step == Step::CodeReview && s.change_request_check == Some(ChangeRequestCheck::Filed) {
-            join_approvals(s, output);
-            return correction_reviewed(s, result);
-        }
-        return vec![];
-    };
+fn checked(s: &mut IssueState, check: Check, result: CheckResult, limits: Limits) -> Vec<Action> {
     match result {
-        CheckResult::Blocked => step_failed(s, step),
-        CheckResult::Findings => correct(s, check),
+        CheckResult::Blocked => step_failed(s, check.step()),
+        CheckResult::Findings => correct(s, check, limits),
         CheckResult::MaintainedApply => {
             s.attempts += 1;
             if s.attempts >= 2 {
-                return exception(s, Cause::Unsettled { step });
+                return exception(s, Cause::Unsettled { step: check.step() });
             }
-            correct(s, check)
+            correct(s, check, limits)
         }
         CheckResult::Clear => check_cleared(s, check),
     }
@@ -1435,10 +1574,10 @@ fn checked(
 /// The result of the comment correction's change-request check: a clear check goes on to the
 /// quality run, and a maintained applied finding to the executor, whose judgment of it goes to the
 /// quality run whatever it applies.
-fn correction_reviewed(s: &mut IssueState, result: CheckResult) -> Vec<Action> {
+fn correction_reviewed(s: &mut IssueState, result: CheckResult, limits: Limits) -> Vec<Action> {
     match result {
         CheckResult::Clear => run(s, Step::Quality),
-        CheckResult::MaintainedApply => run(s, Step::ReviewResponse),
+        CheckResult::MaintainedApply => send_back(s, Step::ReviewResponse, limits),
         // A check given prior feedback that reports new findings is unreadable before it gets here.
         CheckResult::Blocked | CheckResult::Findings => step_failed(s, Step::CodeReview),
     }
@@ -1446,12 +1585,13 @@ fn correction_reviewed(s: &mut IssueState, result: CheckResult) -> Vec<Action> {
 
 /// The receiver of the current check's findings, who judges and corrects them: the document's
 /// author, run again in update mode, or the executor.
-fn correct(s: &mut IssueState, check: Check) -> Vec<Action> {
-    run(
+fn correct(s: &mut IssueState, check: Check, limits: Limits) -> Vec<Action> {
+    send_back(
         s,
         check
             .document()
             .map_or(Step::ReviewResponse, Document::step),
+        limits,
     )
 }
 
@@ -1673,7 +1813,12 @@ fn file_rechecks(s: &mut IssueState) -> Vec<Action> {
     actions
 }
 
-fn reviewed(s: &mut IssueState, review: Review, output: &StepOutput) -> Vec<Action> {
+fn reviewed(
+    s: &mut IssueState,
+    review: Review,
+    output: &StepOutput,
+    limits: Limits,
+) -> Vec<Action> {
     if !s.round.pending.remove(&review) {
         return vec![];
     }
@@ -1699,7 +1844,7 @@ fn reviewed(s: &mut IssueState, review: Review, output: &StepOutput) -> Vec<Acti
         let waiting = s.round.queued.remove(0);
         actions.extend(file_reviews(s, vec![waiting]));
     }
-    actions.extend(round_progress(s));
+    actions.extend(round_progress(s, limits));
     actions
 }
 
@@ -1714,7 +1859,7 @@ fn join_approvals(s: &mut IssueState, output: &StepOutput) {
     }
 }
 
-fn rerun_checked(s: &mut IssueState, output: &StepOutput) -> Vec<Action> {
+fn rerun_checked(s: &mut IssueState, output: &StepOutput, limits: Limits) -> Vec<Action> {
     if !s.round.rerun_check {
         return vec![];
     }
@@ -1729,13 +1874,13 @@ fn rerun_checked(s: &mut IssueState, output: &StepOutput) -> Vec<Action> {
         .filter(|review| s.round.passed.remove(review))
         .collect();
     let mut actions = file_reviews(s, reviews);
-    actions.extend(round_progress(s));
+    actions.extend(round_progress(s, limits));
     actions
 }
 
 /// When every review of the round has ended: findings, and a maintained applied finding, to the
 /// executor, or the round is complete.
-fn round_progress(s: &mut IssueState) -> Vec<Action> {
+fn round_progress(s: &mut IssueState, limits: Limits) -> Vec<Action> {
     if !s.round.pending.is_empty() || !s.round.queued.is_empty() || s.round.rerun_check {
         return vec![];
     }
@@ -1746,7 +1891,7 @@ fn round_progress(s: &mut IssueState) -> Vec<Action> {
         number: s.round.number.max(1),
     };
     if !s.round.findings.is_empty() {
-        return [vec![ended], run(s, Step::ReviewResponse)].concat();
+        return [vec![ended], send_back(s, Step::ReviewResponse, limits)].concat();
     }
     if !s.round.maintained.is_empty() {
         s.round.kept += 1;
@@ -1758,7 +1903,7 @@ fn round_progress(s: &mut IssueState) -> Vec<Action> {
                 },
             );
         }
-        return [vec![ended], run(s, Step::ReviewResponse)].concat();
+        return [vec![ended], send_back(s, Step::ReviewResponse, limits)].concat();
     }
     [vec![ended], round_converged(s)].concat()
 }
@@ -1776,7 +1921,13 @@ fn answered(s: &mut IssueState) -> Vec<Action> {
         // stop: the lead takes the same failure again, with the answer.
         Stage::LeadAsking { cause, resume }
         | Stage::AwaitingRecovery { cause, resume }
-        | Stage::Stopped { cause, resume } => to_lead(s, cause, resume),
+        | Stage::Stopped { cause, resume } => {
+            if matches!(s.owners_word, OwnersWord::Awaited { .. }) {
+                s.send_backs = SendBacks::default();
+            }
+            s.owners_word = OwnersWord::Given;
+            to_lead(s, cause, resume)
+        }
         Stage::Asking { step } => run(s, step),
         Stage::AwaitingApproval { of } => match of {
             Approve::Prd => {
@@ -1828,7 +1979,46 @@ fn lead_asks(s: &mut IssueState) -> Vec<Action> {
     vec![Action::AskOwner]
 }
 
-fn after_exception(s: &mut IssueState, action: ExceptionAction) -> Vec<Action> {
+/// The lead's way forward: the question while the owner's answer is awaited, otherwise carried
+/// out. Unless the owner answered, work it sends back is counted, and held when that reaches
+/// Escalation.
+fn after_exception(s: &mut IssueState, action: ExceptionAction, limits: Limits) -> Vec<Action> {
+    match s.owners_word {
+        OwnersWord::Awaited { .. } => lead_asks(s),
+        OwnersWord::Given => carry_out(s, action),
+        OwnersWord::None => {
+            let Stage::Exception { cause, resume } = s.stage.clone() else {
+                return vec![];
+            };
+            let work = match action {
+                ExceptionAction::Replan => Some(Work::Document(Document::WorkPlan)),
+                ExceptionAction::Redesign => Some(Work::Document(Document::Design)),
+                // With a state to return to, it runs a daemon operation again, not a step.
+                ExceptionAction::Retry if resume.is_none() => match cause {
+                    Cause::Step { step } | Cause::Unsettled { step } | Cause::SentBack { step } => {
+                        work_of(s, step)
+                    }
+                    Cause::DependencyLost
+                    | Cause::PullClosed
+                    | Cause::Push
+                    | Cause::Operation { .. } => None,
+                },
+                // `Rescope` takes up requirements the owner changed: a correction they ask for.
+                ExceptionAction::Retry
+                | ExceptionAction::Rescope
+                | ExceptionAction::Drop
+                | ExceptionAction::Ask
+                | ExceptionAction::Recover => None,
+            };
+            if work.is_some_and(|work| reaches_escalation(s, work, limits)) {
+                return to_lead(s, cause, resume);
+            }
+            carry_out(s, action)
+        }
+    }
+}
+
+fn carry_out(s: &mut IssueState, action: ExceptionAction) -> Vec<Action> {
     let Stage::Exception {
         cause: failed,
         resume,
@@ -1973,6 +2163,8 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
             }
             run(s, *step)
         }
+        // What was sent back is still open for the held step, and the CI fix count is kept.
+        Cause::SentBack { step } => run(s, *step),
         // An operation stops the issue with the state to return to, which `Retry` resumes.
         Cause::Operation { .. } => vec![],
     }
@@ -1980,11 +2172,15 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
 
 /// New pull request comments go to the executor to judge, each as a finding, like a review's. A
 /// batch holding a change a person requested owes the check of its correction.
-fn judge_comments(s: &mut IssueState, comments: &NewComments) -> Vec<Action> {
+fn judge_comments(s: &mut IssueState, comments: &NewComments, limits: Limits) -> Vec<Action> {
     s.correction = Some(Correction::PrComments);
     s.change_request_check = (!comments.change_requests.is_empty())
         .then(|| ChangeRequestCheck::Owed(comments.change_requests.clone()));
-    run(s, Step::ReviewResponse)
+    if comments.from_bot {
+        send_back(s, Step::ReviewResponse, limits)
+    } else {
+        run(s, Step::ReviewResponse)
+    }
 }
 
 /// Facts about the pushed branch and its pull request.
@@ -2003,14 +2199,20 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         Fact::ChecksFailed if s.stage == Stage::Ci => {
             s.fix_ci_round += 1;
             if limits.fix_ci_rounds.is_some_and(|l| s.fix_ci_round > l) {
+                // Past its own limit the failure is not sent back, so it counts only when it
+                // reaches Escalation too: the owner is asked then.
+                let next = s.send_backs.of(Work::Change) + 1;
+                if limits.escalation.is_some_and(|n| next >= n) {
+                    reaches_escalation(s, Work::Change, limits);
+                }
                 step_failed(s, Step::FixCi)
             } else {
-                run(s, Step::FixCi)
+                send_back(s, Step::FixCi, limits)
             }
         }
         Fact::BotWaitEnded {
             comments: Some(comments),
-        } if s.stage == Stage::WaitingBots => judge_comments(s, comments),
+        } if s.stage == Stage::WaitingBots => judge_comments(s, comments, limits),
         Fact::BotWaitEnded { comments: None } if s.stage == Stage::WaitingBots => {
             s.stage = Stage::Gate;
             vec![Action::RunGate]
@@ -2025,7 +2227,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
                     | Stage::BlockedOnGitHub
             ) =>
         {
-            judge_comments(s, comments)
+            judge_comments(s, comments, limits)
         }
         Fact::Gate(wait)
             if matches!(
@@ -2932,6 +3134,7 @@ mod tests {
             Limits {
                 review_rounds: Some(0),
                 fix_ci_rounds: None,
+                escalation: None,
             },
         );
         assert_unsettled(&s, "design-review", &["design-review"]);
@@ -3929,6 +4132,7 @@ mod tests {
             Limits {
                 review_rounds: Some(2),
                 fix_ci_rounds: None,
+                escalation: None,
             },
         );
         assert_eq!(names(&actions), ["commit after quality", "exception"]);
@@ -3940,6 +4144,7 @@ mod tests {
         let limit = Limits {
             review_rounds: Some(2),
             fix_ci_rounds: None,
+            escalation: None,
         };
         for (correcting, feedback) in [
             (vec![Review::SecurityReview], vec!["security-review"]),
@@ -4197,6 +4402,7 @@ mod tests {
         let limits = Limits {
             review_rounds: None,
             fix_ci_rounds: Some(1),
+            escalation: None,
         };
         drive(
             at(Stage::Ci),
@@ -4764,6 +4970,7 @@ mod tests {
     fn comments_arrived(change_requests: &[&str]) -> Fact {
         Fact::CommentsArrived(NewComments {
             change_requests: change_requests.iter().map(|&id| id.to_owned()).collect(),
+            from_bot: false,
         })
     }
 
@@ -4870,6 +5077,7 @@ mod tests {
                     Fact::BotWaitEnded {
                         comments: Some(NewComments {
                             change_requests: ["review-301".to_owned()].into(),
+                            from_bot: false,
                         }),
                     },
                     vec!["review-response"],
@@ -5128,5 +5336,529 @@ mod tests {
         assert_eq!(written["base_due"], json!(true));
         let read: IssueState = serde_json::from_value(written).unwrap();
         assert_eq!(read, s);
+    }
+
+    fn escalation_at(number: u32) -> Limits {
+        Limits {
+            escalation: Some(number),
+            ..Limits::default()
+        }
+    }
+
+    fn lead(action: &str) -> Fact {
+        let mut output = json!({"action": action, "note": "n"});
+        if action == "ask" {
+            output["question"] = json!("How do we proceed?");
+        }
+        if action == "recover" {
+            output["procedure"] = json!("git fetch origin");
+            output["summary"] = json!("s");
+        }
+        done("exception", output)
+    }
+
+    fn send_backs(documents: &[(Document, u32)], tasks: &[(usize, u32)], change: u32) -> SendBacks {
+        SendBacks {
+            documents: documents.iter().copied().collect(),
+            tasks: tasks.iter().copied().collect(),
+            change,
+        }
+    }
+
+    fn held_for(step: Step) -> Stage {
+        Stage::Exception {
+            cause: Cause::SentBack { step },
+            resume: None,
+        }
+    }
+
+    /// Each kind of result that sends work back, one fact short of doing so, with the step it
+    /// goes to, the work it counts for and the actions it takes besides filing a step.
+    fn results_that_send_work_back() -> Vec<(IssueState, Fact, Step, Work, Vec<&'static str>)> {
+        vec![
+            (
+                IssueState {
+                    check: Some(Check::DesignReview),
+                    review_round: 1,
+                    ..at(running("design-review"))
+                },
+                doc_issues("design-review"),
+                Step::Design,
+                Work::Document(Document::Design),
+                vec![],
+            ),
+            (
+                IssueState {
+                    tasks: planned_tasks(2),
+                    task: 1,
+                    check: Some(Check::TestReview),
+                    review_round: 1,
+                    ..at(running("test-review"))
+                },
+                done(
+                    "test-review",
+                    json!({"status": "needs_revision", "testFiles": ["a.int.test.ts"],
+                        "reviewBasis": "skeleton", "qualityIssues": [{"id": "T001"}]}),
+                ),
+                Step::ReviewResponse,
+                Work::Task(1),
+                vec![],
+            ),
+            (
+                IssueState {
+                    tasks: planned_tasks(2),
+                    task: 1,
+                    correction: Some(Correction::Round),
+                    round: Round {
+                        number: 1,
+                        pending: [Review::SecurityReview].into(),
+                        findings: [Review::CodeReview { unit: 1 }].into(),
+                        ..Round::default()
+                    },
+                    ..at(Stage::Reviewing)
+                },
+                reviewed("security-review", security_findings()),
+                Step::ReviewResponse,
+                Work::Change,
+                vec!["round 1 ended"],
+            ),
+            (
+                IssueState {
+                    correction: Some(Correction::PrComments),
+                    change_request_check: Some(ChangeRequestCheck::Filed),
+                    ..at(running("code-review"))
+                },
+                correction_checked("review-301", "maintained"),
+                Step::ReviewResponse,
+                Work::Change,
+                vec![],
+            ),
+            (
+                at(Stage::Ci),
+                Fact::ChecksFailed,
+                Step::FixCi,
+                Work::Change,
+                vec![],
+            ),
+            (
+                at(Stage::WaitingBots),
+                Fact::BotWaitEnded {
+                    comments: Some(NewComments {
+                        from_bot: true,
+                        ..NewComments::default()
+                    }),
+                },
+                Step::ReviewResponse,
+                Work::Change,
+                vec![],
+            ),
+        ]
+    }
+
+    /// `before` with other work counted and `fact` the third send-back of `work`: it is held.
+    fn held_at_three(before: &IssueState, fact: &Fact, work: Work) -> IssueState {
+        let mut counts = send_backs(&[(Document::Prd, 2)], &[(0, 1)], 0);
+        counts.add(work);
+        counts.add(work);
+        let s = IssueState {
+            send_backs: counts,
+            ..before.clone()
+        };
+        next(&s, fact, escalation_at(3)).0
+    }
+
+    // AC: GH-88 (PRD AC-085): nothing the lead returns moves a held send-back.
+    #[test]
+    fn every_lead_action_becomes_the_question_while_the_owners_answer_is_awaited() {
+        let s = IssueState {
+            check: Some(Check::DesignReview),
+            send_backs: send_backs(&[(Document::Design, 3)], &[], 0),
+            owners_word: OwnersWord::Awaited {
+                work: Work::Document(Document::Design),
+            },
+            ..at(held_for(Step::Design))
+        };
+        for action in [
+            "retry", "replan", "redesign", "rescope", "drop", "ask", "recover",
+        ] {
+            let (asked, actions) = next(&s, &lead(action), escalation_at(3));
+            assert_eq!(names(&actions), ["AskOwner"], "{action}");
+            assert_eq!(
+                asked,
+                IssueState {
+                    stage: Stage::LeadAsking {
+                        cause: Cause::SentBack { step: Step::Design },
+                        resume: None,
+                    },
+                    ..s.clone()
+                },
+                "{action}"
+            );
+        }
+    }
+
+    // AC: GH-88 (PRD AC-086): the answer restarts every count, and the retry that follows it runs
+    //     the held step with what was sent back, without being counted: the next two send-backs
+    //     of the same work run, and the third is held.
+    #[test]
+    fn the_retry_after_the_answer_runs_the_held_step_uncounted_and_the_third_later_return_is_held()
+    {
+        for (before, fact, held, work, _) in results_that_send_work_back() {
+            let s = drive(
+                held_at_three(&before, &fact, work),
+                vec![
+                    (lead("ask"), vec!["AskOwner"]),
+                    (Fact::OwnerAnswered, vec!["exception"]),
+                ],
+                escalation_at(3),
+            );
+            assert_eq!(
+                (&s.send_backs, s.owners_word),
+                (&SendBacks::default(), OwnersWord::Given)
+            );
+
+            let (s, actions) = next(&s, &lead("retry"), escalation_at(3));
+            assert_eq!(names(&actions), [held.as_str()]);
+            let (sent_back, _) = next(&before, &fact, Limits::default());
+            assert_eq!(
+                s,
+                IssueState {
+                    send_backs: SendBacks::default(),
+                    ..sent_back
+                },
+                "{held} runs as if never held, and is not counted"
+            );
+
+            let mut counts = s.send_backs;
+            for expected in [Stage::running(held), Stage::running(held), held_for(held)] {
+                let returned = IssueState {
+                    send_backs: counts,
+                    ..before.clone()
+                };
+                let (n, _) = next(&returned, &fact, escalation_at(3));
+                assert_eq!(n.stage, expected, "{fact:?}");
+                counts = n.send_backs;
+            }
+        }
+    }
+
+    // AC: GH-88 (PRD AC-084, AC-085): each kind of result that sends work back adds one to its
+    //     work's count, and at 3 the third is held with only the lead filed.
+    #[test]
+    fn the_result_that_reaches_escalation_is_held_and_every_earlier_one_runs_its_step() {
+        for (before, fact, held, work, ended) in results_that_send_work_back() {
+            let mut counts = SendBacks::default();
+            for count in 1..=3 {
+                let s = IssueState {
+                    send_backs: counts,
+                    ..before.clone()
+                };
+                let (off, _) = next(&s, &fact, Limits::default());
+                assert_eq!(
+                    (off.stage, off.send_backs.of(work)),
+                    (Stage::running(held), count),
+                    "off: {fact:?}"
+                );
+                let (n, actions) = next(&s, &fact, escalation_at(3));
+                let (stage, word, filed) = if count == 3 {
+                    (held_for(held), OwnersWord::Awaited { work }, "exception")
+                } else {
+                    (Stage::running(held), OwnersWord::None, held.as_str())
+                };
+                assert_eq!((n.stage, n.owners_word), (stage, word), "{count}: {fact:?}");
+                assert_eq!(names(&actions), [ended.clone(), vec![filed]].concat());
+                counts = n.send_backs;
+            }
+        }
+    }
+
+    // AC: GH-88 (PRD AC-084): corrections people ask for are not counted.
+    #[test]
+    fn a_batch_of_peoples_comments_only_is_neither_counted_nor_held() {
+        let (s, actions) = next(
+            &at(Stage::WaitingReview),
+            &comments_arrived(&["review-301"]),
+            escalation_at(1),
+        );
+        assert_eq!(names(&actions), ["review-response"]);
+        assert_eq!(s.send_backs, SendBacks::default());
+    }
+
+    // AC: GH-88 (PRD AC-084, AC-085): the lead's retry counts for the work of the step it runs
+    //     again, replan for the plan and redesign for the design; the one that reaches the number
+    //     is not applied.
+    #[test]
+    fn the_leads_send_back_counts_for_its_work_and_the_one_that_reaches_escalation_is_not_applied()
+    {
+        let document = Work::Document;
+        let cases = [
+            ("retry", "requirements", document(Document::Prd)),
+            ("retry", "ui-analysis", document(Document::UiSpec)),
+            ("retry", "adr-review", document(Document::Adr)),
+            ("retry", "scope-check", document(Document::Design)),
+            ("retry", "decompose", document(Document::WorkPlan)),
+            ("retry", "implement", Work::Task(1)),
+            ("retry", "quality", Work::Change),
+            ("replan", "implement", document(Document::WorkPlan)),
+            ("redesign", "implement", document(Document::Design)),
+        ];
+        for (action, failed, work) in cases {
+            let stage = Stage::Exception {
+                cause: Cause::Step {
+                    step: step_named(failed),
+                },
+                resume: None,
+            };
+            let s = IssueState {
+                tasks: planned_tasks(2),
+                task: 1,
+                ..at(stage.clone())
+            };
+            let mut counted = SendBacks::default();
+            counted.add(work);
+
+            let (below, _) = next(&s, &lead(action), escalation_at(2));
+            assert!(
+                matches!(below.stage, Stage::Running { .. }),
+                "{action} of {failed}"
+            );
+            assert_eq!(below.send_backs, counted, "{action} of {failed}");
+
+            let (reached, actions) = next(&s, &lead(action), escalation_at(1));
+            assert_eq!(names(&actions), ["exception"], "{action} of {failed}");
+            assert_eq!(
+                reached,
+                IssueState {
+                    send_backs: counted,
+                    owners_word: OwnersWord::Awaited { work },
+                    ..s
+                },
+                "{action} of {failed}"
+            );
+        }
+        let direct = at(Stage::Exception {
+            cause: Cause::Step {
+                step: Step::Implement,
+            },
+            resume: None,
+        });
+        let (s, _) = next(&direct, &lead("retry"), Limits::default());
+        assert_eq!(
+            s.send_backs,
+            send_backs(&[], &[], 1),
+            "with no task files, the implementation is the finished change"
+        );
+    }
+
+    // AC: GH-88 (PRD AC-084): running a stopped daemon operation again sends no work back.
+    #[test]
+    fn a_retry_of_a_stopped_operation_is_neither_counted_nor_held() {
+        let s = at(Stage::Exception {
+            cause: Cause::Operation {
+                operation: "the push".into(),
+            },
+            resume: Some(Box::new(Stage::Pushing)),
+        });
+        let (s, _) = next(&s, &lead("retry"), escalation_at(1));
+        assert_eq!(
+            (s.stage, s.send_backs),
+            (Stage::Pushing, SendBacks::default())
+        );
+    }
+
+    // AC: GH-88 (PRD AC-084): corrections the owner asks for are not counted.
+    #[test]
+    fn a_rescope_is_neither_counted_nor_held() {
+        let s = at(Stage::Exception {
+            cause: Cause::Step {
+                step: Step::ScopeCheck,
+            },
+            resume: None,
+        });
+        let (s, _) = next(&s, &lead("rescope"), escalation_at(1));
+        assert_eq!(
+            (s.stage, s.send_backs),
+            (running("requirements"), SendBacks::default())
+        );
+    }
+
+    // AC: GH-88 (PRD AC-086): after the answer about a held lead action, the lead chooses again
+    //     from the same cause, and its redesign is carried out without being counted.
+    #[test]
+    fn a_redesign_after_the_answer_to_a_held_lead_action_is_carried_out_without_being_counted() {
+        let failed = IssueState {
+            send_backs: send_backs(&[(Document::Design, 2)], &[], 1),
+            ..at(Stage::Exception {
+                cause: Cause::Unsettled {
+                    step: Step::DesignReview,
+                },
+                resume: None,
+            })
+        };
+        let s = drive(
+            failed.clone(),
+            vec![
+                (lead("redesign"), vec!["exception"]),
+                (lead("redesign"), vec!["AskOwner"]),
+                (Fact::OwnerAnswered, vec!["exception"]),
+            ],
+            escalation_at(3),
+        );
+        assert_eq!(s.stage, failed.stage);
+        let (s, actions) = next(&s, &lead("redesign"), escalation_at(3));
+        assert_eq!(names(&actions), ["design"]);
+        assert_eq!(
+            (s.send_backs, s.owners_word),
+            (SendBacks::default(), OwnersWord::None)
+        );
+    }
+
+    // AC: GH-88 (PRD AC-084, AC-086): only the answer to an escalation restarts the counts; what
+    //     the lead does on any answer follows the owner's words and is not counted.
+    #[test]
+    fn an_answer_to_the_leads_own_question_keeps_the_counts_and_its_next_action_is_not_counted() {
+        let counts = send_backs(&[(Document::Design, 2)], &[(0, 1)], 1);
+        let s = IssueState {
+            send_backs: counts.clone(),
+            ..at(Stage::Exception {
+                cause: Cause::Step { step: Step::Design },
+                resume: None,
+            })
+        };
+        let s = drive(
+            s,
+            vec![
+                (lead("ask"), vec!["AskOwner"]),
+                (Fact::OwnerAnswered, vec!["exception"]),
+                (lead("retry"), vec!["design"]),
+            ],
+            escalation_at(3),
+        );
+        assert_eq!((s.send_backs, s.owners_word), (counts, OwnersWord::None));
+    }
+
+    // AC: GH-88 (PRD AC-084): no replan or redesign restarts a count; a new task list restarts
+    //     only the tasks'.
+    #[test]
+    fn a_replan_and_a_redesign_keep_the_counts_and_a_new_task_list_clears_only_the_tasks() {
+        let s = IssueState {
+            send_backs: send_backs(&[(Document::Design, 1)], &[(0, 2)], 3),
+            ..at(Stage::Exception {
+                cause: Cause::Step {
+                    step: Step::Implement,
+                },
+                resume: None,
+            })
+        };
+        for (action, documents) in [
+            (
+                "replan",
+                vec![(Document::Design, 1), (Document::WorkPlan, 1)],
+            ),
+            ("redesign", vec![(Document::Design, 2)]),
+        ] {
+            let (n, _) = next(&s, &lead(action), Limits::default());
+            assert_eq!(
+                n.send_backs,
+                send_backs(&documents, &[(0, 2)], 3),
+                "{action}"
+            );
+            let decomposing = IssueState {
+                stage: running("decompose"),
+                ..n
+            };
+            let (n, _) = next(&decomposing, &planned(1, 1), Limits::default());
+            assert_eq!(n.send_backs, send_backs(&documents, &[], 3), "{action}");
+        }
+    }
+
+    // AC: GH-88 (PRD AC-087): the CI fix limit keeps its own count and its way to the lead; when
+    //     Escalation is reached too, the owner is asked.
+    #[test]
+    fn a_ci_failure_past_its_limit_goes_to_the_lead_and_is_escalated_only_when_it_reaches_both() {
+        let limits = |escalation| Limits {
+            fix_ci_rounds: Some(1),
+            escalation: Some(escalation),
+            ..Limits::default()
+        };
+        let past_the_limit = Stage::Exception {
+            cause: Cause::Step { step: Step::FixCi },
+            resume: None,
+        };
+        let failing = IssueState {
+            fix_ci_round: 1,
+            send_backs: send_backs(&[], &[], 1),
+            ..at(Stage::Ci)
+        };
+
+        let (only_its_limit, _) = next(&failing, &Fact::ChecksFailed, limits(3));
+        assert_eq!(only_its_limit.stage, past_the_limit);
+        assert_eq!(only_its_limit.owners_word, OwnersWord::None);
+        assert_eq!(only_its_limit.send_backs.of(Work::Change), 1);
+
+        let (both, _) = next(&failing, &Fact::ChecksFailed, limits(2));
+        assert_eq!(both.stage, past_the_limit);
+        assert_eq!(both.owners_word, OwnersWord::Awaited { work: Work::Change });
+        let after_the_answer = vec![
+            (lead("ask"), vec!["AskOwner"]),
+            (Fact::OwnerAnswered, vec!["exception"]),
+            (lead("retry"), vec!["fix-ci"]),
+        ];
+        let s = drive(both, after_the_answer.clone(), limits(2));
+        assert_eq!((s.fix_ci_round, s.send_backs), (0, SendBacks::default()));
+
+        let within_its_limit = IssueState {
+            fix_ci_round: 0,
+            ..failing
+        };
+        let (only_escalation, _) = next(&within_its_limit, &Fact::ChecksFailed, limits(2));
+        assert_eq!(only_escalation.stage, held_for(Step::FixCi));
+        let s = drive(only_escalation, after_the_answer, limits(2));
+        assert_eq!((s.fix_ci_round, s.send_backs), (1, SendBacks::default()));
+    }
+
+    // AC: GH-88 (PRD AC-039): the counts and the wait are saved with the issue.
+    #[test]
+    fn the_counts_the_hold_and_the_answer_are_written_and_read_back() {
+        let words = [
+            (
+                OwnersWord::Awaited {
+                    work: Work::Document(Document::Design),
+                },
+                json!({"state": "awaited", "work": {"document": "design"}}),
+            ),
+            (
+                OwnersWord::Awaited {
+                    work: Work::Task(0),
+                },
+                json!({"state": "awaited", "work": {"task": 0}}),
+            ),
+            (
+                OwnersWord::Awaited { work: Work::Change },
+                json!({"state": "awaited", "work": "change"}),
+            ),
+            (OwnersWord::Given, json!({"state": "given"})),
+        ];
+        for (owners_word, word) in words {
+            let s = IssueState {
+                send_backs: send_backs(&[(Document::Design, 2)], &[(0, 1)], 0),
+                owners_word,
+                ..at(held_for(Step::ReviewResponse))
+            };
+            let written = serde_json::to_string(&s).unwrap();
+            let read: IssueState = serde_json::from_str(&written).unwrap();
+            assert_eq!(read, s);
+
+            let written: Value = serde_json::from_str(&written).unwrap();
+            assert_eq!(written["owners_word"], word);
+            assert_eq!(
+                written["send_backs"],
+                json!({"documents": {"design": 2}, "tasks": {"0": 1}, "change": 0})
+            );
+            assert_eq!(
+                written["stage"]["cause"],
+                json!({"cause": "sent-back", "step": "review-response"})
+            );
+        }
     }
 }

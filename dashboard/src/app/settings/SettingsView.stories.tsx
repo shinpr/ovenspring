@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 import { settings, skills } from '../../fixtures/settings.ts'
 import { SettingsView } from './SettingsView.tsx'
+import type { Save } from './sections.tsx'
 
 const meta = {
   component: SettingsView,
@@ -123,6 +124,71 @@ export const Safety: Story = {
     )
     await expect(canvas.getByText(/^Review rounds:/)).toHaveTextContent('Review rounds: no limit')
     await expect(canvas.getByText(/^CI fixes:/)).toHaveTextContent('CI fixes: no limit')
+  },
+}
+
+/** Escalation: off until set; 0 is refused with the reason under the field, and 3 then saves. */
+export const EscalationOff: Story = {
+  args: {
+    section: 'safety',
+    save: fn<Save>(async (_section, body) =>
+      typeof body === 'object' && body !== null && 'escalation' in body && body.escalation === 0
+        ? { 'limits.escalation': 'Enter 1 or more, or leave it empty to turn it off.' }
+        : {}
+    ),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('off')).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Escalation' }))
+    const field = canvas.getByRole('textbox', { name: 'Escalation' })
+    await userEvent.type(field, '0')
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(
+      await canvas.findByText('Enter 1 or more, or leave it empty to turn it off.')
+    ).toBeVisible()
+    await expect(field).toHaveAccessibleDescription(
+      '1 or more. Empty to turn it off. Enter 1 or more, or leave it empty to turn it off.'
+    )
+    await expect(field).toHaveFocus()
+    await userEvent.clear(field)
+    await userEvent.type(field, '3')
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).toHaveBeenLastCalledWith('limits', {
+      issues_at_once: 3,
+      escalation: 3,
+    })
+    await waitFor(() => expect(canvas.queryByRole('form', { name: 'Escalation' })).toBeNull())
+  },
+}
+
+/** Escalation, when set: emptying it turns it off and keeps the other limits. */
+export const EscalationSet: Story = {
+  args: {
+    section: 'safety',
+    settings: {
+      ...settings,
+      config: {
+        ...settings.config,
+        limits: { issues_at_once: 2, review_rounds: 4, fix_ci_rounds: 5, escalation: 7 },
+      },
+    },
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('7')).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Escalation' }))
+    const field = canvas.getByRole('textbox', { name: 'Escalation' })
+    await expect(field).toHaveValue('7')
+    await userEvent.clear(field)
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).toHaveBeenCalledWith('limits', {
+      issues_at_once: 2,
+      review_rounds: 4,
+      fix_ci_rounds: 5,
+      escalation: null,
+    })
+    await waitFor(() => expect(canvas.queryByRole('form', { name: 'Escalation' })).toBeNull())
   },
 }
 
