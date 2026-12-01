@@ -36,7 +36,7 @@ const MODEL_HINT: Record<Cli, ReactNode> = {
   ),
   codex: (
     <>
-      As Codex names it, such as <code>gpt-6-luna</code>. Leave empty for Codex's default.
+      As Codex names it, such as <code>gpt-6.2-sol</code>. Leave empty for Codex's default.
     </>
   ),
   opencode: (

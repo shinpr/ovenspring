@@ -1010,7 +1010,7 @@ function roleEditor(k){
     model=`<label class="field"><span>Model</span><span class="help">As Claude Code names it, such as <code>claude-opus-5-5</code>. Leave empty for Claude Code's default.</span><input type="text" value="${esc(d.model)}" oninput="DRAFT.model=this.value"></label>`;
     effort=`<label class="field"><span>Effort</span><span class="help">The levels Claude Code's <code>--effort</code> takes.</span><select onchange="setDraft('effort',this.value)">${opt('',"Claude Code's default",d.effort)}${CLAUDE_EFFORTS.map(e=>opt(e,`${e}: ${LEVEL[e]}`,d.effort)).join('')}</select></label>`;
   } else if (cli==='codex'){
-    model=`<label class="field"><span>Model</span><span class="help">As Codex names it, such as <code>gpt-6-luna</code>. Leave empty for Codex's default.</span><input type="text" value="${esc(d.model)}" oninput="DRAFT.model=this.value"></label>`;
+    model=`<label class="field"><span>Model</span><span class="help">As Codex names it, such as <code>gpt-6.2-sol</code>. Leave empty for Codex's default.</span><input type="text" value="${esc(d.model)}" oninput="DRAFT.model=this.value"></label>`;
     effort=`<label class="field"><span>Effort</span><span class="help">The levels every Codex model offers, as <code>model_reasoning_effort</code> takes them.</span><select onchange="setDraft('effort',this.value)">${opt('',"The model's default",d.effort)}${CODEX_EFFORTS.map(e=>opt(e,`${e}: ${LEVEL[e]}`,d.effort)).join('')}</select></label>`;
   } else {
     model=`<label class="field"><span>Model</span><span class="help">As <code>provider/model</code>, the way OpenCode names it. Leave empty for OpenCode's default.</span><input type="text" value="${esc(d.model)}" oninput="DRAFT.model=this.value"></label>`;
