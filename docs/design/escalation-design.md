@@ -30,7 +30,7 @@ The factory reads AC-084 as follows; these are not the owner's words:
 
 - [x] Flow decisions have no I/O; the daemon saves the state before it carries out the actions `[explicit]` - Source: `crates/core/src/flow.rs` module doc, `crates/daemon/src/issues.rs:apply_with`
 - [x] Branches on a closed set handle every value `[explicit]` - Source: `ovenspring-coding-principles`, Function Organization
-- [x] State written by earlier versions needs no migration and no compatibility `[explicit]` - Source: `docs/prd/oven-spring-product-wide-prd.md` § Future / Out of Scope (the owner's words on GH-81)
+- [x] State written by earlier versions needs no migration and no compatibility, but an issue record the factory kept must not stop it `[explicit]` - Source: `docs/prd/oven-spring-product-wide-prd.md` § Future / Out of Scope (the owner's words on GH-81); the owner's review comment on GH-88 (https://github.com/shinpr/ovenspring/pull/103#discussion_r4749156725)
 
 #### Assumed Behaviors
 
@@ -143,7 +143,7 @@ No Ripple Effect:
 | Existing | New | Conversion Required | Compatibility Method |
 |----------|-----|--------------------|--------------------|
 | `flow::Limits`, `config::Limits` | Both gain `escalation: Option<u32>` | Yes: `flow_limits` and test literals | The config key is optional and left out when unset |
-| `IssueState` | Gains `send_backs`, `owners_word` | Yes: `SavedIssueState`, its conversion and `IssueState::new` | None: every record this version writes has both fields |
+| `IssueState` | Gains `send_backs`, `owners_word` | Yes: `SavedIssueState`, its conversion and `IssueState::new` | `SavedIssueState` reads a missing field as its default (`#[serde(default)]`): zero counts and `none` |
 | `Cause` | Gains `SentBack { step }` | Yes: the exhaustive matches, generated type and `problemWords` | Existing tags are unchanged |
 | `NewComments { change_requests }` | Gains `from_bot: bool` | Yes: `new_comments` and test literals | Not saved |
 | `after_exception(s, action)` | Also takes `limits` and decides whether to act; `carry_out(s, action)` is today's body | Yes: `done` calls the first, `resume` the second | Internal |
@@ -268,7 +268,7 @@ In its arm for `LeadAsking`, `AwaitingRecovery` and `Stopped`, `answered` resets
 - **While `Awaited`**, `exception_request` starts with this case. It names the issue, the work (the document, the task file or the finished change) and its count, and says that this send-back reached `Escalation` and was not carried out. What was held is the step in `SentBack`. For `Step { fix-ci }` while the finished change is awaited, it is `fix-ci`, whether a CI failure or the lead's retry reached the number. Otherwise, it is the action in the lead's latest output. For `fix-ci`, it also names the failed checks, using the lookup taken out of `fix_ci_request`. It ends: "Tell the owner where the issue stands and ask how to proceed: choose `ask`."
 - **For `SentBack` after the answer**, it says that the owner's answer is in the refs and is to be followed, and that `retry` runs the held step with what was sent back. Other causes keep today's request, and the answer is in the refs.
 - **Refs**: `file_step` also gives `exception` the comments source while a comment batch is open. It already gives it the saved outputs, the last item and the owner's answers.
-- **`exception.md`**: the opening adds a send-back held at Escalation. Way forward says that when the item asks for an escalation question, the lead chooses `ask`. Its `question` says what keeps being sent back and why, what the held send-back would do, and what the owner can choose. `retry` says that after the owner's answer it runs the held step.
+- **`exception.md`**: the opening adds a send-back held at Escalation. Nothing else changes: the request above says when to choose `ask`, what to ask, and what `retry` runs after the answer about a held step.
 
 #### 5. The setting and dashboard
 
@@ -312,7 +312,7 @@ Input:
     owners_word: {"state": "none" | "given"} or {"state": "awaited", "work": <Work>}
     Work: {"document": "design"} | {"task": 0} | "change"
     Cause: {"cause": "sent-back", "step": "review-response"}
-  Preconditions: both fields are present; this version always writes them
+  Preconditions: none; a record saved before this change has neither field, which reads as zero counts and none
   Validation: serde
 Output:
   Type: the same, saved by apply_with
@@ -344,7 +344,7 @@ Invariants:
 | Field | Boundary | Status | Serialized Format | Consumer Parse Rule | Detail |
 |-------|----------|--------|-------------------|---------------------|--------|
 | `escalation` | Settings → server → `config.toml` → flow | preserved | JSON number or `null`; TOML `escalation = 3`, left out when off | `Option<u32>`, then `check_shape` | `flow_limits` copies it |
-| `send_backs`, `owners_word` | flow → issue record → flow | preserved | Saved issue state above | `SavedIssueState` | Task keys are JSON strings |
+| `send_backs`, `owners_word` | flow → issue record → flow | preserved | Saved issue state above | `SavedIssueState`; missing → default | Task keys are JSON strings |
 | `Cause::SentBack.step` | flow → issue record and event lines → overview API → dashboard | preserved | `{"cause":"sent-back","step":"fix-ci"}` | The tagged `Cause`, then the generated type | `problemWords` uses only the tag |
 | `from_bot` | accepted comments → `NewComments` → flow | transformed | — | — | True when any accepted comment has `author_is_bot` |
 
@@ -409,7 +409,7 @@ Every other failure keeps its existing handling.
 
 ### Migration Strategy
 
-None. State written by earlier versions needs no migration and no compatibility (`docs/prd/oven-spring-product-wide-prd.md` § Future / Out of Scope).
+None. An issue record saved before this change loads with zero counts and `owners_word` none, which are correct for it.
 
 ## Security Considerations
 
@@ -474,7 +474,7 @@ Each item is the single owner of its claim.
 
 - **Comparison input**: the fact sequences in the existing flow tests, with `escalation: None`.
 - **Expected output fields**: the same stage, cause, actions and existing counters. For example, with both limits unset, the first `ChecksFailed` from `Ci` still gives `Running { fix-ci }`, files `fix-ci` and sets `fix_ci_round` to 1; only `send_backs.change` is new.
-- **Diff method**: keep the existing assertions and change only constructors and the issue records written out as JSON in the tests, which gain `send_backs` and `owners_word`. Correct a comment there that this makes untrue.
+- **Diff method**: keep the existing assertions and change only constructors. The issue records written out as JSON in the tests stay as they are, without the new fields, and prove that a kept record loads.
 - **Transformation pipeline coverage**: N/A — the codebase analysis lists no transformation pipeline.
 
 ## Design Boundaries

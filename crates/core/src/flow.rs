@@ -508,7 +508,9 @@ struct SavedIssueState {
     pr: Option<u64>,
     #[serde(default)]
     base_due: bool,
+    #[serde(default)]
     send_backs: SendBacks,
+    #[serde(default)]
     owners_word: OwnersWord,
 }
 
@@ -3482,8 +3484,8 @@ mod tests {
 
     #[test]
     fn an_issue_saved_by_the_previous_version_loads_with_its_correction_and_check() {
-        // Written by hand with the previous version's `origin` and `after`, and the fields every
-        // record now has.
+        // Written by hand in the previous version's format, so a field this version adds cannot
+        // slip into the record unnoticed.
         let saved = json!({
             "key": "ACME-1",
             "stage": {"stage": "running", "step": "test-review"},
@@ -3505,9 +3507,7 @@ mod tests {
                 "stuck": null, "kept": 0},
             "review_round": 1,
             "fix_ci_round": 0,
-            "pr": 62,
-            "send_backs": {"documents": {}, "tasks": {}, "change": 0},
-            "owners_word": {"state": "none"}
+            "pr": 62
         });
         let read: IssueState = serde_json::from_value(saved).unwrap();
         assert_eq!(
@@ -5246,9 +5246,7 @@ mod tests {
                 "stuck": null, "kept": 0},
             "review_round": 0,
             "fix_ci_round": 0,
-            "pr": 62,
-            "send_backs": {"documents": {}, "tasks": {}, "change": 0},
-            "owners_word": {"state": "none"}
+            "pr": 62
         });
         let read: IssueState = serde_json::from_value(saved).unwrap();
         assert_eq!(read.change_request_check, None);
