@@ -1,6 +1,6 @@
 # Step: exception
 
-A step of the issue could not go on: it failed or was blocked, a review loop reached the owner's limit, a finding was returned, a dependency was lost, the factory's own operation failed twice in a row, or someone closed the pull request. It is work that fell short; handle it as your role describes.
+A step of the issue could not go on: it failed or was blocked, a review loop reached the owner's limit, a finding was returned, a send-back was held because it reached the owner's `Escalation` number, a dependency was lost, the factory's own operation failed twice in a row, or someone closed the pull request. It is work that fell short; handle it as your role describes.
 
 ## Required skills
 

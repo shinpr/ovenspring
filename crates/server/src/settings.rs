@@ -574,6 +574,46 @@ owners = ["U0123456789"]
         assert!(!config_text().contains("filter"), "{}", config_text());
     }
 
+    // AC: docs/design/escalation-design.md § Integration Verification Points, item 9 (PRD AC-083).
+    #[test]
+    fn limits_settings_save_sets_refuses_and_clears_escalation_and_keeps_the_other_limits() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(RefusedChecks));
+        let save_escalation = |escalation: Option<u32>| {
+            save(
+                &context,
+                SettingsSection::Limits,
+                serde_json::json!({"issues_at_once": 2, "review_rounds": 4, "fix_ci_rounds": 5,
+                                   "escalation": escalation}),
+            )
+        };
+        let stored = || Config::read(&context.repo).unwrap().limits;
+        let limits = |escalation| Limits {
+            issues_at_once: 2,
+            review_rounds: Some(4),
+            fix_ci_rounds: Some(5),
+            escalation,
+        };
+
+        assert!(save_escalation(Some(3)).is_ok());
+        assert_eq!(stored(), limits(Some(3)));
+
+        let Err(Refusal::Invalid(errors)) = save_escalation(Some(0)) else {
+            panic!("an escalation of 0 should be refused");
+        };
+        assert_eq!(
+            errors,
+            BTreeMap::from([(
+                "limits.escalation".to_owned(),
+                "Enter 1 or more, or leave it empty to turn it off.".to_owned()
+            )])
+        );
+        assert_eq!(stored(), limits(Some(3)), "a refused save stores nothing");
+
+        assert!(save_escalation(None).is_ok());
+        assert_eq!(stored(), limits(None));
+    }
+
     #[test]
     fn notices_settings_save_without_checking_any_connection() {
         let temp = tempfile::tempdir().unwrap();
