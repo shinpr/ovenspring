@@ -7,11 +7,6 @@ import { ExternalLink } from '../../components/ExternalLink/ExternalLink.tsx'
 import appStyles from '../App.module.css'
 import styles from './Prototype.module.css'
 
-const STRENGTH = {
-  binding: 'Binding: the build follows this page as drawn, unless the UI Spec says otherwise.',
-  reference: 'Reference: the build takes what this page shows, and decides the rest.',
-} as const
-
 /**
  * The issue's prototype, as the lead wrote it. An agent wrote its page, so it runs in a sandbox
  * without the dashboard's origin: its scripts run, but cannot reach the dashboard or its cookie.
@@ -37,7 +32,6 @@ export function PrototypePage() {
           Prototype{data === undefined ? '' : `: ${data.title}`}
         </h1>
       </div>
-      {data?.prototype != null && <p className={styles['strength']}>{STRENGTH[data.prototype]}</p>}
       {data?.decision?.ask === 'approve-prototype' && data.decision.link !== null && (
         <p className={styles['approve']}>
           <ExternalLink href={data.decision.link}>Approve or reply in Slack</ExternalLink>{' '}

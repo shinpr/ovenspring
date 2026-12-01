@@ -30,7 +30,7 @@ Five principles decide every dashboard screen below.
 - **Attachment path**: `docs/ui-spec/assets/dashboard/`; and `docs/ui-spec/assets/events/prototype.html` for S-08, the Error notices row of S-05 Connections and the wording of M-13 and M-14. Where the two prototypes overlap (the header, the goal band, the Settings page around the new row), the events prototype decides only what it adds: the Events link in the navigation and the Error notices row. `docs/ui-spec/assets/person-reviews/prototype.html` is for the Changes a person reviews row of S-05 Merging, and decides only that row and its form.
 - **Version identification**: file date; later changes to the dashboard's look update the file first.
 - **Compliance premise**: the dashboard's tokens (`dashboard/tokens/tokens.json`); no external design system.
-- **Reference strength**: `binding` for structure, layout, spacing, vocabulary and copy tone; data, names and numbers are fictional. The events prototype is `binding` the same way: the owner chose it for the Events page and the error-notices switch, "to match their approved prototype in layout, spacing and on-screen words" (GH-9, `sources/answers/GH-9-spec-13.md`). The person-reviews prototype is `binding` for layout, spacing and on-screen words, except where this document says otherwise: the owner answered "Binding" (GH-18, `sources/answers/GH-18-spec-76.md`).
+- **Sample content**: data, names and numbers are fictional.
 - **Not part of the product**: the prototype's top control bar (factory situation, Explain each element), its explanation notes and its "How this was designed" page. In the events prototype: its control bar, its "Why this is here" notes, the pages that read "Unchanged by this issue", and the chrome of its "The Slack notices" page (whose message texts are the wording of M-13 and M-14). In the person-reviews prototype: its control bar, its sample kinds, the pages that read "Unchanged by this issue", the Settings page around the row (its other rows are incomplete and cannot be changed there), and its key handler for Enter (the product's form submits natively).
 - **Relationship to canonical spec**: the prototype decides structure, layout, spacing and the words on screen; where this document paraphrases on-screen copy, the prototype's wording applies. This document decides behavior, states, triggers and data, and wins where the two differ on those.
 
@@ -64,7 +64,7 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | AC-056 | Goal in the same place on every screen; rewritten from there | G-01, S-07 | Goal band, `#/goal` | Adopted |
 | AC-007 to AC-012 | Role, connection and merge settings | S-05 | `#/settings/*` | Adopted |
 | AC-002, AC-060, AC-065, AC-066 | Setup: Connect, Run the product, Set the goal; missing prerequisites | S-00; S-01 status | situations "First start …", "Two prerequisites missing" | Adopted |
-| AC-031 | Prototype page with its reference strength | S-06 | `#/prototype/<key>` | Adopted |
+| AC-031 | Prototype page | S-06 | `#/prototype/<key>` | Adopted |
 | AC-076 | A page of recorded events, newest first; each with when, what, and its issue or sprint | S-08, EventLine | events prototype `#/events`, `line()` | Adopted |
 | AC-072, AC-076 | The issue filter's drops (key, URL, reason) and failures (key, what failed) readable there | S-08, EventLine, EventFilters "The issue filter's drops and failures" | `#/events` lines ACME-150, ACME-151, ACME-153 | Adopted; the drop's link is named after the recorded URL's tracker; a key with no factory record is not linked to S-02; a filter failure on another issue gets its own line instead of folding into the first |
 | AC-077 | One notice when an error starts and one when it clears, however often it repeats | M-13, M-14; S-08 ErrorsNow and the folded start line | `#/slack`; `#/events` Errors now | Adopted; notices go to Slack only, each message is posted once and one Slack did not accept is not posted again (Slack Messages, Delivery), M-14 is a reply in its start's thread and the start then gets a ✅ reaction, an error that pauses the factory is told by M-08 alone, M-14 drops the prototype's "judged now" sentence, and Errors now on S-08 shows what is going on |
@@ -90,7 +90,7 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | S-04 | Activity | Read | Every agent run, newest first: Under way, Earlier by hour; filter by sprint and issue | Header "Activity"; "See them in Activity" |
 | D-01 | Run panel | Read | One run: agent, model, effort, start, duration, result, why it failed, cost; what the agent said; the raw log | An activity on S-01; "follow" or "open run" on S-02 and S-04 |
 | S-05 | Settings | Read | Connections, Agents, Merging, Safety and limits, Running the product, Messages | Header "Settings"; a prerequisite's link |
-| S-06 | Prototype | Read | The issue's prototype, sandboxed, with its reference strength | M-04's link; "Prototype" on S-02 |
+| S-06 | Prototype | Read | The issue's prototype, sandboxed | M-04's link; "Prototype" on S-02 |
 | S-07 | Goal | Read | What changes when the goal is saved; the new goal | "Rewrite…" in G-01 |
 | S-08 | Events | Read | Errors now; What the factory did: every recorded event, newest first, under day headings, narrowed by Show and Issue | Header "Events"; "See it on Events" in M-13; "Events" in the Error notices row |
 
@@ -544,7 +544,7 @@ A block is checked by connecting with its values (debounced while typing, at onc
 
 ### Component: Prototype (S-06)
 
-Breadcrumb to the issue; title; "Binding:" or "Reference:" with what it means for the build; "Approve or reply in Slack ↗" with "You approve it in Slack."; the page in a sandboxed frame.
+Breadcrumb to the issue; title; "Approve or reply in Slack ↗" with "You approve it in Slack."; the page in a sandboxed frame.
 
 ## Slack Messages
 
@@ -555,7 +555,7 @@ Slack is where the owner acts. Every message the factory posts follows the same 
 | M-01 | Sprint proposal | Goal; the sprint's purpose; its key results; its issues in dependency order. With no issue to propose: Goal and what is missing, as a notice | Approve, or reply in the thread; for a proposal with no issue, reply to discuss it | Approve starts the proposed sprint. A reply to an open proposal goes to the lead for revision. A reply to a no-issues notice starts a discussion (M-10). The next proposal follows when an issue opens |
 | M-02 | Question | The issue; what no source decides (behavior, a requirement the code analysis showed could be smaller, what a PRD needs, a technical decision the factory cannot make alone, a review finding that would change the outcome), or, when a send-back reached Escalation, where the issue stands and how to proceed (AC-085); why it matters; the lead's options and recommendation | Reply in the thread, or Cancel issue | The answer settles the question; the issue continues, and a technical decision is recorded as an ADR. Cancel issue ends the issue (AC-067); a question about the sprint has no Cancel |
 | M-03 | Design approval | The issue; what the design adds (external connection, infrastructure, CI, schema, external contract); why; the Design Doc attached in the thread | Approve, or reply | Approval lets the design proceed |
-| M-04 | Prototype approval | The issue; the reference strength and why; the link to its prototype page (S-06), on its own line at the end | Approve, or reply | approval lets the UI Spec be written from it |
+| M-04 | Prototype approval | The issue; that the implementation follows how it looks, except where the UI Spec says otherwise; the link to its prototype page (S-06), on its own line at the end | Approve, or reply | approval lets the UI Spec be written |
 | M-11 | PRD approval | The issue; that its requirements are written and reviewed; every PRD the issue writes or updates, attached in the thread, which record the owner's answers with their source | Approve, or reply | Approval covers every attached PRD and lets the work go on; a reply goes to the lead, who revises the PRDs, and every PRD comes back attached to a new request |
 | M-05 | Merge request | The issue; the held categories it includes; the pull request | Reply to discuss, Approve merge, Hold, and Preview when the product has start commands; under them, "Hold keeps it unmerged until the sprint review." | Preview replies with the local address; Approve merges the exact commit shown; Hold keeps it for the sprint review |
 | M-06 | Ready to merge | (`owner` merge setting) The issue; the pull request; the person-review kinds it touches, with their words. Posted once each time the pull request becomes ready through the merge gate; a resume from a stop keeps the same message. Its thread is where that wait's reminders (M-12) go | Reply to discuss, or Preview when the product has start commands | The factory continues once the owner merges |

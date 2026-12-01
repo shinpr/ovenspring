@@ -89,13 +89,12 @@ pub enum Upcoming {
     Rechecks,
     DesignThenRechecks,
     QualityThenPush,
-    /// The review of the correction when a change a reviewer requested is applied, then the
-    /// quality checks and the push; only the quality checks and the push otherwise.
-    CorrectionReview,
+    /// Any correction of the comments is finished, checked and pushed, then they are answered:
+    /// where every judgment inside a comment correction leads, whatever it applies.
+    CorrectionThenReplies,
     PushAndReplies,
     TestRecheck,
     Push,
-    RepliesAndGate,
     CommitAgain,
     PushAgain,
 }
@@ -370,10 +369,15 @@ impl IssueState {
 
     fn after_judgment(&self, route: JudgmentRoute) -> Option<Upcoming> {
         match route {
+            JudgmentRoute::Recheck(_) | JudgmentRoute::Cleared(_)
+                if self.correction == Some(Correction::PrComments) =>
+            {
+                Some(Upcoming::CorrectionThenReplies)
+            }
             JudgmentRoute::Recheck(check) => self.after_check(check, true),
             JudgmentRoute::Cleared(check) => self.after_check(check, false),
             JudgmentRoute::Quality => Some(match quality_route(self) {
-                QualityRoute::Push => Upcoming::QualityThenPush,
+                QualityRoute::Push => Upcoming::CorrectionThenReplies,
                 QualityRoute::Round | QualityRoute::Rechecks | QualityRoute::Design => {
                     Upcoming::QualityThenRechecks
                 }
@@ -381,8 +385,9 @@ impl IssueState {
             JudgmentRoute::DesignChecks => Some(Upcoming::DesignThenRechecks),
             JudgmentRoute::Rechecks => Some(Upcoming::Rechecks),
             JudgmentRoute::Converged => Some(Upcoming::Push),
-            JudgmentRoute::Answer => Some(Upcoming::RepliesAndGate),
-            JudgmentRoute::ReviewCorrection => Some(Upcoming::CorrectionReview),
+            JudgmentRoute::Answer | JudgmentRoute::ReviewCorrection => {
+                Some(Upcoming::CorrectionThenReplies)
+            }
         }
     }
 
@@ -682,18 +687,36 @@ mod tests {
     }
 
     #[test]
-    fn following_a_judgment_names_what_an_applied_correction_leads_to() {
+    fn following_every_judgment_in_a_comment_correction_is_the_correction_then_the_replies() {
         let comments = IssueState {
             correction: Some(Correction::PrComments),
             ..at(Stage::running(Step::ReviewResponse))
         };
-        assert_eq!(
-            comments.following(),
-            Some(Following {
-                follows: Upcoming::RepliesAndGate,
-                if_applied: Some(Upcoming::QualityThenPush),
-            })
-        );
+        let gap = IssueState {
+            change_request_check: Some(ChangeRequestCheck::Filed),
+            ..comments.clone()
+        };
+        let last_redone_test = IssueState {
+            correction: Some(Correction::PrComments),
+            check: Some(Check::TestReview),
+            redoing: true,
+            ..two_tasks_at(Step::ReviewResponse)
+        };
+        let pending_redone_test = IssueState {
+            redo: vec![0],
+            ..last_redone_test.clone()
+        };
+        for judging in [comments, gap, last_redone_test, pending_redone_test] {
+            assert_eq!(
+                judging.following(),
+                Some(Following::to(Upcoming::CorrectionThenReplies)),
+                "{judging:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn following_a_judgment_names_what_an_applied_correction_leads_to() {
         let tests = IssueState {
             check: Some(Check::TestReview),
             ..two_tasks_at(Step::ReviewResponse)

@@ -10,11 +10,6 @@
   color: var(--color-text-muted);
 }
 
-.strength {
-  margin: var(--space-2) 0 0;
-  font-size: var(--text-lead);
-}
-
 .approve {
   margin: var(--space-2) 0 0;
 }

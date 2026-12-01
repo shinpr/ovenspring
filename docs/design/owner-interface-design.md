@@ -23,7 +23,7 @@ The owner reaches the factory through Slack, where the owner acts (every decisio
 | Resource (project-tier label) | Feature-specific identifier | Notes |
 |-------------------------------|-----------------------------|-------|
 | Slack | Socket Mode (`apps.connections.open`, app-level token with `connections:write`); Web API `auth.test`, `chat.postMessage`, `chat.update`, `chat.postEphemeral`, `chat.getPermalink`, `conversations.history`, `conversations.replies`, `files.getUploadURLExternal`, `files.completeUploadExternal`, `users.info`, `reactions.add` | Bot scopes: `chat:write`, `channels:history`, `groups:history`, `app_mentions:read`, `files:write`, `users:read`, `reactions:write` (an app installed before `reactions:write` was added still gets every notice; only the ✅ is missing, see `docs/design/error-clear-in-thread-design.md`) |
-| Design origin | `docs/ui-spec/assets/dashboard/index.html` | Binding for structure, layout, spacing and vocabulary (UI Spec, Prototype Management) |
+| Design origin | `docs/ui-spec/assets/dashboard/index.html` | Decides structure, layout, spacing and the words on screen (UI Spec, Prototype Management) |
 | Fonts | Hanken Grotesk, IBM Plex Mono (SIL OFL) | Bundled; no network request |
 
 ### Requirement Convergence
@@ -89,7 +89,7 @@ PRD R6, R9, AC-002, AC-007 to AC-012, AC-053, AC-055 to AC-060.
 - [x] A message that does not mention the bot shall never be taken as a command (AC-034)
 - [x] Messages and presses from users not in `slack.owners` shall be ignored, apart from the private notice for a press (AC-012)
 - [x] **When** Preview is pressed on a merge request, the system shall start the issue's app and reply in the thread with its local address (AC-031); **if** the issue's work has ended (merged or dropped), including for a press accepted before the ending whose start had not yet begun, it shall reply that the issue has ended and start nothing, since its checkout is released; a merge request offers Preview only while `[app]` has commands, not when it records nothing to run (AC-066)
-- [x] **When** a prototype is ready, its approval message shall link to the issue's prototype page in the dashboard and state its reference strength and why; the page shows the lead's HTML in a sandbox without the dashboard's origin (AC-031)
+- [x] **When** a prototype is ready, its approval message shall link to the issue's prototype page in the dashboard and say how far the implementation follows it; the page shows the lead's HTML in a sandbox without the dashboard's origin (AC-031)
 - [x] The core shall depend only on the `Channel` trait (AC-035)
 
 ### Dashboard
@@ -126,7 +126,7 @@ PRD R6, R9, AC-002, AC-007 to AC-012, AC-053, AC-055 to AC-060.
 
 | File/Function | Relevance |
 |---------------|-----------|
-| `docs/ui-spec/assets/dashboard/index.html` | Binding prototype |
+| `docs/ui-spec/assets/dashboard/index.html` | Prototype |
 | `crates/daemon/src/overview.rs`, `history.rs` | The API returns codes; the dashboard words them (`dashboard/src/lib/vocabulary.ts`) |
 | `crates/integrations/src/channel/slack.rs` | Socket Mode, commands through a mention, message builders |
 

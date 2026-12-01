@@ -10,7 +10,6 @@ Load and read each skill completely before acting on your item: `ovenspring-requ
 
 - Your item names the issue as written (the user's wording), the requirements output, the `codebase-analysis` output and the owner's answers.
 - The owner's part (Factory Rules, When the owner decides) and a decision these texts give the user go to the owner in your preparation turn's message (Factory Rules, Talking with the owner), with the evidence and what each answer changes; a point first found during the work sets `decision` to `ask`, with the message in `question`. This covers the requirement reopening, a qualifying ADR decision point whose choice is the owner's, and a preparation the codebase analysis first shows.
-- When a UI Spec applies and the issue and the owner's answers do not say how far its prototype is to be followed (`binding`: its rendering is the implementation's target; `reference`: only what the UI Spec records reaches the implementation), include that in the question.
 - Write to the path in your item's `out` field: `{"decision": "proceed | ask", "structuralScale": "small | medium | large", "uiSpec": <true when documentation-criteria requires a UI Spec>, "adrDecisionPoints": [<each qualifying decision point the owner answered, with the answer>], "question": "<for ask>"}`.
 
 ## Small Evidence Gate

@@ -33,7 +33,6 @@ Before decomposing screens into components, read `references/frontend.md` in the
 - **ui_analysis**: UI analysis JSON for existing UI behavior and external evidence (required)
 - **codebase_analysis**: Applicable codebase analysis evidence (optional)
 - **prototype_path**: The prototype page the owner passed, in `docs/ui-spec/assets/{feature-name}/` (optional)
-- **prototype_reference_strength**: `binding` or `reference`, accompanying `prototype_path`.
 - **correction_findings**: The UI Spec review's findings as it wrote them, to judge (when revising)
 
 ## Mandatory Process Before UI Spec Creation
@@ -54,12 +53,6 @@ Before decomposing screens into components, read `references/frontend.md` in the
 1. **Analyze the prototype page**
    - Start from the screens mapped to the requirements
    - Extract screen structure, transitions, interactions, and conditional display as the page shows them
-   - Catalog only states represented by the requirements or the prototype or needed to understand the prototype
-
-2. **Build AC traceability**
-   - Map each applicable acceptance criterion to prototype screens/elements
-   - Determine adoption decision for each: Adopted / Not adopted
-   - Document rationale for non-adoption decisions
 
 ### Step 3: Existing UI Evidence
 
@@ -84,7 +77,7 @@ Apply evidenced `simplifications` when their recorded condition holds; otherwise
 2. **Fill applicable sections**:
    - Screen list with entry conditions and transitions
    - Component tree with decomposition
-   - State x display matrix for each component state required by the requirements, the owner's UI direction, preserved behavior, or repository/design-system rules
+   - State x display matrix for each component, each state with its source
    - Interaction definitions linked to existing AC IDs when present, otherwise to an unambiguous requirement
    - Existing component reuse map
    - Design tokens (from existing codebase)
@@ -105,9 +98,7 @@ When revising from review findings, judge `correction_findings` as Factory Rules
 - [ ] Screen transitions have trigger and guard conditions defined
 - [ ] Existing component reuse map covers each in-scope component responsibility
 - [ ] Accessibility requirements cover keyboard navigation and screen reader support
-- [ ] If prototype provided: AC traceability table is complete with adoption decisions
-- [ ] If prototype provided: within the surface analyzed in Step 2, every element that displays data or copy has a decision here — what it displays and where that value comes from, or why it is not adopted. Presentation properties (dimensions, spacing, color, icon glyphs) stay out; they change without a requirement change and would make this document stale
-- [ ] If prototype provided: Prototype Management records the reference strength
+- [ ] If prototype provided: within the surface analyzed in Step 2, every element that displays data or copy has a decision here — its source, what it displays and where that value comes from, or that it is not adopted. Presentation properties (dimensions, spacing, color, icon glyphs) stay out; they change without a requirement change and would make this document stale
 - [ ] All UI Spec requirements align with the requirement context
 - [ ] External Resources Used section lists each used external resource by its project-tier label with only the feature-specific identifier
 - [ ] **Component heading uniqueness**: Every component is documented under a section heading whose text is unique within this UI Spec. Use the format `## Component: [ComponentName]` (or `### Component: [ComponentName]` when nested under a screen).
@@ -115,8 +106,5 @@ When revising from review findings, judge `correction_findings` as Factory Rules
 
 ## Important Design Principles
 
-1. **This document is canonical**: A prototype is an attachment, and a difference resolves in favor of this document. Its recorded reference strength decides only how far implementation follows it: under `binding` the prototype's rendering is implemented as is except where this document states otherwise, under `reference` only what this document records reaches implementation.
-2. **Requirement-driven design**: Every interaction and state must trace back to the requirement context, preserving AC IDs when present.
-3. **State completeness**: Define every state activated by requirements, the owner's UI direction, preserved behavior, or repository/design-system rules.
-4. **Reuse first**: Use supplied evidence to check same-responsibility components before proposing new ones. Document the decision.
-5. **Testable interactions**: Interaction definitions should be specific enough to derive test cases from (though test implementation is outside UI Spec scope).
+1. **Reuse first**: Use supplied evidence to check same-responsibility components before proposing new ones. Document the decision.
+2. **Testable interactions**: Interaction definitions should be specific enough to derive test cases from (though test implementation is outside UI Spec scope).

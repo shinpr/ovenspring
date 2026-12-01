@@ -248,12 +248,7 @@ fn a_released_issue_leaves_no_run_files_and_its_prototype_is_served_from_its_spr
     env.tracker_issue(KEY, "Export", "Export the orders.");
     until_stage(&mut f.d, KEY, &Stage::WaitingReview);
     let out = env.state().join("ACME-123-prototype.json");
-    std::fs::write(
-        &out,
-        json!({"path": PAGE, "referenceStrength": "reference", "basis": "No design tokens."})
-            .to_string(),
-    )
-    .unwrap();
+    std::fs::write(&out, json!({"path": PAGE}).to_string()).unwrap();
     let mut record = f.d.issue(KEY).unwrap().unwrap();
     record
         .outputs
@@ -1521,12 +1516,7 @@ fn a_held_issue_carried_into_the_next_sprint_stays_held_in_the_earlier_sprint_wi
     env.tracker_issue(KEY, "Export", BODY);
     until_stage(&mut f.d, KEY, &Stage::WaitingReview);
     let out = env.state().join("ACME-123-prototype.json");
-    std::fs::write(
-        &out,
-        json!({"path": PAGE, "referenceStrength": "reference", "basis": "No design tokens."})
-            .to_string(),
-    )
-    .unwrap();
+    std::fs::write(&out, json!({"path": PAGE}).to_string()).unwrap();
     let mut record = f.d.issue(KEY).unwrap().unwrap();
     record
         .outputs

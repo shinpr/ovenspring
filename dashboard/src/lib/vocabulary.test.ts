@@ -433,15 +433,15 @@ describe('statusRun', () => {
 })
 
 describe('nextInPhase', () => {
-  it('names the review of the correction only for an applied change a reviewer requested', () => {
+  it('says in one sentence what follows the judgment of pull request comments', () => {
     const judging: Position = {
       ...inProgress,
       phase: 'merge',
       activity: 'applying-findings',
-      next: { follows: 'replies-and-gate', ifApplied: 'correction-review' },
+      next: { follows: 'correction-then-replies', ifApplied: null },
     }
     expect(nextInPhase(judging)).toBe(
-      'a review of the correction when a change a reviewer requested is applied, then the quality checks, the push and the replies to the comments, if a correction is applied; otherwise the replies to the comments and the merge checks.'
+      'any correction is finished, checked and pushed, then the comments get replies.'
     )
   })
 })

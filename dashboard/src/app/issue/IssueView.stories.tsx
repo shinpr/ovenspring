@@ -164,7 +164,7 @@ export const HeldInAnEarlierSprint: Story = {
       ...inReview,
       sprint: '20261117-0900',
       live: false,
-      prototype: 'reference',
+      prototype: true,
       now: { ...inReview.now, section: 'done', ended: 'held', endedAt: '2026-11-20T17:00:00Z' },
     },
   },

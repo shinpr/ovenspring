@@ -8,12 +8,12 @@ use std::path::Path;
 
 use ovenspring_core::flow::{ChangeRequestCheck, Corrected, Filing, IssueState};
 use ovenspring_core::output::{
-    CheckResult, CorrectionOwner, Disposition, FindingDisposition, PrototypeOutput, Review,
-    StepOutput, output_key,
+    CheckResult, CorrectionOwner, Disposition, FindingDisposition, Review, StepOutput, output_key,
 };
 use ovenspring_core::step::{Check, Document, Step};
 use serde_json::{Value, json};
 
+use crate::history::prototype_path;
 use crate::issues::{Change, IssueRecord, PriorRun, implementation_started};
 
 /// An input entry: a value written in place, or a JSON handoff written to a file the entry names.
@@ -85,14 +85,6 @@ fn text(v: impl Into<String>) -> Entry {
 /// The path an output or document is at, for an entry.
 fn output(record: &IssueRecord, step: Step) -> Option<Entry> {
     record.outputs.get(step.as_str()).cloned().map(Entry::Text)
-}
-
-/// The prototype the owner approved: its HTML file and reference strength.
-fn prototype(record: &IssueRecord) -> Option<PrototypeOutput> {
-    match record.output(Step::Prototype) {
-        Some(StepOutput::Prototype(p)) => Some(p),
-        _ => None,
-    }
 }
 
 /// The documents a step's output reports, comma-separated.
@@ -509,11 +501,7 @@ impl Ctx<'_> {
                 ("requirement_context", requirement_context(r)),
                 ("ui_analysis", output(r, Step::UiAnalysis)),
                 ("codebase_analysis", output(r, Step::CodebaseAnalysis)),
-                ("prototype_path", prototype(r).map(|p| text(p.path))),
-                (
-                    "prototype_reference_strength",
-                    prototype(r).map(|p| text(p.reference_strength.as_str())),
-                ),
+                ("prototype_path", prototype_path(r).map(text)),
                 ("correction_findings", self.author_findings()),
             ],
             Document::Adr | Document::Design => vec![
@@ -774,7 +762,7 @@ impl Ctx<'_> {
                 (
                     "prototype_path",
                     (self.filing.step == Step::UiAnalysis)
-                        .then(|| prototype(r).map(|p| text(p.path)))
+                        .then(|| prototype_path(r).map(text))
                         .flatten(),
                 ),
             ],

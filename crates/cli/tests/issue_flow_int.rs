@@ -2157,12 +2157,12 @@ fn a_review_response_that_leaves_a_finding_without_a_disposition_goes_to_the_lea
 }
 
 // AC: docs/design/owner-interface-design.md: "When a prototype is ready, its approval message shall
-//     link to the issue's prototype page in the dashboard and state its reference strength and
-//     why ... (AC-031)"; docs/design/factory-core-design.md: `ui-spec` takes `prototype_path` and
-//     `prototype_reference_strength` from the prototype's output.
-// Behavior: a medium issue with a new screen -> `prototype` writes one HTML file and calls it a
-//     reference -> M-04 links to its dashboard page and states the strength -> the owner approves
-//     -> `ui-spec` receives the HTML file's path and `reference`.
+//     link to the issue's prototype page in the dashboard and say how far the implementation
+//     follows it ... (AC-031)"; docs/design/factory-core-design.md: `ui-spec` takes
+//     `prototype_path` from the prototype's output.
+// Behavior: a medium issue with a new screen -> `prototype` writes one HTML file -> M-04 links to
+//     its dashboard page and says the implementation follows how it looks -> the owner approves
+//     -> `ui-spec` receives the HTML file's path.
 // @lane: integration
 // @dependency: daemon, flow, handoff, recording channel
 #[test]
@@ -2180,7 +2180,7 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
         "prototype@ACME-140".into(),
         json!([{
             "change": {"path": page, "content": "<!doctype html><p>Orders</p>\n"},
-            "output": {"path": page, "referenceStrength": "reference", "basis": "The repository has no design tokens to follow."}
+            "output": {"path": page}
         }]),
     );
     script.insert("ui-analysis@ACME-140".into(), json!([{"output": {}}]));
@@ -2242,15 +2242,11 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
         "the address stands alone after the text: {text}"
     );
     assert!(
-        text.contains("It is a reference prototype")
-            && text.contains("The repository has no design tokens to follow."),
+        text.contains("The implementation follows how it looks"),
         "{text}"
     );
     let item = ui_spec(&env).unwrap();
-    assert!(
-        item.contains(page) && item.contains("reference") && !item.contains("binding"),
-        "{item}"
-    );
+    assert!(item.contains(page), "{item}");
 }
 
 // AC: docs/design/factory-core-design.md: `design` is technical-designer's Design Doc part, given the
@@ -2275,7 +2271,7 @@ fn the_design_is_given_the_issues_ui_spec() {
         "prototype@ACME-141".into(),
         json!([{
             "change": {"path": page, "content": "<!doctype html><p>Orders</p>\n"},
-            "output": {"path": page, "referenceStrength": "reference", "basis": "The owner asked for structure only."}
+            "output": {"path": page}
         }]),
     );
     script.insert("ui-analysis@ACME-141".into(), json!([{"output": {}}]));
@@ -3305,17 +3301,23 @@ fn run_checked_batch(
     run_checked_batch_until(env, script, |d, _| observe(d), later_batch_pushed)
 }
 
-/// Whether ACME-160 waits for its reviewers after a push that followed the later batch.
-fn later_batch_pushed(env: &Env, d: &ovenspring_daemon::Daemon) -> bool {
+/// The events from the later batch's acceptance on, once it is accepted.
+fn since_later_batch(env: &Env) -> Option<Vec<Value>> {
     let events = env.events();
-    let later = events
+    let at = events
         .iter()
         .enumerate()
         .filter(|(_, e)| e["event"] == "comments-accepted")
         .nth(1)
-        .map(|(i, _)| i);
+        .map(|(i, _)| i)?;
+    Some(events[at..].to_vec())
+}
+
+/// Whether ACME-160 waits for its reviewers after a push that followed the later batch.
+fn later_batch_pushed(env: &Env, d: &ovenspring_daemon::Daemon) -> bool {
     stage(d, "ACME-160") == Stage::WaitingReview
-        && later.is_some_and(|at| events[at..].iter().any(|e| e["event"] == "pushed"))
+        && since_later_batch(env)
+            .is_some_and(|events| events.iter().any(|e| e["event"] == "pushed"))
 }
 
 /// `run_checked_batch`, run until `done`; `observe` also sees the pull request's GitHub.
@@ -3389,15 +3391,7 @@ fn run_checked_batch_until(
 
 /// The events from the later batch's acceptance on.
 fn after_later_batch(env: &Env) -> Vec<Value> {
-    let events = env.events();
-    let at = events
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e["event"] == "comments-accepted")
-        .nth(1)
-        .map(|(i, _)| i)
-        .unwrap();
-    events[at..].to_vec()
+    since_later_batch(env).unwrap()
 }
 
 /// The comment keys of the later batch, in its comments source's order.
@@ -3958,10 +3952,10 @@ fn a_rejected_batch_judgment_leaves_the_accepted_output_and_owed_replies_unchang
 // AC: GH-58 design AC8: what the owner sees while the batch is judged and while it is checked.
 // Behavior: shared scenario with ACME-160 in the running sprint, read through its row of
 //     `GET /api/v1/overview` ->
-//     while the batch's `review-response` runs, `next` is `follows: replies-and-gate`,
-//     `if_applied: correction-review`; while `code-review` runs, the phase is Merge, the activity
+//     while the later batch's `review-response` runs, `next` is
+//     `follows: correction-then-replies`; while `code-review` runs, the phase is Merge, the activity
 //     is "reviews running", and `next` is `follows: quality-then-push`. (The wording of
-//     `correction-review` is owned by the vocabulary test; `following()` per route by the flow
+//     `correction-then-replies` is owned by the vocabulary test; `following()` per route by the flow
 //     tests.)
 // @lane: integration
 // @dependency: daemon, flow, server API, fake agent, FakeGitHub
@@ -4019,7 +4013,12 @@ fn the_owner_sees_the_check_of_a_change_request_correction_in_the_merge_phase() 
             flow.change_request_check,
             Some(ovenspring_core::flow::ChangeRequestCheck::Owed(_))
         );
-        if flow.stage == Stage::running(Step::ReviewResponse) && owed && judging.is_none() {
+        // The first batch owes a check too; only the later one is mixed.
+        if flow.stage == Stage::running(Step::ReviewResponse)
+            && owed
+            && judging.is_none()
+            && since_later_batch(&env).is_some()
+        {
             judging = Some(now()["next"].clone());
         }
         if flow.stage == Stage::running(Step::CodeReview)
@@ -4033,7 +4032,7 @@ fn the_owner_sees_the_check_of_a_change_request_correction_in_the_merge_phase() 
 
     assert_eq!(
         judging,
-        Some(json!({"follows": "replies-and-gate", "ifApplied": "correction-review"}))
+        Some(json!({"follows": "correction-then-replies", "ifApplied": null}))
     );
     assert_eq!(
         checking,
