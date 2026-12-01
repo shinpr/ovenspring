@@ -2157,12 +2157,12 @@ fn a_review_response_that_leaves_a_finding_without_a_disposition_goes_to_the_lea
 }
 
 // AC: docs/design/owner-interface-design.md: "When a prototype is ready, its approval message shall
-//     link to the issue's prototype page in the dashboard and state its reference strength and
-//     why ... (AC-031)"; docs/design/factory-core-design.md: `ui-spec` takes `prototype_path` and
-//     `prototype_reference_strength` from the prototype's output.
-// Behavior: a medium issue with a new screen -> `prototype` writes one HTML file and calls it a
-//     reference -> M-04 links to its dashboard page and states the strength -> the owner approves
-//     -> `ui-spec` receives the HTML file's path and `reference`.
+//     link to the issue's prototype page in the dashboard and say how far the implementation
+//     follows it ... (AC-031)"; docs/design/factory-core-design.md: `ui-spec` takes
+//     `prototype_path` from the prototype's output.
+// Behavior: a medium issue with a new screen -> `prototype` writes one HTML file -> M-04 links to
+//     its dashboard page and says the implementation follows how it looks -> the owner approves
+//     -> `ui-spec` receives the HTML file's path.
 // @lane: integration
 // @dependency: daemon, flow, handoff, recording channel
 #[test]
@@ -2180,7 +2180,7 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
         "prototype@ACME-140".into(),
         json!([{
             "change": {"path": page, "content": "<!doctype html><p>Orders</p>\n"},
-            "output": {"path": page, "referenceStrength": "reference", "basis": "The repository has no design tokens to follow."}
+            "output": {"path": page}
         }]),
     );
     script.insert("ui-analysis@ACME-140".into(), json!([{"output": {}}]));
@@ -2242,15 +2242,11 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
         "the address stands alone after the text: {text}"
     );
     assert!(
-        text.contains("It is a reference prototype")
-            && text.contains("The repository has no design tokens to follow."),
+        text.contains("The implementation follows how it looks"),
         "{text}"
     );
     let item = ui_spec(&env).unwrap();
-    assert!(
-        item.contains(page) && item.contains("reference") && !item.contains("binding"),
-        "{item}"
-    );
+    assert!(item.contains(page), "{item}");
 }
 
 // AC: docs/design/factory-core-design.md: `design` is technical-designer's Design Doc part, given the
@@ -2275,7 +2271,7 @@ fn the_design_is_given_the_issues_ui_spec() {
         "prototype@ACME-141".into(),
         json!([{
             "change": {"path": page, "content": "<!doctype html><p>Orders</p>\n"},
-            "output": {"path": page, "referenceStrength": "reference", "basis": "The owner asked for structure only."}
+            "output": {"path": page}
         }]),
     );
     script.insert("ui-analysis@ACME-141".into(), json!([{"output": {}}]));

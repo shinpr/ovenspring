@@ -2820,7 +2820,7 @@ mod tests {
                 (
                     done(
                         "prototype",
-                        json!({"path": "docs/ui-spec/assets/orders/prototype.html", "referenceStrength": "reference", "basis": "no design tokens in the repository"}),
+                        json!({"path": "docs/ui-spec/assets/orders/prototype.html"}),
                     ),
                     vec!["RequestApproval"],
                 ),

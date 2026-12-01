@@ -11,7 +11,7 @@ use ovenspring_core::flow::Fact;
 use ovenspring_core::item::{Item, Status};
 use ovenspring_core::output::{
     CheckResult, Decision, Disposition, DocumentOutput, ExecutorOutput, KeyResult, Reconciliation,
-    ReferenceStrength, Scale, ScopeCheckOutput, StepOutput,
+    Scale, ScopeCheckOutput, StepOutput,
 };
 use ovenspring_core::phase::Phase;
 use ovenspring_core::sprint::SprintState;
@@ -105,8 +105,8 @@ pub struct IssueDetail {
     pub title: String,
     pub tracker: Option<String>,
     pub pull_request: Option<String>,
-    /// The reference strength of the issue's prototype, once it has one.
-    pub prototype: Option<ReferenceStrength>,
+    /// The issue has a prototype to open.
+    pub prototype: bool,
     pub now: Position,
     /// What the owner is asked about this issue, while they are.
     pub decision: Option<Waiting>,
@@ -441,12 +441,8 @@ pub fn issue_detail(
         tracker: record.url.clone(),
         pull_request: record.pr_url.clone(),
         // A past run's prototype is only its kept copy, which a release can fail to keep.
-        prototype: match record.output(Step::Prototype) {
-            Some(StepOutput::Prototype(p)) if live || kept_prototype(store, &record).is_some() => {
-                Some(p.reference_strength)
-            }
-            _ => None,
-        },
+        prototype: record.output(Step::Prototype).is_some()
+            && (live || kept_prototype(store, &record).is_some()),
         // What the owner is asked is about the working record: never on a past run's page.
         decision: if live {
             waits(

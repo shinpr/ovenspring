@@ -42,7 +42,7 @@ Verify current external facts from authoritative sources only when an ADR select
 ### UI Spec
 
 - Required screens/components, transitions, state/display behavior, interactions, visual outcomes, and acceptance-criteria traceability are implementable.
-- Loading, empty, error, responsive, accessibility, token, and browser or platform behavior is present when supported by the requirements, the owner's UI direction, preserved behavior, or repository/design-system rules.
+- Each element, state, interaction, and displayed value has a source that ovenspring-documentation-criteria names for the UI Spec. Loading, empty, error, responsive, accessibility, token, and browser or platform behavior is present when such a source supports it.
 - Speculative UI states and user-decided exclusions are not reintroduced.
 
 ## Findings and Rechecks

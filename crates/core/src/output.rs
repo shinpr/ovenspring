@@ -183,32 +183,10 @@ pub struct DocumentOutput {
     pub dispositions: Vec<FindingDisposition>,
 }
 
-/// How far the implementation follows a prototype, as the UI Spec records it: `binding`, its
-/// rendering is the implementation's target except where the UI Spec differs; `reference`, only
-/// what the UI Spec records reaches the implementation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "lowercase")]
-pub enum ReferenceStrength {
-    Binding,
-    Reference,
-}
-
-impl ReferenceStrength {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ReferenceStrength::Binding => "binding",
-            ReferenceStrength::Reference => "reference",
-        }
-    }
-}
-
-/// `prototype`: the one HTML file in the worktree, its reference strength and why.
+/// `prototype`: the one HTML file in the worktree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PrototypeOutput {
     pub path: String,
-    pub reference_strength: ReferenceStrength,
-    pub basis: String,
 }
 
 /// An analyst's result (`codebase-analysis`, `ui-analysis`): nothing in it routes the flow.
@@ -1065,10 +1043,7 @@ impl StepOutput {
             StepOutput::Document(d) => check_document(step, d),
             StepOutput::Executor(e) => judged(&e.dispositions),
             StepOutput::CodeReview(r) => declared(&r.approvals),
-            StepOutput::Prototype(p) => {
-                filled("path", &p.path)?;
-                filled("basis", &p.basis)
-            }
+            StepOutput::Prototype(p) => filled("path", &p.path),
             StepOutput::AgreementsCheck(r) => r.findings.iter().try_for_each(|f| {
                 filled("findings.id", &f.id)?;
                 filled("findings.location", &f.location)?;

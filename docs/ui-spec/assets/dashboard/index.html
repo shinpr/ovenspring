@@ -409,7 +409,6 @@ body.explain .why b{font-weight:600}
 .mini .b{border:1px solid var(--color-line);padding:4px 6px;margin-top:6px}
 .mini h3{font-size:var(--text-small)}
 .proto-frame{display:block;width:100%;height:80vh;margin-top:var(--space-5);border:1px solid var(--color-line);background:#fff}
-.strength{margin-top:var(--space-2);font-size:var(--text-lead)}
 .approve{margin-top:var(--space-2)}
 /* "Now / <here>": the way back from a page reached from Now. */
 .crumbs{color:var(--color-text-muted)} .crumbs a{color:var(--color-text-muted)} .crumbs a:hover{color:var(--color-text)}
@@ -532,7 +531,7 @@ const ISSUES = {
   decisions:[]},
  'ACME-142':{title:'Results page for attribute search', size:'Large', sizeWhy:'Several outcomes for the shopper (seeing, comparing, narrowing results) and a new screen.',
   outcome:'A shopper sees search results with the attributes they searched for highlighted, and can compare products side by side.',
-  nonGoals:['Filters by price and size (ACME-145)','Saving searches'], pr:null, prototype:{strength:'binding', basis:'The issue asks for a new page; how it looks and is laid out is what you are approving.'},
+  nonGoals:['Filters by price and size (ACME-145)','Saving searches'], pr:null, prototype:true,
   phases:[
    {name:'Requirements', state:'done', span:'10:03–11:20', steps:[
      {who:'Lead', text:'Read the issue and judged it Large', res:'Large', s:'10:03', e:'10:12', run:run(CL,0.51,'Large: three outcomes for shoppers and a new screen. One question for you on scope.')},
@@ -554,7 +553,7 @@ const ISSUES = {
   decisions:[
    {kind:'Question', asked:'10:12', q:'Which of the issue\'s outcomes belong in this issue: the results page only, or with filters?', ans:'You replied 10:31: "Only the results page; filters come in ACME-145."'},
    {kind:'Approve the PRD', asked:'11:06', q:'The requirements, attached as the PRD.', ans:'You approved 11:20.'},
-   {kind:'Approve the prototype', asked:'13:58', q:'The results page prototype. Binding: the implementation follows it except where the UI Spec says otherwise.', ans:null}]},
+   {kind:'Approve the prototype', asked:'13:58', q:'The results page prototype. The implementation follows how it looks, except where the UI Spec says otherwise.', ans:null}]},
  'ACME-143':{title:'Index product descriptions for search', size:'Small', sizeWhy:'One change in the indexer; no design needed.', outcome:'Words in a product\'s description are found by search.', nonGoals:['Indexing reviews'], pr:'https://github.com/acme/acme-shop/pull/211',
   phases:[
    {name:'Requirements', state:'done', span:'10:03–10:07', steps:[{who:'Lead', text:'Read the issue and judged it Small', res:'Small', s:'10:03', e:'10:07', run:run(CL,0.28,'Small: one indexer change.')}]},
@@ -902,9 +901,8 @@ function viewPrototype(key){
   const i = ISSUES[key];
   return `${lostNote()}<p class="crumbs"><a href="#/now">Now</a> / <a href="#/issue/${key}">${key}</a> / Prototype</p>
   <div class="ihead"><h1>Prototype: ${esc(i.title)}</h1></div>
-  <p class="strength">Binding: the build follows this page as drawn, unless the UI Spec says otherwise.</p>
   <p class="approve">${ext(SLACK,'Approve or reply in Slack')} <span class="small muted">You approve it in Slack.</span></p>
-  ${why('<b>Answers:</b> you arrive here from the approval message in Slack: what you are approving, and how closely the build will follow it. <b>Without the strength line:</b> you cannot tell whether you are approving a layout or only a direction.')}
+  ${why('<b>Answers:</b> you arrive here from the approval message in Slack: what you are approving.')}
   <iframe class="proto-frame" title="Prototype of ${key}" sandbox="allow-scripts" srcdoc="${esc(`<html><body style='font:15px system-ui;margin:24px;color:#222'><p style='color:#888;font-size:var(--text-small)'>(the lead's own page, shown as it is)</p><h2>Results for “waterproof”</h2><div style='display:flex;gap:16px'><div style='flex:1;border:1px solid #ddd;padding:12px'><b>Trail jacket</b><p><mark>Waterproof</mark> · breathable</p><button>Compare</button></div><div style='flex:1;border:1px solid #ddd;padding:12px'><b>Rain boots</b><p><mark>Waterproof</mark> · insulated</p><button>Compare</button></div></div></body></html>`)}"></iframe>`;
 }
 

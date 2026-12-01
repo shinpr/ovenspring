@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ovenspring_core::flow::{Approve, Fact, Stage};
-use ovenspring_core::output::{Approval, ReferenceStrength, StepOutput};
+use ovenspring_core::output::{Approval, StepOutput};
 use ovenspring_core::sprint::SprintFact;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{
@@ -474,7 +474,7 @@ impl Daemon {
                 DecisionKind::Prototype,
                 None,
                 vec![],
-                self.prototype_text(key, record.output(Step::Prototype)),
+                self.prototype_text(key),
             ),
             Stage::HeldForOwner => self.merge_request_content(&record)?,
             Stage::Queued
@@ -1039,26 +1039,13 @@ impl Daemon {
 
     /// M-04: where the owner opens the prototype, and how far the implementation follows it.
     /// The prototype's address stands alone on the last line, so it opens as a link of its own.
-    fn prototype_text(&self, key: &str, output: Option<StepOutput>) -> String {
+    fn prototype_text(&self, key: &str) -> String {
         let place = match &self.paths.dashboard {
             Some(base) => format!("{base}/issues/{key}/prototype"),
             None => "Open it from this issue's page in the dashboard.".to_owned(),
         };
-        let Some(StepOutput::Prototype(p)) = output else {
-            return format!("A prototype of the new screen is ready to open.\n\n{place}");
-        };
-        let meaning = match p.reference_strength {
-            ReferenceStrength::Binding => {
-                "the implementation follows how it looks, except where the UI Spec states otherwise"
-            }
-            ReferenceStrength::Reference => {
-                "it shows the direction; only what the UI Spec records reaches the implementation"
-            }
-        };
         format!(
-            "A prototype of the new screen is ready to open.\nIt is a {} prototype: {meaning}. {}\nApprove it for the UI Spec to be written from it, or reply with what to change.\n\n{place}",
-            p.reference_strength.as_str(),
-            p.basis.trim(),
+            "A prototype of the new screen is ready to open.\nThe implementation follows how it looks, except where the UI Spec says otherwise.\nApprove it, or reply with what to change.\n\n{place}"
         )
     }
 
