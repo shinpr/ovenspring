@@ -128,14 +128,24 @@ async fn post_setup_check(
 }
 
 async fn put_setup(State(shared): State<Arc<Shared>>, Json(body): Json<SetupRequest>) -> Response {
-    setup_answer(tokio::task::spawn_blocking(move || setup::save(&shared.context, &body)).await)
+    setup_answer(
+        tokio::task::spawn_blocking(move || {
+            shared.with_connection_writes(|| setup::save(&shared.context, &body))
+        })
+        .await,
+    )
 }
 
 async fn put_setup_run(
     State(shared): State<Arc<Shared>>,
     Json(body): Json<RunRequest>,
 ) -> Response {
-    setup_answer(tokio::task::spawn_blocking(move || setup::save_run(&shared.context, body)).await)
+    setup_answer(
+        tokio::task::spawn_blocking(move || {
+            shared.with_connection_writes(|| setup::save_run(&shared.context, body))
+        })
+        .await,
+    )
 }
 
 fn setup_answer(
@@ -402,8 +412,10 @@ async fn put_settings(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     // A connection section calls the tracker or Slack; that runs off the server's own thread.
-    let result =
-        tokio::task::spawn_blocking(move || settings::save(&shared.context, section, body)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        shared.with_connection_writes(|| settings::save(&shared.context, section, body))
+    })
+    .await;
     match result {
         Ok(Ok(state)) => Json(state).into_response(),
         Ok(Err(refusal)) => refused(refusal),
@@ -415,5 +427,152 @@ async fn get_skills(State(shared): State<Arc<Shared>>) -> Response {
     match settings::skills(&shared.context) {
         Ok(skills) => Json(skills).into_response(),
         Err(e) => internal(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::net::{SocketAddr, TcpStream};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::setup::{GitHubConnection, SetupChecks, SlackSetup, TrackerSetup};
+    use crate::test_support::configured;
+
+    struct BlockingChecks {
+        slack_entered: mpsc::Sender<()>,
+        release_slack: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl SetupChecks for BlockingChecks {
+        fn tracker(&self, _: &Path, _: &TrackerSetup, _: Option<&str>) -> Result<String, String> {
+            Ok("checked".into())
+        }
+
+        fn slack(&self, slack: &SlackSetup) -> Result<String, String> {
+            if slack.channel == "C9999999999" {
+                self.slack_entered.send(()).map_err(|e| e.to_string())?;
+                self.release_slack
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .recv()
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok("checked".into())
+        }
+
+        fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
+            unreachable!("only Slack and tracker are saved")
+        }
+    }
+
+    fn put(addr: SocketAddr, path: &str, body: &serde_json::Value) -> u16 {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let body = body.to_string();
+        write!(
+            stream,
+            "PUT {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|status| status.parse().ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn settings_saves_do_not_overwrite_each_others_connection_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        let (slack_entered_tx, slack_entered_rx) = mpsc::channel();
+        let (release_slack_tx, release_slack_rx) = mpsc::channel();
+        let checks = Arc::new(BlockingChecks {
+            slack_entered: slack_entered_tx,
+            release_slack: Mutex::new(release_slack_rx),
+        });
+        let (lock_attempt_tx, lock_attempt_rx) = mpsc::channel();
+        let context = configured(temp.path(), checks);
+        let repo = context.repo.clone();
+        let credentials = context.credentials.clone();
+        let server = crate::start_with_connection_writes(
+            context,
+            0,
+            Arc::new(crate::ConnectionWriteLock {
+                before_lock: Some(lock_attempt_tx),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+
+        let addr = server.addr;
+        let a = std::thread::spawn(move || {
+            put(
+                addr,
+                "/api/v1/settings/slack",
+                &serde_json::json!({
+                    "channel": "C9999999999",
+                    "owners": ["U9999999999"],
+                    "botToken": "xoxb-new-value",
+                    "appToken": "xapp-new-value"
+                }),
+            )
+        });
+        lock_attempt_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first save reached the shared lock");
+        slack_entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first save reached its connection check");
+        assert!(
+            server.try_with_connection_writes(|| ()).is_none(),
+            "the daemon defers its refresh during a save"
+        );
+
+        let b = std::thread::spawn(move || {
+            put(
+                addr,
+                "/api/v1/settings/tracker",
+                &serde_json::json!({
+                    "kind": "linear",
+                    "team": "TEAM-B",
+                    "filter": null,
+                    "apiKey": "lin_api-new-value"
+                }),
+            )
+        });
+        lock_attempt_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the second save reached the shared lock before A was released");
+        release_slack_tx.send(()).unwrap();
+
+        assert_eq!(a.join().unwrap(), 200);
+        assert_eq!(b.join().unwrap(), 200);
+        let config = Config::read(&repo).unwrap();
+        assert_eq!(config.slack.channel, "C9999999999");
+        assert_eq!(
+            config.tracker.kind,
+            ovenspring_core::config::TrackerKind::Linear
+        );
+        assert_eq!(config.tracker.team.as_deref(), Some("TEAM-B"));
+        let saved = ovenspring_store::credentials::read(&credentials).unwrap();
+        assert!(matches!(
+            saved.slack.bot_token.as_deref(),
+            Some("xoxb-new-value")
+        ));
+        assert!(matches!(
+            saved.slack.app_token.as_deref(),
+            Some("xapp-new-value")
+        ));
+        assert!(matches!(
+            saved.linear.api_key.as_deref(),
+            Some("lin_api-new-value")
+        ));
     }
 }

@@ -594,3 +594,44 @@ pub(crate) fn write_config(repo: &Path, config: &Config) -> Result<(), String> {
         .and_then(|()| std::fs::rename(&draft, &file))
         .map_err(|e| format!("{}: {e}", file.display()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{RefusedChecks, configured};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    #[test]
+    fn run_product_fails_before_contacting_origin_without_a_recorded_github_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(RefusedChecks));
+        let repo = &context.repo;
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q", "-b", "main"])
+                .current_dir(repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let remote = format!("http://{}/origin.git", listener.local_addr().unwrap());
+        assert!(
+            std::process::Command::new("git")
+                .args(["remote", "add", "origin", &remote])
+                .current_dir(repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let error = fetch_base(&context, "main").unwrap_err();
+
+        assert!(error.contains("not recorded"), "{error}");
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "the origin received no request"
+        );
+    }
+}

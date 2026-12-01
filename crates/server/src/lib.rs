@@ -18,12 +18,14 @@ mod host;
 pub mod settings;
 pub mod setup;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod types;
 pub mod version;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::JoinHandle;
 
 use axum::Router;
@@ -53,6 +55,7 @@ pub struct Context {
 #[derive(Debug)]
 pub struct Server {
     pub addr: SocketAddr,
+    connection_writes: Arc<ConnectionWriteLock>,
     /// Dropped to end the serving thread; nothing is ever sent.
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -72,17 +75,68 @@ impl Server {
     pub fn url(&self) -> String {
         format!("http://{}/", self.addr)
     }
+
+    /// Applies a connection snapshot only when no dashboard save currently owns the write lock.
+    /// A busy save leaves the daemon free to keep polling with its previous services.
+    pub fn try_with_connection_writes<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
+        self.connection_writes.try_with_lock(operation)
+    }
 }
 
 pub(crate) struct Shared {
     pub context: Context,
     pub versions: version::Known,
+    connection_writes: Arc<ConnectionWriteLock>,
+}
+
+impl Shared {
+    pub(crate) fn with_connection_writes<T>(&self, operation: impl FnOnce() -> T) -> T {
+        self.connection_writes.with_lock(operation)
+    }
+}
+
+#[derive(Default, Debug)]
+struct ConnectionWriteLock {
+    lock: Mutex<()>,
+    #[cfg(test)]
+    before_lock: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl ConnectionWriteLock {
+    fn with_lock<T>(&self, operation: impl FnOnce() -> T) -> T {
+        #[cfg(test)]
+        if let Some(before_lock) = &self.before_lock {
+            let _ = before_lock.send(());
+        }
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        operation()
+    }
+
+    fn try_with_lock<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
+        let _guard = match self.lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return None,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        };
+        Some(operation())
+    }
 }
 
 /// Serves the dashboard on `127.0.0.1` from a thread of its own, on `port` while it is free, so
 /// the owner's address and bookmarks keep working across restarts; otherwise (or with 0) on any
 /// free port. It serves until the returned [`Server`] is dropped.
 pub fn start(context: Context, port: u16) -> std::io::Result<Server> {
+    start_with_connection_writes(context, port, Arc::default())
+}
+
+fn start_with_connection_writes(
+    context: Context,
+    port: u16,
+    connection_writes: Arc<ConnectionWriteLock>,
+) -> std::io::Result<Server> {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .or_else(|_| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))?;
     listener.set_nonblocking(true)?;
@@ -90,6 +144,7 @@ pub fn start(context: Context, port: u16) -> std::io::Result<Server> {
     let shared = Arc::new(Shared {
         context,
         versions: version::Known::default(),
+        connection_writes: Arc::clone(&connection_writes),
     });
     version::watch_releases(Arc::clone(&shared))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -117,6 +172,7 @@ pub fn start(context: Context, port: u16) -> std::io::Result<Server> {
         })?;
     Ok(Server {
         addr,
+        connection_writes,
         stop: Some(stop),
         thread: Some(thread),
     })

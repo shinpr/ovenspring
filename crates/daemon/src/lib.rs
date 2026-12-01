@@ -356,9 +356,20 @@ impl Daemon {
     /// Replaces the services, built from the configuration in force, after the owner changed a
     /// connection or its credentials; dropping the old channel closes its Slack connection.
     pub fn replace_services(&mut self, services: Services) {
-        self.services_channel = self.config.slack.channel.clone();
+        self.replace_services_for_channel(services, self.config.slack.channel.clone());
+    }
+
+    /// Replaces the services and records the channel their Slack listener actually uses. A
+    /// connection save that is still pending may preserve the previous listener while another
+    /// settings section changes.
+    pub fn replace_services_for_channel(&mut self, services: Services, channel: String) {
+        self.services_channel = channel;
         if let Some(run) = self.filter_run.as_mut() {
-            run.secrets.extend(services.secrets.iter().cloned());
+            for secret in &services.secrets {
+                if !run.secrets.contains(secret) {
+                    run.secrets.push(secret.clone());
+                }
+            }
         }
         self.services = services;
         self.tracker_read = false;
@@ -567,6 +578,23 @@ impl Daemon {
     /// runs whatever an earlier one met: a failure for one issue stays with that issue, and a
     /// failure no issue owns pauses the factory once it repeats.
     pub fn tick(&mut self) -> Result<(), DaemonError> {
+        self.tick_with_config_reload(true)
+    }
+
+    /// A pass after the caller has reloaded config and applied the matching connection snapshot.
+    /// This keeps the in-memory settings and services paired if a save starts before the pass.
+    pub fn tick_after_config_reload(&mut self) -> Result<(), DaemonError> {
+        self.tick_with_config_reload(false)
+    }
+
+    /// Reloads settings without running a pass, so a caller can apply their connection services
+    /// from the same files before agents, tracker reads, or Slack work start.
+    pub fn reload_settings(&mut self) -> Result<(), DaemonError> {
+        let r = self.reload_config();
+        self.settle_part("reading the configuration", r)
+    }
+
+    fn tick_with_config_reload(&mut self, reload_config: bool) -> Result<(), DaemonError> {
         self.pass += 1;
         self.errors.github_clear = false;
         while let Ok(exit) = self.exits.1.try_recv() {
@@ -579,8 +607,9 @@ impl Daemon {
         self.settle_part("pausing for an agent CLI error", r)?;
         let r = self.take_recoveries();
         self.settle_part("taking in finished recovery procedures", r)?;
-        let r = self.reload_config();
-        self.settle_part("reading the configuration", r)?;
+        if reload_config {
+            self.reload_settings()?;
+        }
         let r = self.clear_filter();
         self.settle_part("recording that the issue filter works", r)?;
         // Before the halt check, so notices still go out while the factory is paused.
