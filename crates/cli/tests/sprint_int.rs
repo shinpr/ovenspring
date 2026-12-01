@@ -490,6 +490,24 @@ fn assert_events_read_each_proposal_once(env: &Env, d: &Daemon, next: &str) {
     assert_eq!(listed, ids, "one line for each proposal posted");
 }
 
+/// Exports the fact names stored by both state machines.
+fn assert_exported_fact_names(store: &ovenspring_store::Store, sprint: &str) {
+    use ovenspring_daemon::download::{Scope, download};
+    let text = download(store, &Scope::Sprint(sprint.to_owned()), &[]).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for (kind, name) in [("sprint-fact", "PlanDone"), ("fact", "DependenciesMerged")] {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line["event"] == kind && line["fact"] == name),
+            "{name}"
+        );
+    }
+}
+
 /// Whether the agreements checkout of `sprint` and its local branch exist on the owner's machine.
 fn agreements_checkout(env: &Env, sprint: &str) -> (bool, bool) {
     let checkout = env
@@ -558,6 +576,7 @@ fn whole_sprint_runs_from_proposal_to_the_start_of_the_next_sprint() {
         .unwrap()
         .try_into()
         .unwrap();
+    assert_exported_fact_names(d.store(), &first);
     for key in ["ACME-123", "ACME-124", "ACME-125"] {
         assert!(
             !env.state().join(format!("issues/{key}.json")).exists(),

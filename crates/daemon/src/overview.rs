@@ -533,17 +533,21 @@ pub(crate) struct Times {
 
 impl Times {
     pub(crate) fn read(store: &Store) -> Result<Times, DaemonError> {
-        let launches = records::launch_lines(store)?
-            .into_iter()
+        Ok(Self::from_lines(
+            records::fact_events(store)?,
+            &records::launch_lines(store)?,
+        ))
+    }
+
+    pub(crate) fn from_lines(events: Vec<FactEvent>, lines: &[LaunchLine]) -> Times {
+        let launches = lines
+            .iter()
             .filter_map(|l| match l {
-                LaunchLine::Start(s) => Some((s.issue?, s.step, s.at)),
+                LaunchLine::Start(s) => Some((s.issue.clone()?, s.step, s.at.clone())),
                 LaunchLine::End(_) => None,
             })
             .collect();
-        Ok(Times {
-            events: records::fact_events(store)?,
-            launches,
-        })
+        Times { events, launches }
     }
 
     /// When the issue last changed stage.

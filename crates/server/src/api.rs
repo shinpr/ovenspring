@@ -182,11 +182,15 @@ async fn get_issue(
     Path(key): Path<String>,
     Query(run): Query<RunQuery>,
 ) -> Response {
-    match history::issue_detail(&shared.context.store, &key, run.sprint.as_deref()) {
-        Ok(Some(detail)) => Json(detail).into_response(),
-        Ok(None) => refuse_request(StatusCode::NOT_FOUND, "No such issue."),
-        Err(e) => internal(&e),
-    }
+    tokio::task::spawn_blocking(move || {
+        match history::issue_detail(&shared.context.store, &key, run.sprint.as_deref()) {
+            Ok(Some(detail)) => Json(detail).into_response(),
+            Ok(None) => refuse_request(StatusCode::NOT_FOUND, "No such issue."),
+            Err(e) => internal(&e),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| internal(&e))
 }
 
 /// One run of an issue: the sprint's, when one is named.
@@ -235,14 +239,18 @@ async fn get_launches(
     State(shared): State<Arc<Shared>>,
     Query(f): Query<LaunchFilter>,
 ) -> Response {
-    match history::launch_rows(
-        &shared.context.store,
-        f.sprint.as_deref(),
-        f.issue.as_deref(),
-    ) {
-        Ok(rows) => Json(rows).into_response(),
-        Err(e) => internal(&e),
-    }
+    tokio::task::spawn_blocking(move || {
+        match history::launch_rows(
+            &shared.context.store,
+            f.sprint.as_deref(),
+            f.issue.as_deref(),
+        ) {
+            Ok(rows) => Json(rows).into_response(),
+            Err(e) => internal(&e),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| internal(&e))
 }
 
 fn no_launch() -> Response {

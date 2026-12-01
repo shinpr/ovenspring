@@ -136,15 +136,6 @@ pub struct FactEvent {
     pub at: String,
 }
 
-/// The name of a fact as an event records it: its variant, without what it carries.
-pub(crate) fn fact_name(fact: &impl std::fmt::Debug) -> String {
-    format!("{fact:?}")
-        .split(['(', ' ', '{'])
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}
-
 /// Every issue state change in `events.jsonl`, oldest first.
 pub(crate) fn fact_events(store: &Store) -> Result<Vec<FactEvent>, DaemonError> {
     Ok(lines(store, "events.jsonl")?

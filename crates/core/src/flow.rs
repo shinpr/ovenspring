@@ -743,6 +743,46 @@ pub enum Fact {
     Canceled,
 }
 
+impl Fact {
+    /// Stable spelling used to find plan installations in recorded history.
+    pub const PLANNED_NAME: &'static str = "Planned";
+
+    /// The event-log name, retained across changes to the Rust representation.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::DependenciesMerged => "DependenciesMerged",
+            Self::DependencyLost { .. } => "DependencyLost",
+            Self::Done { .. } => "Done",
+            Self::Planned { .. } => Self::PLANNED_NAME,
+            Self::Stubs { .. } => "Stubs",
+            Self::Prepared { .. } => "Prepared",
+            Self::Stuck { .. } => "Stuck",
+            Self::OwnerAnswered => "OwnerAnswered",
+            Self::OwnerReplied => "OwnerReplied",
+            Self::OwnerHeld => "OwnerHeld",
+            Self::OwnerRevised { .. } => "OwnerRevised",
+            Self::TakenUp => "TakenUp",
+            Self::Pushed => "Pushed",
+            Self::ChecksPassed => "ChecksPassed",
+            Self::ChecksFailed => "ChecksFailed",
+            Self::BotWaitEnded { .. } => "BotWaitEnded",
+            Self::CommentsArrived(..) => "CommentsArrived",
+            Self::Gate(..) => "Gate",
+            Self::MergedOnGitHub => "MergedOnGitHub",
+            Self::Committed { .. } => "Committed",
+            Self::CommitFailed { .. } => "CommitFailed",
+            Self::DesignUnscoped => "DesignUnscoped",
+            Self::PushRefused => "PushRefused",
+            Self::PushConflict { .. } => "PushConflict",
+            Self::PullClosed => "PullClosed",
+            Self::Stopped { .. } => "Stopped",
+            Self::Resume => "Resume",
+            Self::RecoveryFailed => "RecoveryFailed",
+            Self::Canceled => "Canceled",
+        }
+    }
+}
+
 /// An item the daemon files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filing {

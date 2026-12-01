@@ -89,7 +89,7 @@ impl Daemon {
         let from = state.stage.clone();
         self.save_sprint(&next)?;
         self.event(
-            &json!({"event": "sprint-fact", "sprint": next.id, "fact": crate::records::fact_name(fact), "from": from, "to": next.stage}),
+            &json!({"event": "sprint-fact", "sprint": next.id, "fact": fact.name(), "from": from, "to": next.stage}),
         )?;
         let leaves_proposing =
             from == SprintStage::Proposing && next.stage != SprintStage::Proposing;

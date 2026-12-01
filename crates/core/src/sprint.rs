@@ -108,6 +108,28 @@ pub enum SprintFact {
     RecoveryFailed,
 }
 
+impl SprintFact {
+    /// The event-log name, retained across changes to the Rust representation.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::PlanDone(..) => "PlanDone",
+            Self::Approved => "Approved",
+            Self::Replied => "Replied",
+            Self::IssuesSettled => "IssuesSettled",
+            Self::FactsDone => "FactsDone",
+            Self::ReviewDone(..) => "ReviewDone",
+            Self::CheckDone { .. } => "CheckDone",
+            Self::AgreementsMerged => "AgreementsMerged",
+            Self::Stuck { .. } => "Stuck",
+            Self::IssueOpened => "IssueOpened",
+            Self::Stopped { .. } => "Stopped",
+            Self::ExceptionDone(..) => "ExceptionDone",
+            Self::Resume => "Resume",
+            Self::RecoveryFailed => "RecoveryFailed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SprintStep {
     SprintPlan,

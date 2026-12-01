@@ -243,6 +243,11 @@ impl IssueRecord {
         &self.flow.key
     }
 
+    /// Whether both records describe the same run as listed in the same sprint.
+    pub(crate) fn same_sprint_run(&self, other: &Self) -> bool {
+        self.key() == other.key() && self.sprint == other.sprint && self.begun_at == other.begun_at
+    }
+
     /// When this run began; `None` for a record begun before runs kept their beginning, read as
     /// the earliest time.
     pub(crate) fn began(&self) -> Result<Option<jiff::Timestamp>, DaemonError> {
@@ -525,7 +530,7 @@ impl Daemon {
             }
             self.event(&json!(crate::records::FactEvent {
                 issue: key.to_owned(),
-                fact: crate::records::fact_name(&fact),
+                fact: fact.name().to_owned(),
                 from,
                 to: record.flow.stage.clone(),
                 sprint: None,

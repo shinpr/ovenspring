@@ -51,8 +51,12 @@ struct Launch {
 
 /// Every launch in `launches.jsonl`, oldest first, each with its end when it ended.
 fn launches(store: &Store) -> Result<Vec<Launch>, DaemonError> {
+    Ok(join_launches(records::launch_lines(store)?))
+}
+
+fn join_launches(lines: Vec<LaunchLine>) -> Vec<Launch> {
     let mut out: Vec<Launch> = Vec::new();
-    for line in records::launch_lines(store)? {
+    for line in lines {
         match line {
             LaunchLine::Start(start) => out.push(Launch {
                 item: start.item,
@@ -88,7 +92,7 @@ fn launches(store: &Store) -> Result<Vec<Launch>, DaemonError> {
             }
         }
     }
-    Ok(out)
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -400,8 +404,7 @@ pub fn issue_detail(
     let Some(record) = records::run(store, key, sprint)? else {
         return Ok(None);
     };
-    let live = records::issue(store, key)?
-        .is_some_and(|w| w.sprint == record.sprint && w.begun_at == record.begun_at);
+    let live = records::issue(store, key)?.is_some_and(|w| w.same_sprint_run(&record));
     let all = records::issues(store)?;
     let sprint_issues = match record.sprint.as_deref() {
         Some(id) => records::sprint_issues(store, id)?,
@@ -411,6 +414,7 @@ pub fn issue_detail(
         .into_iter()
         .filter(|d| matches!(d.status, DecisionStatus::Unsent | DecisionStatus::Pending))
         .collect();
+    let lines = records::launch_lines(store)?;
     let now = position(
         &record,
         &Around {
@@ -418,10 +422,10 @@ pub fn issue_detail(
             sprint_issues: &sprint_issues,
             pending: &pending,
             paused: records::pause_reason(store)?.is_some(),
-            times: Times::read(store)?,
+            times: Times::from_lines(records::fact_events(store)?, &lines),
         },
     );
-    let launches: Vec<Launch> = launches(store)?
+    let launches: Vec<Launch> = join_launches(lines)
         .into_iter()
         .filter(|l| l.issue.as_deref() == Some(key) && l.sprint == record.sprint)
         .collect();
@@ -902,14 +906,13 @@ fn started(l: &Launch) -> Option<jiff::Timestamp> {
 /// began, from a sprint no later than the run's (sprint ids sort in time), so a later run of the
 /// key, or the sprint a held run was carried into, installs nothing for it. `None` when the run
 /// recorded none.
-fn installation(record: &IssueRecord, all: &[Launch], facts: &[FactEvent]) -> Option<Installation> {
-    let planned = records::fact_name(&Fact::Planned {
-        tasks: vec![],
-        units: vec![],
-    });
+fn installation(
+    record: &IssueRecord,
+    all: &[Launch],
+    facts: &[FactEvent],
+    begun: Option<jiff::Timestamp>,
+) -> Option<Installation> {
     let key = record.key();
-    // A record from before runs kept their beginning reads as begun at the earliest time.
-    let begun: Option<jiff::Timestamp> = record.begun_at.parse().ok();
     let since_begun = |at: &jiff::Timestamp| begun.is_none_or(|b| *at >= b);
     let in_run_sprint = |e: &FactEvent| match (e.sprint.as_deref(), record.sprint.as_deref()) {
         (Some(fact), Some(run)) => fact <= run,
@@ -917,7 +920,7 @@ fn installation(record: &IssueRecord, all: &[Launch], facts: &[FactEvent]) -> Op
     };
     let at = facts
         .iter()
-        .filter(|e| e.issue == key && e.fact == planned && in_run_sprint(e))
+        .filter(|e| e.issue == key && e.fact == Fact::PLANNED_NAME && in_run_sprint(e))
         .filter_map(|e| e.at.parse::<jiff::Timestamp>().ok())
         .filter(since_begun)
         .max()?;
@@ -949,15 +952,13 @@ fn launch_context(
     let Some(key) = l.issue.as_deref() else {
         return Ok(LaunchContext::default());
     };
-    let record = records::run(store, key, l.sprint.as_deref())?;
-    let installation = record.as_ref().and_then(|r| installation(r, all, facts));
-    let working = match &record {
-        Some(r) => records::live_issue(store, key)?
-            .is_some_and(|w| w.sprint == r.sprint && w.begun_at == r.begun_at),
-        None => false,
+    let Some(record) = records::run(store, key, l.sprint.as_deref())? else {
+        return Ok(LaunchContext::default());
     };
+    let installation = installation(&record, all, facts, record.began()?);
+    let working = records::live_issue(store, key)?.is_some_and(|w| w.same_sprint_run(&record));
     Ok(LaunchContext {
-        record,
+        record: Some(record),
         installation,
         working,
     })
@@ -1877,6 +1878,26 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    #[test]
+    fn launch_history_accepts_an_absent_run_start_and_reports_a_malformed_one() {
+        let plan = Plan::new();
+        plan.decompose("decompose-1", "2026-11-27T09:00:00Z", true);
+        plan.planned("2026-11-27T09:00:30Z");
+        let mut record = records::issue(&plan.store, "ACME-1").unwrap().unwrap();
+        let path = crate::issues::record_path(record.key());
+        record.begun_at.clear();
+        plan.store.write_record(&path, &record).unwrap();
+        assert_eq!(plan.rows()["decompose-1"].0, Some(2));
+
+        record.begun_at = "invalid".into();
+        plan.store.write_record(&path, &record).unwrap();
+        let err = launch_rows(&plan.store, None, Some("ACME-1")).unwrap_err();
+        assert!(matches!(
+            err,
+            DaemonError::Store(StoreError::Corrupt { .. })
+        ));
     }
 
     fn task(number: usize, name: Option<&str>) -> TaskRef {
