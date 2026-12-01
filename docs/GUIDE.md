@@ -158,9 +158,9 @@ A recovery shows the procedure exactly as it will run, what it changes, and whet
 
 ### Talking to the lead
 
-Mention the bot in the channel to talk with the lead about anything; it answers in the thread. A reply in the thread of a preparation message, a merge request, a ready-to-merge message, the note that no issue serves the goal, or a question or approval you already settled reaches the lead too, with no mention needed. A reply to a question or approval still waiting on you is your answer to it.
+Mention the bot in the channel to talk with the lead about anything; it answers in the thread. You can also reply without a mention under any of its messages except pause and error notices. A reply to something still waiting on you is your answer to it, except under a merge request or a ready-to-merge message, where you talk it over with the lead.
 
-The lead takes your messages in order, one at a time. When one corrects work under way, the lead passes it to the work that can use it: the step running now starts over with your words, or the issue goes back to the document that needs the change, such as its PRD, design or plan, or for a small issue to its implementation. While the lead decides, the agents on an issue you are talking about keep working, but their results wait and nothing merges, so nothing builds on what you are correcting. The factory then says in the thread what it did, or why it couldn't. Approving and merging still take the buttons.
+The lead takes your messages in order, one at a time. When one corrects work under way, the running step starts over with your words, or the issue goes back to an earlier step. While the lead decides, the issue you are talking about doesn't move on or merge, so nothing builds on what you are correcting. The factory then says in the thread what it did, or why it couldn't. You still approve and merge as each message says, with its buttons or on GitHub.
 
 The lead is the only agent that speaks to you. Commands work the same way, as a mention followed by the command, and the answer comes in the thread:
 
@@ -194,9 +194,9 @@ The lead first reads the issue as its requester wrote it and defines one observa
 | Medium | The change needs a design | The lead writes a design, a reviewer checks it against the issue, the relevant code and existing designs, the lead plans tasks, and the executor implements them one at a time, each ending in a check that proves it |
 | Large | The issue contains several independently valuable outcomes | A PRD that you approve, then the same as Medium |
 
-Design documents are written in the issue's branch and merge with the code in one pull request. If the design conflicts with another design, the author fixes the conflict or records why the two agree. The factory commits the design and asks for approval if the change requires it. When implementation reveals a mistake in the design, both are corrected on the issue branch.
+Design documents merge with the code in one pull request. The factory asks you to approve a design when the change requires it. When implementation reveals a mistake in the design, both are corrected.
 
-Agents don't commit. The guard stops `git commit` and `git push`, and the factory commits at fixed points, including when a document review ends and when the implementation passes the repository's quality checks.
+The factory makes the commits, and commits the implementation once it passes the repository's quality checks.
 
 A code review and a security review run on every issue, as separate runs. The executor judges each finding against the issue and records what it fixed or why it declined the change. A finding that calls for a design change goes back to the author. Comments on the pull request get the same treatment when they come from an account with write access to the repository or from a review bot listed in Settings. Each gets a reply in its thread, with the commit that applied it or the reason it was declined. Comments from anyone else get no response and change nothing.
 
@@ -211,8 +211,6 @@ With `merge.by = "factory"`, the gate merges one pull request at a time, and onl
 - GitHub reports no required approval missing, and no reviewer's latest review requests changes
 - GitHub doesn't report the merge as blocked
 - you approved that exact commit for each held category it touches and each change a person reviews that it falls under
-
-Right before merging, the gate reads the base and the head again. If either moved, it decides again.
 
 **Held categories** are changes you approve before they merge: `schema`, `external-connection`, `infrastructure`, `ci` and `external-contract`. A change falls into one when its design declared it, or when a changed path matches the patterns you set for that category in Settings. A change under `.ovenspring/` at the repository root, in the agreements or knowledge folder, or to an `AGENTS.md` or `CLAUDE.md` at any depth, is always held. For the pull request a sprint review opens, [Close sprint](#a-sprint-from-your-side) is that approval.
 
@@ -254,7 +252,7 @@ On Claude Code and Codex, a hook stops an agent the factory started from:
 
 The hook matches commands as written. It catches honest mistakes, and it is not a boundary against an agent that tries another way, which is why production credentials belong elsewhere. It applies only to agents the factory started, so your sessions in the same repository are unaffected.
 
-OpenCode runs no hook. Its permissions, which the factory writes for each run in the form the installed version reads, deny the same commands and paths.
+OpenCode runs no hook. The factory sets its permissions to deny the same commands and paths.
 
 ### Permission mode
 

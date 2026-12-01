@@ -273,7 +273,7 @@ In its arm for `LeadAsking`, `AwaitingRecovery` and `Stopped`, `answered` resets
 #### 5. The setting and dashboard
 
 - `[limits] escalation` is optional. `check_shape` rejects 0 under `limits.escalation` with "Enter 1 or more, or leave it empty to turn it off."
-- Settings › Safety and limits gets an `Escalation` row after Round limits. Its description is "When the same work has been sent back this many times, the lead asks you how to proceed, and the issue waits for your answer." Its summary is the number or "off". The field's hint is "1 or more. Empty to turn it off."
+- Settings › Safety and limits gets an `Escalation` row after Round limits. Its description is "The lead asks you when the same work is sent back this many times." Its summary is the number or "off". The field's hint is "1 or more. Empty to turn it off."
 - The row uses the existing `count(value, true)` and `saveLimits`, and shows errors under its field. `SETTING` names `limits.escalation` `Escalation`.
 - `problemWords` returns "Escalation reached" for `sent-back`. `LeadAsking` already appears as waiting for the owner.
 
