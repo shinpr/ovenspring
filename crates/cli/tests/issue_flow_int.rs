@@ -3305,17 +3305,23 @@ fn run_checked_batch(
     run_checked_batch_until(env, script, |d, _| observe(d), later_batch_pushed)
 }
 
-/// Whether ACME-160 waits for its reviewers after a push that followed the later batch.
-fn later_batch_pushed(env: &Env, d: &ovenspring_daemon::Daemon) -> bool {
+/// The events from the later batch's acceptance on, once it is accepted.
+fn since_later_batch(env: &Env) -> Option<Vec<Value>> {
     let events = env.events();
-    let later = events
+    let at = events
         .iter()
         .enumerate()
         .filter(|(_, e)| e["event"] == "comments-accepted")
         .nth(1)
-        .map(|(i, _)| i);
+        .map(|(i, _)| i)?;
+    Some(events[at..].to_vec())
+}
+
+/// Whether ACME-160 waits for its reviewers after a push that followed the later batch.
+fn later_batch_pushed(env: &Env, d: &ovenspring_daemon::Daemon) -> bool {
     stage(d, "ACME-160") == Stage::WaitingReview
-        && later.is_some_and(|at| events[at..].iter().any(|e| e["event"] == "pushed"))
+        && since_later_batch(env)
+            .is_some_and(|events| events.iter().any(|e| e["event"] == "pushed"))
 }
 
 /// `run_checked_batch`, run until `done`; `observe` also sees the pull request's GitHub.
@@ -3389,15 +3395,7 @@ fn run_checked_batch_until(
 
 /// The events from the later batch's acceptance on.
 fn after_later_batch(env: &Env) -> Vec<Value> {
-    let events = env.events();
-    let at = events
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e["event"] == "comments-accepted")
-        .nth(1)
-        .map(|(i, _)| i)
-        .unwrap();
-    events[at..].to_vec()
+    since_later_batch(env).unwrap()
 }
 
 /// The comment keys of the later batch, in its comments source's order.
@@ -3958,10 +3956,10 @@ fn a_rejected_batch_judgment_leaves_the_accepted_output_and_owed_replies_unchang
 // AC: GH-58 design AC8: what the owner sees while the batch is judged and while it is checked.
 // Behavior: shared scenario with ACME-160 in the running sprint, read through its row of
 //     `GET /api/v1/overview` ->
-//     while the batch's `review-response` runs, `next` is `follows: replies-and-gate`,
-//     `if_applied: correction-review`; while `code-review` runs, the phase is Merge, the activity
+//     while the later batch's `review-response` runs, `next` is
+//     `follows: correction-then-replies`; while `code-review` runs, the phase is Merge, the activity
 //     is "reviews running", and `next` is `follows: quality-then-push`. (The wording of
-//     `correction-review` is owned by the vocabulary test; `following()` per route by the flow
+//     `correction-then-replies` is owned by the vocabulary test; `following()` per route by the flow
 //     tests.)
 // @lane: integration
 // @dependency: daemon, flow, server API, fake agent, FakeGitHub
@@ -4019,7 +4017,12 @@ fn the_owner_sees_the_check_of_a_change_request_correction_in_the_merge_phase() 
             flow.change_request_check,
             Some(ovenspring_core::flow::ChangeRequestCheck::Owed(_))
         );
-        if flow.stage == Stage::running(Step::ReviewResponse) && owed && judging.is_none() {
+        // The first batch owes a check too; only the later one is mixed.
+        if flow.stage == Stage::running(Step::ReviewResponse)
+            && owed
+            && judging.is_none()
+            && since_later_batch(&env).is_some()
+        {
             judging = Some(now()["next"].clone());
         }
         if flow.stage == Stage::running(Step::CodeReview)
@@ -4033,7 +4036,7 @@ fn the_owner_sees_the_check_of_a_change_request_correction_in_the_merge_phase() 
 
     assert_eq!(
         judging,
-        Some(json!({"follows": "replies-and-gate", "ifApplied": "correction-review"}))
+        Some(json!({"follows": "correction-then-replies", "ifApplied": null}))
     );
     assert_eq!(
         checking,

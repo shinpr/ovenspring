@@ -5222,11 +5222,11 @@ mod tests {
         );
     }
 
-    // AC: GH-58 AC8: the Next line reads the route of a mixed batch's judgment, which leads to the
-    //     check or to the quality run by what is applied; during the check it names the quality
-    //     run and the push, in the Merge phase.
+    // AC: GH-58 AC8: a mixed batch's judgment leads to the check or to the quality run by what is
+    //     applied, and its Next line promises neither; during the check it names the quality run
+    //     and the push, in the Merge phase.
     #[test]
-    fn the_next_line_of_a_mixed_batch_names_the_check_only_for_an_applied_change_request() {
+    fn the_next_line_of_a_mixed_batch_holds_whichever_comment_is_applied() {
         use crate::phase::{Following, Phase, Upcoming};
         let judging = step(
             &at(Stage::Gate),
@@ -5237,8 +5237,8 @@ mod tests {
         assert_eq!(
             judging.following(),
             Some(Following {
-                follows: Upcoming::RepliesAndGate,
-                if_applied: Some(Upcoming::CorrectionReview),
+                follows: Upcoming::CorrectionThenReplies,
+                if_applied: None,
             })
         );
         let (_, conversation) = step(
