@@ -617,11 +617,7 @@ impl Daemon {
         );
         let source = self.write_source(&format!("comments/{}-{n}.md", record.key()), &text)?;
         let keys: Vec<String> = accepted.iter().map(Comment::key).collect();
-        let change_requests = accepted
-            .iter()
-            .filter(|c| c.change_request.is_some())
-            .map(Comment::key)
-            .collect();
+        let batch = batch(&accepted);
         let findings = comments::as_findings(&accepted);
         let reviews: Vec<Comment> = accepted
             .iter()
@@ -640,7 +636,7 @@ impl Daemon {
         self.event(
             &json!({"event": "comments-accepted", "issue": record.key(), "comments": keys}),
         )?;
-        Ok(Some(NewComments { change_requests }))
+        Ok(Some(batch))
     }
 
     /// Replies in each judged comment's thread: the commit that applied it, or the reason it was
@@ -909,6 +905,18 @@ fn change_request_context(accepted: &[Comment], recorded: &BTreeMap<u64, Comment
         .iter()
         .filter_map(|id| recorded.get(id).cloned())
         .collect()
+}
+
+/// What the flow needs to know about the accepted comments, as one batch.
+fn batch(accepted: &[Comment]) -> NewComments {
+    NewComments {
+        change_requests: accepted
+            .iter()
+            .filter(|c| c.change_request.is_some())
+            .map(Comment::key)
+            .collect(),
+        from_bot: accepted.iter().any(|c| c.author_is_bot),
+    }
 }
 
 /// The checks that failed, each with the link to its run.
@@ -1248,6 +1256,19 @@ mod tests {
             claude_progress(&[check(CLAUDE_REVIEW_CHECK, CheckState::Success)]),
             BotProgress::Done
         );
+    }
+
+    // AC: GH-88 (PRD AC-084): a batch with a bot's comment is a review; people's alone is not.
+    #[test]
+    fn a_batch_is_from_a_bot_when_any_of_its_comments_is() {
+        let bot = comment(CommentKind::ReviewComment, "Escape commas.");
+        let person = Comment {
+            author: "lee".into(),
+            author_is_bot: false,
+            ..bot.clone()
+        };
+        assert!(batch(&[person.clone(), bot]).from_bot);
+        assert!(!batch(&[person]).from_bot);
     }
 
     fn comment(kind: CommentKind, body: &str) -> Comment {

@@ -23,6 +23,7 @@ use ovenspring_core::flow::{Cause, ChangeRequestCheck, Stage, Step};
 use ovenspring_core::output::Disposition;
 use ovenspring_core::phase::{Following, Upcoming};
 use ovenspring_daemon::issues::Change;
+use ovenspring_daemon::owner::DecisionStatus;
 use ovenspring_integrations::channel::{Button, ChannelEvent, DecisionKind, NoticeKind};
 use ovenspring_integrations::github::{
     BranchRules, CheckState, CommentKind, GitHub as _, Permission, ReviewState,
@@ -939,6 +940,187 @@ fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_is
         },
     );
     assert_the_answer_reaches_the_leads_next_item(&env, &d);
+}
+
+/// ACME-123's first design review reports a finding; its lead asks, then retries, and its second
+/// design hangs. ACME-124 passes every step.
+fn escalated_script() -> Value {
+    let mut script = designed("ACME-123", &[], &[]);
+    script.extend(straight("ACME-124"));
+    script["design@ACME-123"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"hang": true}));
+    script.insert(
+        "design-review@ACME-123".into(),
+        json!([{"output": {"verdict": {"decision": "needs_revision"},
+                           "issues": [{"id": "header", "description": "missing header"}]},
+                "verdict": "findings"}]),
+    );
+    script.insert(
+        "exception@ACME-123".into(),
+        json!([
+            {"output": {"action": "ask", "note": "The design was sent back",
+                        "question": "Should the export have a header row?"}},
+            {"output": {"action": "retry", "note": "The owner wants the header"}}
+        ]),
+    );
+    Value::Object(script)
+}
+
+/// ACME-123's send-back was not carried out: it waits for the answer to the lead's question, which
+/// was posted once. Returns the question's id.
+fn assert_the_escalation_waits(
+    env: &Env,
+    d: &ovenspring_daemon::Daemon,
+    channel: &RecordingChannel,
+) -> String {
+    assert!(matches!(stage(d, "ACME-123"), Stage::LeadAsking { .. }));
+    let steps = filed_steps(env, "ACME-123");
+    let filed = |step: &str| steps.iter().filter(|s| *s == step).count();
+    assert_eq!((filed("design"), filed("exception")), (1, 1), "{steps:?}");
+    assert_eq!(steps.last().map(String::as_str), Some("exception"));
+    let spec: Vec<_> = d
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.kind == DecisionKind::Spec)
+        .collect();
+    assert_eq!(spec.len(), 1);
+    assert_eq!(spec[0].issue.as_deref(), Some("ACME-123"));
+    assert_eq!(spec[0].status, DecisionStatus::Pending);
+    assert_eq!(spec[0].text, "Should the export have a header row?");
+    let posted: Vec<_> = channel
+        .sent()
+        .into_iter()
+        .filter_map(|m| {
+            if let Sent::Decision(r) = m {
+                (r.issue.as_deref() == Some("ACME-123")).then_some((r.id, r.text))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(posted, [(spec[0].id.clone(), spec[0].text.clone())]);
+    spec[0].id.clone()
+}
+
+/// The lead's second item names the owner's answer, and the design filed after it is given the
+/// finding as the design review returned it.
+fn assert_the_retry_runs_the_held_design(env: &Env) {
+    let steps = filed_steps(env, "ACME-123");
+    assert!(
+        steps.ends_with(&["exception".into(), "exception".into(), "design".into()]),
+        "{steps:?}"
+    );
+    let exceptions = filed_items(env, "ACME-123", "exception");
+    let refs = exceptions[1]
+        .lines()
+        .find_map(|l| l.strip_prefix("refs: "))
+        .unwrap();
+    let answer = refs
+        .split(", ")
+        .find(|r| r.contains("/sources/answers/"))
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(answer)
+            .unwrap()
+            .contains("Yes, with a header row.")
+    );
+    let designs = filed_items(env, "ACME-123", "design");
+    let findings = field_of(&designs[1], "correction_findings").unwrap();
+    let findings: Value =
+        serde_json::from_str(&std::fs::read_to_string(findings).unwrap()).unwrap();
+    assert_eq!(
+        findings,
+        json!([{"id": "header", "description": "missing header"}])
+    );
+}
+
+// AC: docs/design/escalation-design.md § Acceptance Criteria > The hold and the answer (PRD AC-085,
+//     AC-086): "When a send-back makes a count reach the number, the system shall not carry it
+//     out, and shall file `exception` for the lead ... the issue shall wait for the owner. Other
+//     issues shall continue."; "When the owner answers ... file `exception` with the answer ... For
+//     a held result, `retry` shall run the step that was held, with what was sent back."
+//     § Non-Functional Requirements, Durability: the counts and the wait are saved with the issue
+//     (AC-039). § Integration Verification Points, item 7.
+// Behavior: `.ovenspring/config.toml` sets `[limits] escalation = 1`. ACME-123 is medium; its first
+//     design review reports one finding -> the lead's `exception` answers `ask` with a question ->
+//     ACME-124, small, begins and merges while ACME-123 waits -> the daemon is dropped and a new
+//     one on the same state calls `recover()` and ticks -> the owner replies in the question's
+//     thread -> the lead's second `exception` answers `retry` -> the second `design` is filed.
+// Observable result:
+//     before the reply, both before and after the restart: ACME-123 is in `LeadAsking`; one
+//     `design` and one `exception` are filed for it, `exception` last; its one spec decision is
+//     pending with the lead's question, posted once;
+//     after the reply: the second `exception` item's refs name the answer's source, which holds
+//     the owner's words; the step filed after that item is `design`, and its
+//     `correction_findings` hold the finding as the design review returned it.
+// The number reaches the flow from the configuration file, and the wait is read back from the saved
+//     issue record: neither is set on the flow or the record by the test.
+// @lane: integration
+// @dependency: config, daemon (new instance on existing state), flow, handoff, issue, decisions and
+//     board stores are real; fake agent, FakeGitHub, RecordingChannel and RecordingTracker stand in
+//     for the agent CLI, GitHub, Slack and the tracker
+#[test]
+fn a_send_back_that_reaches_escalation_waits_across_a_restart_and_runs_after_the_answer() {
+    let env = Env::new();
+    env.configure(&format!("{CONFIG}\n[limits]\nescalation = 1\n"));
+    env.add_branch("develop");
+    env.script_agents(&escalated_script());
+    let gh = Arc::new(always_passing(&env, requiring_test()));
+    let channel = Arc::new(RecordingChannel::default());
+    let start = || {
+        daemon(
+            &env,
+            services(
+                gh.clone(),
+                channel.clone(),
+                Arc::new(RecordingTracker::default()),
+            ),
+        )
+    };
+    let mut first = start();
+    first
+        .begin_issue(&support::new_issue(
+            "ACME-123",
+            "Export order history",
+            vec![],
+        ))
+        .unwrap();
+    run_until(
+        &mut first,
+        60,
+        |_| {},
+        |d| matches!(stage(d, "ACME-123"), Stage::LeadAsking { .. }),
+    );
+    first
+        .begin_issue(&support::new_issue("ACME-124", "Import orders", vec![]))
+        .unwrap();
+    run_until(
+        &mut first,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-124") == Stage::Merged,
+    );
+    assert_the_escalation_waits(&env, &first, &channel);
+
+    drop(first);
+    let mut second = start();
+    second.recover().unwrap();
+    for _ in 0..3 {
+        second.tick().unwrap();
+    }
+    let question = assert_the_escalation_waits(&env, &second, &channel);
+
+    channel.push_event(channel.reply_to(&question, "Yes, with a header row.", OWNER));
+    run_until(
+        &mut second,
+        60,
+        |_| {},
+        |_| filed_items(&env, "ACME-123", "design").len() == 2,
+    );
+    assert_the_retry_runs_the_held_design(&env);
 }
 
 /// ACME-123 and ACME-124 pass every step, except that ACME-123's review response applies its
@@ -5489,6 +5671,7 @@ fn reenter_through_gate(d: &mut ovenspring_daemon::Daemon, since: Option<&str>) 
         "ACME-123",
         ovenspring_core::flow::Fact::CommentsArrived(ovenspring_core::flow::NewComments {
             change_requests: std::collections::BTreeSet::new(),
+            from_bot: false,
         }),
     )
     .unwrap();

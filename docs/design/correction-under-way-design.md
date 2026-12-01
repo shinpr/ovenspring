@@ -80,11 +80,11 @@ From the requirements record (`desired-future`):
 
 ### Nested corrections keep the outer correction
 
-- [ ] **AC1** **When** a pull request comment correction's `quality` reports `stub_detected` and the redone `implement` asks for a test review, the system shall file `test-review` for that task. If that review raises findings, the executor's `review-response` shall receive them, and the next `test-review` shall receive `prior_feedback`. Once the test review passes and `quality` passes, the system shall push and answer the comments without filing `code-review` or `security-review` for that correction (FR1; GH-52 § Problem, the nested route; GH-44 § Expected: "The test review after each implementation task in Build keeps its current behavior").
+- [ ] **AC1** **When** a pull request comment correction's `quality` reports `stub_detected` and the redone `implement` asks for a test review, the system shall file `test-review` for that task. If that review raises findings, the executor's `review-response` shall receive them, unless it is held (`factory-core-design.md` § Steps, Escalation), and the next `test-review` shall receive `prior_feedback`. Once the test review passes and `quality` passes, the system shall push and answer the comments without filing `code-review` or `security-review` for that correction (FR1; GH-52 § Problem, the nested route; GH-44 § Expected: "The test review after each implementation task in Build keeps its current behavior").
 - [ ] **AC2** **When** a planned task's test review raised findings that were corrected and then passed, and the next task's `implement` asks for a test review, the system shall file that test review without `previous_review`, `change_to_review` or `prior_feedback` (FR2).
 - [ ] **AC3** **While** a test review rechecks the correction of its own findings, the system shall give it `prior_feedback`, or `previous_review` and `change_to_review` for a clear previous result, as before (preserved, `handoff.rs:576-617`).
 - [ ] **AC4** **If** a round correction's Design Doc correction passes its design review and design sync, **then** the system shall continue to the round's rechecks after the design-sync commit. This holds also when the lead sends a blocked design review or design sync back to the Design Doc's author (`Redesign`), and for a record saved by an earlier version (preserved `After::ReturnToRound` behavior, `flow.rs:1091-1094, 1211-1230, 1524-1536`). **If**, outside a round, a design review's applied findings clear and the design sync that follows is blocked and sent back to the author (`Redesign`), **then** the system shall commit the Design Doc after the author's judgment without filing the design review again (preserved `redirect_author` keep, `flow.rs:1524-1530`).
-- [ ] **AC10** **When** a `review-response` for pull request comments applies a comment and reports `requiresTestReview: true`, the system shall run `quality` next, or `code-review` first when an applied finding is a change-request finding owed the once-only check (GH-58 AC6), with no `test-review` filed (preserved, GH-44 § Done when). The judgment of the gap that check maintained also goes to `quality`, with no `test-review`.
+- [ ] **AC10** **When** a `review-response` for pull request comments applies a comment and reports `requiresTestReview: true`, the system shall run `quality` next, or `code-review` first when an applied finding is a change-request finding owed the once-only check (GH-58 AC6), with no `test-review` filed (preserved, GH-44 § Done when). The judgment of the gap that check maintained, unless its `review-response` is held (`factory-core-design.md` § Steps, Escalation), also goes to `quality`, with no `test-review`.
 
 ### Test review inputs
 
@@ -208,6 +208,8 @@ Core (`crates/core`) owns the decision; the daemon and dashboard read it.
 
 ### Data Flow
 
+Where findings, or a comment batch with a bot's comment, go to `review-response` below, it can be held instead (`factory-core-design.md` § Steps, Escalation).
+
 ```
 judge_comments ─► correction = PrComments ─► review-response (corrected() = PrComments: comment findings, comment request text)
    └► quality ── stub_detected ─► redo implement(i) (redoing) ─► requiresTestReview ─► check(TestReview): task = i
@@ -307,7 +309,7 @@ test_review handoff ─► Ended { trees: Some((before, after)) } ─► diffBas
 | `issues.rs:860` | `kept_under(origin, …)` | `kept_under(corrected(), …)` |
 | `history.rs:judging` | `origin?` | `correcting()` gate, then `handed` |
 
-3. **Comment correction (FR1).** Under `correction = PrComments`, `Fact::Stubs` sends the owning tasks back as today. A redone `implement` that asks for a test review gets one (`test_review_follows`). Its findings are the inner `check`'s: `review-response` judges them under `test-review-judgment`, and the test review rechecks with `prior_feedback`. When it clears, `next_task_or_redo` runs the next redone task or `quality` without clearing anything. `after_commit(Quality)` pushes. The replies were already recorded as owed after the comments' `review-response` (`issues.rs:870`), so they are posted after the push. A `review-response` for the comments themselves goes to `quality`, or first to the once-only check of a change request (GH-58); neither files `test-review` (AC10).
+3. **Comment correction (FR1).** Under `correction = PrComments`, `Fact::Stubs` sends the owning tasks back as today. A redone `implement` that asks for a test review gets one (`test_review_follows`). Its findings are the inner `check`'s: `review-response`, unless held (`factory-core-design.md` § Steps, Escalation), judges them under `test-review-judgment`, and the test review rechecks with `prior_feedback`. When it clears, `next_task_or_redo` runs the next redone task or `quality` without clearing anything. `after_commit(Quality)` pushes. The replies were already recorded as owed after the comments' `review-response` (`issues.rs:870`), so they are posted after the push. A `review-response` for the comments themselves goes to `quality`, or first to the once-only check of a change request (GH-58); neither files `test-review` (AC10).
 
 4. **Test review task (FR3).** `filing` sets `task` for `Implement` as today, and for `TestReview` from `test_review_task()`. The handoff already turns `filing.task` into `taskFile` (`handoff.rs:563-569`). A test review of a whole correction, which only an earlier version filed (`After::Correction`, mapped to `correction` with `redoing` false), has no task. Its refiled item keeps its correction-wide basis.
 
@@ -451,7 +453,7 @@ State Definition:
   - Initial State: correction None, check None
   - Possible States: (correction, check) ∈ {None, Round, PrComments} × {None, Some(check)}; under Round the check can be the Design Doc's checks, and test-review only from a legacy record; under PrComments the check is a redone task's test-review, or a legacy correction-wide one
 
-State Transitions:
+State Transitions (where findings, a maintained finding or a comment batch with a bot's comment go to review-response or the design's author, that step can be held instead: factory-core-design.md § Steps, Escalation):
   None,None → quality commit → Round,None (start_round)
   Round,None → review-response none applied → None,None (round_converged → Push)
   Round,None → quality commit with author_follows → Round,None (design) → applied → Round,DesignReview → … → Round,DesignSync clear → commit → Round,None (recheck_round)

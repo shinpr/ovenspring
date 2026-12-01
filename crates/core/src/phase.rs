@@ -273,7 +273,9 @@ impl IssueState {
             return self.phase_at(stage);
         }
         match cause {
-            Cause::Step { step } | Cause::Unsettled { step } => Some(self.phase_of(*step)),
+            Cause::Step { step } | Cause::Unsettled { step } | Cause::SentBack { step } => {
+                Some(self.phase_of(*step))
+            }
             // The issue had not started: a dependency it waited for was lost.
             Cause::DependencyLost => Some(Phase::Requirements),
             Cause::PullClosed | Cause::Push | Cause::Operation { .. } => Some(Phase::Merge),

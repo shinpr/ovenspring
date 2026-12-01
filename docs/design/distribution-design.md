@@ -241,9 +241,10 @@ bots = ["ai-reviewer[bot]"]
 
 [limits]
 issues_at_once = 3
-# optional, unset by default (no limit):
+# optional, unset by default (no limit; Escalation off):
 # review_rounds = 3                # a review loop reaching it goes to the lead as an exception
-# fix_ci_rounds = 3                # likewise for CI fixes
+# fix_ci_rounds = 3                # likewise for CI fixes; with escalation reached too, the lead asks the owner
+# escalation = 3                   # the third send-back of the same work is held until the owner answers
 ```
 
 Every field has a default except `tracker`, `slack` and each role's `cli`. Setup writes the whole configuration with every default, all four roles on the CLI chosen (no model or effort set); `[app]` is added when the owner settles how the product runs. `[app]` is unsettled until it has `start` or `nothing_to_run` (not both); the factory proposes no sprint until it is settled. Unknown keys and unknown values are errors. The held categories are `schema`, `external-connection`, `infrastructure`, `ci` and `external-contract`; any other name under `[held]` is an error, and a kind of change outside them is described under `[person_reviews]`. A role's `skills` are looked up where its CLI reads skills: `.claude/skills` for Claude Code, `.agents/skills` for Codex, either for OpenCode.
@@ -306,7 +307,7 @@ The dashboard tells the owner which version the repository runs and when there i
 Contract: .ovenspring/config.toml
 Input:
   Type: TOML as above
-  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; slack ids match Slack id shape and slack.owners non-empty; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`)
+  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; slack ids match Slack id shape and slack.owners non-empty; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`)
 Output:
   Type: typed Config
   On Error: the dashboard shows the key and the reason; the factory starts no work

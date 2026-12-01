@@ -81,7 +81,7 @@ On #54 the reviewer asked that a failed settings save leave the destination and 
 
 - FR1: When the executor's judgment of a comment batch applies at least one finding from a human change request, `code-review` checks the correction before `quality`. It receives each applied change-request finding (the comment's text and link, and which review it belongs to), the original text of that review even when its body was judged in an earlier batch, the executor's reason for it, and the correction's diff. It judges each finding separately, resolved or maintained against the failure the finding describes, as `factory/steps/code-review.md` defines them.
 - FR2: If the check leaves no applied finding maintained, the correction goes `quality → commit → push`.
-- FR3: If the check maintains an applied finding, the executor receives only the maintained findings, with what remains of each. After its judgment the work goes `quality → commit → push`, whatever it applies.
+- FR3: If the check maintains an applied finding, the executor receives only the maintained findings, with what remains of each, unless that `review-response` is held (`factory-core-design.md` § Steps, Escalation). After its judgment the work goes `quality → commit → push`, whatever it applies.
 - FR4: One check per comment batch. The executor's gap correction, a retry of the check after a failed launch, and the quality run never file another check for the same batch.
 - FR5: These batches keep today's flow: no applied finding, or applied findings that come only from ordinary comments, `COMMENTED` reviews or bots.
 - FR6: Neither correction of a checked batch passes a test review (#44).
@@ -99,7 +99,7 @@ On #54 the reviewer asked that a failed settings save leave the destination and 
 
 - [ ] **AC1** Suppose a person's `CHANGES_REQUESTED` review `review-300` was accepted, body only, in an earlier batch. A later batch then holds three things: a line comment linked to `review-300`; a second `CHANGES_REQUESTED` review by a person, with a body and two line comments; and one conversation comment. **When** the executor's `review-response` applies the `review-300` line comment, the second review's body, one of its line comments and the conversation comment, and declines the other line comment, the system shall file `code-review` next, before `quality`. Its `prior_feedback` holds exactly three entries, one for each applied change-request finding. Each entry carries in `evidence.finding` the comment's text, its link, and the key of the review it belongs to in `change_request`. It also carries the executor's `reason`, and `evidence.correction` naming the correction's diff. Its `implementationFiles` names the same diff. Running that diff lists the paths the correction changed, a file it added and left untracked included, and does not list a path that was already changed in the worktree before the executor's launch. The comments source file is among its references, and that file holds `review-300`'s body as context.
 - [ ] **AC2** **When** that check ends with every received finding `resolved`, the system shall run `quality`, commit, and push, with no further `review-response` or `code-review` for the batch.
-- [ ] **AC3** **When** that check ends with one applied finding `maintained`, because only one of the two conditions it asks for holds, the system shall file one `review-response` whose `correction_findings` hold only that finding with its remaining evidence. **When** that judgment ends, applying or declining, the system shall run `quality`, commit, and push, with no second `code-review`. Quality's `correction_findings` shall hold every finding the batch judgment applied, each with its original text and the executor's batch judgment.
+- [ ] **AC3** **When** that check ends with one applied finding `maintained`, because only one of the two conditions it asks for holds, the system shall file one `review-response` whose `correction_findings` hold only that finding with its remaining evidence, unless it is held (`factory-core-design.md` § Steps, Escalation). **When** that judgment ends, applying or declining, the system shall run `quality`, commit, and push, with no second `code-review`. Quality's `correction_findings` shall hold every finding the batch judgment applied, each with its original text and the executor's batch judgment.
 - [ ] **AC4** **If** the check's launch fails, its result is blocked (as the code reviewer reports when no recorded pair of trees gives the correction's diff), or its output omits the reconciliation, answers only some of the received findings, marks an applied finding `withdrawn` instead of `resolved` or `maintained`, or adds new findings, **then** the step fails as any step does (`Fact::Stuck` or `Blocked` → exception). No `quality` is run. When the lead retries, the system shall file `code-review` for the same batch again, with the same `prior_feedback` and the same diff, and not file the review round's rechecks.
 
 ### FR5 / FR6: unchanged flows
@@ -170,7 +170,7 @@ Line references are to `origin/main` at e201c3d (GH-52 merged), which the issue 
 |---------|------------|-------------|-----------|----------|
 | crates/integrations/src/github.rs:Comment | Telling a human Request changes review and its line comments apart from other comments | transform | `Comment` gains `change_request: Option<u64>`, the id of the change request it belongs to. `comments()` computes it from the reviews it already fetches, after all three listings arrive and in their current order: a non-bot review in `CHANGES_REQUESTED` marks its body and every line comment whose `pull_request_review_id` names it. A body-less change request is still recognized through its line comments. Each literal constructor sets the field. | github.rs:163-172, 848-865, 869-897; github.rs:134-140 Review; github_contract.rs:319-374 |
 | crates/core/src/flow.rs:corrected_by_executor | Where the once-only check enters the PR-comment path | transform | The judgment's applied route under `Correction::PrComments` becomes `ReviewCorrection` while the batch's check is owed. `judged` files `code-review` only when an applied id is a change-request id; otherwise it runs `quality` as today. `change_request_check` becomes `Filed` when the check is filed, and a judgment under `Filed` goes to `quality` whatever it applies. All-declined batches still answer and run the gate. Both corrections stay `review-response`, so the test review stays out (#44). | flow.rs:1236-1263, 1108-1118, 1007-1031 (now `judgment_route`/`judged`, flow.rs:1353-1410) |
-| crates/core/src/flow.rs:done/checked for Step::CodeReview | How a code-review result is routed outside a review round | transform | `checked` routes `code-review` under a filed change-request check to `correction_reviewed`: Clear → `quality`; MaintainedApply → `review-response`; Blocked → `step_failed(code-review)`. An output that does not reconcile exactly the received findings has already become `Fact::Stuck` in `check_reconciliation`. `retry` reruns `code-review` itself under a filed check. The round's routing is unchanged. | flow.rs:822-833, 898-901, 1130-1134; step.rs:259-301 |
+| crates/core/src/flow.rs:done/checked for Step::CodeReview | How a code-review result is routed outside a review round | transform | `checked` routes `code-review` under a filed change-request check to `correction_reviewed`: Clear → `quality`; MaintainedApply → `review-response`, unless held (`factory-core-design.md` § Steps, Escalation); Blocked → `step_failed(code-review)`. An output that does not reconcile exactly the received findings has already become `Fact::Stuck` in `check_reconciliation`. `retry` reruns `code-review` itself under a filed check. The round's routing is unchanged. | flow.rs:822-833, 898-901, 1130-1134; step.rs:259-301 |
 | crates/daemon/src/handoff.rs:review_scope/prior_feedback | What the code reviewer receives for the check | transform | Under `Corrected::PrComments`, `code_review()` gives `governingDocuments`, `implementationFiles` naming the correction's diff between its recorded trees, and `prior_feedback` built from the batch judgment's applied change-request findings. `review_scope` adds nothing for this check. The comments source file, which holds each change request's body, is among the item's references. | handoff.rs:168-212, 214-219, 517-548, 576-620; factory/steps/code-review.md § Correction Re-review |
 | crates/daemon/src/issues.rs:owe_replies | Replies owed after a gap correction | transform | Replies are owed from the batch's judgment only. The gap correction's judgment is kept under its own key, so the batch judgment stays under `review-response` for `owe_replies` and quality's `executor_applied`, and every comment keeps its one reply. An applied reply's commit is the first commit after the judgment, which for a checked batch is the quality commit after the gap correction. | issues.rs:173-196, 201-207, 860-873; handoff.rs:237-257 |
 | crates/core/src/phase.rs:phase_of/activity | What the owner sees while the check runs | preserve | Since GH-52, every step inside `Correction::PrComments` takes the Merge phase (`phase.rs:241-262`), so the check shows Merge with the activity "reviews running". The Next line gains `correction-review` for the judgment and `quality-then-push` for the check (Selected Design, item 7). | phase.rs:82-112, 192-228, 246-252; dashboard/src/lib/vocabulary.ts:34-64, 124-133, 217-298 |
@@ -234,11 +234,12 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
   → comments::accept (unchanged trust filter)
   → pulls.rs new_comments: findings["comments"] (+ "change_request": "review-<id>" | null),
       comments source file (batch + context: change-request bodies outside the batch),
-      returns NewComments{ change_requests: ids with change_request }
+      returns NewComments{ change_requests: ids with change_request, from_bot: any author_is_bot }
   → Fact::CommentsArrived(NewComments) | Fact::BotWaitEnded{ comments: Some(NewComments) }
   → flow judge_comments: correction = PrComments,
       change_request_check = Owed(ids) when ids non-empty, else None
-  → review-response (executor judges the batch), kept under "review-response" → owe_replies
+  → review-response (executor judges the batch; with from_bot it can be held: factory-core-design.md § Steps, Escalation),
+    kept under "review-response" → owe_replies
   → judged: route ReviewCorrection
        applied ∩ Owed ids ≠ ∅ → change_request_check = Filed → code-review (the check)
        otherwise              → change_request_check = None  → quality
@@ -249,7 +250,8 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
     no new findings, else Stuck
   → output kept under "comments-check"
   → correction_reviewed: Clear → quality
-                         MaintainedApply → review-response (handed: maintained of "comments-check")
+                         MaintainedApply → review-response, unless held (factory-core-design.md § Steps, Escalation)
+                              (handed: maintained of "comments-check")
                               kept under "comments-check-judgment"
                               → judged (Filed) → quality, whatever it applies
                          Blocked | Stuck → lead exception; Retry → code-review again
@@ -303,7 +305,7 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
 
 2. **The batch's ids and its change requests' text.** `new_comments` passes `render` a `context`. This is the Request changes reviews that some accepted comment names in `change_request` and that an earlier batch accepted, as they read when accepted. `new_comments` records each accepted Request changes review whole in `IssueRecord.change_requests` (review id -> comment), since GitHub lets a review body be edited, or emptied so the review is no longer returned, under the same id, and the text the executor judged is the accepted one. A review never accepted stays out, and an edit made since does not reach the agents. `render` writes them after the batch under `## Context: <review key>`. Each section is labeled as the text of the change request that the comments naming it belong to, judged in an earlier batch, and not a comment to judge again. It is quoted in the same way as the batch, and the file's header already frames everything in it as material, not instruction. A body-less change request has no body, so it has no context section. The context comes from the record alone, not from what GitHub returns now. A review accepted before the record kept reviews (by a release without this change) is read from the findings that release kept for its batch (`IssueRecord.findings["comments"]`, entries without `change_request`): GitHub can list a line comment only after its review's batch was accepted, so the line comment reaches the next batch, and that review's text is in the earlier batch's findings alone. `new_comments` records such a review in `change_requests` with the batch.
 
-   `new_comments` returns `Some(NewComments { change_requests })` when comments were accepted: the keys of the accepted comments with `change_request`. It returns `None` when nothing was accepted. `poll_bots` emits `Fact::BotWaitEnded { comments: new_comments(..)? }`, and the waiting-stage poll emits `Fact::CommentsArrived(c)` for `Some(c)`. `judge_comments(s, c)` sets `correction = PrComments` and `change_request_check = (!c.change_requests.is_empty()).then(|| ChangeRequestCheck::Owed(c.change_requests))`.
+   `new_comments` returns `Some(NewComments { change_requests, from_bot })` when comments were accepted: the keys of the accepted comments with `change_request`, and whether any accepted comment has `author_is_bot`. It returns `None` when nothing was accepted. `poll_bots` emits `Fact::BotWaitEnded { comments: new_comments(..)? }`, and the waiting-stage poll emits `Fact::CommentsArrived(c)` for `Some(c)`. `judge_comments(s, c)` sets `correction = PrComments` and `change_request_check = (!c.change_requests.is_empty()).then(|| ChangeRequestCheck::Owed(c.change_requests))`. It then runs `review-response`, through `send_back` when `c.from_bot`, so a batch with a bot's comment can be held (`factory-core-design.md` § Steps, Escalation).
 
 3. **The once-only check in the routes.** `judgment_route`: for `(Corrected::PrComments, applied)`:
    - `Owed(_)` and applied → `JudgmentRoute::ReviewCorrection`. This route means "the check when an applied finding is one of the owed change-request ids, otherwise `quality`". The executor's judgment alone decides between the two, and `judged` applies it with the ids in the state. The Next line reads the same route and words both of its branches (item 7), so it never promises a review for every applied comment;
@@ -318,7 +320,7 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
 
 4. **Routing the check's result.** In `checked`, when `step.check()` is `None`, `step == Step::CodeReview`, and `change_request_check == Some(Filed)`, the result goes to `correction_reviewed`:
    - `Clear` → `run(s, Step::Quality)`;
-   - `MaintainedApply` → `run(s, Step::ReviewResponse)`;
+   - `MaintainedApply` → `send_back(s, Step::ReviewResponse, limits)`, which runs it unless it is held (`factory-core-design.md` § Steps, Escalation);
    - `Blocked` → `step_failed(s, Step::CodeReview)`;
    - `Findings` → `step_failed(s, Step::CodeReview)`. The daemon never delivers this for the check: the item names a `prior_feedback` handoff, so `check_reconciliation` turns any output carrying new findings into `Fact::Stuck` before the flow sees it. The arm exists because the match is exhaustive.
 
@@ -417,7 +419,10 @@ Output:
 ```yaml
 Contract: Fact::CommentsArrived(NewComments) / Fact::BotWaitEnded { comments: Option<NewComments> }
 Input:
-  Type: NewComments { change_requests: BTreeSet<String> }  # finding ids (comment keys) of the accepted batch
+  Type: NewComments { change_requests: BTreeSet<String>, from_bot: bool }
+    # change_requests: finding ids (comment keys) of the accepted batch
+    # from_bot: any accepted comment is a configured bot's, so the batch counts as a send-back
+    #   (factory-core-design.md § Steps, Escalation)
   Preconditions: every id is a key of findings["comments"] written in the same update
 Output:
   Type: IssueState.change_request_check = Owed(ids) | None
@@ -483,7 +488,7 @@ State Definition:
   - Initial State: correction = None, change_request_check = None
   - Possible States (while correction = PrComments): None | Owed(ids) | Filed
 
-State Transitions:
+State Transitions (a batch with a bot's comment can be held before Running(review-response): factory-core-design.md § Steps, Escalation):
   waiting (WaitingBots / WaitingReview / Gate / …) → comments with change-request ids → Running(review-response), Owed(ids)
   waiting → comments without change-request ids → Running(review-response), None
   Running(review-response), Owed → applied ∩ ids ≠ ∅ → Running(code-review), Filed
@@ -491,7 +496,7 @@ State Transitions:
   Running(review-response), Owed|None → nothing applied → Gate (AnswerComments, RunGate), correction None, None
   Running(review-response), None → applied → Running(quality), None
   Running(code-review), Filed → Clear → Running(quality), Filed
-  Running(code-review), Filed → MaintainedApply → Running(review-response), Filed
+  Running(code-review), Filed → MaintainedApply → Running(review-response), Filed, unless held (factory-core-design.md § Steps, Escalation)
   Running(code-review), Filed → Blocked | Stuck (unusable reconciliation) → Exception(Step code-review), Filed → Retry → Running(code-review), Filed
   Running(review-response), Filed → any judgment → Running(quality), Filed
   Committing(Quality) → committed → Pushing, correction None, None

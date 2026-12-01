@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, TryLockError};
 
 use ovenspring_core::config::Role;
-use ovenspring_core::flow::{self, Action, Cause, CommitPoint, Fact, Filing, IssueState, Stage};
+use ovenspring_core::flow::{
+    self, Action, Cause, CommitPoint, Fact, Filing, IssueState, OwnersWord, Stage, Work,
+};
 use ovenspring_core::item::{Front, Item, Status};
 use ovenspring_core::output::{
     Disposition, DocumentStatus, ExecutorStatus, PrepareOutput, QualityStatus, Scale, StepOutput,
@@ -548,6 +550,7 @@ impl Daemon {
         flow::Limits {
             review_rounds: self.config.limits.review_rounds,
             fix_ci_rounds: self.config.limits.fix_ci_rounds,
+            escalation: self.config.limits.escalation,
         }
     }
 
@@ -795,22 +798,7 @@ impl Daemon {
             .source(&format!("issues/{key}.md"))
             .display()
             .to_string();
-        let mut refs = vec![issue.clone()];
-        refs.extend(record.answers.iter().cloned());
-        // The orchestrator's and the factory's own steps judge from the issue's records; a source
-        // agent's step receives its inputs as entries below.
-        if JUDGING.contains(&step) {
-            refs.extend(record.outputs.values().cloned());
-        }
-        if record.flow.corrected() == Some(ovenspring_core::flow::Corrected::PrComments)
-            && matches!(step, Step::ReviewResponse | Step::CodeReview)
-        {
-            refs.extend(record.comments_source.iter().cloned());
-        }
-        if step == Step::Exception {
-            refs.extend(record.last_item.iter().cloned());
-            refs.extend(record.recovery_log.iter().cloned());
-        }
+        let refs = refs_of(&record, step, &issue);
         let resumed = record.resume.as_ref().filter(|r| r.step == step);
         let prepare = resumed.is_none() && record.in_dialogue(step);
         let resume = resumed.and_then(|r| r.session.clone());
@@ -966,7 +954,14 @@ impl Daemon {
                         .join(" and ")
                 )
             }
-            Step::Exception => exception_request(record),
+            Step::Exception => {
+                let failed = if held_step(record) == Some(Step::FixCi) {
+                    self.failed_on_pushed_head(record)?
+                } else {
+                    vec![]
+                };
+                exception_request(record, &failed)
+            }
             // The sprint's and the conversation's steps are filed for no issue.
             Step::SprintPlan
             | Step::Facts
@@ -993,13 +988,18 @@ impl Daemon {
         Ok(refs)
     }
 
+    /// The checks that failed on the pushed head.
+    fn failed_on_pushed_head(&self, record: &IssueRecord) -> Result<Vec<String>, DaemonError> {
+        Ok(match &record.pushed_sha {
+            Some(sha) => self.failed_checks(sha)?.unwrap_or_default(),
+            None => vec![],
+        })
+    }
+
     /// fix-ci's request, naming the checks that failed on the pushed head.
     fn fix_ci_request(&self, record: &IssueRecord) -> Result<String, DaemonError> {
         let key = record.key();
-        let failed = match &record.pushed_sha {
-            Some(sha) => self.failed_checks(sha)?.unwrap_or_default(),
-            None => vec![],
-        };
+        let failed = self.failed_on_pushed_head(record)?;
         let at = record.pushed_sha.as_deref().unwrap_or("its head");
         let which = if failed.is_empty() {
             String::new()
@@ -1996,8 +1996,81 @@ fn commit_message(record: &IssueRecord, after: CommitPoint) -> String {
     message
 }
 
+/// The records an item for `step` refers to, the issue's source first.
+fn refs_of(record: &IssueRecord, step: Step, issue: &str) -> Vec<String> {
+    let mut refs = vec![issue.to_owned()];
+    refs.extend(record.answers.iter().cloned());
+    // The orchestrator's and the factory's own steps judge from the issue's records; a source
+    // agent's step receives its inputs as entries of its request.
+    if JUDGING.contains(&step) {
+        refs.extend(record.outputs.values().cloned());
+    }
+    let corrects_comments = matches!(step, Step::ReviewResponse | Step::CodeReview)
+        && record.flow.corrected() == Some(flow::Corrected::PrComments);
+    // The lead judges the whole batch, also while a check inside its correction is open.
+    let leads_comments =
+        step == Step::Exception && record.flow.correction == Some(flow::Correction::PrComments);
+    if corrects_comments || leads_comments {
+        refs.extend(record.comments_source.iter().cloned());
+    }
+    if step == Step::Exception {
+        refs.extend(record.last_item.iter().cloned());
+        refs.extend(record.recovery_log.iter().cloned());
+    }
+    refs
+}
+
+/// The step an escalation holds until the owner answers; none when it holds the lead's action, or
+/// nothing is held.
+fn held_step(record: &IssueRecord) -> Option<Step> {
+    let OwnersWord::Awaited { work } = record.flow.owners_word else {
+        return None;
+    };
+    let Stage::Exception { cause, .. } = &record.flow.stage else {
+        return None;
+    };
+    if let Cause::SentBack { step } = cause {
+        return Some(*step);
+    }
+    // Past the CI fix limit the cause stays the limit's, whether the failure or the lead's retry
+    // was held.
+    (work == Work::Change && *cause == Cause::Step { step: Step::FixCi }).then_some(Step::FixCi)
+}
+
+/// What the lead is asked while the send-back of `work` waits for the owner's answer; `failed`
+/// names the failed checks a held `fix-ci` would correct.
+fn escalation_request(record: &IssueRecord, work: Work, failed: &[String]) -> String {
+    let what = match work {
+        Work::Document(document) => format!("the {}", document.name()),
+        Work::Task(task) => record.flow.tasks.get(task).map_or_else(
+            || format!("task {}", task + 1),
+            |planned| format!("the task in {}", planned.path),
+        ),
+        Work::Change => "the finished change".to_owned(),
+    };
+    let mut held = match held_step(record) {
+        Some(step) => format!("the step `{step}`"),
+        None => record
+            .raw_output(Step::Exception.as_str())
+            .and_then(|output| Some(format!("the lead's `{}`", output.get("action")?.as_str()?)))
+            .unwrap_or_else(|| "the lead's latest action".to_owned()),
+    };
+    if !failed.is_empty() {
+        let _ = write!(held, ", for these failed checks: {}", failed.join(", "));
+    }
+    format!(
+        "{}: the count of send-backs of {what} is now {}. This send-back reached Escalation and was not carried out; what was held is {held}. Tell the owner where the issue stands and ask how to proceed: choose `ask`.",
+        record.key(),
+        record.flow.send_backs.of(work),
+    )
+}
+
 /// What the lead's `exception` is asked: the failure it takes, in the words that name it.
-fn exception_request(record: &IssueRecord) -> String {
+/// `failed` names the failed checks a held `fix-ci` would correct.
+fn exception_request(record: &IssueRecord, failed: &[String]) -> String {
+    if let OwnersWord::Awaited { work } = record.flow.owners_word {
+        return escalation_request(record, work, failed);
+    }
     let key = record.key();
     let failed_recovery = if record.recovery_log.is_some() {
         " The recovery procedure the owner approved did not succeed; what it printed is in your refs."
@@ -2028,6 +2101,11 @@ fn exception_request(record: &IssueRecord) -> String {
         Some(Cause::Push) => format!(
             "the repository refused the push of {key}'s branch, and the quality runs could not correct what it reported"
         ),
+        Some(Cause::SentBack { step }) => {
+            return format!(
+                "The owner answered {key}'s escalation: follow the answer in your refs. `retry` runs the held step, `{step}`, with what was sent back.{failed_recovery}"
+            );
+        }
         Some(
             cause @ (Cause::Step { .. }
             | Cause::Unsettled { .. }
@@ -2204,10 +2282,159 @@ fn answers_each_filed_finding(
 mod tests {
     use std::fs;
 
-    use ovenspring_core::step::Step;
+    use ovenspring_core::flow::{
+        Cause, Correction, OwnersWord, PlannedTask, SendBacks, Stage, Work,
+    };
+    use ovenspring_core::step::{Check, Document, Step};
     use serde_json::json;
 
-    use super::{TreeIndex, answers_each_filed_finding, remove_in_own_folder};
+    use super::{
+        IssueRecord, TreeIndex, answers_each_filed_finding, exception_request, held_step, refs_of,
+        remove_in_own_folder,
+    };
+
+    /// An issue the lead has for `cause`, with two send-backs of the Design Doc, three of its
+    /// first task and four of its finished change.
+    fn with_the_lead(cause: Cause, owners_word: OwnersWord) -> IssueRecord {
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        record.flow.stage = Stage::Exception {
+            cause,
+            resume: None,
+        };
+        record.flow.tasks = vec![PlannedTask {
+            path: "plans/tasks/ACME-1-task-01.md".into(),
+        }];
+        record.flow.send_backs = serde_json::from_value::<SendBacks>(
+            json!({"documents": {"design": 2}, "tasks": {"0": 3}, "change": 4}),
+        )
+        .unwrap();
+        record.flow.owners_word = owners_word;
+        record
+    }
+
+    // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
+    // Behavior: a step is held -> the lead's request names the work, its count and the step, and
+    //     for fix-ci the failed checks, under either cause; each asks for the question.
+    #[test]
+    fn the_request_of_a_held_step_names_the_work_its_count_and_the_step() {
+        let sent_back = |step| Cause::SentBack { step };
+        let checks = ["test (https://ci.test/1)".to_owned()];
+        for (cause, work, failed, named) in [
+            (
+                sent_back(Step::Design),
+                Work::Document(Document::Design),
+                &[][..],
+                ["the Design Doc is now 2", "`design`"],
+            ),
+            (
+                sent_back(Step::ReviewResponse),
+                Work::Task(0),
+                &[],
+                [
+                    "plans/tasks/ACME-1-task-01.md is now 3",
+                    "`review-response`",
+                ],
+            ),
+            (
+                sent_back(Step::FixCi),
+                Work::Change,
+                &checks,
+                [
+                    "the finished change is now 4",
+                    "`fix-ci`, for these failed checks: test (https://ci.test/1)",
+                ],
+            ),
+            (
+                Cause::Step { step: Step::FixCi },
+                Work::Change,
+                &checks,
+                [
+                    "the finished change is now 4",
+                    "`fix-ci`, for these failed checks: test (https://ci.test/1)",
+                ],
+            ),
+        ] {
+            let record = with_the_lead(cause, OwnersWord::Awaited { work });
+            // What `request_text` looks the failed checks up by.
+            assert_eq!(held_step(&record) == Some(Step::FixCi), !failed.is_empty());
+            let request = exception_request(&record, failed);
+            for words in named.into_iter().chain(["ACME-1", "choose `ask`"]) {
+                assert!(request.contains(words), "{words}: {request}");
+            }
+        }
+    }
+
+    // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
+    // Behavior: the lead's redesign is held, after a CI fix that stopped too -> the request names
+    //     the redesign its latest output chose, and no step.
+    #[test]
+    fn the_request_of_a_held_lead_action_names_the_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("exception.json");
+        fs::write(&output, r#"{"action": "redesign", "note": "n"}"#).unwrap();
+        for step in [Step::CodeReview, Step::FixCi] {
+            let mut record = with_the_lead(
+                Cause::Step { step },
+                OwnersWord::Awaited {
+                    work: Work::Document(Document::Design),
+                },
+            );
+            record
+                .outputs
+                .insert("exception".into(), output.display().to_string());
+
+            assert_eq!(held_step(&record), None);
+            let request = exception_request(&record, &[]);
+            assert!(request.contains("the Design Doc is now 2"), "{request}");
+            assert!(request.contains("the lead's `redesign`"), "{request}");
+            assert!(request.contains("choose `ask`"), "{request}");
+        }
+    }
+
+    // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
+    #[test]
+    fn the_request_after_the_answer_names_the_held_step_that_retry_runs() {
+        let record = with_the_lead(Cause::SentBack { step: Step::Design }, OwnersWord::Given);
+        let request = exception_request(&record, &[]);
+        assert!(
+            request.contains("follow the answer in your refs"),
+            "{request}"
+        );
+        assert!(
+            request.contains("`retry` runs the held step, `design`"),
+            "{request}"
+        );
+        assert!(!request.contains("choose `ask`"), "{request}");
+    }
+
+    // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
+    // Behavior: a comment batch is open, alone or with a test review inside its correction -> the
+    //     lead's refs hold the comments source; with no batch open they do not.
+    #[test]
+    fn the_lead_is_given_the_comments_while_their_batch_is_open() {
+        let comments = "sources/comments/ACME-1-1.md".to_owned();
+        for (correction, check, given) in [
+            (Some(Correction::PrComments), None, true),
+            (Some(Correction::PrComments), Some(Check::TestReview), true),
+            (Some(Correction::Round), None, false),
+            (None, None, false),
+        ] {
+            let mut record = with_the_lead(
+                Cause::SentBack {
+                    step: Step::ReviewResponse,
+                },
+                OwnersWord::Awaited { work: Work::Change },
+            );
+            record.comments_source = Some(comments.clone());
+            record.flow.correction = correction;
+            record.flow.check = check;
+            assert_eq!(
+                refs_of(&record, Step::Exception, "issue.md").contains(&comments),
+                given,
+                "{correction:?} {check:?}"
+            );
+        }
+    }
 
     // Security review S002: the task folder can be swapped for a link after the daemon listed it.
     // Behavior: the folder's path is a link to an outside folder holding the named file -> the

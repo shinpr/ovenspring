@@ -921,7 +921,7 @@ const CFG = {
    analyzer:{cli:'codex', model:'gpt-6.1-terra', effort:'high', skills:[], append:''}},
   perm:'auto', mcp:['playwright'],
   held:{schema:['db/migrations/**','**/schema.prisma'], 'external-connection':[], infrastructure:['infra/**','Dockerfile'], ci:['.github/workflows/**'], 'external-contract':['api/openapi.yaml']},
-  bots:['ai-reviewer[bot]'], deny:['kubectl * --context *prod*','terraform apply *'], atOnce:3, reviewRounds:null, ciRounds:null,
+  bots:['ai-reviewer[bot]'], deny:['kubectl * --context *prod*','terraform apply *'], atOnce:3, reviewRounds:null, ciRounds:null, escalation:null,
   app:{setup:'pnpm install --frozen-lockfile', start:'pnpm dev --port $PORT', ready:'http://localhost:$PORT/health', none:false},
   lang:'English'
 };
@@ -1042,7 +1042,8 @@ function secLimits(){
   return `<h2>Safety and limits</h2>
   ${srow('deny','Denied commands','Agents are stopped when they try to run these.',`<div class="line muted small">Always denied: <code>git push</code>, <code>git commit</code>, <code>gh pr merge</code>, approving a pull request, and GitHub's merge and review endpoints. </div>${CFG.deny.map(d=>`<div class="line"><code>${esc(d)}</code></div>`).join('')}`)}
   ${srow('atonce','Issues at once','How many issues are under way at the same time; the others wait to start.',`<b>${CFG.atOnce}</b>`)}
-  ${srow('rounds','Round limits','After this many review rounds or CI fixes on one issue, the lead takes it as a problem instead of trying again.',`<div class="line">Review rounds: ${CFG.reviewRounds||'<span class="muted">no limit</span>'}</div><div class="line">CI fixes: ${CFG.ciRounds||'<span class="muted">no limit</span>'}</div>`)}`;
+  ${srow('rounds','Round limits','After this many review rounds or CI fixes on one issue, the lead takes it as a problem instead of trying again.',`<div class="line">Review rounds: ${CFG.reviewRounds||'<span class="muted">no limit</span>'}</div><div class="line">CI fixes: ${CFG.ciRounds||'<span class="muted">no limit</span>'}</div>`)}
+  ${srow('escalation','Escalation','When the same work has been sent back this many times, the lead asks you how to proceed, and the issue waits for your answer.',CFG.escalation||'<span class="muted">off</span>')}`;
 }
 function secProduct(){
   const a = CFG.app;
@@ -1074,6 +1075,7 @@ const EDITORS = {
   deny:()=>`<label class="field"><span>Your denied commands, one pattern per line</span><span class="help"><code>*</code> matches any text. Each command of a chained line is checked on its own. This catches mistakes. To keep agents out of production, keep production credentials off this computer.</span><textarea rows="4">${CFG.deny.join('\n')}</textarea></label>`,
   atonce:()=>`<label class="field"><span>Issues at once</span><span class="help">1 or more. More finishes sooner and uses your agents' plans faster.</span><input type="text" inputmode="numeric" value="${CFG.atOnce}" style="max-width:120px"></label>`,
   rounds:()=>`<label class="field"><span>Review rounds</span><span class="help">Empty for no limit.</span><input type="text" inputmode="numeric" style="max-width:120px"></label><label class="field"><span>CI fixes</span><span class="help">Empty for no limit.</span><input type="text" inputmode="numeric" style="max-width:120px"></label>`,
+  escalation:()=>`<label class="field"><span>Escalation</span><span class="help">1 or more. Empty to turn it off.</span><input type="text" inputmode="numeric" value="${CFG.escalation||''}" style="max-width:120px"></label>`,
   run:()=>appEditor(CFG.app.none),
   app:()=>[['setup','Prepare','Runs before each start of a copy, such as installing its dependencies.',true],['start','Start','Starts the product on <code>$PORT</code>.'],['ready','Ready when this answers','A URL that answers once the product is up, with the port as <code>$PORT</code>.']]
     .map(([k,label,help,optional])=>sfield('app-'+k, `${label}${optional?' <span class="muted opt">(optional)</span>':''}`, help, `<input type="text" id="app-${k}" value="${esc(CFG.app[k]||'')}" spellcheck="false" ${described('app-'+k)} oninput="if(this.value.trim()) fieldError(this.id,'')">`)).join(''),

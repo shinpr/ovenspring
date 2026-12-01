@@ -370,6 +370,10 @@ pub struct Limits {
     /// No limit when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_ci_rounds: Option<u32>,
+    /// How many times the same work is sent back before the lead asks the owner, the last one
+    /// held for the answer. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation: Option<u32>,
 }
 
 impl Default for Limits {
@@ -378,6 +382,7 @@ impl Default for Limits {
             issues_at_once: default_issues_at_once(),
             review_rounds: None,
             fix_ci_rounds: None,
+            escalation: None,
         }
     }
 }
@@ -558,6 +563,12 @@ impl Config {
         if self.limits.issues_at_once == 0 {
             return Err(invalid("limits.issues_at_once", "Enter 1 or more.".into()));
         }
+        if self.limits.escalation == Some(0) {
+            return Err(invalid(
+                "limits.escalation",
+                "Enter 1 or more, or leave it empty to turn it off.".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -624,6 +635,7 @@ owners = ["U0123456789"]
         assert_eq!(c.limits.issues_at_once, 3);
         assert_eq!(c.limits.review_rounds, None);
         assert_eq!(c.limits.fix_ci_rounds, None);
+        assert_eq!(c.limits.escalation, None);
         assert!(!c.app.settled());
         assert!(c.notices.errors, "error notices are on without [notices]");
     }
@@ -680,6 +692,23 @@ owners = ["U0123456789"]
         let text = MINIMAL.replace("[slack]", "[limits]\nreview_round = 2\n[slack]");
         let err = Config::parse(&text, "config.toml").unwrap_err().to_string();
         assert!(err.contains("review_round"), "{err}");
+    }
+
+    #[test]
+    fn escalation_is_one_or_more_when_set() {
+        let set = |n: u32| {
+            Config::parse(
+                &format!("{MINIMAL}\n[limits]\nescalation = {n}\n"),
+                "config.toml",
+            )
+        };
+        assert_eq!(set(1).unwrap().limits.escalation, Some(1));
+        let err = set(0).unwrap_err().to_string();
+        assert!(err.contains("limits.escalation"), "{err}");
+        assert!(
+            err.contains("Enter 1 or more, or leave it empty to turn it off."),
+            "{err}"
+        );
     }
 
     #[test]

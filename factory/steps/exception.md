@@ -1,6 +1,6 @@
 # Step: exception
 
-A step of the issue could not go on: it failed or was blocked, a review loop reached the owner's limit, a finding was returned, a dependency was lost, the factory's own operation failed twice in a row, or someone closed the pull request. It is work that fell short; handle it as your role describes.
+A step of the issue could not go on: it failed or was blocked, a review loop reached the owner's limit, a finding was returned, a send-back was held because it reached the owner's `Escalation` number, a dependency was lost, the factory's own operation failed twice in a row, or someone closed the pull request. It is work that fell short; handle it as your role describes.
 
 ## Required skills
 
@@ -14,9 +14,11 @@ Load and read `ovenspring-writing-for-agents` completely before acting on your i
 
 ## Way forward
 
+When your item asks for an escalation question, choose `ask`: the factory waits for the owner's answer before anything else. In `question`, say what keeps being sent back and why, what the held send-back would do, and what the owner can choose.
+
 Choose one action by what it makes the factory do:
 
-- `retry`: the step or the factory's operation that could not go on runs again; for a lost dependency, the issue starts again from requirements.
+- `retry`: the step or the factory's operation that could not go on runs again; after the owner's answer to an escalation, the held step runs; for a lost dependency, the issue starts again from requirements.
 - `replan`: the plan is written again.
 - `redesign`: the design is written again.
 - `drop`: the issue ends, is closed on the tracker, and the issues that depend on it learn of it.
