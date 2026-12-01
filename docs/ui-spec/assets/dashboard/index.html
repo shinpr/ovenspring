@@ -1033,7 +1033,7 @@ function secMerging(){
   ${srow('mergeby','Who merges','When every condition holds, who presses merge.',CFG.mergeBy==='factory'?'<b>The factory</b>, once checks and every approval are in.':'<b>You</b>. The factory tells you in Slack when a pull request is ready.')}
   <div class="srow"><div class="lbl">Always held for you<span class="what">Whatever you set below, these wait for your approval in Slack before the factory merges.</span></div>
    <div class="val"><div class="line">Changes to <code>.ovenspring/</code>, the working agreements, <code>AGENTS.md</code> or <code>CLAUDE.md</code></div><div class="line">Anything a design said it adds: schema, external connections, infrastructure, CI or external contracts</div></div><div></div></div>
-  ${srow('bots','Review bots','Their comments are judged like a write-access reviewer\'s. Comments from other accounts without write access never reach an agent.',CFG.bots.map(b=>`<div class="line"><code>${b}</code></div>`).join(''))}
+  ${srow('bots','Review bots','Agents answer comments only from these bots and accounts with write access.',CFG.bots.map(b=>`<div class="line"><code>${b}</code></div>`).join(''))}
   <h3 class="subh">Also held when a pull request changes these files</h3><p class="small muted" style="margin-bottom:6px">Even if no design said so.</p>
   ${Object.keys(HELD).map(c=>srow('held-'+c, HELD[c][0], HELD[c][1], h[c].length?h[c].map(p=>`<div class="line"><code>${p}</code></div>`).join(''):'<span class="muted">No paths: held only when a design declares it</span>')).join('')}
   ${CFG.mergeBy==='owner'?'<p class="small muted">You merge every pull request yourself, so nothing is held separately.</p>':''}`;
@@ -1042,8 +1042,8 @@ function secLimits(){
   return `<h2>Safety and limits</h2>
   ${srow('deny','Denied commands','Agents are stopped when they try to run these.',`<div class="line muted small">Always denied: <code>git push</code>, <code>git commit</code>, <code>gh pr merge</code>, approving a pull request, and GitHub's merge and review endpoints. </div>${CFG.deny.map(d=>`<div class="line"><code>${esc(d)}</code></div>`).join('')}`)}
   ${srow('atonce','Issues at once','How many issues are under way at the same time; the others wait to start.',`<b>${CFG.atOnce}</b>`)}
-  ${srow('rounds','Round limits','After this many review rounds or CI fixes on one issue, the lead takes it as a problem instead of trying again.',`<div class="line">Review rounds: ${CFG.reviewRounds||'<span class="muted">no limit</span>'}</div><div class="line">CI fixes: ${CFG.ciRounds||'<span class="muted">no limit</span>'}</div>`)}
-  ${srow('escalation','Escalation','When the same work has been sent back this many times, the lead asks you how to proceed, and the issue waits for your answer.',CFG.escalation||'<span class="muted">off</span>')}`;
+  ${srow('rounds','Round limits','The lead steps in after this many review rounds or CI fixes.',`<div class="line">Review rounds: ${CFG.reviewRounds||'<span class="muted">no limit</span>'}</div><div class="line">CI fixes: ${CFG.ciRounds||'<span class="muted">no limit</span>'}</div>`)}
+  ${srow('escalation','Escalation','The lead asks you when the same work is sent back this many times.',CFG.escalation||'<span class="muted">off</span>')}`;
 }
 function secProduct(){
   const a = CFG.app;

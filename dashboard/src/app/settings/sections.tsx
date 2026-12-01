@@ -204,7 +204,7 @@ function TrackerRow({ settings, save }: SectionProps) {
           )}
           <Field
             label="Filter command"
-            hint="Runs on each new or changed issue before any agent reads it, so the issues it rejects never reach the agents. Leave empty for no filter. What the command receives and how its exit code decides are in the guide, under Tracker issue filter."
+            hint="Issues this command rejects never reach the agents. Leave empty for no filter. To write one, see Tracker issue filter in the guide."
           >
             {(control) => (
               <input
@@ -724,7 +724,7 @@ function ReviewBots({ settings, save }: SectionProps) {
   return (
     <LinesSetting
       name="Review bots"
-      what="Their comments are judged like a write-access reviewer's. Comments from other accounts without write access never reach an agent."
+      what="Agents answer comments only from these bots and accounts with write access."
       none="None: only accounts with write access are answered"
       label="Bot accounts, one per line"
       hint={
@@ -829,7 +829,7 @@ export function Safety(props: SectionProps) {
       </SettingRow>
       <SettingRow
         name="Round limits"
-        what="After this many review rounds or CI fixes on one issue, the lead takes it as a problem instead of trying again."
+        what="The lead steps in after this many review rounds or CI fixes."
         summary={
           <>
             <div className={styles['line']}>Review rounds: {rounds(limits.review_rounds)}</div>
@@ -878,7 +878,7 @@ export function Safety(props: SectionProps) {
       </SettingRow>
       <SettingRow
         name="Escalation"
-        what="When the same work has been sent back this many times, the lead asks you how to proceed, and the issue waits for your answer."
+        what="The lead asks you when the same work is sent back this many times."
         summary={limits.escalation ?? <span className={styles['muted']}>off</span>}
         onOpen={() => setEscalation(String(limits.escalation ?? ''))}
         onSave={async () => {
