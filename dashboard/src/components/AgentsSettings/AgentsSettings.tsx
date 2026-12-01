@@ -86,7 +86,7 @@ export function AgentsSettings({ agents, available, onSave, open }: Props) {
       </SettingRow>
       <SettingRow
         name="MCP servers agents may use"
-        what="Every run gets these servers and no others."
+        what="Every run gets these servers and no others, whichever CLI it uses."
         summary={
           (agents.mcp ?? []).length === 0 ? (
             <span className={styles['muted']}>None</span>
