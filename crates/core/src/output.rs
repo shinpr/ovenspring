@@ -608,6 +608,7 @@ pub enum ExceptionAction {
     Retry,
     Replan,
     Redesign,
+    Rescope,
     Drop,
     Ask,
     /// The way forward needs what agents may not do: the owner approves `procedure`, which only

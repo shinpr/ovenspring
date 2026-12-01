@@ -224,7 +224,7 @@ With `merge.by = "owner"`, the factory never merges. It tells you in Slack when 
 
 When an issue or the sprint can't go on, the lead handles it, and you hear about it when it needs you. Unrelated work keeps going.
 
-A step that fails, is blocked, or reaches a round limit you set becomes an **exception**: the lead reads what happened, looks for the cause at the level it sits (the issue's outcome, the design, the plan, the code or the environment), and then retries, replans, redesigns, drops the issue, or asks you.
+A step that fails, is blocked, or reaches a round limit you set becomes an **exception**: the lead reads what happened, looks for the cause at the level it sits (the issue's outcome, the design, the plan, the code or the environment), and then retries, replans, redesigns, reworks the requirements, drops the issue, or asks you.
 
 - **The provider is overloaded.** The run is retried a few times.
 - **Any other agent CLI failure**, such as a usage limit or an expired sign-in. A failure like this usually repeats on the next run, so the factory pauses itself and tells you why in Slack. Fix the cause, then `!resume`.

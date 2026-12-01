@@ -191,7 +191,7 @@ impl Daemon {
                 state.id
             ),
             SprintStep::Exception => format!(
-                "Sprint {} stopped: {} could not go on: {}. Find the cause and choose the way forward: retry, recover or ask (replan, redesign and drop are for issues).",
+                "Sprint {} stopped: {} could not go on: {}. Find the cause and choose the way forward: retry, recover or ask (replan, redesign, rescope and drop are for issues).",
                 state.id,
                 state.failed.as_deref().unwrap_or("an operation"),
                 state.failure.as_deref().unwrap_or("no message")

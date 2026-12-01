@@ -333,6 +333,7 @@ fn after_exception(s: &mut SprintState, out: &ExceptionOutput) -> Vec<SprintActi
         ExceptionAction::Ask
         | ExceptionAction::Replan
         | ExceptionAction::Redesign
+        | ExceptionAction::Rescope
         | ExceptionAction::Drop => {
             s.stage = SprintStage::Asking {
                 what: Asked::Question,
