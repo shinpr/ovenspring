@@ -85,6 +85,6 @@ Use a user journey diagram, scope boundary diagram, or both only when prose does
 
 ## Update Mode Operation
 
-- **Review corrections**: Judge `correction_findings` as Factory Rules, Your item describes. A reviewer suggestion does not become a new requirement: a correction that would need one is a question for the owner.
+- **Review corrections**: Judge `correction_findings` as Factory Rules, Your item describes.
 - **Processing**: Increment version number and record change history
 
