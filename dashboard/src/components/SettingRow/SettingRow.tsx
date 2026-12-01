@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { Button } from '../Button/Button.tsx'
 import styles from './SettingRow.module.css'
 
@@ -17,7 +18,7 @@ interface Editing {
   /** The row whose form is open. */
   current: string | undefined
   set: (row: string | undefined) => void
-  /** The open form was typed in, so leaving it discards a change. */
+  /** The open form holds a change, so leaving it discards one. */
   changed?: () => void
 }
 
@@ -46,8 +47,11 @@ interface Props {
   checks?: boolean
   /** When a saved change takes effect, under the buttons. */
   applies?: string
-  /** The editor's fields, given the reasons the last save was refused; none for a fixed row. */
-  children?: (reasons: Reasons) => ReactNode
+  /**
+   * The editor's fields, given the reasons the last save was refused; none for a fixed row.
+   * `changed` reports a change that fires no form event, such as one a button makes.
+   */
+  children?: (reasons: Reasons, changed: () => void) => ReactNode
 }
 
 function useOpen(name: string, initiallyOpen: boolean): Editing {
@@ -132,9 +136,17 @@ export function SettingRow({
     setSaving(true)
     try {
       const refused = (await onSave?.()) ?? {}
-      setReasons(refused)
-      if (Object.keys(refused).length === 0) {
+      const keys = Object.keys(refused)
+      if (keys.length === 0) {
         close()
+        return
+      }
+      // A refusal under a field takes the focus there, so it is heard as well as seen. It does so
+      // once, as the save is refused: a later render must not take the focus from where the owner
+      // types.
+      flushSync(() => setReasons(refused))
+      if (keys.some((key) => fields.includes(key))) {
+        form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
       }
     } catch {
       setReasons({ request: 'It could not be saved. Try again.' })
@@ -142,12 +154,7 @@ export function SettingRow({
       setSaving(false)
     }
   }
-  // A refusal under a field takes the focus there, so it is heard as well as seen.
-  useEffect(() => {
-    if (Object.keys(reasons).some((key) => fields.includes(key))) {
-      form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
-    }
-  }, [reasons, fields])
+  const changed = (): void => editing.changed?.()
   const others = Object.entries(reasons).filter(([key]) => !fields.includes(key))
   const [idle, busy] = checks ? ['Check and save', 'Checking…'] : ['Save', 'Saving…']
   // Kept in place while the form is open, so the row's summary keeps its width and line breaks.
@@ -192,13 +199,13 @@ export function SettingRow({
           className={styles['editor']}
           ref={form}
           aria-label={name}
-          onInput={() => editing.changed?.()}
-          onChange={() => editing.changed?.()}
+          onInput={changed}
+          onChange={changed}
           onSubmit={(e) => {
             save(e).catch(() => undefined)
           }}
         >
-          <div className={styles['fields']}>{children(reasons)}</div>
+          <div className={styles['fields']}>{children(reasons, changed)}</div>
           <div className={styles['actions']}>
             <Button variant="primary" type="submit" disabled={saving}>
               {saving ? busy : idle}

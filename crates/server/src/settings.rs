@@ -40,6 +40,8 @@ pub struct Settings {
     pub problem: Option<String>,
     /// What no agent runs, whatever the owner sets.
     pub always_denied: Vec<ovenspring_agents::guard::Shown>,
+    /// The factory's own category names, which the owner's kinds of change cannot use.
+    pub factory_categories: Vec<Approval>,
     pub held: Vec<HeldCredential>,
     pub mcp: Vec<mcp::Available>,
     /// This folder's `origin` on GitHub, as `owner/name`.
@@ -79,6 +81,7 @@ pub(crate) fn state(context: &Context) -> Result<Settings, Refusal> {
             .iter()
             .map(|d| d.shown)
             .collect(),
+        factory_categories: Approval::built_in(),
         held: [
             (Credential::SlackBotToken, &held.slack.bot_token),
             (Credential::SlackAppToken, &held.slack.app_token),

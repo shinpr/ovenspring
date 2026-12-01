@@ -1871,6 +1871,25 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
         config.person_reviews.get("payments").map(String::as_str),
         Some("How customers are charged")
     );
+    let answer = saved.json();
+    let mut categories: Vec<&str> = answer["factoryCategories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    categories.sort_unstable();
+    assert_eq!(
+        categories,
+        [
+            "ci",
+            "external-connection",
+            "external-contract",
+            "factory-configuration",
+            "infrastructure",
+            "schema",
+        ]
+    );
     assert_eq!(outside.status, 400, "{}", outside.body);
     assert!(
         outside.json()["errors"]["knowledge.path"].is_string(),

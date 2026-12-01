@@ -130,6 +130,11 @@ impl Approval {
             .map_or_else(|| Approval::Named(name.to_owned()), |(a, _)| a.clone())
     }
 
+    /// Every category the factory knows.
+    pub fn built_in() -> Vec<Approval> {
+        BUILT_IN.iter().map(|(a, _)| a.clone()).collect()
+    }
+
     /// Whether the owner approves the design that adds it, before it is built; a named category
     /// is reviewed only before it merges.
     pub fn is_approved_with_the_design(&self) -> bool {

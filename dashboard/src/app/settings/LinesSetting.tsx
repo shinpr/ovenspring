@@ -17,8 +17,6 @@ interface Props {
   /** The server's field key the editor shows its refusal under. */
   field: string
   values: readonly string[]
-  /** How the summary shows one value; as code when left out. */
-  show?: (value: string) => ReactNode
   onSave: (values: string[]) => Promise<Reasons>
 }
 
@@ -32,7 +30,6 @@ export function LinesSetting({
   hint,
   field,
   values,
-  show = (value) => <code>{value}</code>,
   onSave,
 }: Props) {
   const [text, setText] = useState('')
@@ -48,7 +45,7 @@ export function LinesSetting({
           ) : (
             values.map((v) => (
               <div key={v} className={styles['line']}>
-                {show(v)}
+                <code>{v}</code>
               </div>
             ))
           )}

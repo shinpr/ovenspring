@@ -25,6 +25,7 @@ import {
 } from '../../components/RunChoice/RunChoice.tsx'
 import { type Reasons, SettingRow } from '../../components/SettingRow/SettingRow.tsx'
 import { LinesSetting } from './LinesSetting.tsx'
+import { PersonReviewsRow } from './PersonReviewsRow.tsx'
 import { SecretSetting } from './SecretSetting.tsx'
 import styles from './Settings.module.css'
 
@@ -676,45 +677,18 @@ export function Merging(props: SectionProps) {
   )
 }
 
-/** `name: words` as the owner writes it, one kind of change per line. */
-function namedLine(line: string): [string, string] {
-  const at = line.indexOf(':')
-  return at < 0 ? [line.trim(), ''] : [line.slice(0, at).trim(), line.slice(at + 1).trim()]
-}
-
 function PersonReviews({ settings, save }: SectionProps) {
   const config = settings.config
   return (
-    <LinesSetting
-      name="Changes a person reviews"
+    <PersonReviewsRow
       what={
         config.merge.by === 'factory'
           ? 'Each waits for your approval before the factory merges it.'
           : 'The ready-to-merge message names each, so you know where to look.'
       }
-      none="None"
-      label="One per line: a name, a colon, then the changes it covers"
-      hint={
-        <>
-          Such as <code>payments: how customers are charged or refunded</code>.
-        </>
-      }
-      field="person_reviews"
-      values={Object.entries(config.person_reviews).map(([name, words]) => `${name}: ${words}`)}
-      show={(line) => {
-        const [name, words] = namedLine(line)
-        return (
-          <>
-            <b>{name}</b>: {words}
-          </>
-        )
-      }}
-      onSave={(lines) =>
-        save(
-          'general',
-          general(config, { personReviews: Object.fromEntries(lines.map(namedLine)) })
-        )
-      }
+      saved={config.person_reviews}
+      factoryCategories={settings.factoryCategories}
+      onSave={(personReviews) => save('general', general(config, { personReviews }))}
     />
   )
 }

@@ -1,7 +1,7 @@
-// The fixture API the e2e suites run the production bundle against. The fixtures are typed by the
-// server's generated types, so they are sent as they are.
+// The fixture API the e2e suites run the production bundle against, and how they compare it with a
+// prototype. The fixtures are typed by the server's generated types, so they are sent as they are.
 
-import type { Page, Route } from '@playwright/test'
+import { expect, type Locator, type Page, type Route } from '@playwright/test'
 import type {
   EndedSprint,
   IssueDetail,
@@ -193,4 +193,72 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     }
   })
   return sent
+}
+
+const HANKEN = new URL(
+  '../node_modules/@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2',
+  import.meta.url
+).href
+
+/**
+ * Loads the product's font into a prototype, which names it without loading it; opened from its
+ * file, it would measure its words in a fallback font.
+ */
+export async function loadFont(prototype: Page): Promise<void> {
+  await prototype.addStyleTag({
+    content: `@font-face { font-family: "Hanken Grotesk Variable"; font-weight: 100 900; src: url("${HANKEN}") format("woff2"); }`,
+  })
+}
+
+/** The words a locator shows, as the owner sees them: hidden notes left out, spaces normalized. */
+export const words = async (shown: Locator): Promise<string> =>
+  (await shown.allInnerTexts()).join(' ').replace(/\s+/g, ' ').trim()
+
+export type Box = { x: number; width: number; y: number; height: number }
+
+type Measured = Record<string, { text: string; box: Box }>
+
+/** Each part's words, and its box from the row's top left. A part not shown fails. */
+export async function measure(
+  row: Locator,
+  parts: Readonly<Record<string, Locator>>,
+  where: string
+): Promise<Measured> {
+  await row.page().evaluate(() => document.fonts.ready)
+  const boxOf = async (shown: Locator, name: string): Promise<Box> => {
+    await expect(shown, `${where}: ${name} shown`).toBeVisible()
+    const box = await shown.boundingBox()
+    if (box === null) {
+      throw new Error(`${where}: ${name} has no box`)
+    }
+    return box
+  }
+  const origin = await boxOf(row, 'the row')
+  const measured: Measured = {}
+  for (const [name, shown] of Object.entries(parts)) {
+    const box = await boxOf(shown, name)
+    measured[name] = {
+      text: await words(shown),
+      box: { ...box, x: box.x - origin.x, y: box.y - origin.y },
+    }
+  }
+  return measured
+}
+
+export function expectSameBox(ours: Box, theirs: Box, name: string): void {
+  for (const side of ['x', 'y', 'width', 'height'] as const) {
+    expect(
+      Math.abs(ours[side] - theirs[side]),
+      `${name} ${side}: ours ${ours[side]}, prototype ${theirs[side]}`
+    ).toBeLessThanOrEqual(1)
+  }
+}
+
+/** The same parts, each with the same words and box. */
+export function expectSameParts(ours: Measured, theirs: Measured, where: string): void {
+  expect(Object.keys(ours), `${where}: parts`).toEqual(Object.keys(theirs))
+  for (const [name, { text, box }] of Object.entries(theirs)) {
+    expect(ours[name]?.text, `${where}: ${name} words`).toBe(text)
+    expectSameBox(ours[name]?.box ?? box, box, `${where}: ${name}`)
+  }
 }
