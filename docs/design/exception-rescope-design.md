@@ -27,7 +27,7 @@ A reply to an open question goes directly to the step that asked it, because tha
 
 ## Design
 
-1. **Action**: `ExceptionAction` gains `Rescope` (`"rescope"`). In `flow.rs:after_exception`, it clears `refused` with `Replan` and `Redesign`, then calls `start_over` and `run(s, Step::Requirements)`. `file_step` already gives `requirements` the owner's answers and the issue's outputs, including the lead's note.
+1. **Action**: `ExceptionAction` gains `Rescope` (`"rescope"`). In `flow.rs:carry_out`, it clears `refused` with `Replan` and `Redesign`, then calls `start_over` and `run(s, Step::Requirements)`. `file_step` already gives `requirements` the owner's answers and the issue's outputs, including the lead's note.
 2. **Escalation**: `flow.rs:after_exception` does not count `Rescope`. It takes up requirements the owner changed, and AC-084 excludes corrections the owner asks for. Counting it could hold the owner's own correction, which is not counted when they ask for it in a mention. The flow does not tell these apart from a `rescope` the lead chooses without new words from the owner. While an escalation's answer is awaited, `rescope` becomes the question, like every other action.
 3. **Sprint**: `sprint.rs:after_exception` handles `Rescope` like the other issue-only actions. The sprint exception's request names it with them.
 4. **`exception.md`**: the output shape lists `rescope`, and the actions add: "`rescope`: the requirements are settled again."
@@ -43,7 +43,7 @@ Reply routes, conversations and `factory/rules.md` do not change.
 
 ## Implementation Plan
 
-One change. It also adds `rescope` to the exception actions in `docs/design/factory-core-design.md` and `docs/GUIDE.md`.
+One change. It also adds `rescope` to the exception actions in `docs/design/factory-core-design.md`. `docs/GUIDE.md` says that the lead can send an issue back to an earlier step, so it lists no separate action.
 
 ## Verification Strategy
 
