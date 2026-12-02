@@ -67,15 +67,26 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    /// Writes the files and links the command expects before it starts. A link already naming its
-    /// target is left alone, and one naming another is replaced at once (made beside it, then
-    /// renamed over it), so launches sharing a working directory never see it missing.
+    /// Writes the files and links the command expects before it starts. Each file is created
+    /// readable by the owner only, because some hold resolved MCP credentials and the state
+    /// directory may be readable by other local users. A link already naming its target is left
+    /// alone, and one naming another is replaced at once (made beside it, then renamed over it),
+    /// so launches sharing a working directory never see it missing.
     pub fn write_files(&self) -> Result<(), StoreError> {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
         for (file, contents) in &self.files {
             if let Some(parent) = file.parent() {
                 std::fs::create_dir_all(parent).map_err(StoreError::io(parent))?;
             }
-            std::fs::write(file, contents).map_err(StoreError::io(file))?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(file)
+                .and_then(|mut f| f.write_all(contents.as_bytes()))
+                .map_err(StoreError::io(file))?;
         }
         for (link, target) in &self.links {
             if std::fs::read_link(link).is_ok_and(|current| current == *target) {
@@ -1041,8 +1052,10 @@ fn read_agy_result_error(result: &Value, o: &mut Outcome) {
     }
 }
 
-/// agy's `AGY_ERROR` line: an overloaded provider (HTTP 503) is worth a wait; any other kind is
-/// named as agy names it.
+/// agy's `AGY_ERROR` line, e.g. `{"short_error":..,"status":"UNAVAILABLE","error_code":503,
+/// "code_kind":"http","retryable":true}`: an overloaded provider (HTTP 503) is worth a wait; any
+/// other failure is named by its canonical status. `error_code` is an HTTP status only when
+/// `code_kind` is `http`; with `grpc` it is a gRPC code.
 fn read_agy_error(line: &str, o: &mut Outcome) {
     let v = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
     let message = error_text_of(&v)
@@ -1052,11 +1065,13 @@ fn read_agy_error(line: &str, o: &mut Outcome) {
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| line.to_owned());
-    let kind = if u(&v, "http_status") == 503 {
+    let http = v.get("code_kind").and_then(Value::as_str) == Some("http");
+    let kind = if http && u(&v, "error_code") == 503 {
         "server_overloaded".to_owned()
     } else {
-        v.get("error_type")
+        v.get("status")
             .and_then(Value::as_str)
+            .filter(|status| !status.is_empty())
             .unwrap_or("agy_error")
             .to_owned()
     };
@@ -1527,6 +1542,33 @@ mod tests {
         assert_eq!(
             servers,
             json!({"mcpServers": {"docs": {"url": "https://docs.example.com/mcp", "headers": {}}}})
+        );
+    }
+
+    #[test]
+    fn launch_files_are_readable_by_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir
+            .path()
+            .join("launch/.agents/plugins/ovenspring-mcp/mcp_config.json");
+        let spec = CommandSpec {
+            program: "agy".into(),
+            args: vec![],
+            env: vec![],
+            cwd: dir.path().to_path_buf(),
+            stdin: None,
+            files: vec![(config.clone(), r#"{"mcpServers":{}}"#.into())],
+            links: vec![],
+        };
+
+        spec.write_files().unwrap();
+
+        let mode = std::fs::metadata(&config).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            r#"{"mcpServers":{}}"#
         );
     }
 
@@ -2171,9 +2213,11 @@ mod tests {
     }
 
     #[test]
-    fn an_agy_error_line_names_an_overload_as_worth_a_wait_and_any_other_kind_as_it_is() {
-        let overloaded = r#"AGY_ERROR: {"error":"The model is overloaded. Please try again later.","short_error":"overloaded","http_status":503,"retryable":true,"error_id":"e-1"}"#;
-        let quota = r#"AGY_ERROR: {"short_error":"quota exhausted","error_type":"RESOURCE_EXHAUSTED","http_status":429}"#;
+    fn an_agy_error_line_names_an_overload_as_worth_a_wait_and_any_other_kind_by_its_status() {
+        // The shapes agy 1.5 prints (google-antigravity/antigravity-cli issues 1018 and 1446).
+        let overloaded = r#"AGY_ERROR: {"short_error":"The model is overloaded. Please try again later.","status":"UNAVAILABLE","error_code":503,"code_kind":"http","retryable":true,"error_id":"e-1"}"#;
+        let quota = r#"AGY_ERROR: {"short_error":"quota exhausted","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true}"#;
+        let unknown_model = r#"AGY_ERROR: {"short_error":"unknown model key","status":"UNKNOWN","error_code":2,"code_kind":"grpc","retryable":false}"#;
 
         let o = read_stream(
             Cli::Agy,
@@ -2204,6 +2248,13 @@ mod tests {
         assert_eq!(
             classify(false, &o, o.recorded.as_ref(), ""),
             Some(Failure::Fatal("quota exhausted".into()))
+        );
+
+        let o = read_stream(Cli::Agy, unknown_model);
+        assert_eq!(
+            o.recorded.map(|r| r.kind),
+            Some("UNKNOWN".to_owned()),
+            "a gRPC code is not an HTTP status"
         );
 
         let o = read_stream(Cli::Agy, "AGY_ERROR: not json");

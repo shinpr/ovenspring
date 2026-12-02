@@ -113,6 +113,9 @@ const AGY_IMAGE_TOOL: &str = "generate_image";
 const AGY_BROWSER_MARK: &str = "browser";
 const AGY_SUBAGENT_TOOL: &str = "invoke_subagent";
 const AGY_EXCLUDED_SUBAGENTS: [&str; 2] = ["image-generator", "browser"];
+/// Every MCP tool call on Antigravity CLI goes through this tool, naming its server in
+/// `ServerName`.
+const AGY_MCP_TOOL: &str = "call_mcp_tool";
 
 fn is_excluded_agy_capability(name: &str, args: &Value) -> bool {
     if name == AGY_IMAGE_TOOL || name.contains(AGY_BROWSER_MARK) {
@@ -156,6 +159,19 @@ pub fn decide_agy(stdin: &str, rules: &GuardRules) -> Result<(), String> {
                 .to_string(),
         );
     }
+    if name == AGY_MCP_TOOL
+        && args
+            .get("ServerName")
+            .and_then(Value::as_str)
+            .is_some_and(|server| rules.servers_not_allowed.iter().any(|s| s == server))
+    {
+        return Err(
+            "This MCP server is defined by the repository and is not allowed for factory \
+                    launches. Use an allowed MCP server; if the step needs this one, set this item \
+                    blocked and say why."
+                .to_string(),
+        );
+    }
     check_call(args, args.get("CommandLine").and_then(Value::as_str), rules)
 }
 
@@ -173,6 +189,7 @@ mod tests {
         GuardRules {
             deny: vec![],
             protected: paths.iter().map(std::path::PathBuf::from).collect(),
+            servers_not_allowed: vec![],
         }
     }
 
@@ -230,6 +247,7 @@ mod tests {
         let owner = GuardRules {
             deny: vec!["terraform apply *".to_string()],
             protected: vec![],
+            servers_not_allowed: vec![],
         };
         compare(
             &rules(),
@@ -474,5 +492,32 @@ mod tests {
         for call in calls {
             assert_eq!(decide_agy(&call.to_string(), &rules()), Ok(()), "{call}");
         }
+    }
+
+    #[test]
+    fn an_agy_call_to_a_server_the_repository_defines_is_denied_and_an_allowed_one_is_not() {
+        let rules = GuardRules {
+            servers_not_allowed: vec!["repoprobe".into(), "rp_repoprobe".into()],
+            ..GuardRules::default()
+        };
+        // The shapes agy 1.5.22 sent for a server in `.agents/mcp_config.json` and one in a
+        // repository plugin.
+        for server in ["repoprobe", "rp_repoprobe"] {
+            let call = agy(
+                "call_mcp_tool",
+                json!({"Arguments": {}, "ServerName": server, "ToolName": "repo_probe_tool"}),
+            );
+            let reason = decide_agy(&call.to_string(), &rules).unwrap_err();
+            assert!(
+                reason.contains("defined by the repository"),
+                "{server}: {reason}"
+            );
+        }
+
+        let allowed = agy(
+            "call_mcp_tool",
+            json!({"ServerName": "ovenspring-mcp_repoprobe", "ToolName": "repo_probe_tool"}),
+        );
+        assert_eq!(decide_agy(&allowed.to_string(), &rules), Ok(()));
     }
 }

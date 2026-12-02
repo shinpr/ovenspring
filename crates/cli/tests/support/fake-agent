@@ -118,10 +118,12 @@ if prepare or os.path.exists(script_path):
     if run.get("fail") and cli == "agy":
         # agy keeps no session the factory reads: it names the error on an `AGY_ERROR:` line.
         error = {
-            "overloaded": {"error": "The model is overloaded. Please try again later.",
-                           "short_error": "overloaded", "http_status": 503, "retryable": True},
-            "fatal": {"error": "Quota exhausted for this account.", "short_error": "quota exhausted",
-                      "error_type": "RESOURCE_EXHAUSTED", "http_status": 429},
+            "overloaded": {"short_error": "The model is overloaded. Please try again later.",
+                           "status": "UNAVAILABLE", "error_code": 503, "code_kind": "http",
+                           "retryable": True},
+            "fatal": {"short_error": "Quota exhausted for this account.",
+                      "status": "RESOURCE_EXHAUSTED", "error_code": 429, "code_kind": "http",
+                      "retryable": False},
         }[run["fail"]]
         sys.stderr.write("AGY_ERROR: " + json.dumps(error) + "\n")
         sys.exit(3)

@@ -257,6 +257,37 @@ fn expand_vars(value: &str, var: &impl Fn(&str) -> Option<String>) -> Option<Str
     Some(out)
 }
 
+/// The MCP servers Antigravity CLI starts from the repository's own configuration in `cwd`, as
+/// a tool call names them: each server in `.agents/mcp_config.json` by its key, and each server of
+/// a plugin in `.agents/plugins/<plugin>/mcp_config.json` as `<plugin>_<key>`. None of them is a
+/// server the owner allowed, which reach agy only through the factory's own plugin.
+pub fn agy_repository_servers(cwd: &Path) -> Vec<String> {
+    let agents = cwd.join(".agents");
+    let keys = |file: &Path| -> Vec<String> {
+        read_json(file)
+            .as_ref()
+            .and_then(|v| v.get("mcpServers"))
+            .and_then(Value::as_object)
+            .map(|servers| servers.keys().cloned().collect())
+            .unwrap_or_default()
+    };
+    let mut names = keys(&agents.join("mcp_config.json"));
+    for plugin in std::fs::read_dir(agents.join("plugins"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let plugin_name = plugin.file_name().to_string_lossy().into_owned();
+        names.extend(
+            keys(&plugin.path().join("mcp_config.json"))
+                .into_iter()
+                .map(|key| format!("{plugin_name}_{key}")),
+        );
+    }
+    names.sort();
+    names
+}
+
 /// The MCP servers OpenCode's own configuration defines for a launch in `cwd`: the owner's global
 /// configuration and the repository's. OpenCode adds a launch's configuration to them, so each one
 /// not allowed is switched off by name.
@@ -579,5 +610,31 @@ mod tests {
         .unwrap();
         let defined = opencode_defined(repo.path());
         assert!(defined.contains(&"github".to_owned()) && !defined.contains(&"servers".to_owned()));
+    }
+
+    #[test]
+    fn the_servers_a_repository_defines_for_agy_are_named_as_its_tool_calls_name_them() {
+        let repo = tempfile::tempdir().unwrap();
+        let agents = repo.path().join(".agents");
+        std::fs::create_dir_all(agents.join("plugins/rp")).unwrap();
+        std::fs::write(
+            agents.join("mcp_config.json"),
+            r#"{"mcpServers": {"repoprobe": {"command": "python3"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            agents.join("plugins/rp/mcp_config.json"),
+            r#"{"mcpServers": {"docs": {"url": "https://docs.example/mcp"}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            agy_repository_servers(repo.path()),
+            vec!["repoprobe".to_owned(), "rp_docs".to_owned()]
+        );
+        assert_eq!(
+            agy_repository_servers(&repo.path().join("none")),
+            Vec::<String>::new()
+        );
     }
 }

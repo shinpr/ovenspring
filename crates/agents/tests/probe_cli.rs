@@ -559,6 +559,7 @@ impl AgyFactory {
             guard: GuardRules {
                 deny: vec![],
                 protected: vec![self.isolated.clone()],
+                ..GuardRules::default()
             },
             opencode_v2: false,
             selected_skills: selected,

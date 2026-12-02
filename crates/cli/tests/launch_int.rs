@@ -388,10 +388,12 @@ fn a_role_saved_on_agy_runs_its_next_launch_on_agy_with_skills_from_agents_skill
         "---\nname: claude-only\n---\n",
     )
     .unwrap();
+    write_repository_agy_config(&env);
     env.configure("[roles.lead]\ncli = \"codex\"\n");
     let mut daemon = in_process_daemon(&env);
     daemon.tick().unwrap();
     let server = settings_server(&env);
+    check_agy_skill_choices(&server);
     let save = |skills: serde_json::Value| {
         request(
             server.addr,
@@ -448,6 +450,54 @@ fn a_role_saved_on_agy_runs_its_next_launch_on_agy_with_skills_from_agents_skill
             .any(|p| p.ends_with("/.agents/skills/migrations"))
             && !excluded.iter().any(|p| p.contains("payments-domain")),
         "{excluded:?}"
+    );
+    let rules: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(env.state().join(format!("launches/{item}.1/guard.json")))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        rules["servers_not_allowed"],
+        json!(["repo-tracker"]),
+        "{rules}"
+    );
+}
+
+/// The repository's own agy configuration: a skill it keeps out of every agy session and a server
+/// agy would start on its own.
+fn write_repository_agy_config(env: &Env) {
+    let retired = env.repo.join(".agents/skills/retired");
+    std::fs::create_dir_all(&retired).unwrap();
+    std::fs::write(retired.join("SKILL.md"), "---\nname: retired\n---\n").unwrap();
+    std::fs::write(
+        env.repo.join(".agents/skills.json"),
+        r#"{"exclude": ["retired"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        env.repo.join(".agents/mcp_config.json"),
+        r#"{"mcpServers": {"repo-tracker": {"command": "tracker-mcp"}}}"#,
+    )
+    .unwrap();
+}
+
+/// The role's skill choices on agy leave out the skill the repository's manifest keeps out of
+/// every agy session; Codex, which does not read that manifest, still offers it.
+fn check_agy_skill_choices(server: &ovenspring_server::Server) {
+    let offered = request(server.addr, "GET /api/v1/skills", None).json();
+    let names = |cli: &str| -> Vec<String> {
+        offered[cli]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(names("codex").contains(&"retired".to_owned()), "{offered}");
+    assert!(
+        !names("agy").contains(&"retired".to_owned())
+            && names("agy").contains(&"payments-domain".to_owned()),
+        "{offered}"
     );
 }
 
@@ -569,7 +619,7 @@ impl SetupChecks for Unchecked {
 //   {"event":"step_update",...,"usage":{...}}  (one per step, each its own step's usage)
 //   {"event":"result","result":{"status":"SUCCESS","response":"<said>","usage":{"input_tokens",
 //     "output_tokens","thinking_tokens","cache_read_tokens","total_tokens"},...}}
-// Script runs for agy: {"fail":"overloaded"} prints `AGY_ERROR: {...,"http_status":503,...}` on
+// Script runs for agy: {"fail":"overloaded"} prints `AGY_ERROR: {...,"error_code":503,"code_kind":"http",...}` on
 // stderr and exits 3; {"fail":"fatal"} prints an `AGY_ERROR:` line without 503 and exits 3;
 // {"agy_result":"invalid-model"} prints the captured `result` `{"status":"ERROR","error":"invalid
 // model selection (--model ...)","conversation_id":""}` and exits 1; {"agy_result":

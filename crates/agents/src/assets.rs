@@ -138,22 +138,32 @@ pub fn manifest_skills(dir: &Path) -> Vec<RepoSkill> {
         else {
             continue;
         };
-        let paths = |key: &str| -> Vec<PathBuf> {
+        let entries = |key: &str| -> Vec<(PathBuf, &serde_json::Value)> {
             config
                 .get(key)
                 .and_then(serde_json::Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|e| e.get("path").and_then(serde_json::Value::as_str))
-                .map(&resolve)
+                .filter_map(|e| Some((resolve(e.get("path")?.as_str()?), e)))
                 .collect()
         };
-        manifests.extend(paths("inherits"));
-        for entry in paths("entries") {
+        manifests.extend(entries("inherits").into_iter().map(|(path, _)| path));
+        for (entry, declared) in entries("entries") {
             if own.is_some() && fs::canonicalize(&entry).ok() == own {
                 continue;
             }
-            for skill in skill_dirs_in(&entry) {
+            // agy scans an entry one level deep and also loads each nested item its
+            // `include_only` names by a path below the entry.
+            let nested = declared
+                .get("include_only")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|item| item.contains('/'))
+                .map(|item| lexical(&entry.join(item)))
+                .filter(|skill| skill.join("SKILL.md").is_file());
+            for skill in skill_dirs_in(&entry).into_iter().chain(nested) {
                 let file = skill.join("SKILL.md");
                 if !out.iter().any(|s| s.file == file) {
                     out.push(RepoSkill {
@@ -165,6 +175,32 @@ pub fn manifest_skills(dir: &Path) -> Vec<RepoSkill> {
         }
     }
     out
+}
+
+/// Whether the repository's own `.agents/skills.json` in `dir` removes the skill `name` of
+/// `.agents/skills` from every Antigravity CLI session, through a top-level `exclude` naming its
+/// directory name, its path from `dir`, or its absolute path. A role cannot load such a skill on
+/// agy, so it is not offered there.
+pub fn manifest_excludes(dir: &Path, name: &str) -> bool {
+    let Some(config) = fs::read_to_string(dir.join(".agents/skills.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return false;
+    };
+    let relative = Path::new(SKILL_ROOTS[0]).join(name);
+    let absolute = lexical(&dir.join(&relative));
+    config
+        .get("exclude")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .any(|excluded| {
+            excluded == name
+                || Path::new(excluded) == relative
+                || lexical(Path::new(excluded)) == absolute
+        })
 }
 
 /// `path` with `.` and `..` components removed without consulting the file system.
@@ -464,6 +500,57 @@ mod tests {
             ],
             "every added skill once, by the path agy resolves, none from .agents/skills"
         );
+    }
+
+    #[test]
+    fn a_nested_skill_an_entry_includes_by_path_is_added() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        write_skill(&dir.join("shared/category/deep"));
+        write_skill(&dir.join("shared/top"));
+        fs::create_dir_all(dir.join(".agents")).unwrap();
+        fs::write(
+            dir.join(".agents/skills.json"),
+            r#"{"entries": [{"path": "shared", "include_only": ["category/deep", "top", "category/missing"]}]}"#,
+        )
+        .unwrap();
+
+        let files: Vec<PathBuf> = manifest_skills(dir).into_iter().map(|s| s.file).collect();
+
+        assert_eq!(
+            files,
+            [
+                dir.join("shared/top/SKILL.md"),
+                dir.join("shared/category/deep/SKILL.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_skill_the_manifest_excludes_at_its_top_level_is_excluded_by_name_or_path() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        fs::create_dir_all(dir.join(".agents")).unwrap();
+        let absolute = dir.join(".agents/skills/gamma").display().to_string();
+        fs::write(
+            dir.join(".agents/skills.json"),
+            serde_json::json!({
+                "exclude": ["alpha", ".agents/skills/beta", absolute],
+                "entries": [{"path": "tools", "exclude": ["delta"]}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        for name in ["alpha", "beta", "gamma"] {
+            assert!(manifest_excludes(dir, name), "{name}");
+        }
+        assert!(
+            !manifest_excludes(dir, "delta"),
+            "an entry's own exclude scans only its path"
+        );
+        assert!(!manifest_excludes(dir, "alph"));
+        assert!(!manifest_excludes(&dir.join("none"), "alpha"));
     }
 
     #[test]
