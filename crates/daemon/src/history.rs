@@ -11,7 +11,7 @@ use ovenspring_core::flow::Fact;
 use ovenspring_core::item::{Item, Status};
 use ovenspring_core::output::{
     CheckResult, Decision, Disposition, DocumentOutput, ExecutorOutput, KeyResult, Reconciliation,
-    Scale, ScopeCheckOutput, StepOutput,
+    Review, Scale, ScopeCheckOutput, StepOutput,
 };
 use ovenspring_core::phase::Phase;
 use ovenspring_core::sprint::SprintState;
@@ -272,13 +272,25 @@ fn text_at(v: &Value, keys: &[&str]) -> Option<String> {
         .map(String::from)
 }
 
+struct Raised {
+    id: String,
+    /// The output of the check that raised it; none for a comment.
+    source: Option<String>,
+    review: Option<Review>,
+    line: FindingLine,
+}
+
 /// Findings with their dispositions: each review's findings as its source reports them, settled
-/// by the latest judgment that names their id, from the step they were handed to. A comment on the
-/// pull request becomes a finding when the executor first answers it; a later judgment of what a
-/// check maintained of it leaves that answer, which its reply gave. Only an output the factory
-/// accepted counts: a failed or blocked item's findings and judgments were never acted on.
-fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
-    let mut out: Vec<(String, FindingLine)> = Vec::new();
+/// by the judgment the daemon recorded as answering them. A comment on the pull request becomes a
+/// finding when the executor first answers it; a later judgment of what a check maintained of it
+/// leaves that answer, which its reply gave. Only an output the factory accepted counts: a failed
+/// or blocked item's findings and judgments were never acted on.
+fn findings(
+    items: &[(String, Item)],
+    comments: &[Value],
+    answered: &BTreeMap<String, Vec<Option<String>>>,
+) -> Vec<FindingLine> {
+    let mut out: Vec<Raised> = Vec::new();
     for (_, item) in items {
         if item.front.status != Status::Done {
             continue;
@@ -292,7 +304,8 @@ fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
             .and_then(Value::as_array)
             .filter(|d| !d.is_empty())
         {
-            for d in judged {
+            let recorded = answered.get(&item.front.out);
+            for (at, d) in judged.iter().enumerate() {
                 let Some(id) = d.get("id").and_then(Value::as_str) else {
                     continue;
                 };
@@ -300,21 +313,30 @@ fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
                     .get("disposition")
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
                 let answer = text_at(d, &["reason"]);
-                if let Some((_, line)) = out
-                    .iter_mut()
-                    .rev()
-                    .find(|(fid, l)| fid == id && l.disposition.is_none())
-                {
-                    line.disposition = disposition;
-                    line.answer = answer;
-                } else if !out.iter().any(|(fid, _)| fid == id)
+                let row = if let Some(sources) = recorded {
+                    sources.get(at).cloned().flatten().and_then(|source| {
+                        out.iter()
+                            .rposition(|r| r.id == id && r.source.as_ref() == Some(&source))
+                    })
+                } else {
+                    let named = d
+                        .get("review")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok());
+                    unrecorded_line(&out, id, named, item.front.step)
+                };
+                if let Some(r) = row.and_then(|at| out.get_mut(at)) {
+                    r.line.disposition = disposition;
+                    r.line.answer = answer;
+                } else if !out.iter().any(|r| r.id == id)
                     && let Some(c) = comments
                         .iter()
                         .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
                 {
-                    out.push((
-                        id.to_owned(),
-                        FindingLine {
+                    out.push(Raised {
+                        id: id.to_owned(),
+                        source: None,
+                        review: None,
+                        line: FindingLine {
                             source: FindingSource::Comment {
                                 author: text_at(c, &["author"]).unwrap_or_default(),
                             },
@@ -322,7 +344,7 @@ fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
                             disposition,
                             answer,
                         },
-                    ));
+                    });
                 }
             }
             continue;
@@ -330,13 +352,16 @@ fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
         if output_of(item).and_then(|o| o.check_result()).is_none() {
             continue;
         }
+        let review = Review::of(item.front.step, item.front.unit);
         for key in crate::handoff::FINDING_KEYS {
             for f in raw.get(key).and_then(Value::as_array).into_iter().flatten() {
                 let what = text_at(f, &["description", "claim"]).unwrap_or_default();
                 let fix = text_at(f, &["suggestion", "correction"]).unwrap_or_default();
-                out.push((
-                    text_at(f, &["id"]).unwrap_or_default(),
-                    FindingLine {
+                out.push(Raised {
+                    id: text_at(f, &["id"]).unwrap_or_default(),
+                    source: Some(item.front.out.clone()),
+                    review,
+                    line: FindingLine {
                         source: FindingSource::Review {
                             review: item.front.step,
                             round,
@@ -345,11 +370,41 @@ fn findings(items: &[(String, Item)], comments: &[Value]) -> Vec<FindingLine> {
                         disposition: None,
                         answer: None,
                     },
-                ));
+                });
             }
         }
     }
-    out.into_iter().map(|(_, l)| l).collect()
+    out.into_iter().map(|r| r.line).collect()
+}
+
+/// For a judgment an earlier version saved without what it answered. Only `judge`'s checks could
+/// have raised it, and each receiver's checks share one count of rounds.
+fn unrecorded_line(out: &[Raised], id: &str, named: Option<Review>, judge: Step) -> Option<usize> {
+    let handed = |r: &Raised| {
+        r.id == id
+            && raised_in(&r.line)
+                .is_some_and(|(check, _)| crate::handoff::receiver(check.as_str()) == judge)
+    };
+    let at = if named.is_some() {
+        out.iter().rposition(|r| handed(r) && r.review == named)?
+    } else {
+        let round = raised_in(&out.iter().rfind(|r| handed(r))?.line).map(|(_, round)| round);
+        let mut in_round = out
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| handed(r) && raised_in(&r.line).map(|(_, n)| n) == round)
+            .map(|(at, _)| at);
+        let only = in_round.next()?;
+        in_round.next().is_none().then_some(only)?
+    };
+    out.get(at)?.line.disposition.is_none().then_some(at)
+}
+
+fn raised_in(line: &FindingLine) -> Option<(Step, u32)> {
+    match line.source {
+        FindingSource::Review { review, round } => Some((review, round)),
+        FindingSource::Comment { .. } => None,
+    }
 }
 
 /// The five phases as this issue takes them: done before its current phase, ahead after it, and
@@ -491,6 +546,7 @@ pub fn issue_detail(
                 .findings
                 .get("comments")
                 .map_or(&[][..], Vec::as_slice),
+            &record.answered,
         ),
         launches: launches.len(),
         cost_usd: launches.iter().filter_map(|l| l.cost_usd).sum(),
@@ -1342,7 +1398,7 @@ mod tests {
                                "description": "Reverse the write order."}),
         ];
 
-        let lines = findings(&items, &comments);
+        let lines = findings(&items, &comments, &BTreeMap::new());
 
         assert_eq!(
             lines,
@@ -1355,6 +1411,187 @@ mod tests {
                 answer: Some("the order is reversed".to_owned()),
             }]
         );
+    }
+
+    fn finished(dir: &Path, step: Step, unit: Option<usize>, output: &Value) -> (String, Item) {
+        let name = unit.map_or_else(|| step.to_string(), |unit| format!("{step}-{unit}"));
+        let out = dir.join(format!("{name}.json"));
+        fs::write(&out, output.to_string()).unwrap();
+        let front = ovenspring_core::item::Front {
+            step,
+            to: step.role(),
+            status: Status::Done,
+            issue: Some("ACME-1".to_owned()),
+            sprint: None,
+            round: step.is_check().then_some(1),
+            unit,
+            refs: vec![],
+            out: out.display().to_string(),
+            prepare: false,
+            resume: None,
+        };
+        let body = String::new();
+        (name, Item { front, body })
+    }
+
+    /// A PRD review's F001 is left unanswered; code reviews 1 and 2 raise F001, review 2 also
+    /// F002; after the round's judgment a design review raises F002 and its author declines it.
+    fn checks_sharing_ids(dir: &Path, round_answers: &Value) -> Vec<(String, Item)> {
+        let code_review = |unit: usize, findings: Value| {
+            finished(
+                dir,
+                Step::CodeReview,
+                Some(unit),
+                &serde_json::json!({"verdict": "needs-improvement", "findings": findings}),
+            )
+        };
+        vec![
+            finished(
+                dir,
+                Step::PrdReview,
+                None,
+                &serde_json::json!({"verdict": {"decision": "needs_revision"},
+                    "issues": [{"id": "F001", "description": "No success measure."}]}),
+            ),
+            code_review(
+                1,
+                serde_json::json!([{"id": "F001", "description": "Totals drop the tax line."}]),
+            ),
+            code_review(
+                2,
+                serde_json::json!([
+                    {"id": "F001", "description": "The export names no currency."},
+                    {"id": "F002", "description": "Dates use local time."}
+                ]),
+            ),
+            finished(
+                dir,
+                Step::ReviewResponse,
+                None,
+                &serde_json::json!({"status": "completed", "taskName": "t", "changeSummary": "c",
+                    "requiresTestReview": false, "dispositions": round_answers}),
+            ),
+            finished(
+                dir,
+                Step::DesignReview,
+                None,
+                &serde_json::json!({"verdict": {"decision": "needs_revision"},
+                    "issues": [{"id": "F002", "description": "Refunds are left out."}]}),
+            ),
+            finished(
+                dir,
+                Step::Design,
+                None,
+                &serde_json::json!({"status": "completed", "dispositions": [
+                    {"id": "F002", "disposition": "decline", "reason": "outside the outcome"}]}),
+            ),
+        ]
+    }
+
+    fn row(
+        step: Step,
+        text: &str,
+        disposition: Option<Disposition>,
+        answer: Option<&str>,
+    ) -> FindingLine {
+        FindingLine {
+            source: FindingSource::Review {
+                review: step,
+                round: 1,
+            },
+            text: text.to_owned(),
+            disposition,
+            answer: answer.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn each_judgment_settles_the_finding_recorded_as_the_one_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let items = checks_sharing_ids(
+            dir.path(),
+            &serde_json::json!([
+                {"id": "F001", "review": "code-review/2", "disposition": "decline", "reason": "r2"},
+                {"id": "F001", "review": "code-review/1", "disposition": "apply", "reason": "r1"}
+            ]),
+        );
+        let out = |name: &str| {
+            dir.path()
+                .join(format!("{name}.json"))
+                .display()
+                .to_string()
+        };
+        let answered = BTreeMap::from([
+            (
+                out("review-response"),
+                vec![Some(out("code-review-2")), Some(out("code-review-1"))],
+            ),
+            (out("design"), vec![Some(out("design-review"))]),
+        ]);
+
+        assert_eq!(
+            findings(&items, &[], &answered),
+            [
+                row(Step::PrdReview, "No success measure.", None, None),
+                row(
+                    Step::CodeReview,
+                    "Totals drop the tax line.",
+                    Some(Disposition::Apply),
+                    Some("r1")
+                ),
+                row(
+                    Step::CodeReview,
+                    "The export names no currency.",
+                    Some(Disposition::Decline),
+                    Some("r2")
+                ),
+                row(Step::CodeReview, "Dates use local time.", None, None),
+                row(
+                    Step::DesignReview,
+                    "Refunds are left out.",
+                    Some(Disposition::Decline),
+                    Some("outside the outcome")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_earlier_versions_unnamed_judgment_settles_only_a_finding_it_can_be_traced_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = serde_json::json!(
+            {"id": "F001", "review": "code-review/1", "disposition": "apply", "reason": "r1"});
+        let unnamed = serde_json::json!({"id": "F001", "disposition": "decline", "reason": "r"});
+
+        for answers in [[&named, &unnamed], [&unnamed, &named]] {
+            let items = checks_sharing_ids(dir.path(), &serde_json::json!(answers));
+            assert_eq!(
+                findings(&items, &[], &BTreeMap::new()),
+                [
+                    row(Step::PrdReview, "No success measure.", None, None),
+                    row(
+                        Step::CodeReview,
+                        "Totals drop the tax line.",
+                        Some(Disposition::Apply),
+                        Some("r1")
+                    ),
+                    row(
+                        Step::CodeReview,
+                        "The export names no currency.",
+                        None,
+                        None
+                    ),
+                    row(Step::CodeReview, "Dates use local time.", None, None),
+                    row(
+                        Step::DesignReview,
+                        "Refunds are left out.",
+                        Some(Disposition::Decline),
+                        Some("outside the outcome")
+                    ),
+                ],
+                "answers in the order {answers:?}"
+            );
+        }
     }
 
     #[test]

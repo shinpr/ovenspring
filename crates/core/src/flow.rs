@@ -4341,6 +4341,44 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_judgment_naming_no_review_rechecks_every_review_that_raised_findings() {
+        drive(
+            IssueState {
+                units: 2,
+                ..at(running("quality"))
+            },
+            vec![
+                (
+                    quality("pass"),
+                    vec![
+                        "commit after quality",
+                        "code-review/1",
+                        "code-review/2",
+                        "security-review",
+                    ],
+                ),
+                (reviewed("code-review/1", code_findings()), vec![]),
+                (reviewed("code-review/2", code_findings()), vec![]),
+                (
+                    reviewed("security-review", security_pass()),
+                    vec!["round 1 ended", "review-response"],
+                ),
+                (answered(&json!([apply("F001", None)])), vec!["quality"]),
+                (
+                    quality("pass"),
+                    vec![
+                        "commit after quality",
+                        "code-review/1",
+                        "code-review/2",
+                        "rerun-check",
+                    ],
+                ),
+            ],
+            Limits::default(),
+        );
+    }
+
+    #[test]
     fn a_finding_kept_through_two_corrections_goes_to_the_lead() {
         let kept = || {
             reviewed(

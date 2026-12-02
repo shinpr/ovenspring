@@ -144,7 +144,7 @@ fn requirement_context(record: &IssueRecord) -> Option<Entry> {
 
 /// The step a check's findings are handed to: the author of the document it reviewed, or the
 /// executor (the test review, the review round, the pull request's comments).
-fn receiver(key: &str) -> Step {
+pub(crate) fn receiver(key: &str) -> Step {
     key.parse::<Step>()
         .ok()
         .and_then(Step::check)
@@ -163,40 +163,94 @@ fn judgment_key(key: &str) -> String {
 
 /// The judgments `step` recorded, in its output kept under `key`, for the findings it was handed.
 fn judgments(record: &IssueRecord, step: Step, key: &str) -> Vec<FindingDisposition> {
-    match record.output_at(step, key) {
-        Some(StepOutput::Document(d)) => d.dispositions,
-        Some(StepOutput::Executor(e)) => e.dispositions,
-        _ => vec![],
-    }
+    record
+        .output_at(step, key)
+        .map(|o| o.dispositions().to_vec())
+        .unwrap_or_default()
 }
 
 /// The judgments of `key`'s findings by the step they were handed to.
 fn dispositions_for(record: &IssueRecord, key: &str) -> Vec<FindingDisposition> {
     judgments(record, receiver(key), &judgment_key(key))
         .into_iter()
-        .filter(|d| belongs_to(d, key))
+        .filter(|d| belongs_to(record, d, key))
         .collect()
 }
 
-/// Whether `d` judges a finding of the check kept under `key`. Code reviews of one round number
-/// their findings alike, so a disposition that names its review belongs to that review alone.
-fn belongs_to(d: &FindingDisposition, key: &str) -> bool {
-    let review = Review::try_from(key.to_owned()).ok();
-    review.is_none() || d.review.is_none() || d.review == review
+/// Whether `d` judges a finding of the check kept under `key`.
+fn belongs_to(record: &IssueRecord, d: &FindingDisposition, key: &str) -> bool {
+    Review::try_from(key.to_owned()).map_or(true, |review| issuer(record, d) == Some(review))
 }
 
-/// The findings handed to a step that it leaves without a disposition.
-pub(crate) fn undisposed(record: &IssueRecord, dispositions: &[FindingDisposition]) -> Vec<String> {
-    handed(record)
+/// Only an earlier version's judgment names no review. Code reviews of one round number their
+/// findings alike, so an id several reviews raised is traced to none.
+fn issuer(record: &IssueRecord, d: &FindingDisposition) -> Option<Review> {
+    if d.review.is_some() {
+        return d.review;
+    }
+    let mut raised = record.findings.iter().filter_map(|(key, found)| {
+        let review = Review::try_from(key.clone()).ok()?;
+        found
+            .iter()
+            .any(|f| f.get("id").and_then(Value::as_str) == Some(&d.id))
+            .then_some(review)
+    });
+    let first = raised.next()?;
+    raised.all(|r| r == first).then_some(first)
+}
+
+/// The output key of the handed finding each disposition answers, or why the judgment does not
+/// answer each handed finding exactly once. A round's answer must name a handed finding's review:
+/// one naming none rechecks every review. Elsewhere an extra answer goes unused.
+pub(crate) fn answered(
+    record: &IssueRecord,
+    dispositions: &[FindingDisposition],
+) -> Result<Vec<Option<String>>, Vec<String>> {
+    let round = record.flow.corrected() == Some(Corrected::Round);
+    let handed: Vec<(String, String)> = handed(record)
         .into_iter()
-        .filter_map(|(key, f)| {
-            let id = f.get("id").and_then(Value::as_str)?.to_owned();
-            (!dispositions
+        .filter_map(|(key, f)| Some((key, f.get("id")?.as_str()?.to_owned())))
+        .collect();
+    let answers = |(key, id): &(String, String), d: &FindingDisposition| {
+        d.id == *id && Review::try_from(key.clone()).map_or(true, |r| d.review == Some(r))
+    };
+    let mut problems: Vec<String> = handed
+        .iter()
+        .filter_map(
+            |finding| match dispositions.iter().filter(|d| answers(finding, d)).count() {
+                1 => None,
+                0 => Some(format!("no disposition for {} {}", finding.0, finding.1)),
+                _ => Some(format!(
+                    "several dispositions for {} {}",
+                    finding.0, finding.1
+                )),
+            },
+        )
+        .collect();
+    let keys: Vec<Option<String>> = dispositions
+        .iter()
+        .map(|d| {
+            handed
                 .iter()
-                .any(|d| d.id == id && belongs_to(d, &key)))
-            .then(|| format!("{key} {id}"))
+                .find(|finding| answers(finding, d))
+                .map(|(key, _)| key.clone())
         })
-        .collect()
+        .collect();
+    problems.extend(
+        dispositions
+            .iter()
+            .zip(&keys)
+            .filter(|(_, key)| round && key.is_none())
+            .map(|(d, _)| match d.review {
+                Some(review) => format!("no finding {} {} was handed", String::from(review), d.id),
+                None => format!("no finding {} was handed", d.id),
+            }),
+    );
+    if problems.is_empty() {
+        Ok(keys)
+    } else {
+        Err(problems)
+    }
 }
 
 fn finding(record: &IssueRecord, key: &str, id: &str) -> Value {
@@ -361,31 +415,28 @@ pub(crate) fn handed(record: &IssueRecord) -> Vec<(String, Value)> {
 /// Doc's author's share of a round.
 fn executor_applied(record: &IssueRecord, owner: CorrectionOwner) -> Value {
     let corrected = record.flow.corrected();
-    let keys: Vec<String> = record.findings.keys().cloned().collect();
     let out: Vec<Value> = judgments(record, Step::ReviewResponse, Step::ReviewResponse.as_str())
         .into_iter()
         .filter(|d| d.disposition == Disposition::Apply)
         .filter(|d| d.owner.unwrap_or(CorrectionOwner::Executor) == owner)
         .map(|d| {
-            let key = match (d.review, corrected) {
-                (Some(review), _) => Some(String::from(review)),
+            let review = if corrected == Some(Corrected::Round) {
+                issuer(record, &d)
+            } else {
+                d.review
+            }
+            .map(String::from);
+            let key = match (&review, corrected) {
+                (Some(review), _) => Some(review.clone()),
                 (None, Some(Corrected::PrComments)) => Some(COMMENTS.to_owned()),
-                (None, Some(Corrected::Round)) => keys
-                    .iter()
-                    .find(|k| {
-                        Review::try_from((*k).clone()).is_ok()
-                            && record.findings.get(*k).is_some_and(|found| {
-                                found
-                                    .iter()
-                                    .any(|f| f.get("id").and_then(Value::as_str) == Some(&d.id))
-                            })
-                    })
-                    .cloned(),
                 (None, Some(Corrected::Check(check))) => Some(check.step().to_string()),
-                (None, None) => None,
+                (None, Some(Corrected::Round) | None) => None,
             };
             let mut f = key.map_or_else(|| json!({"id": d.id}), |k| finding(record, &k, &d.id));
             if let Some(obj) = f.as_object_mut() {
+                if let Some(review) = review {
+                    obj.insert("review".into(), json!(review));
+                }
                 obj.insert(
                     "executor".into(),
                     json!({"disposition": "apply", "reason": d.reason}),
@@ -903,7 +954,12 @@ mod tests {
     use ovenspring_core::flow::{Filing, PlannedTask};
     use ovenspring_core::step::Step;
 
-    use super::{Ctx, Entry, executor_scope, handed, recorded_change};
+    use ovenspring_core::output::{CorrectionOwner, FindingDisposition};
+
+    use super::{
+        Ctx, Entry, answered, executor_applied, executor_scope, handed, prior_feedback,
+        recorded_change,
+    };
     use crate::issues::{Change, IssueRecord};
 
     /// A round's findings as `review-response` receives them: one entry per finding of each
@@ -1090,5 +1146,182 @@ mod tests {
             .expect("a recheck receives prior_feedback");
         assert_eq!(feedback[0]["id"], "F001");
         assert_eq!(feedback[0]["disposition"], "apply");
+    }
+
+    fn two_units_raise_f001(dir: &std::path::Path) -> IssueRecord {
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        record.flow.correction = Some(Correction::Round);
+        record.flow.round.findings = [
+            Review::CodeReview { unit: 1 },
+            Review::CodeReview { unit: 2 },
+        ]
+        .into();
+        record.findings.insert(
+            "code-review/1".into(),
+            vec![json!({"id": "F001", "description": "Totals drop the tax line."})],
+        );
+        record.findings.insert(
+            "code-review/2".into(),
+            vec![json!({"id": "F001", "description": "The export names no currency."})],
+        );
+        for unit in [1, 2] {
+            let path = dir.join(format!("code-review-{unit}.json"));
+            std::fs::write(&path, json!({"verdict": "needs-improvement"}).to_string()).unwrap();
+            record
+                .outputs
+                .insert(format!("code-review/{unit}"), path.display().to_string());
+        }
+        record
+    }
+
+    fn save_judgment(
+        dir: &std::path::Path,
+        record: &mut IssueRecord,
+        dispositions: &serde_json::Value,
+    ) {
+        let path = dir.join("review-response.json");
+        std::fs::write(
+            &path,
+            json!({"status": "completed", "taskName": "t", "changeSummary": "c",
+                   "requiresTestReview": false, "dispositions": dispositions})
+            .to_string(),
+        )
+        .unwrap();
+        record
+            .outputs
+            .insert("review-response".into(), path.display().to_string());
+    }
+
+    fn dispositions(v: serde_json::Value) -> Vec<FindingDisposition> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_round_judgment_answers_each_handed_finding_once_by_the_review_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = two_units_raise_f001(dir.path());
+        let named = json!([
+            {"id": "F001", "review": "code-review/2", "disposition": "decline", "reason": "r2"},
+            {"id": "F001", "review": "code-review/1", "disposition": "decline", "reason": "r1"}
+        ]);
+        let mut with_unnamed_apply = named.clone();
+        with_unnamed_apply
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "F001", "disposition": "apply", "reason": "r"}));
+
+        assert_eq!(
+            answered(&record, &dispositions(named)),
+            Ok(vec![
+                Some("code-review/2".to_owned()),
+                Some("code-review/1".to_owned())
+            ])
+        );
+        assert_eq!(
+            answered(&record, &dispositions(with_unnamed_apply)),
+            Err(vec!["no finding F001 was handed".to_owned()])
+        );
+        assert_eq!(
+            answered(
+                &record,
+                &dispositions(json!([{"id": "F001", "disposition": "apply", "reason": "r"}]))
+            ),
+            Err(vec![
+                "no disposition for code-review/1 F001".to_owned(),
+                "no disposition for code-review/2 F001".to_owned(),
+                "no finding F001 was handed".to_owned()
+            ])
+        );
+    }
+
+    #[test]
+    fn each_reviews_finding_reaches_the_next_agents_with_its_own_judgment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = two_units_raise_f001(dir.path());
+        save_judgment(
+            dir.path(),
+            &mut record,
+            &json!([
+                {"id": "F001", "review": "code-review/2", "disposition": "decline", "reason": "r2"},
+                {"id": "F001", "review": "code-review/1", "disposition": "apply", "reason": "r1"}
+            ]),
+        );
+
+        assert_eq!(
+            executor_applied(&record, CorrectionOwner::Executor),
+            json!([{"id": "F001", "description": "Totals drop the tax line.",
+                    "review": "code-review/1",
+                    "executor": {"disposition": "apply", "reason": "r1"}}])
+        );
+        let given = |key: &str| {
+            prior_feedback(&record, key)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    (
+                        e["disposition"].as_str().unwrap().to_owned(),
+                        e["reason"].as_str().unwrap().to_owned(),
+                        e["evidence"]["finding"]["description"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            given("code-review/1"),
+            [(
+                "apply".into(),
+                "r1".into(),
+                "Totals drop the tax line.".into()
+            )]
+        );
+        assert_eq!(
+            given("code-review/2"),
+            [(
+                "decline".into(),
+                "r2".into(),
+                "The export names no currency.".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_saved_judgment_naming_no_review_is_given_only_to_the_sole_review_that_raised_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = two_units_raise_f001(dir.path());
+        record
+            .findings
+            .get_mut("code-review/2")
+            .unwrap()
+            .push(json!({"id": "F002", "description": "Refunds are exported twice."}));
+        save_judgment(
+            dir.path(),
+            &mut record,
+            &json!([
+                {"id": "F001", "disposition": "apply", "reason": "r1"},
+                {"id": "F002", "disposition": "apply", "reason": "r2"}
+            ]),
+        );
+
+        assert_eq!(
+            executor_applied(&record, CorrectionOwner::Executor),
+            json!([
+                {"id": "F001", "executor": {"disposition": "apply", "reason": "r1"}},
+                {"id": "F002", "description": "Refunds are exported twice.",
+                 "review": "code-review/2",
+                 "executor": {"disposition": "apply", "reason": "r2"}}
+            ])
+        );
+        assert_eq!(prior_feedback(&record, "code-review/1"), json!([]));
+        let unit_2: Vec<serde_json::Value> = prior_feedback(&record, "code-review/2")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].clone())
+            .collect();
+        assert_eq!(unit_2, [json!("F002")]);
     }
 }

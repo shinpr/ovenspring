@@ -51,6 +51,10 @@ pub(crate) fn implementation_started(prior_runs: &[PriorRun]) -> bool {
     prior_runs.iter().any(|r| r.step == Step::Implement)
 }
 
+/// The output of the check whose finding each disposition of a judgment answers, in their order;
+/// none for a pull request comment.
+pub type Answered = Vec<Option<String>>;
+
 /// What the daemon keeps about an issue: the flow's state and what the daemon's own actions need.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IssueRecord {
@@ -124,6 +128,9 @@ pub struct IssueRecord {
     /// `prior_feedback` and `correction_findings` carry.
     #[serde(default)]
     pub findings: BTreeMap<String, Vec<serde_json::Value>>,
+    /// What each accepted judgment's dispositions answer, by the judgment's output.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answered: BTreeMap<String, Answered>,
     /// The daemon operation that stopped the issue, while it is stopped.
     #[serde(default)]
     pub stopped: Option<crate::stops::StopRecord>,
@@ -232,6 +239,7 @@ impl IssueRecord {
             refusal: None,
             pending_commit: None,
             findings: BTreeMap::new(),
+            answered: BTreeMap::new(),
             stopped: None,
             recovery_log: None,
             resume: None,
@@ -1097,12 +1105,15 @@ impl Daemon {
             .issue(&key)?
             .is_some_and(|r| r.in_dialogue(item.front.step));
         let unit = item.front.unit;
-        let fact = match item.front.status {
+        let (fact, answered) = match item.front.status {
             Status::Done => self.done_fact(&key, item)?,
-            Status::Blocked | Status::Failed => Fact::Stuck {
-                step: item.front.step,
-                unit,
-            },
+            Status::Blocked | Status::Failed => (
+                Fact::Stuck {
+                    step: item.front.step,
+                    unit,
+                },
+                None,
+            ),
             Status::Open | Status::Doing => return Ok(()),
         };
         // An output the factory did not accept fails its item, so the run reads as failed.
@@ -1129,6 +1140,9 @@ impl Daemon {
                     .and_then(|v| crate::handoff::findings_of(&v));
                 if let Some(found) = found {
                     r.findings.insert(key.clone(), found);
+                }
+                if let Some(sources) = answered {
+                    r.answered.insert(item.front.out.clone(), sources);
                 }
                 // Replies are owed from the batch's judgment only; the judgment of what the
                 // correction's check maintained is kept under its own key.
@@ -1197,11 +1211,13 @@ impl Daemon {
             }))
     }
 
-    fn done_fact(&self, key: &str, item: &Item) -> Result<Fact, DaemonError> {
+    /// The fact a finished item's output gives, and for an accepted judgment what it answers.
+    fn done_fact(&self, key: &str, item: &Item) -> Result<(Fact, Option<Answered>), DaemonError> {
         let step = item.front.step;
         let unit = item.front.unit;
+        let stuck = Ok((Fact::Stuck { step, unit }, None));
         let Some(output) = self.read_output(item)? else {
-            return Ok(Fact::Stuck { step, unit });
+            return stuck;
         };
         let record = self.record_of(key)?;
         // The change-request check judges the correction's recorded diff; without it, a judgment
@@ -1212,33 +1228,35 @@ impl Daemon {
         {
             let error = "the correction's diff was not recorded, so its check had nothing to judge";
             self.event(&json!({"event": "unreadable-output", "step": step, "error": error}))?;
-            return Ok(Fact::Stuck { step, unit });
+            return stuck;
         }
         // Only a finished judgment must name every finding: an escalation or a question is not one.
-        let judged = if let StepOutput::Executor(e) = &output
-            && step == Step::ReviewResponse
-            && e.status == ExecutorStatus::Completed
-        {
-            Some(&e.dispositions)
-        } else if let StepOutput::Document(d) = &output
-            && d.question.is_none()
-            && d.status == DocumentStatus::Completed
-        {
-            Some(&d.dispositions)
+        let finished = if let StepOutput::Executor(e) = &output {
+            step == Step::ReviewResponse && e.status == ExecutorStatus::Completed
+        } else if let StepOutput::Document(d) = &output {
+            d.question.is_none() && d.status == DocumentStatus::Completed
         } else {
-            None
+            false
         };
-        if let Some(dispositions) =
-            judged.filter(|_| step == Step::ReviewResponse || record.flow.correcting())
-        {
-            let undisposed = crate::handoff::undisposed(&record, dispositions);
-            if !undisposed.is_empty() {
-                let error = format!("no disposition for {}", undisposed.join(", "));
-                self.event(&json!({"event": "unreadable-output", "step": step, "error": error}))?;
-                return Ok(Fact::Stuck { step, unit });
+        let mut answered = None;
+        if finished && (step == Step::ReviewResponse || record.flow.correcting()) {
+            match crate::handoff::answered(&record, output.dispositions()) {
+                Ok(keys) => {
+                    let sources = keys
+                        .into_iter()
+                        .map(|key| key.and_then(|k| record.outputs.get(&k).cloned()));
+                    answered = Some(sources.collect());
+                }
+                Err(problems) => {
+                    let error = problems.join(", ");
+                    self.event(
+                        &json!({"event": "unreadable-output", "step": step, "error": error}),
+                    )?;
+                    return stuck;
+                }
             }
         }
-        Ok(Fact::Done { step, unit, output })
+        Ok((Fact::Done { step, unit, output }, answered))
     }
 
     /// What the daemon learns from a finished item beyond its output: an implementation's tree and

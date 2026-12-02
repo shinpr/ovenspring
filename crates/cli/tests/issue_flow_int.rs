@@ -529,6 +529,47 @@ fn assert_each_launch_records_the_phase_it_ran_in(env: &Env) {
     }
 }
 
+/// The round's finding and both comments read with how each was answered, the round's through
+/// the review output its judgment was recorded as answering.
+fn assert_findings_read_how_each_was_answered(store: &ovenspring_store::Store) {
+    let record = ovenspring_daemon::records::run(store, "ACME-123", None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        record
+            .answered
+            .values()
+            .flatten()
+            .flatten()
+            .any(|source| source.contains("code-review")),
+        "{:?}",
+        record.answered
+    );
+    let detail = ovenspring_daemon::history::issue_detail(store, "ACME-123", None)
+        .unwrap()
+        .unwrap();
+    let found: Vec<(String, Option<Disposition>)> = detail
+        .findings
+        .iter()
+        .map(|f| match &f.source {
+            ovenspring_daemon::history::FindingSource::Comment { author } => {
+                (author.clone(), f.disposition)
+            }
+            ovenspring_daemon::history::FindingSource::Review { review, .. } => {
+                (review.to_string(), f.disposition)
+            }
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("code-review".to_owned(), Some(Disposition::Apply)),
+            ("acme-dev".to_owned(), Some(Disposition::Apply)),
+            ("ai-reviewer[bot]".to_owned(), Some(Disposition::Decline))
+        ]
+    );
+}
+
 fn assert_fix_ci_receives_the_failed_check(env: &Env) {
     let fix_ci = &filed_items(env, "ACME-123", "fix-ci")[0];
     assert!(
@@ -605,28 +646,7 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
         closed,
         [json!({"issue": "ACME-123", "state": "done", "tracker": "linear"})]
     );
-    // The writer's comment and the configured bot's are findings of the issue, each with how it
-    // was answered.
-    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-123", None)
-        .unwrap()
-        .unwrap();
-    let comments: Vec<(String, Option<Disposition>)> = detail
-        .findings
-        .iter()
-        .filter_map(|f| match &f.source {
-            ovenspring_daemon::history::FindingSource::Comment { author } => {
-                Some((author.clone(), f.disposition))
-            }
-            ovenspring_daemon::history::FindingSource::Review { .. } => None,
-        })
-        .collect();
-    assert_eq!(
-        comments,
-        [
-            ("acme-dev".to_owned(), Some(Disposition::Apply)),
-            ("ai-reviewer[bot]".to_owned(), Some(Disposition::Decline))
-        ]
-    );
+    assert_findings_read_how_each_was_answered(d.store());
     // A later push writes the body again, so what was decided since reaches it.
     assert!(
         gh.calls().iter().any(|c| c.starts_with("set_pull_body ")),
