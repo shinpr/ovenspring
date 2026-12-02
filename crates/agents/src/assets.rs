@@ -110,7 +110,7 @@ pub fn unselected_skills(dir: &Path, selected: &[String]) -> io::Result<Vec<Repo
     Ok(out)
 }
 
-/// The skills the repository's own `.agents/skills.json` in `dir` adds to an Antigravity CLI
+/// The skills the repository's own `.agents/skills.json` in `dir` adds to an Antigravity
 /// launch from folders other than `.agents/skills`, which a role cannot select. Each one's path
 /// is spelled as agy resolves it: an entry's `path` absolute as written, `~/` from the home
 /// directory, otherwise under `dir`, with `.` and `..` removed and symbolic links kept; then

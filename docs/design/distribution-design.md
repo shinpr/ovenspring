@@ -248,7 +248,7 @@ issues_at_once = 3
 # escalation = 3                   # the third send-back of the same work is held until the owner answers
 ```
 
-Every field has a default except `tracker`, `slack` and each role's `cli`. Setup writes the whole configuration with every default, all four roles on the CLI chosen (no model or effort set); `[app]` is added when the owner settles how the product runs. `[app]` is unsettled until it has `start` or `nothing_to_run` (not both); the factory proposes no sprint until it is settled. Unknown keys and unknown values are errors. The held categories are `schema`, `external-connection`, `infrastructure`, `ci` and `external-contract`; any other name under `[held]` is an error, and a kind of change outside them is described under `[person_reviews]`. A role's `skills` are looked up where its CLI reads skills: `.claude/skills` for Claude Code, `.agents/skills` for Codex and Antigravity CLI, either for OpenCode.
+Every field has a default except `tracker`, `slack` and each role's `cli`. Setup writes the whole configuration with every default, all four roles on the CLI chosen (no model or effort set); `[app]` is added when the owner settles how the product runs. `[app]` is unsettled until it has `start` or `nothing_to_run` (not both); the factory proposes no sprint until it is settled. Unknown keys and unknown values are errors. The held categories are `schema`, `external-connection`, `infrastructure`, `ci` and `external-contract`; any other name under `[held]` is an error, and a kind of change outside them is described under `[person_reviews]`. A role's `skills` are looked up where its CLI reads skills: `.claude/skills` for Claude Code, `.agents/skills` for Codex and Antigravity, either for OpenCode.
 
 #### Credentials
 

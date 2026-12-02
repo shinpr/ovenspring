@@ -69,6 +69,29 @@ fn a_codex_run_is_priced_by_the_model_its_session_records() {
     assert!((cost - 2.24).abs() < 1e-9, "{end}");
 }
 
+#[test]
+fn an_agy_run_is_priced_by_the_model_its_stream_names() {
+    let env = Env::new();
+    env.install_fake_agents();
+    env.configure("[roles.executor]\ncli = \"agy\"\nmodel = \"gemini-3.8-flash-low\"\n");
+    let store = Store::open(env.state()).unwrap();
+    file_implement_item(&store, "20261121-120400-implement-ACME-123");
+
+    run_daemon_until_the_launch_ends(&env, "agy");
+
+    let end: serde_json::Value = std::fs::read_to_string(env.state().join("launches.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|l| l["ended"] == true)
+        .unwrap();
+    assert_eq!(end["model"], "gemini-3.8-flash-low", "{end}");
+    // gemini-3.8-flash: 2,600 uncached input x 0.75 + 900 cached x 0.075 + 70 output x 3.75 per
+    // million.
+    let cost = end["cost_usd"].as_f64().unwrap();
+    assert!((cost - 0.00228).abs() < 1e-12, "{end}");
+}
+
 /// Runs one `implement` item for ACME-123 on `cli` through the daemon, checks the case's
 /// verification items, and returns the prompt up to the working agreements (rules, role, step).
 fn run_implement_item_on(cli: &str) -> String {
@@ -564,7 +587,7 @@ impl SetupChecks for Unchecked {
 }
 
 // ---------------------------------------------------------------------------------------------
-// GH-120 (Antigravity CLI).
+// GH-120 (Antigravity).
 // Design: docs/design/antigravity-cli-design.md § Acceptance Criteria, § Test Boundaries >
 // Integration Verification Points.
 //
@@ -645,8 +668,7 @@ fn check_agy_launch(env: &Env, name: &str) {
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
         .find(|l| l["ended"] == true)
         .unwrap();
-    // The fake's `result` total, not its step's: input 2,600, output 70 + thinking 30, cache read
-    // 900.
+    // The fake's `result` total, not its step's: input 2,600, output 70, cache read 900.
     assert_eq!(
         (
             &end["session"],
@@ -657,7 +679,7 @@ fn check_agy_launch(env: &Env, name: &str) {
         (
             &json!("agy-conv-1"),
             &json!("model-a"),
-            &json!({"input": 2600, "output": 100, "cache_read": 900, "cache_write": 0}),
+            &json!({"input": 2600, "output": 70, "cache_read": 900, "cache_write": 0}),
             &serde_json::Value::Null
         ),
         "{end}"
@@ -850,7 +872,7 @@ fn a_resumed_agy_turn_that_crashed_without_an_error_pauses_and_keeps_the_session
     let cause = a_resumed_agy_failure_pauses_and_keeps_the_session(&json!({"crash": true}));
     assert_eq!(
         cause,
-        "Antigravity CLI exited with code 1 without printing anything"
+        "Antigravity exited with code 1 without printing anything"
     );
 }
 

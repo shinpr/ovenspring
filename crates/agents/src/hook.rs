@@ -1,7 +1,7 @@
 //! `ovenspring hook [--cli agy] --rules <file>`: the `PreToolUse` hook of a factory launch.
 //!
 //! Each CLI passes the tool call as JSON on stdin. Claude Code and Codex share one payload shape
-//! ([`decide`]); Antigravity CLI passes its own ([`decide_agy`]). Both decoders apply the same
+//! ([`decide`]); Antigravity passes its own ([`decide_agy`]). Both decoders apply the same
 //! protected-path and guard checks; how a denial is answered is the caller's, per CLI.
 
 use serde_json::Value;
@@ -107,13 +107,13 @@ pub fn decide(stdin: &str, rules: &GuardRules) -> Result<(), String> {
     check_call(tool_input, command.as_deref(), rules)
 }
 
-/// Image generation and the built-in browser reach an Antigravity CLI launch through these tools
+/// Image generation and the built-in browser reach an Antigravity launch through these tools
 /// and subagent types; factory launches do their web work through the owner's allowed MCP servers.
 const AGY_IMAGE_TOOL: &str = "generate_image";
 const AGY_BROWSER_MARK: &str = "browser";
 const AGY_SUBAGENT_TOOL: &str = "invoke_subagent";
 const AGY_EXCLUDED_SUBAGENTS: [&str; 2] = ["image-generator", "browser"];
-/// Every MCP tool call on Antigravity CLI goes through this tool, naming its server in
+/// Every MCP tool call on Antigravity goes through this tool, naming its server in
 /// `ServerName`.
 const AGY_MCP_TOOL: &str = "call_mcp_tool";
 
@@ -136,7 +136,7 @@ fn is_excluded_agy_capability(name: &str, args: &Value) -> bool {
             .is_some_and(|subagents| subagents.iter().any(is_excluded_type))
 }
 
-/// An Antigravity CLI tool call (`{"toolCall": {"name", "args"}, ...}`): `Ok(())` raises no
+/// An Antigravity tool call (`{"toolCall": {"name", "args"}, ...}`): `Ok(())` raises no
 /// objection; `Err(reason)` denies it. Only `toolCall` decides: the common fields, such as the
 /// prompt in `lastUserInput`, are never read.
 pub fn decide_agy(stdin: &str, rules: &GuardRules) -> Result<(), String> {
@@ -153,7 +153,7 @@ pub fn decide_agy(stdin: &str, rules: &GuardRules) -> Result<(), String> {
     };
     if is_excluded_agy_capability(name, args) {
         return Err(
-            "Image generation and Antigravity CLI's built-in browser are not available \
+            "Image generation and Antigravity's built-in browser are not available \
                     to factory launches. Do web work through an allowed MCP server; if the step \
                     needs one that is not allowed, set this item blocked and say why."
                 .to_string(),
@@ -222,7 +222,7 @@ mod tests {
     }
 
     /// Output Comparison: each Claude Code or Codex payload keeps its expectation through
-    /// `decide`, and its Antigravity CLI twin gets the same answer, reason text included, through
+    /// `decide`, and its Antigravity twin gets the same answer, reason text included, through
     /// `decide_agy`.
     fn compare(rules: &GuardRules, twins: &[Twin]) {
         for twin in twins {

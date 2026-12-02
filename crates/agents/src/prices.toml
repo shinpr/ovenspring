@@ -1,7 +1,9 @@
-# USD per million tokens, standard tier, for every model Codex CLI lists and Claude Code's models.
-# From https://developers.openai.com/api/docs/pricing (short-context rates, up to 272K input) and
-# https://platform.claude.com/docs/en/about-claude/pricing (Haiku's rates up to 100K). Claude's
-# cache writes take the 1-hour rate Claude Code uses; Codex reports no cache writes.
+# USD per million tokens, standard tier, for every model Codex and Antigravity list and Claude
+# Code's models. From https://developers.openai.com/api/docs/pricing (short-context rates, up to
+# 272K input), https://platform.claude.com/docs/en/about-claude/pricing (Haiku's rates up to 100K)
+# and https://aistudio.google.com/docs/pricing (rates up to 200K). Claude's cache writes take the
+# 1-hour rate Claude Code uses; Antigravity reports no cache writes. Google publishes no price for
+# Gemini 3.7 Flash, which Antigravity lists.
 # Update it with each release that a model or a price changed.
 
 ["claude-fable-5-2"]
@@ -87,3 +89,45 @@ input = 0.20
 cache_read = 0.02
 cache_write = 0.25
 output = 1.20
+
+["gemini-4-neon"]
+input = 3.0
+cache_read = 0.15
+cache_write = 3.0
+output = 15.0
+
+["gemini-4-carbon"]
+input = 4.0
+cache_read = 0.20
+cache_write = 4.0
+output = 20.0
+
+["gemini-4-hydrogen"]
+input = 1.5
+cache_read = 0.075
+cache_write = 1.5
+output = 7.5
+
+["gemini-4-argon"]
+input = 4.0
+cache_read = 0.20
+cache_write = 4.0
+output = 20.0
+
+["gemini-3.8-flash"]
+input = 0.75
+cache_read = 0.075
+cache_write = 0.75
+output = 3.75
+
+["gemini-3.6-flash"]
+input = 0.75
+cache_read = 0.075
+cache_write = 0.75
+output = 3.75
+
+["gemini-3.1-pro"]
+input = 2.0
+cache_read = 0.20
+cache_write = 2.0
+output = 12.0

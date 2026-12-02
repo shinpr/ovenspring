@@ -17,14 +17,14 @@ const DOES: Record<Role, string> = {
 }
 
 /**
- * The effort levels a CLI takes from a fixed list: Claude Code's and Antigravity CLI's `--effort`
- * levels, and the levels every Codex model offers. OpenCode passes its provider's variant, which
+ * The effort levels a CLI takes from a fixed list: Claude Code's `--effort` levels, the levels
+ * every Codex model offers, and Antigravity's up to `xhigh`, the highest its Gemini models offer. OpenCode passes its provider's variant, which
  * is free text.
  */
 const EFFORTS: Partial<Record<Cli, readonly string[]>> = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['low', 'medium', 'high', 'xhigh', 'max'],
-  agy: ['low', 'medium', 'high', 'xhigh', 'max'],
+  agy: ['low', 'medium', 'high', 'xhigh'],
 }
 
 const ALL_CLIS: readonly Cli[] = ['claude', 'codex', 'opencode', 'agy']
@@ -46,7 +46,12 @@ const MODEL_HINT: Record<Cli, ReactNode> = {
       As <code>provider/model</code>, the way OpenCode names it. Leave empty for OpenCode's default.
     </>
   ),
-  agy: <>As Antigravity CLI names it. Leave empty for Antigravity CLI's default.</>,
+  agy: (
+    <>
+      As Antigravity names it, such as <code>gemini-4-neon</code>. Leave empty for Antigravity's
+      default.
+    </>
+  ),
 }
 
 /** Each folder a CLI loads skills from, as code, joined by `word`. */

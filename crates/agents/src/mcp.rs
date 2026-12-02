@@ -207,7 +207,7 @@ pub fn claude_config(servers: &[McpServer]) -> Value {
     json!({ "mcpServers": map })
 }
 
-/// `mcp_config.json` content for an Antigravity CLI plugin. agy does not expand variables in a
+/// `mcp_config.json` content for an Antigravity plugin. agy does not expand variables in a
 /// plugin's configuration, so each `${NAME}` is replaced by `var(NAME)` here. A stdio `env` entry
 /// written `${KEY}` for its own `KEY` is left out, since the server inherits it; an `env` entry or
 /// header whose variable is unset is left out, so the server reports its own missing credential.
@@ -257,7 +257,7 @@ fn expand_vars(value: &str, var: &impl Fn(&str) -> Option<String>) -> Option<Str
     Some(out)
 }
 
-/// The MCP servers Antigravity CLI starts from the repository's own configuration in `cwd`, as
+/// The MCP servers Antigravity starts from the repository's own configuration in `cwd`, as
 /// a tool call names them: each server in `.agents/mcp_config.json` by its key, and each server of
 /// a plugin in `.agents/plugins/<plugin>/mcp_config.json` as `<plugin>_<key>`. None of them is a
 /// server the owner allowed, which reach agy only through the factory's own plugin. A missing

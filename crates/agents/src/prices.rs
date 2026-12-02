@@ -25,16 +25,24 @@ pub struct Tokens {
     pub cache_write: u64,
 }
 
+const THINKING_LEVELS: [&str; 5] = ["-minimal", "-low", "-medium", "-high", "-xhigh"];
+
 /// What `tokens` cost on `model` at its API price; `None` for a model the table has no price for,
 /// and for a run that ended before reporting any tokens, whose cost is unknown rather than nothing.
-/// OpenCode names a model with its provider (`anthropic/claude-opus-5-5`).
+/// OpenCode names a model with its provider (`anthropic/claude-opus-5-5`), and Antigravity
+/// with its thinking level (`gemini-3.8-flash-low`).
 pub fn cost(model: &str, tokens: Tokens) -> Option<f64> {
     if tokens == Tokens::default() {
         return None;
     }
     let table: BTreeMap<String, Price> = toml::from_str(PRICES).ok()?;
     let name = model.rsplit('/').next().unwrap_or(model);
-    let p = table.get(name)?;
+    let p = table.get(name).or_else(|| {
+        THINKING_LEVELS
+            .iter()
+            .find_map(|level| name.strip_suffix(level))
+            .and_then(|base| table.get(base))
+    })?;
     let per = |n: u64, usd: f64| millions(n) * usd;
     Some(
         per(tokens.input, p.input)
@@ -73,5 +81,21 @@ mod tests {
         assert!(close(cost("anthropic/claude-opus-5-5", input), 4.0));
         assert_eq!(cost("unknown-model", tokens), None);
         assert_eq!(cost("gpt-6.2-sol", Tokens::default()), None);
+    }
+
+    #[test]
+    fn a_gemini_model_is_priced_at_any_thinking_level_antigravity_names() {
+        let tokens = Tokens {
+            input: 1_000_000,
+            output: 100_000,
+            cache_read: 2_000_000,
+            cache_write: 0,
+        };
+        let close = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-9);
+        // gemini-3.8-flash: 0.75 + 2 x 0.075 + 0.1 x 3.75.
+        assert!(close(cost("gemini-3.8-flash-low", tokens), 1.275));
+        // gemini-4-hydrogen: 1.50 + 2 x 0.075 + 0.1 x 7.50.
+        assert!(close(cost("gemini-4-hydrogen-xhigh", tokens), 2.4));
+        assert_eq!(cost("gemini-3.7-flash-low", tokens), None);
     }
 }
