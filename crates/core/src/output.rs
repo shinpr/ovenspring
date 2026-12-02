@@ -357,7 +357,7 @@ pub enum QualityStatus {
     Blocked,
 }
 
-/// quality-fixer's result: `quality`, `fix-ci`, `merge-base`.
+/// Quality results, including existing fix-ci outputs and branch corrections.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QualityOutput {
@@ -894,6 +894,7 @@ pub enum StepOutput {
     Executor(ExecutorOutput),
     TestReview(TestReviewOutput),
     Quality(QualityOutput),
+    RetryCiJob(u64),
     CodeReview(CodeReviewOutput),
     SecurityReview(SecurityReviewOutput),
     RerunCheck(RerunCheckOutput),
@@ -947,6 +948,7 @@ impl StepOutput {
             | StepOutput::DesignSync(_)
             | StepOutput::TestDesign(_)
             | StepOutput::TestReview(_)
+            | StepOutput::RetryCiJob(_)
             | StepOutput::Quality(_)
             | StepOutput::CodeReview(_)
             | StepOutput::SecurityReview(_)
@@ -1024,6 +1026,14 @@ impl StepOutput {
             Step::TestDesign => StepOutput::TestDesign(read(step, value)?),
             Step::Implement | Step::ReviewResponse => StepOutput::Executor(read(step, value)?),
             Step::TestReview => StepOutput::TestReview(read(step, value)?),
+            Step::FixCi if value.get("status").and_then(Value::as_str) == Some("rerun") => {
+                let job = value
+                    .get("jobId")
+                    .and_then(Value::as_u64)
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| "fix-ci rerun needs a positive jobId".to_owned())?;
+                StepOutput::RetryCiJob(job)
+            }
             Step::Quality | Step::FixCi | Step::MergeBase => {
                 StepOutput::Quality(read(step, value)?)
             }
@@ -1133,6 +1143,7 @@ impl StepOutput {
             | StepOutput::DesignSync(_)
             | StepOutput::TestDesign(_)
             | StepOutput::TestReview(_)
+            | StepOutput::RetryCiJob(_)
             | StepOutput::Quality(_)
             | StepOutput::SecurityReview(_)
             | StepOutput::RerunCheck(_) => Ok(()),
@@ -1179,6 +1190,7 @@ impl StepOutput {
             | StepOutput::Analysis(_)
             | StepOutput::TestDesign(_)
             | StepOutput::Executor(_)
+            | StepOutput::RetryCiJob(_)
             | StepOutput::Quality(_)
             | StepOutput::RerunCheck(_)
             | StepOutput::AgreementsCheck(_)

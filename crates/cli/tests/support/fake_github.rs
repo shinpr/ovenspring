@@ -85,6 +85,7 @@ pub struct FakeGitHub {
     /// Runs once, right after a read of a pull request answers it merged: what GitHub does next,
     /// once the factory has seen the merge.
     pub after_merge_read: Mutex<Option<AfterMergeRead>>,
+    pub actions_check: Mutex<Option<Check>>,
     checks: CheckScript,
     state: Mutex<State>,
     /// Makes the next `open_pull` fail as if GitHub were unreachable.
@@ -153,6 +154,7 @@ impl FakeGitHub {
             squash: std::sync::atomic::AtomicBool::new(false),
             refuse_branch_deletes: std::sync::atomic::AtomicBool::new(false),
             stale_head: Mutex::new(None),
+            actions_check: Mutex::default(),
             checks,
             state: Mutex::new(State {
                 next_id: 1,
@@ -563,6 +565,9 @@ impl GitHub for FakeGitHub {
     }
 
     fn checks(&self, sha: &str) -> Result<Vec<Check>, HttpError> {
+        if let Some(check) = self.actions_check.lock().unwrap().clone() {
+            return Ok(vec![check]);
+        }
         let nth = {
             let mut st = self.state.lock().unwrap();
             if let Some(i) = st.shas.iter().position(|s| s == sha) {
@@ -576,11 +581,17 @@ impl GitHub for FakeGitHub {
         Ok((self.checks)(nth)
             .into_iter()
             .map(|(name, state)| Check {
+                actions_job: None,
                 name,
                 state: if pending { CheckState::Pending } else { state },
                 url: Some(format!("https://ci.test/{sha}")),
             })
             .collect())
+    }
+
+    fn rerun_job(&self, job: u64) -> Result<(), HttpError> {
+        self.call(format!("rerun {job}"));
+        Ok(())
     }
 
     fn branch_rules(&self, _branch: &str) -> Result<BranchRules, HttpError> {

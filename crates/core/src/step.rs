@@ -95,7 +95,7 @@ impl Step {
     pub fn text_file(self) -> Step {
         match self {
             Step::ReviewResponse => Step::Implement,
-            Step::FixCi | Step::MergeBase => Step::Quality,
+            Step::MergeBase => Step::Quality,
             Step::Requirements
             | Step::Prd
             | Step::PrdReview
@@ -117,6 +117,7 @@ impl Step {
             | Step::Decompose
             | Step::Implement
             | Step::TestReview
+            | Step::FixCi
             | Step::Quality
             | Step::CodeReview
             | Step::SecurityReview

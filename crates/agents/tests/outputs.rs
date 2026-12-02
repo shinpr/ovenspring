@@ -388,7 +388,18 @@ fn code_samples() -> Samples {
             vec![json!({"rerun": [{"review": "lint"}]})],
         ),
         ("review-response", executor.0, executor.1),
-        ("fix-ci", quality.0.clone(), quality.1.clone()),
+        (
+            "fix-ci",
+            [
+                quality.0.clone(),
+                vec![json!({"status":"rerun","jobId":42})],
+            ]
+            .concat(),
+            vec![
+                json!({"status":"rerun"}),
+                json!({"status":"rerun","jobId":0}),
+            ],
+        ),
         ("merge-base", quality.0, quality.1),
         (
             "exception",

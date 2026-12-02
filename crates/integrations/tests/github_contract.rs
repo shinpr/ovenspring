@@ -167,11 +167,23 @@ fn reads_check_runs_across_pages_and_commit_statuses() {
     let t = Recorded::new()
         .on_with((Method::Get, &runs), &[("link", &format!("<{page2}>; rel=\"next\", <{page2}>; rel=\"last\""))], &json!({"total_count": 3, "check_runs": [
                 {"id": 1, "name": "test", "status": "completed", "conclusion": "success", "html_url": "https://ci/1"},
-                {"id": 2, "name": "lint", "status": "completed", "conclusion": "failure", "html_url": "https://ci/2"}
+                {"id": 2, "app":{"slug":"github-actions"}, "details_url":"https://github.com/acme/repo/actions/runs/123/job/42", "name": "lint", "status": "completed", "conclusion": "failure", "html_url": "https://ci/2"}
             ]}))
         .on((Method::Get, &page2), 200, &json!({"total_count": 3, "check_runs": [{"id": 3, "name": "e2e", "status": "in_progress", "conclusion": null}]}))
         .on((Method::Get, &format!("{REPO}/commits/{sha}/status")), 200, &json!({"state": "pending", "statuses": [{"context": "deploy/preview", "state": "pending", "target_url": null}]}));
-    let checks = client(&t).checks(sha).unwrap();
+    let t = t.on(
+        (Method::Post, &format!("{REPO}/actions/jobs/42/rerun")),
+        201,
+        &json!({}),
+    );
+    let gh = client(&t);
+    let checks = gh.checks(sha).unwrap();
+    assert_eq!(
+        checks[1].actions_job.map(|j| (j.run, j.id)),
+        Some((123, 42))
+    );
+    assert_eq!(checks[3].actions_job, None);
+    gh.rerun_job(42).unwrap();
     let got: Vec<(&str, CheckState)> = checks.iter().map(|c| (c.name.as_str(), c.state)).collect();
     assert_eq!(
         got,

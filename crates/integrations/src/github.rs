@@ -80,9 +80,17 @@ pub enum CheckState {
     Failure,
 }
 
+/// A workflow run keeps its ID across attempts. Each attempt gives its jobs new IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionsJob {
+    pub run: u64,
+    pub id: u64,
+}
+
 /// A check run or a commit status, by the name branch rules require it under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
+    pub actions_job: Option<ActionsJob>,
     pub name: String,
     pub state: CheckState,
     pub url: Option<String>,
@@ -261,6 +269,7 @@ pub trait GitHub {
     fn open_pull(&self, new: &NewPull<'_>) -> Result<Pull, HttpError>;
     fn branch_head(&self, branch: &str) -> Result<String, HttpError>;
     fn checks(&self, sha: &str) -> Result<Vec<Check>, HttpError>;
+    fn rerun_job(&self, job: u64) -> Result<(), HttpError>;
     fn branch_rules(&self, branch: &str) -> Result<BranchRules, HttpError>;
     fn reviews(&self, number: u64) -> Result<Vec<Review>, HttpError>;
     fn standing(&self, number: u64) -> Result<Standing, HttpError>;
@@ -388,6 +397,7 @@ impl<T: Transport> GitHubApi<T> {
             .statuses
             .into_iter()
             .map(|s| Check {
+                actions_job: None,
                 state: match s.state.as_str() {
                     "success" => CheckState::Success,
                     "pending" => CheckState::Pending,
@@ -440,6 +450,15 @@ impl<T: Transport> GitHub for GitHubApi<T> {
     fn branch_head(&self, branch: &str) -> Result<String, HttpError> {
         let r: RawRef = self.get(self.repo_url(&format!("/git/ref/heads/{}", encode(branch))))?;
         Ok(r.object.sha)
+    }
+
+    fn rerun_job(&self, job: u64) -> Result<(), HttpError> {
+        self.call(
+            Method::Post,
+            self.repo_url(&format!("/actions/jobs/{job}/rerun")),
+            None,
+        )?;
+        Ok(())
     }
 
     fn checks(&self, sha: &str) -> Result<Vec<Check>, HttpError> {
@@ -730,7 +749,14 @@ struct RawCheckRuns {
 }
 
 #[derive(Deserialize)]
+struct RawCheckApp {
+    slug: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct RawCheckRun {
+    app: Option<RawCheckApp>,
+    details_url: Option<String>,
     name: String,
     status: String,
     #[serde(default)]
@@ -746,7 +772,21 @@ impl RawCheckRun {
             ("completed", _) => CheckState::Failure,
             _ => CheckState::Pending,
         };
+        let actions_job = self
+            .app
+            .and_then(|app| app.slug)
+            .filter(|slug| slug == "github-actions")
+            .and(self.details_url)
+            .and_then(|url| {
+                let (_, path) = url.split_once("/actions/runs/")?;
+                let (run, job) = path.split_once("/job/")?;
+                Some(ActionsJob {
+                    run: run.parse().ok()?,
+                    id: job.parse().ok()?,
+                })
+            });
         Check {
+            actions_job,
             name: self.name,
             state,
             url: self.html_url,
