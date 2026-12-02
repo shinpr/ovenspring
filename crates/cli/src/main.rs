@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use ovenspring_agents::guard::GuardRules;
 use ovenspring_store::{SetRequest, Store, StoreError};
 
@@ -54,9 +54,18 @@ enum Command_ {
     Daemon,
     /// The PreToolUse hook of a factory launch (run by the agent CLI).
     Hook {
+        /// The CLI whose hook protocol to speak; Claude Code's and Codex's when absent.
+        #[arg(long)]
+        cli: Option<HookCli>,
         #[arg(long)]
         rules: PathBuf,
     },
+}
+
+/// A CLI whose hook input and answer differ from the default (Claude Code and Codex) form.
+#[derive(Clone, Copy, ValueEnum)]
+enum HookCli {
+    Agy,
 }
 
 #[derive(Subcommand)]
@@ -97,7 +106,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command_::Item {
             action: ItemAction::Set { item, assignments },
         } => item_set(&item, &assignments),
-        Command_::Hook { rules } => Ok(hook(&rules)),
+        Command_::Hook { cli, rules } => Ok(hook(cli, &rules)),
         Command_::App {
             action: AppAction::Run { command },
         } => app_cmd::run(&command),
@@ -159,8 +168,8 @@ fn item_set(item: &Path, assignments: &[String]) -> Result<ExitCode> {
 }
 
 /// Any failure here denies the call: an agent CLI runs the tool when its hook fails in any other
-/// way than the deny exit code, so a hook that cannot decide must not let the call through.
-fn hook(rules: &Path) -> ExitCode {
+/// way than its deny answer, so a hook that cannot decide must not let the call through.
+fn hook(cli: Option<HookCli>, rules: &Path) -> ExitCode {
     let decision = std::fs::read_to_string(rules)
         .map_err(|e| {
             format!(
@@ -177,13 +186,29 @@ fn hook(rules: &Path) -> ExitCode {
             std::io::stdin()
                 .read_to_string(&mut input)
                 .map_err(|e| format!("the hook could not read the tool call: {e}"))?;
-            ovenspring_agents::hook::decide(&input, &rules)
+            match cli {
+                None => ovenspring_agents::hook::decide(&input, &rules),
+                Some(HookCli::Agy) => ovenspring_agents::hook::decide_agy(&input, &rules),
+            }
         });
-    match decision {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(reason) => {
+    // Every CLI runs the call when the hook exits 0 with nothing to say. Antigravity CLI never
+    // gets "allow": that would approve the call past agy's own checks.
+    let Err(reason) = decision else {
+        return ExitCode::SUCCESS;
+    };
+    match cli {
+        // Claude Code and Codex read exit 2 with the reason on stderr as a deny.
+        None => {
             eprintln!("{reason}");
             ExitCode::from(REFUSED)
+        }
+        // Antigravity CLI reads a decision on stdout, after an exit 0.
+        Some(HookCli::Agy) => {
+            println!(
+                "{}",
+                serde_json::json!({"decision": "deny", "reason": reason})
+            );
+            ExitCode::SUCCESS
         }
     }
 }

@@ -49,6 +49,7 @@ pub enum ErrorKey {
     CliClaude,
     CliCodex,
     CliOpencode,
+    CliAgy,
     Filter,
 }
 
@@ -59,6 +60,7 @@ impl ErrorKey {
             Cli::Claude => ErrorKey::CliClaude,
             Cli::Codex => ErrorKey::CliCodex,
             Cli::Opencode => ErrorKey::CliOpencode,
+            Cli::Agy => ErrorKey::CliAgy,
         }
     }
 
@@ -68,6 +70,7 @@ impl ErrorKey {
             ErrorKey::CliClaude => Some(Cli::Claude),
             ErrorKey::CliCodex => Some(Cli::Codex),
             ErrorKey::CliOpencode => Some(Cli::Opencode),
+            ErrorKey::CliAgy => Some(Cli::Agy),
             ErrorKey::GithubUnreachable
             | ErrorKey::TrackerUnreachable
             | ErrorKey::TrackerRefused
@@ -338,6 +341,7 @@ impl Errors {
                     | ErrorKey::CliClaude
                     | ErrorKey::CliCodex
                     | ErrorKey::CliOpencode
+                    | ErrorKey::CliAgy
                     | ErrorKey::Filter => return None,
                 };
                 Some((
@@ -714,7 +718,10 @@ impl Daemon {
                     ErrorKey::GithubUnreachable => "GitHub answers again".to_owned(),
                     ErrorKey::TrackerUnreachable => format!("{tracker} answers again"),
                     ErrorKey::TrackerRefused => format!("{tracker} accepts the connection again"),
-                    ErrorKey::CliClaude | ErrorKey::CliCodex | ErrorKey::CliOpencode => format!(
+                    ErrorKey::CliClaude
+                    | ErrorKey::CliCodex
+                    | ErrorKey::CliOpencode
+                    | ErrorKey::CliAgy => format!(
                         "{} starts again",
                         waiting.key.cli().map(Cli::name).unwrap_or_default()
                     ),
@@ -797,7 +804,7 @@ impl Daemon {
                     "Issues go on as without a filter until it works.".to_owned(),
                 )
             }
-            ErrorKey::CliClaude | ErrorKey::CliCodex | ErrorKey::CliOpencode => {
+            ErrorKey::CliClaude | ErrorKey::CliCodex | ErrorKey::CliOpencode | ErrorKey::CliAgy => {
                 let reason = line
                     .pointer("/failure/reason")
                     .and_then(Value::as_str)
@@ -852,6 +859,7 @@ mod tests {
             (ErrorKey::CliClaude, "cli-claude"),
             (ErrorKey::CliCodex, "cli-codex"),
             (ErrorKey::CliOpencode, "cli-opencode"),
+            (ErrorKey::CliAgy, "cli-agy"),
             (ErrorKey::Filter, "filter"),
         ];
         for (key, name) in names {

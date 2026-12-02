@@ -65,7 +65,7 @@ begunAt: string, };
  */
 export type Cause = { "cause": "step", step: Step, } | { "cause": "unsettled", step: Step, } | { "cause": "sent-back", step: Step, } | { "cause": "dependency-lost" } | { "cause": "pull-closed" } | { "cause": "push" } | { "cause": "operation", operation: string, };
 
-export type Cli = "claude" | "codex" | "opencode";
+export type Cli = "claude" | "codex" | "opencode" | "agy";
 
 /**
  * The repository skills one agent CLI loads: where it looks and what it finds there.
@@ -108,7 +108,7 @@ export type Ending = "merged" | "closed" | "dropped" | "canceled" | "held";
 /**
  * An error, as its lines name it.
  */
-export type ErrorKey = "github-unreachable" | "tracker-unreachable" | "tracker-refused" | "cli-claude" | "cli-codex" | "cli-opencode" | "filter";
+export type ErrorKey = "github-unreachable" | "tracker-unreachable" | "tracker-refused" | "cli-claude" | "cli-codex" | "cli-opencode" | "cli-agy" | "filter";
 
 /**
  * An error going on.
@@ -727,7 +727,7 @@ export type Shown = { "kind": "command", "text": string } | { "kind": "action", 
  */
 export type SkillInfo = { name: string, description: string, };
 
-export type Skills = { claude: CliSkills, codex: CliSkills, opencode: CliSkills, };
+export type Skills = { claude: CliSkills, codex: CliSkills, opencode: CliSkills, agy: CliSkills, };
 
 export type SlackConfig = { channel: string, 
 /**

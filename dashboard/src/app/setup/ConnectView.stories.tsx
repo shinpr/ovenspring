@@ -66,7 +66,9 @@ export const FirstStart: Story = {
 export const Filled: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
-    for (const radio of canvas.getAllByRole('radio', { name: /Claude Code|Codex|OpenCode/ })) {
+    for (const radio of canvas.getAllByRole('radio', {
+      name: /Claude Code|Codex|OpenCode|Antigravity CLI/,
+    })) {
       await expect(radio).not.toBeChecked()
     }
     await fillSlack(canvas)
@@ -124,6 +126,31 @@ export const ShowToken: Story = {
     await expect(canvas.getByRole('button', { name: 'Hide Bot token' })).toHaveAttribute(
       'aria-pressed',
       'true'
+    )
+  },
+}
+
+/** Choosing Antigravity CLI says what its runs load that the factory cannot keep out, and the save
+ * carries agy. */
+export const AgyChosen: Story = {
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByText(/loads your own hooks/)).toBeNull()
+    await userEvent.click(canvas.getByRole('radio', { name: 'Antigravity CLI' }))
+    const notice = within(canvas.getByRole('group', { name: 'Agent' })).getByText(
+      /loads your own hooks/
+    )
+    await expect(notice).toBeVisible()
+    await expect(notice).toHaveTextContent(
+      'Note: Antigravity CLI loads your own hooks, skills, MCP servers and plugins, and its built-in skills, into every run. The factory cannot keep them out.'
+    )
+    await fillSlack(canvas)
+    await userEvent.tab()
+    await expect(await canvas.findByText(/Connected to #acme-factory/)).toBeVisible()
+    await waitFor(() => expect(canvas.getByText(/as kai/)).toBeVisible())
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(args.onSave).toHaveBeenCalledWith(expect.objectContaining({ cli: 'agy' }))
     )
   },
 }

@@ -7,6 +7,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ovenspring_core::config::lexical;
+
 // `FACTORY`: every file under `factory/`, by its path relative to it (written by build.rs).
 include!(concat!(env!("OUT_DIR"), "/factory.rs"));
 
@@ -106,6 +108,93 @@ pub fn unselected_skills(dir: &Path, selected: &[String]) -> io::Result<Vec<Repo
         }
     }
     Ok(out)
+}
+
+/// The skills the repository's own `.agents/skills.json` in `dir` adds to an Antigravity CLI
+/// launch from folders other than `.agents/skills`, which a role cannot select. Each one's path
+/// is spelled as agy resolves it: an entry's `path` absolute as written, `~/` from the home
+/// directory, otherwise under `dir`, with `.` and `..` removed and symbolic links kept; then
+/// every directory one level below that holds a `SKILL.md`. Inherited manifests are followed,
+/// each once. An entry naming `.agents/skills` itself adds only the nested skills its
+/// `include_only` names, since the role's selection governs the others; a missing, unreadable or
+/// invalid manifest adds nothing.
+pub fn manifest_skills(dir: &Path) -> Vec<RepoSkill> {
+    let own = fs::canonicalize(dir.join(SKILL_ROOTS[0])).ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let resolve = |written: &str| -> PathBuf {
+        let path = match (written.strip_prefix("~/"), &home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => dir.join(written),
+        };
+        lexical(&path)
+    };
+    let mut manifests = std::collections::VecDeque::from([dir.join(".agents/skills.json")]);
+    let mut read = BTreeSet::new();
+    let mut out: Vec<RepoSkill> = Vec::new();
+    while let Some(manifest) = manifests.pop_front() {
+        if !read.insert(manifest.clone()) {
+            continue;
+        }
+        let Some(config) = fs::read_to_string(&manifest)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        else {
+            continue;
+        };
+        let entries = |key: &str| -> Vec<(PathBuf, &serde_json::Value)> {
+            config
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some((resolve(e.get("path")?.as_str()?), e)))
+                .collect()
+        };
+        manifests.extend(entries("inherits").into_iter().map(|(path, _)| path));
+        for (entry, declared) in entries("entries") {
+            // The role's selection governs the skills directly in `.agents/skills`, but not a
+            // nested one an entry naming that folder loads.
+            let scanned = if own.is_some() && fs::canonicalize(&entry).ok() == own {
+                Vec::new()
+            } else {
+                skill_dirs_in(&entry)
+            };
+            // agy scans an entry one level deep and also loads each nested item its
+            // `include_only` names by a path below the entry.
+            let nested = declared
+                .get("include_only")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|item| item.contains('/'))
+                .map(|item| lexical(&entry.join(item)))
+                .filter(|skill| skill.join("SKILL.md").is_file());
+            for skill in scanned.into_iter().chain(nested) {
+                let file = skill.join("SKILL.md");
+                if !out.iter().any(|s| s.file == file) {
+                    out.push(RepoSkill {
+                        file,
+                        names: vec![base_name(&skill)],
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The directories directly in `dir` that hold a `SKILL.md`, in name order.
+fn skill_dirs_in(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("SKILL.md").is_file())
+        .collect();
+    found.sort();
+    found
 }
 
 /// A repository skill the owner can give a role, as its `SKILL.md` describes it.
@@ -317,6 +406,103 @@ mod tests {
                 },
             ]
         );
+    }
+
+    fn write_skill(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+    }
+
+    #[test]
+    fn skills_a_repository_manifest_adds_are_named_by_their_own_directory() {
+        let repo = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        write_skill(&dir.join(".agents/skills/alpha"));
+        install_skills(dir).unwrap();
+        for skill in [
+            "tools/skills/alpha",
+            "tools/skills/gamma",
+            "team/skills/delta",
+            "shared/skills/beta",
+        ] {
+            write_skill(&dir.join(skill));
+        }
+        write_skill(&elsewhere.path().join("epsilon"));
+        fs::create_dir_all(dir.join("tools/skills/not-a-skill")).unwrap();
+        fs::write(
+            dir.join(".agents/skills.json"),
+            serde_json::json!({
+                "entries": [
+                    {"path": "tools/skills", "exclude": ["gamma"]},
+                    {"path": "./team/../team/skills"},
+                    {"path": elsewhere.path()},
+                    {"path": ".agents/skills"},
+                ],
+                "inherits": [{"path": "shared/skills.json"}, {"path": ".agents/skills.json"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("shared/skills.json"),
+            r#"{"entries": [{"path": "shared/skills"}], "inherits": [{"path": ".agents/skills.json"}]}"#,
+        )
+        .unwrap();
+
+        let files: Vec<PathBuf> = manifest_skills(dir).into_iter().map(|s| s.file).collect();
+
+        assert_eq!(
+            files,
+            [
+                dir.join("tools/skills/alpha/SKILL.md"),
+                dir.join("tools/skills/gamma/SKILL.md"),
+                dir.join("team/skills/delta/SKILL.md"),
+                elsewhere.path().join("epsilon/SKILL.md"),
+                dir.join("shared/skills/beta/SKILL.md"),
+            ],
+            "every added skill once, by the path agy resolves, none from .agents/skills"
+        );
+    }
+
+    #[test]
+    fn a_nested_skill_an_entry_includes_by_path_is_added() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        write_skill(&dir.join("shared/category/deep"));
+        write_skill(&dir.join("shared/top"));
+        write_skill(&dir.join(".agents/skills/alpha"));
+        write_skill(&dir.join(".agents/skills/category/nested"));
+        fs::write(
+            dir.join(".agents/skills.json"),
+            r#"{"entries": [
+                {"path": "shared", "include_only": ["category/deep", "top", "category/missing"]},
+                {"path": ".agents/skills", "include_only": ["alpha", "category/nested"]}
+            ]}"#,
+        )
+        .unwrap();
+
+        let files: Vec<PathBuf> = manifest_skills(dir).into_iter().map(|s| s.file).collect();
+
+        assert_eq!(
+            files,
+            [
+                dir.join("shared/top/SKILL.md"),
+                dir.join("shared/category/deep/SKILL.md"),
+                dir.join(".agents/skills/category/nested/SKILL.md"),
+            ],
+            "a nested skill under .agents/skills is added; the role's own alpha is not"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_invalid_manifest_adds_no_skill() {
+        let repo = tempfile::tempdir().unwrap();
+        write_skill(&repo.path().join("tools/skills/alpha"));
+        assert_eq!(manifest_skills(repo.path()), []);
+        fs::create_dir_all(repo.path().join(".agents")).unwrap();
+        fs::write(repo.path().join(".agents/skills.json"), "{ not json").unwrap();
+        assert_eq!(manifest_skills(repo.path()), []);
     }
 
     #[test]

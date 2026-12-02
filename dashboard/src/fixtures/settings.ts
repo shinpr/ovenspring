@@ -56,4 +56,8 @@ export const skills: Skills = {
     dirs: ['.agents/skills', '.claude/skills'],
     skills: [{ name: 'payments-domain', description: 'Payment states and refunds' }],
   },
+  agy: {
+    dirs: ['.agents/skills'],
+    skills: [{ name: 'payments-domain', description: 'Payment states and refunds' }],
+  },
 }

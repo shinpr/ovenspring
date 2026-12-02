@@ -32,7 +32,7 @@ C4Context
         System(dash, "Local dashboard", "state, settings, logs")
         System(slack, "Slack channel", "decisions and conversation")
         System(adapters, "Tracker adapters", "Linear, GitHub Issues")
-        System(backends, "Agent backends", "Claude Code, Codex, OpenCode")
+        System(backends, "Agent backends", "Claude Code, Codex, OpenCode, Antigravity CLI")
         System(prompts, "Factory rules, roles, steps, skills", "shipped in the binary")
     }
     Boundary(out, "Out of Scope") {
@@ -89,7 +89,7 @@ None sourced for v0.1.0.
 
 ### Dependencies
 
-- Agent CLIs: Claude Code, Codex, OpenCode (whichever the configuration uses).
+- Agent CLIs: Claude Code, Codex, OpenCode, Antigravity CLI (whichever the configuration uses).
 - `git` and GitHub (repository hosting, pull requests, branch rules, CI status).
 - Tracker: Linear or GitHub Issues.
 - Slack workspace with an app the owner installs.

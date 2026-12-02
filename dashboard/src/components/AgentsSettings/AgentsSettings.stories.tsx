@@ -38,6 +38,18 @@ export const BypassChosen: Story = {
   },
 }
 
+/** The servers' description says that Antigravity CLI runs also load the owner's own servers. */
+export const McpDescription: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const description = canvas.getByText(/Every run gets these servers/)
+    await expect(description).toBeVisible()
+    await expect(description).toHaveTextContent(
+      'Every run gets these servers, whichever CLI it uses. Antigravity CLI runs also load the servers in your own Antigravity CLI configuration.'
+    )
+  },
+}
+
 /** A server that reaches one of the factory's own services says what agents could do through it. */
 export const McpReachingGitHub: Story = {
   args: { open: 'mcp' },

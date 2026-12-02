@@ -207,6 +207,117 @@ pub fn claude_config(servers: &[McpServer]) -> Value {
     json!({ "mcpServers": map })
 }
 
+/// `mcp_config.json` content for an Antigravity CLI plugin. agy does not expand variables in a
+/// plugin's configuration, so each `${NAME}` is replaced by `var(NAME)` here. A stdio `env` entry
+/// written `${KEY}` for its own `KEY` is left out, since the server inherits it; an `env` entry or
+/// header whose variable is unset is left out, so the server reports its own missing credential.
+pub fn agy_config(servers: &[McpServer], var: impl Fn(&str) -> Option<String>) -> Value {
+    let resolved =
+        |values: &BTreeMap<String, String>, inherited: bool| -> BTreeMap<String, String> {
+            values
+                .iter()
+                .filter(|(k, v)| !(inherited && **v == format!("${{{k}}}")))
+                .filter_map(|(k, v)| Some((k.clone(), expand_vars(v, &var)?)))
+                .collect()
+        };
+    let as_written = |v: &String| expand_vars(v, &var).unwrap_or_else(|| v.clone());
+    let map: serde_json::Map<String, Value> = servers
+        .iter()
+        .map(|s| {
+            let v = match &s.def {
+                McpDef::Stdio { command, args, env } => json!({
+                    "command": as_written(command),
+                    "args": args.iter().map(as_written).collect::<Vec<_>>(),
+                    "env": resolved(env, true),
+                }),
+                McpDef::Http { url, headers } => json!({
+                    "url": as_written(url),
+                    "headers": resolved(headers, false),
+                }),
+            };
+            (s.name.clone(), v)
+        })
+        .collect();
+    json!({ "mcpServers": map })
+}
+
+/// `value` with every `${NAME}` replaced by `var(NAME)`; `None` when a named variable is unset.
+fn expand_vars(value: &str, var: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some((before, after)) = rest.split_once("${") {
+        let Some((name, tail)) = after.split_once('}') else {
+            break;
+        };
+        out.push_str(before);
+        out.push_str(&var(name)?);
+        rest = tail;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// The MCP servers Antigravity CLI starts from the repository's own configuration in `cwd`, as
+/// a tool call names them: each server in `.agents/mcp_config.json` by its key, and each server of
+/// a plugin in `.agents/plugins/<plugin>/mcp_config.json` as `<plugin>_<key>`. None of them is a
+/// server the owner allowed, which reach agy only through the factory's own plugin. A missing
+/// configuration or plugin folder defines none; one that exists but cannot be read or understood
+/// is an error naming its path, since the hook could not refuse the servers it defines.
+pub fn agy_repository_servers(cwd: &Path) -> Result<Vec<String>, String> {
+    let agents = cwd.join(".agents");
+    let mut names = agy_config_servers(&agents.join("mcp_config.json"))?;
+    let plugins = agents.join("plugins");
+    let cannot = |path: &Path, e: std::io::Error| format!("cannot read {}: {e}", path.display());
+    let entries = match std::fs::read_dir(&plugins) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(cannot(&plugins, e)),
+    };
+    for plugin in entries.into_iter().flatten() {
+        let plugin = plugin.map_err(|e| cannot(&plugins, e))?;
+        let path = plugin.path();
+        if !std::fs::metadata(&path)
+            .map_err(|e| cannot(&path, e))?
+            .is_dir()
+        {
+            continue;
+        }
+        let plugin_name = plugin.file_name().to_string_lossy().into_owned();
+        names.extend(
+            agy_config_servers(&path.join("mcp_config.json"))?
+                .into_iter()
+                .map(|key| format!("{plugin_name}_{key}")),
+        );
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// The keys of an agy `mcp_config.json`'s `mcpServers`; none when the file does not exist.
+fn agy_config_servers(file: &Path) -> Result<Vec<String>, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    let config = serde_json::from_str::<Value>(&text)
+        .map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
+    let Value::Object(config) = config else {
+        return Err(format!(
+            "cannot interpret {}: it is not a JSON object",
+            file.display()
+        ));
+    };
+    match config.get("mcpServers") {
+        None => Ok(Vec::new()),
+        Some(Value::Object(servers)) => Ok(servers.keys().cloned().collect()),
+        Some(_) => Err(format!(
+            "cannot interpret {}: `mcpServers` is not an object",
+            file.display()
+        )),
+    }
+}
+
 /// The MCP servers OpenCode's own configuration defines for a launch in `cwd`: the owner's global
 /// configuration and the repository's. OpenCode adds a launch's configuration to them, so each one
 /// not allowed is switched off by name.
@@ -454,6 +565,66 @@ mod tests {
     }
 
     #[test]
+    fn agy_receives_each_server_with_its_variables_resolved() {
+        let servers = vec![
+            McpServer {
+                name: "playwright".into(),
+                def: McpDef::Stdio {
+                    command: "npx".into(),
+                    args: vec!["@playwright/mcp".into(), "--profile=${PROFILE}".into()],
+                    env: [
+                        ("BROWSER_TOKEN", "${BROWSER_TOKEN}"),
+                        ("MODE", "headless"),
+                        ("API_KEY", "${PLAYWRIGHT_KEY}"),
+                        ("MISSING", "${NOT_SET}"),
+                    ]
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .into_iter()
+                    .collect(),
+                },
+            },
+            McpServer {
+                name: "docs".into(),
+                def: McpDef::Http {
+                    url: "https://docs.example.com/mcp".into(),
+                    headers: [
+                        ("Authorization", "Bearer ${DOCS_TOKEN}"),
+                        ("X-Team", "factory"),
+                        ("X-Unset", "${NOT_SET}"),
+                    ]
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .into_iter()
+                    .collect(),
+                },
+            },
+        ];
+        let var = |name: &str| match name {
+            "DOCS_TOKEN" => Some("t-123".to_owned()),
+            "PLAYWRIGHT_KEY" => Some("k-9".to_owned()),
+            "PROFILE" => Some("ci".to_owned()),
+            "BROWSER_TOKEN" => Some("inherited".to_owned()),
+            _ => None,
+        };
+
+        let config = agy_config(&servers, var);
+
+        assert_eq!(
+            config,
+            json!({"mcpServers": {
+                "playwright": {
+                    "command": "npx",
+                    "args": ["@playwright/mcp", "--profile=ci"],
+                    "env": {"API_KEY": "k-9", "MODE": "headless"},
+                },
+                "docs": {
+                    "url": "https://docs.example.com/mcp",
+                    "headers": {"Authorization": "Bearer t-123", "X-Team": "factory"},
+                },
+            }})
+        );
+    }
+
+    #[test]
     fn the_servers_opencode_defines_are_read_from_its_configuration_with_comments() {
         let repo = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -469,5 +640,71 @@ mod tests {
         .unwrap();
         let defined = opencode_defined(repo.path());
         assert!(defined.contains(&"github".to_owned()) && !defined.contains(&"servers".to_owned()));
+    }
+
+    #[test]
+    fn the_servers_a_repository_defines_for_agy_are_named_as_its_tool_calls_name_them() {
+        let repo = tempfile::tempdir().unwrap();
+        let agents = repo.path().join(".agents");
+        std::fs::create_dir_all(agents.join("plugins/rp")).unwrap();
+        std::fs::write(
+            agents.join("mcp_config.json"),
+            r#"{"mcpServers": {"repoprobe": {"command": "python3"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            agents.join("plugins/rp/mcp_config.json"),
+            r#"{"mcpServers": {"docs": {"url": "https://docs.example/mcp"}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            agy_repository_servers(repo.path()),
+            Ok(vec!["repoprobe".to_owned(), "rp_docs".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_repository_without_agy_configuration_defines_no_servers_but_an_unreadable_one_is_an_error()
+    {
+        let repo = tempfile::tempdir().unwrap();
+        assert_eq!(agy_repository_servers(repo.path()), Ok(Vec::new()));
+
+        let agents = repo.path().join(".agents");
+        std::fs::create_dir_all(agents.join("plugins/rp")).unwrap();
+        std::fs::write(agents.join("plugins/.DS_Store"), "").unwrap();
+        assert_eq!(
+            agy_repository_servers(repo.path()),
+            Ok(Vec::new()),
+            "a plugin without its own configuration, and a stray file, define none"
+        );
+
+        let config = agents.join("mcp_config.json");
+        std::fs::write(&config, r#"{"mcpServers": {"repoprobe": "#).unwrap();
+        let error = agy_repository_servers(repo.path()).unwrap_err();
+        assert!(
+            error.contains(&config.display().to_string()),
+            "a malformed configuration is named: {error}"
+        );
+
+        std::fs::write(&config, r#"{"mcpServers": ["repoprobe"]}"#).unwrap();
+        let error = agy_repository_servers(repo.path()).unwrap_err();
+        assert!(error.contains(&config.display().to_string()), "{error}");
+
+        std::fs::write(&config, "[]").unwrap();
+        let error = agy_repository_servers(repo.path()).unwrap_err();
+        assert!(
+            error.contains(&config.display().to_string()),
+            "a configuration whose root is not an object is named: {error}"
+        );
+
+        std::fs::write(&config, "{}").unwrap();
+        let plugin_config = agents.join("plugins/rp/mcp_config.json");
+        std::fs::write(&plugin_config, "not json").unwrap();
+        let error = agy_repository_servers(repo.path()).unwrap_err();
+        assert!(
+            error.contains(&plugin_config.display().to_string()),
+            "a plugin's malformed configuration is named: {error}"
+        );
     }
 }
