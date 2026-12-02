@@ -189,10 +189,7 @@ pub struct Skills {
 pub(crate) fn skills(context: &Context) -> std::io::Result<Skills> {
     let of = |cli: Cli| -> std::io::Result<CliSkills> {
         let mut skills = assets::repo_skills(&context.repo, cli.skill_dirs())?;
-        match cli {
-            Cli::Agy => skills.retain(|s| !assets::manifest_excludes(&context.repo, &s.name)),
-            Cli::Claude | Cli::Codex | Cli::Opencode => {}
-        }
+        skills.retain(|s| !cli.omits_skill(&context.repo, &s.name));
         Ok(CliSkills {
             dirs: cli.skill_dirs().iter().map(|d| (*d).to_owned()).collect(),
             skills,

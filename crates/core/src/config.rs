@@ -4,7 +4,7 @@
 //! Unknown keys are errors, so a misspelled setting is reported instead of silently ignored.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -225,6 +225,58 @@ impl Cli {
             Cli::Opencode => &[".agents/skills", ".claude/skills"],
         }
     }
+
+    /// Whether the repository in `repo` keeps its skill `name` of [`Cli::skill_dirs`] from every
+    /// session of this CLI. Antigravity CLI does so when the repository's `.agents/skills.json`
+    /// has a top-level `exclude` naming the skill's directory name, its path from `repo`, or its
+    /// absolute path; nothing a launch adds brings it back. The other CLIs load what is there.
+    pub fn omits_skill(self, repo: &Path, name: &str) -> bool {
+        match self {
+            Cli::Agy => agy_manifest_excludes(repo, name),
+            Cli::Claude | Cli::Codex | Cli::Opencode => false,
+        }
+    }
+}
+
+fn agy_manifest_excludes(repo: &Path, name: &str) -> bool {
+    let Some(manifest) = std::fs::read_to_string(repo.join(".agents/skills.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return false;
+    };
+    let relative = Path::new(".agents/skills").join(name);
+    let absolute = lexical(&repo.join(&relative));
+    manifest
+        .get("exclude")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .any(|excluded| {
+            excluded == name
+                || Path::new(excluded) == relative
+                || lexical(Path::new(excluded)) == absolute
+        })
+}
+
+/// `path` with `.` and `..` components removed without consulting the file system, as
+/// Antigravity CLI resolves the paths in its manifests.
+pub fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                out.push(component);
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
@@ -602,6 +654,16 @@ impl Config {
                         ),
                     });
                 }
+                if settings.cli.omits_skill(repo, skill) {
+                    return Err(ConfigError::Invalid {
+                        path: path.into(),
+                        key: format!("roles.{}.skills", role.as_str()),
+                        message: format!(
+                            "{skill} is excluded by the repository's .agents/skills.json, so {} does not load it. Uncheck it, or remove it from that file's exclude.",
+                            settings.cli.name()
+                        ),
+                    });
+                }
             }
         }
         Ok(())
@@ -844,6 +906,62 @@ owners = ["U0123456789"]
         assert!(err.contains(".claude/skills"), "{err}");
         skill(".claude/skills");
         assert!(Config::load(repo.path()).is_ok());
+    }
+
+    #[test]
+    fn agy_omits_a_skill_the_repository_manifest_excludes_at_its_top_level() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        std::fs::create_dir_all(dir.join(".agents")).unwrap();
+        let absolute = dir.join(".agents/skills/gamma").display().to_string();
+        std::fs::write(
+            dir.join(".agents/skills.json"),
+            serde_json::json!({
+                "exclude": ["alpha", ".agents/skills/beta", absolute],
+                "entries": [{"path": "tools", "exclude": ["delta"]}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        for name in ["alpha", "beta", "gamma"] {
+            assert!(Cli::Agy.omits_skill(dir, name), "{name}");
+            assert!(
+                !Cli::Codex.omits_skill(dir, name),
+                "Codex ignores agy's manifest"
+            );
+        }
+        assert!(
+            !Cli::Agy.omits_skill(dir, "delta"),
+            "an entry's own exclude scans only its path"
+        );
+        assert!(!Cli::Agy.omits_skill(dir, "alph"));
+        assert!(!Cli::Agy.omits_skill(&dir.join("none"), "alpha"));
+    }
+
+    #[test]
+    fn an_agy_role_cannot_keep_a_skill_the_repository_manifest_excludes() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".ovenspring")).unwrap();
+        let skill = repo.path().join(".agents/skills/payments-domain");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: payments-domain\n---\n").unwrap();
+        let text = MINIMAL.replace(
+            "[roles.lead]\ncli = \"codex\"",
+            "[roles.lead]\ncli = \"agy\"\nskills = [\"payments-domain\"]",
+        );
+        std::fs::write(repo.path().join(CONFIG_FILE), &text).unwrap();
+        assert!(Config::load(repo.path()).is_ok());
+
+        std::fs::write(
+            repo.path().join(".agents/skills.json"),
+            r#"{"exclude": ["payments-domain"]}"#,
+        )
+        .unwrap();
+        let err = Config::load(repo.path()).unwrap_err().to_string();
+
+        assert!(err.contains("roles.lead.skills"), "{err}");
+        assert!(err.contains(".agents/skills.json"), "{err}");
     }
 
     #[test]

@@ -7,6 +7,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ovenspring_core::config::lexical;
+
 // `FACTORY`: every file under `factory/`, by its path relative to it (written by build.rs).
 include!(concat!(env!("OUT_DIR"), "/factory.rs"));
 
@@ -113,8 +115,9 @@ pub fn unselected_skills(dir: &Path, selected: &[String]) -> io::Result<Vec<Repo
 /// is spelled as agy resolves it: an entry's `path` absolute as written, `~/` from the home
 /// directory, otherwise under `dir`, with `.` and `..` removed and symbolic links kept; then
 /// every directory one level below that holds a `SKILL.md`. Inherited manifests are followed,
-/// each once. An entry naming `.agents/skills` itself adds nothing, since the role's selection
-/// governs those skills; a missing, unreadable or invalid manifest adds nothing either.
+/// each once. An entry naming `.agents/skills` itself adds only the nested skills its
+/// `include_only` names, since the role's selection governs the others; a missing, unreadable or
+/// invalid manifest adds nothing.
 pub fn manifest_skills(dir: &Path) -> Vec<RepoSkill> {
     let own = fs::canonicalize(dir.join(SKILL_ROOTS[0])).ok();
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -149,9 +152,13 @@ pub fn manifest_skills(dir: &Path) -> Vec<RepoSkill> {
         };
         manifests.extend(entries("inherits").into_iter().map(|(path, _)| path));
         for (entry, declared) in entries("entries") {
-            if own.is_some() && fs::canonicalize(&entry).ok() == own {
-                continue;
-            }
+            // The role's selection governs the skills directly in `.agents/skills`, but not a
+            // nested one an entry naming that folder loads.
+            let scanned = if own.is_some() && fs::canonicalize(&entry).ok() == own {
+                Vec::new()
+            } else {
+                skill_dirs_in(&entry)
+            };
             // agy scans an entry one level deep and also loads each nested item its
             // `include_only` names by a path below the entry.
             let nested = declared
@@ -163,7 +170,7 @@ pub fn manifest_skills(dir: &Path) -> Vec<RepoSkill> {
                 .filter(|item| item.contains('/'))
                 .map(|item| lexical(&entry.join(item)))
                 .filter(|skill| skill.join("SKILL.md").is_file());
-            for skill in skill_dirs_in(&entry).into_iter().chain(nested) {
+            for skill in scanned.into_iter().chain(nested) {
                 let file = skill.join("SKILL.md");
                 if !out.iter().any(|s| s.file == file) {
                     out.push(RepoSkill {
@@ -171,50 +178,6 @@ pub fn manifest_skills(dir: &Path) -> Vec<RepoSkill> {
                         names: vec![base_name(&skill)],
                     });
                 }
-            }
-        }
-    }
-    out
-}
-
-/// Whether the repository's own `.agents/skills.json` in `dir` removes the skill `name` of
-/// `.agents/skills` from every Antigravity CLI session, through a top-level `exclude` naming its
-/// directory name, its path from `dir`, or its absolute path. A role cannot load such a skill on
-/// agy, so it is not offered there.
-pub fn manifest_excludes(dir: &Path, name: &str) -> bool {
-    let Some(config) = fs::read_to_string(dir.join(".agents/skills.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-    else {
-        return false;
-    };
-    let relative = Path::new(SKILL_ROOTS[0]).join(name);
-    let absolute = lexical(&dir.join(&relative));
-    config
-        .get("exclude")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .any(|excluded| {
-            excluded == name
-                || Path::new(excluded) == relative
-                || lexical(Path::new(excluded)) == absolute
-        })
-}
-
-/// `path` with `.` and `..` components removed without consulting the file system.
-fn lexical(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                out.push(component);
             }
         }
     }
@@ -508,10 +471,14 @@ mod tests {
         let dir = repo.path();
         write_skill(&dir.join("shared/category/deep"));
         write_skill(&dir.join("shared/top"));
-        fs::create_dir_all(dir.join(".agents")).unwrap();
+        write_skill(&dir.join(".agents/skills/alpha"));
+        write_skill(&dir.join(".agents/skills/category/nested"));
         fs::write(
             dir.join(".agents/skills.json"),
-            r#"{"entries": [{"path": "shared", "include_only": ["category/deep", "top", "category/missing"]}]}"#,
+            r#"{"entries": [
+                {"path": "shared", "include_only": ["category/deep", "top", "category/missing"]},
+                {"path": ".agents/skills", "include_only": ["alpha", "category/nested"]}
+            ]}"#,
         )
         .unwrap();
 
@@ -522,35 +489,10 @@ mod tests {
             [
                 dir.join("shared/top/SKILL.md"),
                 dir.join("shared/category/deep/SKILL.md"),
-            ]
+                dir.join(".agents/skills/category/nested/SKILL.md"),
+            ],
+            "a nested skill under .agents/skills is added; the role's own alpha is not"
         );
-    }
-
-    #[test]
-    fn a_skill_the_manifest_excludes_at_its_top_level_is_excluded_by_name_or_path() {
-        let repo = tempfile::tempdir().unwrap();
-        let dir = repo.path();
-        fs::create_dir_all(dir.join(".agents")).unwrap();
-        let absolute = dir.join(".agents/skills/gamma").display().to_string();
-        fs::write(
-            dir.join(".agents/skills.json"),
-            serde_json::json!({
-                "exclude": ["alpha", ".agents/skills/beta", absolute],
-                "entries": [{"path": "tools", "exclude": ["delta"]}],
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        for name in ["alpha", "beta", "gamma"] {
-            assert!(manifest_excludes(dir, name), "{name}");
-        }
-        assert!(
-            !manifest_excludes(dir, "delta"),
-            "an entry's own exclude scans only its path"
-        );
-        assert!(!manifest_excludes(dir, "alph"));
-        assert!(!manifest_excludes(&dir.join("none"), "alpha"));
     }
 
     #[test]
