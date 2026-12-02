@@ -402,15 +402,30 @@ function prepared(run: LaunchRow, preparation: Preparation, running: boolean): s
   return `${what} before ${STEP_DOING[run.step]}`
 }
 
+/**
+ * What the run's step did, is doing, or was doing when the attempt stopped: an attempt that
+ * failed or ran again did not finish its step, so it does not say it did.
+ */
+function stepWords(run: LaunchRow): string {
+  switch (run.result) {
+    case 'running':
+      return `is ${STEP_DOING[run.step]}`
+    case 'failed':
+    case 'retried':
+      return `was ${STEP_DOING[run.step]}`
+    case 'done':
+    case 'pass':
+    case 'findings':
+      return STEP_DID[run.step]
+  }
+}
+
 /** What the run did or is doing, after the role's name. */
 function did(run: LaunchRow, running: boolean): string {
   if (run.preparation !== null) {
     return prepared(run, run.preparation, running)
   }
-  const base =
-    judged(run) ??
-    NAMED[run.step]?.(run.detail, running) ??
-    (running ? `is ${STEP_DOING[run.step]}` : STEP_DID[run.step])
+  const base = judged(run) ?? NAMED[run.step]?.(run.detail, running) ?? stepWords(run)
   return run.detail.round === null ? base : `${base} again (round ${run.detail.round})`
 }
 

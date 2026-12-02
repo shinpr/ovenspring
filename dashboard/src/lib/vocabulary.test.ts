@@ -113,7 +113,27 @@ describe('runSentence', () => {
         result: 'retried',
         detail: { ...none, applied: 2, declined: 1 },
       }),
-      { who: 'Lead', what: 'wrote the design', result: 'stopped: provider overloaded' },
+      { who: 'Lead', what: 'was writing the design', result: 'stopped: provider overloaded' },
+    ],
+    [
+      // Overloaded before judging; the attempt that ran again holds the findings.
+      'a review response that stopped before its judgment',
+      run({
+        role: 'executor',
+        step: 'review-response',
+        result: 'retried',
+        detail: { ...none, judging: 3 },
+      }),
+      {
+        who: 'Executor',
+        what: 'was judging the findings',
+        result: 'stopped: provider overloaded',
+      },
+    ],
+    [
+      'a review response that failed',
+      run({ role: 'executor', step: 'review-response', result: 'failed' }),
+      { who: 'Executor', what: 'was judging the findings', result: 'failed' },
     ],
     [
       'a document written with no findings to judge',
@@ -165,7 +185,7 @@ describe('runSentence', () => {
     [
       'a run that failed on an overload and ran again',
       run({ result: 'retried' }),
-      { who: 'Reviewer', what: 'reviewed the code', result: 'stopped: provider overloaded' },
+      { who: 'Reviewer', what: 'was reviewing the code', result: 'stopped: provider overloaded' },
     ],
     [
       'a preparation turn under way, before the step it prepares',
