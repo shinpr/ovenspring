@@ -1187,14 +1187,10 @@ fn an_issue_is_read_back_from_the_records_its_run_left() {
     *tracker.issues.lock().unwrap() = vec![ovenspring_integrations::tracker::TrackerIssue {
         key: "ACME-123".into(),
         title: "Export order history".into(),
-        author: String::new(),
         body: "As CSV.".into(),
         url: "https://linear.app/acme/issue/ACME-123".into(),
         state: "Todo".into(),
-        held: false,
-        labels: vec![],
-        comments: vec![],
-        depends_on: vec![],
+        ..Default::default()
     }];
     let gh = Arc::new(support::scripts::always_passing(
         &env,

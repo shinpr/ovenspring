@@ -546,6 +546,7 @@ export const SavedKey: Story = {
       kind: 'linear',
       team: 'ACME',
       filter: '',
+      depth: 1,
       apiKey: null,
     })
 
@@ -559,8 +560,89 @@ export const SavedKey: Story = {
       kind: 'linear',
       team: 'ACME',
       filter: './.ovenspring/filter-issue.sh',
+      depth: 1,
       apiKey: 'lin_api_new0001',
     })
+  },
+}
+
+/**
+ * Connections, sub-issue depth: the summary states the tree rule; a fraction or a number above
+ * 4294967295 is refused at the field before saving, the server's refusal of 0 reaches the field, and a valid
+ * depth is saved with the row.
+ */
+export const SubIssueDepth: Story = {
+  args: {
+    section: 'connections',
+    save: fn<Save>(async (_section, body) =>
+      typeof body === 'object' && body !== null && 'depth' in body && body.depth === 0
+        ? { 'tracker.depth': 'Enter 1 or more.' }
+        : {}
+    ),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('Top issues only; their sub-issues are left alone')).toBeVisible()
+    await expect(canvas.getByText('No filter command')).toBeVisible()
+    await expect(canvas.queryByText('Every open issue reaches the agents')).toBeNull()
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Issue tracker' }))
+    const field = canvas.getByRole('textbox', { name: 'Sub-issue depth' })
+    await expect(field).toHaveValue('1')
+    await userEvent.clear(field)
+    await userEvent.type(field, '2.0000000000000001')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(field).toHaveAccessibleDescription(
+      expect.stringContaining('Enter a whole number from 1 to 4294967295.')
+    )
+    await expect(args.save).not.toHaveBeenCalled()
+
+    await userEvent.clear(field)
+    await userEvent.type(field, '0')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenLastCalledWith(
+      'tracker',
+      expect.objectContaining({ depth: 0 })
+    )
+    await waitFor(() =>
+      expect(field).toHaveAccessibleDescription(expect.stringContaining('Enter 1 or more.'))
+    )
+
+    await userEvent.clear(field)
+    await userEvent.type(field, '4294967296')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(field).toHaveAccessibleDescription(
+      expect.stringContaining('Enter a whole number from 1 to 4294967295.')
+    )
+    await expect(args.save).toHaveBeenCalledTimes(1)
+
+    await userEvent.clear(field)
+    await userEvent.type(field, '2')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenLastCalledWith('tracker', {
+      kind: 'linear',
+      team: 'ACME',
+      filter: '',
+      depth: 2,
+      apiKey: null,
+    })
+    await waitFor(() => expect(canvas.queryByRole('form', { name: 'Issue tracker' })).toBeNull())
+  },
+}
+
+/** Connections, sub-issue depth 2: the summary names the level sub-issues are taken down to. */
+export const SubIssueDepthTwo: Story = {
+  args: {
+    section: 'connections',
+    settings: {
+      ...settings,
+      config: { ...settings.config, tracker: { ...settings.config.tracker, depth: 2 } },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('Sub-issues taken down to level 2')).toBeVisible()
+    await expect(canvas.queryByText('Top issues only; their sub-issues are left alone')).toBeNull()
   },
 }
 

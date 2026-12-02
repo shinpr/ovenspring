@@ -555,6 +555,160 @@ fn no_filter_poll_preserves_tracker_snapshots_and_publication_event() {
     assert_eq!(tracker_events[0]["open"], json!(["ACME-131", "ACME-132"]));
 }
 
+// AC: issue intake PRD AC-088 / AC-089: at the default depth (1), intake takes in the top issue of
+//     a tree and nothing under it: the filter command is not run on a sub-issue, which is not
+//     published and not open. That an unset `[tracker] depth` reads as 1 is proven by
+//     `minimal_configuration_takes_the_documented_defaults` in the config crate.
+// Behavior: with a filter configured at depth 1, the tracker lists ACME-141 (a sub-issue) and then
+//     ACME-140 (its parent) -> the command is run on ACME-140 alone and only ACME-140 is
+//     published.
+// @lane: integration
+// @dependency: Daemon::tick, Store, RecordingTracker, real filter script
+#[test]
+fn at_the_default_depth_only_the_top_issue_of_a_tree_is_taken_in() {
+    let env = Env::new();
+    let (mut daemon, _, _) = filtered_daemon(&env, RECORDING_FILTER, tree_140(), Vec::new());
+
+    support::run_until(
+        &mut daemon,
+        5,
+        |_| {},
+        |daemon| has_open_issue(daemon, "ACME-140"),
+    );
+
+    assert_eq!(judged_keys(&env), ["ACME-140"]);
+    assert_eq!(open_keys(&daemon), ["ACME-140"]);
+    assert_not_published(&env, &daemon, "ACME-141");
+    assert_eq!(last_open_event(&env), json!(["ACME-140"]));
+}
+
+// AC: issue intake PRD AC-089 "a change applies from the factory's next read of the tracker", and
+//     AC-088: at depth 2 the sub-issue is taken in instead of its parent.
+// Behavior: after ACME-140 is published at the default depth, `depth = 2` is saved in the config on
+//     the same running daemon -> ACME-140 is removed at the first tracker read after the save, and
+//     the command is run on ACME-141, which becomes the only open issue.
+// @lane: integration
+// @dependency: Daemon::reload_config, Daemon::tick, Store, RecordingTracker, real filter script
+#[test]
+fn a_saved_depth_applies_from_the_next_tracker_read_without_a_restart() {
+    let env = Env::new();
+    let (mut daemon, _, _) = filtered_daemon(&env, RECORDING_FILTER, tree_140(), Vec::new());
+    support::run_until(
+        &mut daemon,
+        5,
+        |_| {},
+        |daemon| has_open_issue(daemon, "ACME-140"),
+    );
+
+    env.set_tracker_depth(2);
+    // The first pass after the save reads the tracker at depth 2: ACME-140 leaves at that read,
+    // while the command on ACME-141 is still running.
+    daemon.tick().unwrap();
+    assert_eq!(open_keys(&daemon), Vec::<String>::new());
+    assert_eq!(last_open_event(&env), json!([]));
+    support::run_until(
+        &mut daemon,
+        5,
+        |_| {},
+        |daemon| has_open_issue(daemon, "ACME-141"),
+    );
+
+    assert_eq!(judged_keys(&env), ["ACME-140", "ACME-141"]);
+    assert_eq!(open_keys(&daemon), ["ACME-141"]);
+    assert!(env.state().join("sources/issues/ACME-141.md").exists());
+    assert_not_published(&env, &daemon, "ACME-140");
+    assert_eq!(last_open_event(&env), json!(["ACME-141"]));
+}
+
+// AC: design AC "If a read issue is held by a person, then it shall still count as a read parent
+//     for depth and exclusion, and shall itself not be a candidate."
+// Behavior: at depth 2, the tracker lists ACME-150, held by a person and with a sub-issue, and
+//     ACME-151, its sub-issue -> the command is run on ACME-151 alone, ACME-151 is published and
+//     ACME-150 is not.
+// @lane: integration
+// @dependency: Daemon::tick, Store, RecordingTracker, real filter script
+#[test]
+fn a_held_parent_still_places_its_sub_issue_in_the_tree() {
+    let env = Env::new();
+    let command = env.write_filter_script(RECORDING_FILTER);
+    env.configure_filter(&command);
+    env.set_tracker_depth(2);
+    let tracker = Arc::new(RecordingTracker::default());
+    *tracker.issues.lock().unwrap() = vec![
+        TrackerIssue {
+            held: true,
+            has_sub_issues: true,
+            ..issue("ACME-150")
+        },
+        TrackerIssue {
+            parent: Some("ACME-150".into()),
+            ..issue("ACME-151")
+        },
+    ];
+    let mut daemon = daemon(
+        &env,
+        services(tracker, Arc::new(RecordingChannel::default()), Vec::new()),
+    );
+
+    support::run_until(
+        &mut daemon,
+        5,
+        |_| {},
+        |daemon| has_open_issue(daemon, "ACME-151"),
+    );
+
+    assert_eq!(judged_keys(&env), ["ACME-151"]);
+    assert_eq!(open_keys(&daemon), ["ACME-151"]);
+    assert!(env.state().join("sources/issues/ACME-151.md").exists());
+    assert_not_published(&env, &daemon, "ACME-150");
+}
+
+/// Admits every issue and appends the issue it was given to `.ovenspring/calls`.
+const RECORDING_FILTER: &str =
+    "input=$(cat)\nprintf '%s\\n' \"$input\" >> .ovenspring/calls\nexit 0\n";
+
+/// ACME-140 and its one sub-issue ACME-141, listed child first: the command runs on one issue at a
+/// time in list order, so a sub-issue wrongly passed on is judged, and recorded, before its parent
+/// can be published.
+fn tree_140() -> Vec<TrackerIssue> {
+    vec![
+        TrackerIssue {
+            parent: Some("ACME-140".into()),
+            ..issue("ACME-141")
+        },
+        TrackerIssue {
+            has_sub_issues: true,
+            ..issue("ACME-140")
+        },
+    ]
+}
+
+/// The keys the recording filter was given, in the order it was run.
+fn judged_keys(env: &Env) -> Vec<String> {
+    std::fs::read_to_string(env.filter_file("calls"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["key"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn open_keys(daemon: &ovenspring_daemon::Daemon) -> Vec<String> {
+    daemon
+        .open_issues()
+        .iter()
+        .map(|issue| issue.key.clone())
+        .collect()
+}
+
+fn last_open_event(env: &Env) -> serde_json::Value {
+    filter_events(env, "tracker-issues").last().unwrap()["open"].clone()
+}
+
 fn issue(key: &str) -> TrackerIssue {
     TrackerIssue {
         key: key.into(),

@@ -543,6 +543,7 @@ mod tests {
                     "kind": "linear",
                     "team": "TEAM-B",
                     "filter": null,
+                    "depth": 1,
                     "apiKey": "lin_api-new-value"
                 }),
             )

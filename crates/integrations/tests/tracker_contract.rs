@@ -35,7 +35,8 @@ fn linear_issue(key: &str, blockers: &serde_json::Value) -> serde_json::Value {
         "state": {"name": "Todo", "type": "unstarted"},
         "labels": {"nodes": [{"name": "Feature"}]},
         "comments": {"nodes": [{"body": "Also on mobile.", "user": {"name": "Dana"}}]},
-        "inverseRelations": {"nodes": blockers}
+        "inverseRelations": {"nodes": blockers},
+        "children": {"nodes": []}
     })
 }
 
@@ -287,19 +288,19 @@ fn github(t: &Recorded) -> GitHubApi<&Recorded> {
 fn github_issues_reads_open_issues_without_pull_requests_and_with_open_blockers() {
     let t = Recorded::new()
         .on((Method::Get, &format!("{REPO}/issues?state=open&per_page=100")), 200, &json!([
-            {"number": 12, "title": "Export", "body": "CSV please", "html_url": "https://github.com/acme/storefront/issues/12",
+            {"repository_url": REPO, "number": 12, "title": "Export", "body": "CSV please", "html_url": "https://github.com/acme/storefront/issues/12",
              "user": {"login": "octocat"}, "state": "open", "labels": [{"name": "feature"}], "comments": 1,
              "assignees": [{"login": "shin", "id": 7}],
              "issue_dependencies_summary": {"blocked_by": 1, "blocking": 0}},
-            {"number": 13, "title": "Import", "body": null, "html_url": "https://github.com/acme/storefront/issues/13",
+            {"repository_url": REPO, "number": 13, "title": "Import", "body": null, "html_url": "https://github.com/acme/storefront/issues/13",
              "state": "open", "labels": [], "comments": 0, "issue_dependencies_summary": {"blocked_by": 0, "blocking": 1}},
-            {"number": 15, "title": "Search", "body": "", "html_url": "https://github.com/acme/storefront/issues/15",
+            {"repository_url": REPO, "number": 15, "title": "Search", "body": "", "html_url": "https://github.com/acme/storefront/issues/15",
              "state": "open", "labels": [], "comments": 0, "assignees": [{"login": "shin", "id": 7}, {"login": "dana", "id": 8}],
              "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0}},
-            {"number": 16, "title": "Billing", "body": "", "html_url": "https://github.com/acme/storefront/issues/16",
+            {"repository_url": REPO, "number": 16, "title": "Billing", "body": "", "html_url": "https://github.com/acme/storefront/issues/16",
              "state": "open", "labels": [], "comments": 0, "assignees": [{"login": "dana", "id": 8}],
              "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0}},
-            {"number": 14, "title": "A pull request", "html_url": "https://github.com/acme/storefront/pull/14",
+            {"repository_url": REPO, "number": 14, "title": "A pull request", "html_url": "https://github.com/acme/storefront/pull/14",
              "state": "open", "pull_request": {"url": "x"}}
         ]))
         .on((Method::Get, &format!("{REPO}/issues/12/comments?per_page=100")), 200, &json!([
@@ -431,4 +432,92 @@ fn github_issues_starts_an_issue_by_assigning_the_token_owner() {
         sent.last().unwrap().body,
         Some(json!({"assignees": ["shin"]}))
     );
+}
+
+#[test]
+fn github_reads_each_issues_parent_and_sub_issues_from_the_issue_list_alone() {
+    // GitHub answers with the repository's canonical casing, which can differ from the configured `acme`.
+    let canonical = "https://api.test/repos/Acme/storefront";
+    let t = Recorded::new().on((Method::Get, &format!("{REPO}/issues?state=open&per_page=100")), 200, &json!([
+        {"repository_url": canonical, "number": 20, "title": "Checkout", "html_url": "https://github.com/acme/storefront/issues/20",
+         "state": "open", "issue_dependencies_summary": {"blocked_by": 0},
+         "sub_issues_summary": {"total": 2, "completed": 2, "percent_completed": 100}},
+        {"repository_url": canonical, "number": 21, "title": "Cart", "html_url": "https://github.com/acme/storefront/issues/21",
+         "state": "open", "issue_dependencies_summary": {"blocked_by": 0},
+         "parent_issue_url": "https://api.test/repos/Acme/storefront/issues/20",
+         "sub_issues_summary": {"total": 0, "completed": 0, "percent_completed": 0}},
+        {"repository_url": canonical, "number": 22, "title": "Payments", "html_url": "https://github.com/acme/storefront/issues/22",
+         "state": "open", "issue_dependencies_summary": {"blocked_by": 0},
+         "parent_issue_url": "https://api.test/repos/acme/other/issues/5"},
+        {"repository_url": canonical, "number": 23, "title": "Receipts", "html_url": "https://github.com/acme/storefront/issues/23",
+         "state": "open", "issue_dependencies_summary": {"blocked_by": 0},
+         "parent_issue_url": null}
+    ]));
+    let issues = github(&t).open_issues().unwrap();
+    let parents: Vec<Option<&str>> = issues.iter().map(|i| i.parent.as_deref()).collect();
+    assert_eq!(
+        parents,
+        [
+            None,
+            Some("GH-20"),
+            Some("https://api.test/repos/acme/other/issues/5"),
+            None
+        ],
+        "a parent in the same repository is its key; one elsewhere keeps its URL, which no read key equals"
+    );
+    let has_sub_issues: Vec<bool> = issues.iter().map(|i| i.has_sub_issues).collect();
+    assert_eq!(
+        has_sub_issues,
+        [true, false, false, false],
+        "sub-issues that are all closed still count; a missing summary is none"
+    );
+    let sent = t.sent();
+    assert_eq!(sent.len(), 1, "only the list is read: {sent:?}");
+    assert_eq!(sent[0].method, Method::Get);
+}
+
+#[test]
+fn linear_reads_each_issues_parent_and_sub_issues_from_one_25_issue_page() {
+    let issue = |key: &str, parent: serde_json::Value, position: serde_json::Value, children| {
+        let mut issue = linear_issue(key, &json!([]));
+        issue["parent"] = parent;
+        issue["subIssueSortOrder"] = position;
+        issue["children"] = json!({"nodes": children});
+        issue
+    };
+    let t = Recorded::new().on_body(
+        LINEAR,
+        "query OpenIssues",
+        &json!({"data": {"issues": {
+            "nodes": [
+                issue("ACME-20", json!({"identifier": "ACME-10"}), json!(1.0), json!([{"identifier": "ACME-30"}])),
+                issue("ACME-21", serde_json::Value::Null, serde_json::Value::Null, json!([])),
+                issue("ACME-22", serde_json::Value::Null, json!(2.5), json!([]))
+            ],
+            "pageInfo": {"hasNextPage": false, "endCursor": null}
+        }}}),
+    );
+    let issues = linear(&t).open_issues().unwrap();
+    let parents: Vec<Option<&str>> = issues.iter().map(|i| i.parent.as_deref()).collect();
+    assert_eq!(
+        parents,
+        [Some("ACME-10"), None, Some("")],
+        "a position without a parent is a parent the key cannot see, named by no read key"
+    );
+    let has_sub_issues: Vec<bool> = issues.iter().map(|i| i.has_sub_issues).collect();
+    assert_eq!(has_sub_issues, [true, false, false]);
+    let sent = t.sent();
+    assert_eq!(sent.len(), 1, "one request for the page: {sent:?}");
+    let query = sent[0].body.as_ref().unwrap()["query"].as_str().unwrap();
+    for selection in [
+        "issues(first: 25,",
+        "parent { identifier }",
+        "subIssueSortOrder",
+        "children(first: 1, includeArchived: true) { nodes { identifier } }",
+    ] {
+        assert!(
+            query.contains(selection),
+            "{selection} missing from {query}"
+        );
+    }
 }

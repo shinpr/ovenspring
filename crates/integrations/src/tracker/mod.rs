@@ -25,6 +25,11 @@ pub struct TrackerIssue {
     pub comments: Vec<TrackerComment>,
     /// Keys of the open issues that block this one.
     pub depends_on: Vec<String>,
+    /// The key of the parent the tracker reports, whether or not the factory reads it; empty when
+    /// the tracker reports a parent without naming it.
+    pub parent: Option<String>,
+    /// The tracker reports at least one sub-issue, open or closed.
+    pub has_sub_issues: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

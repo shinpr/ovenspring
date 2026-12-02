@@ -253,6 +253,8 @@ pub struct TrackerSection {
     team: Option<String>,
     /// The filter command; empty for no filter.
     filter: Option<String>,
+    /// How many levels of sub-issues intake goes down; 1 takes each top issue as one piece of work.
+    depth: u32,
     /// Empty to keep the key already held.
     api_key: Option<String>,
 }
@@ -354,6 +356,7 @@ pub(crate) fn save(
             config.tracker.kind = t.kind;
             config.tracker.team = entered(t.team).filter(|_| t.kind == TrackerKind::Linear);
             config.tracker.filter = entered(t.filter);
+            config.tracker.depth = t.depth;
             if let Some(key) = entered(t.api_key) {
                 held.linear.api_key = Some(key);
             }
@@ -588,7 +591,8 @@ mod tests {
             save(
                 &context,
                 SettingsSection::Tracker,
-                serde_json::json!({"kind": "github", "team": null, "filter": filter, "apiKey": null}),
+                serde_json::json!({"kind": "github", "team": null, "filter": filter, "depth": 1,
+                                   "apiKey": null}),
             )
             .unwrap_or_else(|_| panic!("the tracker settings save should succeed"))
         };
@@ -624,6 +628,34 @@ mod tests {
         let pending = pending_connections(&context.store).unwrap();
         assert!(!pending.tracker());
         assert!(pending.slack());
+    }
+
+    // AC: docs/design/issue-tree-intake-design.md § Depth setting (PRD AC-089).
+    #[test]
+    fn tracker_settings_save_writes_the_depth_and_refuses_zero() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(ConnectedChecks));
+        let save_depth = |depth: u32| {
+            save(
+                &context,
+                SettingsSection::Tracker,
+                serde_json::json!({"kind": "github", "team": null, "filter": null,
+                                   "depth": depth, "apiKey": null}),
+            )
+        };
+        let stored = || Config::read(&context.repo).unwrap().tracker.depth;
+
+        assert!(save_depth(2).is_ok());
+        assert_eq!(stored(), 2);
+
+        let Err(Refusal::Invalid(errors)) = save_depth(0) else {
+            panic!("a depth of 0 should be refused");
+        };
+        assert_eq!(
+            errors,
+            BTreeMap::from([("tracker.depth".to_owned(), "Enter 1 or more.".to_owned())])
+        );
+        assert_eq!(stored(), 2, "a refused save stores nothing");
     }
 
     // AC: docs/design/escalation-design.md § Integration Verification Points, item 9 (PRD AC-083).
@@ -776,6 +808,7 @@ mod tests {
                 "kind": "linear",
                 "team": "TEAM-NEW",
                 "filter": null,
+                "depth": 1,
                 "apiKey": "lin_api-new-value"
             }),
         );

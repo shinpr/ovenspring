@@ -180,6 +180,18 @@ impl Env {
         .unwrap();
     }
 
+    /// Sets `[tracker] depth` in the repository's configuration, serialized as a Settings save
+    /// serializes it.
+    pub fn set_tracker_depth(&self, depth: u32) {
+        let mut config = ovenspring_core::config::Config::read(&self.repo).unwrap();
+        config.tracker.depth = depth;
+        std::fs::write(
+            self.repo.join(".ovenspring/config.toml"),
+            config.to_toml().unwrap(),
+        )
+        .unwrap();
+    }
+
     /// Writes the real shell script run by an integration test and returns its repository-relative command.
     pub fn write_filter_script(&self, script: &str) -> String {
         let path = self.filter_file("filter.sh");

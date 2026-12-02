@@ -537,6 +537,7 @@ fn config_of(request: &SetupRequest) -> Config {
             kind,
             team,
             filter: None,
+            depth: 1,
         },
         slack: SlackConfig {
             channel: request.slack.channel.trim().to_owned(),

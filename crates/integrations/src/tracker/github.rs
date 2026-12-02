@@ -1,5 +1,5 @@
 //! GitHub Issues as the tracker: the repository's own open issues, keyed `GH-<number>`, with
-//! their `blocked_by` dependencies.
+//! their `blocked_by` dependencies and their place in an issue tree.
 
 use serde::Deserialize;
 
@@ -41,8 +41,17 @@ struct RawSummary {
 }
 
 #[derive(Deserialize)]
+struct RawSubIssues {
+    /// Closed sub-issues count too.
+    #[serde(default)]
+    total: u64,
+}
+
+#[derive(Deserialize)]
 struct RawIssue {
     number: u64,
+    /// The API URL of the issue's own repository, the base its `parent_issue_url` is compared to.
+    repository_url: String,
     title: String,
     #[serde(default)]
     user: Option<RawLogin>,
@@ -61,6 +70,23 @@ struct RawIssue {
     pull_request: Option<serde_json::Value>,
     #[serde(default)]
     issue_dependencies_summary: Option<RawSummary>,
+    #[serde(default)]
+    parent_issue_url: Option<String>,
+    #[serde(default)]
+    sub_issues_summary: Option<RawSubIssues>,
+}
+
+impl RawIssue {
+    /// `GH-<n>` for a parent in this issue's repository; the URL as is for a parent elsewhere, which
+    /// no read key equals.
+    fn parent(&self) -> Option<String> {
+        let url = self.parent_issue_url.as_ref()?;
+        let same_repository = url
+            .strip_prefix(self.repository_url.as_str())
+            .and_then(|rest| rest.strip_prefix("/issues/"))
+            .and_then(|n| n.parse::<u64>().ok());
+        Some(same_repository.map_or_else(|| url.clone(), |n| format!("{PREFIX}{n}")))
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,6 +152,8 @@ impl<T: Transport> Tracker for GitHubApi<T> {
                 Some(s) if s.blocked_by == 0 => Vec::new(),
                 _ => self.blockers(i.number)?,
             };
+            let parent = i.parent();
+            let has_sub_issues = i.sub_issues_summary.as_ref().is_some_and(|s| s.total > 0);
             out.push(TrackerIssue {
                 key: format!("{PREFIX}{}", i.number),
                 title: i.title,
@@ -137,6 +165,8 @@ impl<T: Transport> Tracker for GitHubApi<T> {
                 labels: i.labels.into_iter().map(|l| l.name).collect(),
                 comments,
                 depends_on,
+                parent,
+                has_sub_issues,
             });
         }
         Ok(out)

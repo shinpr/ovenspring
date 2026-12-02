@@ -18,7 +18,7 @@ export const settings: Settings = {
       reviewer: { cli: 'codex', model: 'gpt-5.5', effort: 'high', skills: ['payments-domain'] },
       analyzer: { cli: 'claude', append: 'Count merged pull requests by week.' },
     },
-    tracker: { kind: 'linear', team: 'ACME' },
+    tracker: { kind: 'linear', team: 'ACME', depth: 1 },
     slack: { channel: 'C0123456789', owners: ['U0123456789'] },
     app: { setup: 'pnpm install', start: 'pnpm dev --port $PORT' },
     guard: { deny: ['terraform apply *'] },

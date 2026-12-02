@@ -290,6 +290,13 @@ pub struct TrackerConfig {
     pub team: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
+    /// How deep intake follows a tree of sub-issues, counting an issue with no parent as 1.
+    #[serde(default = "default_depth")]
+    pub depth: u32,
+}
+
+fn default_depth() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -560,6 +567,9 @@ impl Config {
                     .into(),
             ));
         }
+        if self.tracker.depth == 0 {
+            return Err(invalid("tracker.depth", "Enter 1 or more.".into()));
+        }
         if self.limits.issues_at_once == 0 {
             return Err(invalid("limits.issues_at_once", "Enter 1 or more.".into()));
         }
@@ -629,6 +639,7 @@ owners = ["U0123456789"]
         let c = Config::parse(MINIMAL, "config.toml").unwrap();
         assert_eq!(c.repo.base_branch, "main");
         assert_eq!(c.tracker.filter, None);
+        assert_eq!(c.tracker.depth, 1);
         assert_eq!(c.merge.by, MergeBy::Factory);
         assert_eq!(c.agents.permissions, Permissions::Auto);
         assert_eq!(c.agents.mcp, Vec::<String>::new());
@@ -709,6 +720,20 @@ owners = ["U0123456789"]
             err.contains("Enter 1 or more, or leave it empty to turn it off."),
             "{err}"
         );
+    }
+
+    #[test]
+    fn the_tracker_depth_is_one_or_more() {
+        let set = |n: u32| {
+            Config::parse(
+                &MINIMAL.replace("team = \"ACME\"", &format!("team = \"ACME\"\ndepth = {n}")),
+                "config.toml",
+            )
+        };
+        assert_eq!(set(2).unwrap().tracker.depth, 2);
+        let err = set(0).unwrap_err().to_string();
+        assert!(err.contains("tracker.depth"), "{err}");
+        assert!(err.contains("Enter 1 or more."), "{err}");
     }
 
     #[test]
