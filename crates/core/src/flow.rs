@@ -1254,6 +1254,10 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> 
         StepOutput::TestDesign(t) if t.status == DocumentStatus::Blocked => step_failed(s, step),
         StepOutput::TestDesign(_) => run(s, Step::WorkPlan),
         StepOutput::Executor(e) => executed(s, step, e, limits),
+        StepOutput::RetryCiJob(_) => {
+            s.stage = Stage::Ci;
+            vec![]
+        }
         StepOutput::Quality(q) => match q.status {
             // Its owning tasks arrive as `Fact::Stubs`.
             QualityStatus::StubDetected if step == Step::Quality => vec![],

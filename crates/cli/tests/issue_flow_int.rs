@@ -1091,6 +1091,72 @@ fn a_send_back_that_reaches_escalation_waits_across_a_restart_and_runs_after_the
 }
 
 #[test]
+fn a_diagnosed_job_reruns_once_and_a_new_failure_uses_the_existing_limit() {
+    use ovenspring_integrations::github::{ActionsJob, Check, CheckState};
+    let env = Env::new();
+    env.configure(&format!("{CONFIG}\n[limits]\nescalation = 2\n"));
+    env.add_branch("develop");
+    let mut script = straight("ACME-123");
+    script.insert(
+        "fix-ci@ACME-123".into(),
+        json!([{"output":{"status":"rerun","jobId":42}}]),
+    );
+    script.insert("exception@ACME-123".into(), json!([{"hang":true}]));
+    env.script_agents(&Value::Object(script));
+    let gh = Arc::new(github_with_comments(&env));
+    let job = |id| Check {
+        actions_job: Some(ActionsJob { run: 7, id }),
+        name: "test".into(),
+        state: CheckState::Failure,
+        url: None,
+    };
+    *gh.actions_check.lock().unwrap() = Some(job(42));
+    let start = || daemon(&env, services(gh.clone(), Arc::default(), Arc::default()));
+    let mut d = start();
+    d.begin_issue(&support::new_issue(
+        "ACME-123",
+        "Export order history",
+        vec![],
+    ))
+    .unwrap();
+    run_until(
+        &mut d,
+        80,
+        |_| {},
+        |_| gh.calls().contains(&"rerun 42".into()),
+    );
+    let head = d.issue("ACME-123").unwrap().unwrap().pushed_sha;
+    drop(d);
+    let mut d = start();
+    d.tick().unwrap();
+    assert_eq!(stage(&d, "ACME-123"), Stage::Ci);
+    assert_eq!(
+        gh.calls()
+            .iter()
+            .filter(|c| c.starts_with("rerun "))
+            .count(),
+        1
+    );
+    assert_eq!(filed_items(&env, "ACME-123", "fix-ci").len(), 1);
+    // A different workflow can already be green under the same check name.
+    *gh.actions_check.lock().unwrap() = Some(Check {
+        actions_job: Some(ActionsJob { run: 8, id: 44 }),
+        state: CheckState::Success,
+        ..job(44)
+    });
+    d.tick().unwrap();
+    assert_eq!(stage(&d, "ACME-123"), Stage::Ci);
+    *gh.actions_check.lock().unwrap() = Some(job(43));
+    run_until(
+        &mut d,
+        10,
+        |_| {},
+        |_| !filed_items(&env, "ACME-123", "exception").is_empty(),
+    );
+    assert_eq!(d.issue("ACME-123").unwrap().unwrap().pushed_sha, head);
+}
+
+#[test]
 fn the_lead_is_told_which_checks_failed_when_the_ci_fix_is_held() {
     let env = Env::new();
     env.configure(&format!("{CONFIG}\n[limits]\nescalation = 1\n"));

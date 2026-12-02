@@ -9,7 +9,7 @@ description: Edits and reviews Oven Spring's embedded factory prompts (rules, ro
 
 ## What a launch receives
 
-- One prompt per launch, assembled by `crates/agents/src/prompt.rs`: `rules.md`, the role's file for the steps `takes_role_prompt` selects, `steps/<step>.md` (`Step::text_file`: `review-response` reads `implement.md`, `fix-ci` and `merge-base` read `quality.md`; what differs is in the item's request, `crates/daemon/src/issues.rs`), the working agreements, the context, and the owner's additional instructions.
+- One prompt per launch, assembled by `crates/agents/src/prompt.rs`: `rules.md`, the role's file for the steps `takes_role_prompt` selects, `steps/<step>.md` (`Step::text_file`: `review-response` reads `implement.md`, `merge-base` reads `quality.md`; what differs is in the item's request, `crates/daemon/src/issues.rs`), the working agreements, the context, and the owner's additional instructions.
 - A step's inputs are the entries its item names, built in `crates/daemon/src/handoff.rs`; its output is the type `crates/core/src/output.rs` parses for that step.
 - `skills/` are written into each worktree under `.agents/skills/ovenspring-*` and `.claude/skills/ovenspring-*`; a step names the ones its launch reads under `## Required skills`.
 

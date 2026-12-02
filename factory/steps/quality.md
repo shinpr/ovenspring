@@ -1,4 +1,4 @@
-# Step: quality, fix-ci, merge-base
+# Step: quality, merge-base
 
 ## Required skills
 

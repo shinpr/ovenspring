@@ -18,7 +18,7 @@ use ovenspring_integrations::http::Unanswered;
 use serde_json::json;
 
 use crate::errors::{ErrorKey, Failure, Via, out_of_reach, unanswered_cause};
-use crate::issues::IssueRecord;
+use crate::issues::{Dispatch, IssueRecord};
 use crate::owner::{DecisionRecord, DecisionStatus};
 use crate::stops::GitReach;
 use crate::worktree::{git, git_as, git_remote};
@@ -268,6 +268,7 @@ impl Daemon {
         self.update_issue(key, |r| {
             r.flow.pr = Some(pull.number);
             r.pr_url = Some(pull.url.clone());
+            r.ci_rerun = None;
             r.pushed_sha = Some(sha.clone());
             r.pushed_at = Some(jiff::Timestamp::now().to_string());
         })?;
@@ -508,6 +509,7 @@ impl Daemon {
         git(&worktree, &["reset", "-q", "--hard", &pull.head_sha])?;
         let key = record.key().to_owned();
         let taken = self.update_issue(&key, |r| {
+            r.ci_rerun = None;
             r.pushed_sha = Some(pull.head_sha.clone());
             r.pushed_at = Some(jiff::Timestamp::now().to_string());
         })?;
@@ -532,6 +534,9 @@ impl Daemon {
         let gh = self.github()?;
         let rules = gh.branch_rules(&self.config.repo.base_branch)?;
         let checks = gh.checks(sha)?;
+        if self.await_ci_rerun(record, &checks)? {
+            return Ok(None);
+        }
         let quiet = self.quiet_since(record.pushed_at.as_deref());
         Ok(match checks_result(&checks, &rules, quiet) {
             Some(true) => Some(Fact::ChecksPassed),
@@ -542,6 +547,70 @@ impl Daemon {
             }
             None => None,
         })
+    }
+
+    /// A rerun consumes one failed job. Allow CI to advance once the same workflow
+    /// reports its replacement, even if a push and pull_request share a check name.
+    fn await_ci_rerun(&self, record: &IssueRecord, checks: &[Check]) -> Result<bool, DaemonError> {
+        let Some(request) = &record.ci_rerun else {
+            return Ok(false);
+        };
+        let save = |dispatch: Option<Dispatch>| {
+            self.update_issue(record.key(), |r| {
+                r.ci_rerun = dispatch.map(|dispatch| crate::issues::CiRerun {
+                    job: request.job,
+                    dispatch,
+                });
+            })
+        };
+        if let Dispatch::Sent { run, name } = &request.dispatch {
+            if !checks.iter().any(|c| {
+                &c.name == name
+                    && c.state != CheckState::Pending
+                    && c.actions_job
+                        .is_some_and(|j| j.run == *run && j.id != request.job)
+            }) {
+                return Ok(true);
+            }
+        } else if let Some((check, job)) = checks
+            .iter()
+            .filter(|c| c.state == CheckState::Failure)
+            .find_map(|c| {
+                c.actions_job
+                    .filter(|job| job.id == request.job)
+                    .map(|job| (c, job))
+            })
+        {
+            if request.dispatch == Dispatch::Sending {
+                return Err(DaemonError::Launch(format!(
+                    "Delivery of the rerun request for Actions job {} is unconfirmed; inspect its run before retrying",
+                    job.id
+                )));
+            }
+            // Claim before POST so restart or a lost response cannot repeat a mutation.
+            save(Some(Dispatch::Sending))?;
+            if let Err(error) = self.github()?.rerun_job(job.id) {
+                if error.status().is_some()
+                    || matches!(
+                        error,
+                        ovenspring_integrations::http::HttpError::Transient {
+                            why: Unanswered::RateLimited,
+                            ..
+                        }
+                    )
+                {
+                    save(Some(Dispatch::Pending))?;
+                }
+                return Err(error.into());
+            }
+            save(Some(Dispatch::Sent {
+                run: job.run,
+                name: check.name.clone(),
+            }))?;
+            return Ok(true);
+        }
+        save(None)?;
+        Ok(false)
     }
 
     /// Waits for the review bots, then takes in the comments left on the pull request. A bot's
@@ -916,7 +985,13 @@ fn failures(checks: &[Check]) -> Vec<String> {
     checks
         .iter()
         .filter(|c| c.state == CheckState::Failure)
-        .map(|c| format!("{} ({})", c.name, c.url.as_deref().unwrap_or("no link")))
+        .map(|c| {
+            let link = c.url.as_deref().unwrap_or("no link");
+            match c.actions_job {
+                Some(job) => format!("{} ({link}, Actions job {})", c.name, job.id),
+                None => format!("{} ({link})", c.name),
+            }
+        })
         .collect()
 }
 
@@ -1144,6 +1219,7 @@ mod tests {
 
     fn check(name: &str, state: CheckState) -> Check {
         Check {
+            actions_job: None,
             name: name.into(),
             state,
             url: None,

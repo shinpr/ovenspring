@@ -54,6 +54,20 @@ pub(crate) fn implementation_started(prior_runs: &[PriorRun]) -> bool {
 /// Source output paths in disposition order. PR comments have no check output.
 pub type Answered = Vec<Option<String>>;
 
+/// The request and its dispatch progress survive polling and daemon restarts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CiRerun {
+    pub job: u64,
+    pub dispatch: Dispatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Dispatch {
+    Pending,
+    Sending,
+    Sent { run: u64, name: String },
+}
+
 /// What the daemon keeps about an issue: the flow's state and what the daemon's own actions need.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IssueRecord {
@@ -68,6 +82,8 @@ pub struct IssueRecord {
     /// The item that last ended, for the lead's `exception`.
     pub last_item: Option<String>,
     pub pushed_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_rerun: Option<CiRerun>,
     /// When `pushed_sha` was pushed (RFC 3339).
     pub pushed_at: Option<String>,
     pub pr_url: Option<String>,
@@ -219,6 +235,7 @@ impl IssueRecord {
             outputs: BTreeMap::new(),
             last_item: None,
             pushed_sha: None,
+            ci_rerun: None,
             pushed_at: None,
             pr_url: None,
             ready_since: None,
@@ -524,6 +541,19 @@ impl Daemon {
             }
             let (state, actions) = flow::next(&record.flow, &fact, self.flow_limits());
             let from = record.flow.stage.clone();
+            if let Fact::Done {
+                step: Step::FixCi,
+                output: StepOutput::RetryCiJob(job),
+                ..
+            } = &fact
+                && from == Stage::running(Step::FixCi)
+                && state.stage == Stage::Ci
+            {
+                record.ci_rerun = Some(CiRerun {
+                    job: *job,
+                    dispatch: Dispatch::Pending,
+                });
+            }
             record.flow = state;
             if matches!(
                 (&from, &fact),
@@ -1049,7 +1079,7 @@ impl Daemon {
             format!("; these failed: {}", failed.join(", "))
         };
         Ok(format!(
-            "Make the checks pass on {key}'s branch at {at}{which}. Fix what the failed checks and their logs show."
+            "Diagnose the checks on {key}'s branch at {at}{which}."
         ))
     }
 
