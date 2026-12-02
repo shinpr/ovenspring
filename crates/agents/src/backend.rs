@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use ovenspring_core::config::{Cli, Permissions};
+use ovenspring_store::StoreError;
 use serde_json::{Value, json};
 
 use crate::guard::GuardRules;
@@ -58,7 +59,44 @@ pub struct CommandSpec {
     pub cwd: PathBuf,
     /// Written to the child's stdin and then closed; `None` passes the prompt as an argument.
     pub stdin: Option<String>,
+    /// Files to write, each with its parent directories, before the command starts.
     pub files: Vec<(PathBuf, String)>,
+    /// Symbolic links to create before the command starts, as (link, target), each left as it
+    /// is when it already names its target.
+    pub links: Vec<(PathBuf, PathBuf)>,
+}
+
+impl CommandSpec {
+    /// Writes the files and links the command expects before it starts. A link already naming its
+    /// target is left alone, and one naming another is replaced at once (made beside it, then
+    /// renamed over it), so launches sharing a working directory never see it missing.
+    pub fn write_files(&self) -> Result<(), StoreError> {
+        for (file, contents) in &self.files {
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).map_err(StoreError::io(parent))?;
+            }
+            std::fs::write(file, contents).map_err(StoreError::io(file))?;
+        }
+        for (link, target) in &self.links {
+            if std::fs::read_link(link).is_ok_and(|current| current == *target) {
+                continue;
+            }
+            if let Some(parent) = link.parent() {
+                std::fs::create_dir_all(parent).map_err(StoreError::io(parent))?;
+            }
+            let staged = link.with_file_name(format!(
+                ".{}.{}",
+                link.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&staged);
+            std::os::unix::fs::symlink(target, &staged).map_err(StoreError::io(&staged))?;
+            std::fs::rename(&staged, link).map_err(StoreError::io(link))?;
+        }
+        Ok(())
+    }
 }
 
 /// Where the user's own Codex configuration lives, so a launch can switch its parts off.
@@ -83,6 +121,7 @@ pub fn command(launch: &Launch, codex_user: &CodexUserConfig) -> CommandSpec {
         shell_quote(&rules_file.display().to_string())
     );
     let mut files = vec![(rules_file.clone(), rules_json)];
+    let mut links = Vec::new();
 
     let (program, args, stdin) = match launch.cli {
         Cli::Claude => {
@@ -126,6 +165,13 @@ pub fn command(launch: &Launch, codex_user: &CodexUserConfig) -> CommandSpec {
             env.extend(opencode_env(launch));
             ("opencode".to_string(), opencode_args(launch), None)
         }
+        Cli::Agy => {
+            let workspace = agy_workspace(launch);
+            files.extend(agy_files(launch, &rules_file, &workspace));
+            let args = agy_args(launch, &workspace);
+            links = workspace.links;
+            ("agy".to_string(), args, None)
+        }
     };
     CommandSpec {
         program,
@@ -134,7 +180,122 @@ pub fn command(launch: &Launch, codex_user: &CodexUserConfig) -> CommandSpec {
         cwd: launch.cwd.clone(),
         stdin,
         files,
+        links,
     }
+}
+
+/// Where Antigravity CLI customizations and workspace links live: `.agents/ovenspring/` in the
+/// working directory, which agy does not read as a customization root.
+const AGY_LINKS: &str = ".agents/ovenspring";
+
+/// The directories an agy launch adds to its workspace, each reached through a link inside the
+/// working directory. agy works in the lexicographically first workspace path and the state
+/// directory sorts before the worktree, so a path that extends the working directory's own keeps
+/// the worktree first.
+struct AgyWorkspace {
+    links: Vec<(PathBuf, PathBuf)>,
+    /// The `--add-dir` paths: each writable directory's link, then this launch's directory.
+    added: Vec<PathBuf>,
+    /// `.gitignore` of the links folder, which keeps it out of commits and change snapshots.
+    ignore: PathBuf,
+}
+
+fn agy_workspace(launch: &Launch) -> AgyWorkspace {
+    let folder = launch.cwd.join(AGY_LINKS);
+    let launches = launch.launch_dir.parent().unwrap_or(&launch.launch_dir);
+    let state = launches.parent().unwrap_or(launches);
+    let mut links = Vec::new();
+    let mut added = Vec::new();
+    for dir in &launch.writable {
+        // A state directory by its path in the state directory (`board/active` as
+        // `board-active`); another, such as the git directory, by its own name (`git`).
+        let name = match dir.strip_prefix(state) {
+            Ok(relative) => relative.display().to_string().replace('/', "-"),
+            Err(_) => dir
+                .file_name()
+                .map(|n| n.to_string_lossy().trim_start_matches('.').to_owned())
+                .unwrap_or_default(),
+        };
+        let link = folder.join(name);
+        links.push((link.clone(), dir.clone()));
+        added.push(link);
+    }
+    let launches_link = folder.join("launches");
+    links.push((launches_link.clone(), launches.to_path_buf()));
+    added.push(match launch.launch_dir.file_name() {
+        Some(own) => launches_link.join(own),
+        None => launches_link,
+    });
+    AgyWorkspace {
+        links,
+        added,
+        ignore: folder.join(".gitignore"),
+    }
+}
+
+/// What agy reads from the launch directory's `.agents/`: the guard hook naming this launch's
+/// rules, the repository skills the role did not select, and the allowed MCP servers as a plugin.
+fn agy_files(
+    launch: &Launch,
+    rules_file: &Path,
+    workspace: &AgyWorkspace,
+) -> Vec<(PathBuf, String)> {
+    let customizations = launch.launch_dir.join(".agents");
+    let hook = format!(
+        "{} hook --cli agy --rules {}",
+        shell_quote(&launch.ovenspring.display().to_string()),
+        shell_quote(&rules_file.display().to_string())
+    );
+    let hooks = json!({ "ovenspring-guard": { "PreToolUse": [
+        { "matcher": "*", "hooks": [ { "type": "command", "command": hook } ] }
+    ] } });
+    // By absolute directory: a name would also hide a selected skill with the same directory name.
+    let excluded: Vec<String> = launch
+        .unselected_skills
+        .iter()
+        .filter_map(|s| s.file.parent())
+        .map(|d| d.display().to_string())
+        .collect();
+    let mut files = vec![
+        (workspace.ignore.clone(), "*\n".to_owned()),
+        (customizations.join("hooks.json"), hooks.to_string()),
+        (
+            customizations.join("skills.json"),
+            json!({ "exclude": excluded }).to_string(),
+        ),
+    ];
+    if !launch.mcp.is_empty() {
+        let plugin = customizations.join("plugins/ovenspring-mcp");
+        files.push((
+            plugin.join("plugin.json"),
+            json!({ "name": "ovenspring-mcp" }).to_string(),
+        ));
+        files.push((
+            plugin.join("mcp_config.json"),
+            crate::mcp::agy_config(&launch.mcp, |name| std::env::var(name).ok()).to_string(),
+        ));
+    }
+    files
+}
+
+fn agy_args(launch: &Launch, workspace: &AgyWorkspace) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        launch.prompt.clone(),
+        "--output-format".into(),
+        "stream-json".into(),
+    ];
+    push_opt(&mut args, "--model", launch.model.as_deref());
+    push_opt(&mut args, "--effort", launch.effort.as_deref());
+    match launch.permissions {
+        Permissions::Auto => args.extend(["--mode".into(), "auto".into()]),
+        Permissions::Bypass => args.push("--dangerously-skip-permissions".into()),
+    }
+    for dir in &workspace.added {
+        args.extend(["--add-dir".into(), dir.display().to_string()]);
+    }
+    push_opt(&mut args, "--conversation", launch.resume.as_deref());
+    args
 }
 
 fn claude_args(launch: &Launch, settings_file: &Path, mcp_file: &Path) -> Vec<String> {
@@ -616,6 +777,10 @@ pub struct Outcome {
     pub message: Option<String>,
     /// Every message the agent wrote, in order.
     pub messages: Vec<String>,
+    /// The error the CLI's own output classified, for a CLI that records none in session files.
+    pub recorded: Option<RecordedError>,
+    /// The CLI said the session the launch was to continue does not exist.
+    pub conversation_missing: bool,
 }
 
 impl Outcome {
@@ -629,7 +794,14 @@ impl Outcome {
 
 pub fn read_stream(cli: Cli, output: &str) -> Outcome {
     let mut o = Outcome::default();
+    let mut agy_steps = AgySteps::default();
     for line in output.lines() {
+        if cli == Cli::Agy
+            && let Some(error) = line.strip_prefix(AGY_ERROR)
+        {
+            read_agy_error(error, &mut o);
+            continue;
+        }
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
@@ -637,11 +809,14 @@ pub fn read_stream(cli: Cli, output: &str) -> Outcome {
             Cli::Claude => read_claude_event(&v, &mut o),
             Cli::Codex => read_codex_event(&v, &mut o),
             Cli::Opencode => read_opencode_event(&v, &mut o),
+            Cli::Agy => read_agy_event(&v, &mut o, &mut agy_steps),
         }
     }
-    if cli == Cli::Codex {
+    match cli {
         // Codex counts cached input inside its input; the others count it apart.
-        o.usage.input = o.usage.input.saturating_sub(o.usage.cache_read);
+        Cli::Codex => o.usage.input = o.usage.input.saturating_sub(o.usage.cache_read),
+        Cli::Agy => agy_steps.finish(&mut o),
+        Cli::Claude | Cli::Opencode => {}
     }
     o
 }
@@ -758,17 +933,152 @@ fn read_opencode_event(v: &Value, o: &mut Outcome) {
     }
 }
 
+/// The line agy prints on stderr when a turn ends on a model or API failure, before its JSON.
+const AGY_ERROR: &str = "AGY_ERROR: ";
+
+/// What agy's steps said, kept until the stream ends: a `result` event, when one came, gives the
+/// last message and the turn's total usage in place of these.
+#[derive(Default)]
+struct AgySteps {
+    usage: Tokens,
+    /// The `text_delta`s of the last `agent_response` step, by its index.
+    response: Option<(u64, String)>,
+    finished: bool,
+}
+
+impl AgySteps {
+    fn finish(self, o: &mut Outcome) {
+        if self.finished {
+            return;
+        }
+        o.usage = self.usage;
+        if let Some((_, text)) = self.response {
+            o.said(&text);
+        }
+    }
+}
+
+fn agy_tokens(usage: &Value) -> Tokens {
+    Tokens {
+        input: u(usage, "input_tokens"),
+        output: u(usage, "output_tokens") + u(usage, "thinking_tokens"),
+        cache_read: u(usage, "cache_read_tokens"),
+        cache_write: 0,
+    }
+}
+
+fn read_agy_event(v: &Value, o: &mut Outcome, steps: &mut AgySteps) {
+    match v.get("event").and_then(Value::as_str) {
+        Some("init") => {
+            if let Some(s) = v.get("conversation_id").and_then(Value::as_str) {
+                o.session = Some(s.to_owned());
+            }
+            if let Some(model) = v.pointer("/init/model").and_then(Value::as_str) {
+                o.model = Some(model.to_owned());
+            }
+        }
+        Some("step_update") => {
+            let Some(step) = v.get("step_update") else {
+                return;
+            };
+            if let Some(usage) = step.get("usage") {
+                let t = agy_tokens(usage);
+                steps.usage.input += t.input;
+                steps.usage.output += t.output;
+                steps.usage.cache_read += t.cache_read;
+            }
+            if step.get("step_type").and_then(Value::as_str) == Some("agent_response") {
+                let index = u(step, "step_index");
+                let delta = step
+                    .get("text_delta")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                match &mut steps.response {
+                    Some((at, text)) if *at == index => text.push_str(delta),
+                    Some(_) | None => steps.response = Some((index, delta.to_owned())),
+                }
+            }
+        }
+        Some("result") => {
+            let Some(result) = v.get("result") else {
+                return;
+            };
+            steps.finished = true;
+            o.usage = result.get("usage").map_or(steps.usage, agy_tokens);
+            if let Some(response) = result.get("response").and_then(Value::as_str) {
+                o.said(response);
+            } else if let Some((_, text)) = steps.response.take() {
+                o.said(&text);
+            }
+            if result.get("status").and_then(Value::as_str) == Some("ERROR") {
+                read_agy_result_error(result, o);
+            }
+        }
+        Some(_) | None => {}
+    }
+}
+
+/// A run agy refused before or during its turn. An unknown `--conversation` is told apart only by
+/// its exact wording, so a changed wording reads as any other failure, which keeps the session.
+fn read_agy_result_error(result: &Value, o: &mut Outcome) {
+    let error = result
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let conversation = result
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !conversation.is_empty() && error == format!("conversation \"{conversation}\" not found") {
+        o.conversation_missing = true;
+    }
+    if o.error.is_none() {
+        o.error = Some(if error.is_empty() {
+            error_text(result)
+        } else {
+            error.to_owned()
+        });
+    }
+}
+
+/// agy's `AGY_ERROR` line: an overloaded provider (HTTP 503) is worth a wait; any other kind is
+/// named as agy names it.
+fn read_agy_error(line: &str, o: &mut Outcome) {
+    let v = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
+    let message = error_text_of(&v)
+        .or_else(|| {
+            v.get("short_error")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| line.to_owned());
+    let kind = if u(&v, "http_status") == 503 {
+        "server_overloaded".to_owned()
+    } else {
+        v.get("error_type")
+            .and_then(Value::as_str)
+            .unwrap_or("agy_error")
+            .to_owned()
+    };
+    o.error = Some(message.clone());
+    o.recorded = Some(RecordedError { kind, message });
+}
+
 /// An error's message: its own text, or the text nested under it. OpenCode puts a provider's
 /// message under `error.data`, beside the provider's whole response.
 fn error_text(v: &Value) -> String {
+    error_text_of(v).unwrap_or_else(|| v.to_string())
+}
+
+fn error_text_of(v: &Value) -> Option<String> {
     for key in ["error", "message", "result", "subtype", "data"] {
         match v.get(key) {
-            Some(Value::String(s)) if !s.is_empty() => return s.clone(),
-            Some(obj @ Value::Object(_)) => return error_text(obj),
+            Some(Value::String(s)) if !s.is_empty() => return Some(s.clone()),
+            Some(obj @ Value::Object(_)) => return Some(error_text(obj)),
             Some(_) | None => {}
         }
     }
-    v.to_string()
+    None
 }
 
 /// The error kinds worth relaunching after a wait.
@@ -795,7 +1105,8 @@ pub fn recorded_error(cli: Cli, session: &str, at: &SessionPlaces<'_>) -> Option
     match cli {
         Cli::Claude => claude_recorded_error(session, at.home),
         Cli::Codex => codex_recorded_error(session, at.codex_home),
-        Cli::Opencode => None,
+        // agy keeps no error the factory reads beside its stream, which carries it.
+        Cli::Opencode | Cli::Agy => None,
     }
 }
 
@@ -900,7 +1211,7 @@ pub fn read_session(cli: Cli, session: &str, outcome: &mut Outcome, at: &Session
                     cache_write: sum.cache_write + t.cache_write,
                 });
         }
-        Cli::Claude | Cli::Opencode => {}
+        Cli::Claude | Cli::Opencode | Cli::Agy => {}
     }
 }
 
@@ -969,6 +1280,16 @@ pub fn classify(
     })
 }
 
+/// Whether a resumed launch's failure means the session it was to continue is gone, so the item
+/// starts over in a new one. Claude Code, Codex and OpenCode lose a session without recording an
+/// error in it; agy keeps no session file to look in, so only its unknown-conversation error says so.
+pub fn resume_lost(cli: Cli, outcome: &Outcome, recorded: Option<&RecordedError>) -> bool {
+    match cli {
+        Cli::Claude | Cli::Codex | Cli::Opencode => recorded.is_none(),
+        Cli::Agy => outcome.conversation_missing,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1031,6 +1352,229 @@ mod tests {
         assert_eq!(
             opencode.args.last().map(String::as_str),
             Some("do the task")
+        );
+    }
+
+    #[test]
+    fn agy_continues_the_conversation_it_is_given_and_otherwise_starts_one() {
+        let mut l = launch(Cli::Agy, Permissions::Auto);
+        let first = command(&l, &CodexUserConfig::default());
+        l.resume = Some("s-7".into());
+        let resumed = command(&l, &CodexUserConfig::default());
+
+        assert!(!first.args.contains(&"--conversation".to_string()));
+        assert!(has_pair(&resumed.args, "--conversation", "s-7"));
+        assert!(has_pair(&resumed.args, "--mode", "auto"));
+        assert_eq!(resumed.stdin, None);
+    }
+
+    fn file<'a>(spec: &'a CommandSpec, path: &str) -> Option<&'a str> {
+        spec.files
+            .iter()
+            .find(|(p, _)| *p == Path::new(path))
+            .map(|(_, c)| c.as_str())
+    }
+
+    #[test]
+    fn agy_auto_requests_auto_mode_and_bypass_skips_its_checks_with_nothing_else_different() {
+        let auto = command(
+            &launch(Cli::Agy, Permissions::Auto),
+            &CodexUserConfig::default(),
+        );
+        let bypass = command(
+            &launch(Cli::Agy, Permissions::Bypass),
+            &CodexUserConfig::default(),
+        );
+
+        assert_eq!(auto.program, "agy");
+        assert_eq!(auto.stdin, None, "the prompt is an argument");
+        assert_eq!(
+            &auto.args[..4],
+            ["-p", "do the task", "--output-format", "stream-json"]
+        );
+        assert!(has_pair(&auto.args, "--model", "model-x"));
+        assert!(has_pair(&auto.args, "--effort", "high"));
+        assert!(has_pair(&auto.args, "--mode", "auto"));
+        assert!(
+            !auto
+                .args
+                .contains(&"--dangerously-skip-permissions".to_string())
+        );
+        assert!(
+            bypass
+                .args
+                .contains(&"--dangerously-skip-permissions".to_string())
+        );
+        assert!(!bypass.args.contains(&"--mode".to_string()));
+        let without = |args: &[String], drop: &[&str]| -> Vec<String> {
+            args.iter()
+                .filter(|a| !drop.contains(&a.as_str()))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            without(&auto.args, &["--mode", "auto"]),
+            without(&bypass.args, &["--dangerously-skip-permissions"])
+        );
+        assert_eq!(auto.files, bypass.files);
+        assert_eq!(auto.links, bypass.links);
+        assert_eq!(auto.cwd, PathBuf::from("/w/ACME-142"));
+        assert_eq!(
+            auto.env,
+            [(
+                "OVENSPRING_LAUNCH".to_owned(),
+                launch(Cli::Agy, Permissions::Auto).item_name
+            )]
+        );
+    }
+
+    #[test]
+    fn agy_adds_its_directories_through_links_that_keep_the_worktree_first() {
+        let mut l = launch(Cli::Agy, Permissions::Auto);
+        l.writable = vec![
+            PathBuf::from("/s/board/active"),
+            PathBuf::from("/s/outputs"),
+            PathBuf::from("/repo/.git"),
+        ];
+        let spec = command(&l, &CodexUserConfig::default());
+
+        let links = "/w/ACME-142/.agents/ovenspring";
+        assert_eq!(
+            spec.links,
+            [
+                (format!("{links}/board-active"), "/s/board/active"),
+                (format!("{links}/outputs"), "/s/outputs"),
+                (format!("{links}/git"), "/repo/.git"),
+                (format!("{links}/launches"), "/s/launches"),
+            ]
+            .map(|(l, t)| (PathBuf::from(l), PathBuf::from(t)))
+        );
+        let added: Vec<&String> = spec
+            .args
+            .windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(
+            added,
+            [
+                format!("{links}/board-active"),
+                format!("{links}/outputs"),
+                format!("{links}/git"),
+                format!("{links}/launches/x"),
+            ]
+            .iter()
+            .collect::<Vec<_>>(),
+            "the writable directories, then the launch's own directory last"
+        );
+        assert!(added.iter().all(|a| a.as_str() > "/w/ACME-142"));
+        assert_eq!(file(&spec, &format!("{links}/.gitignore")), Some("*\n"));
+    }
+
+    #[test]
+    fn agy_reads_its_hook_and_skills_from_the_launch_directory_and_servers_only_when_allowed() {
+        let mut l = launch(Cli::Agy, Permissions::Auto);
+        l.launch_dir = PathBuf::from("/s p/launches/x");
+        l.ovenspring = PathBuf::from("/b in/oven's");
+        l.unselected_skills = vec![crate::assets::RepoSkill {
+            file: PathBuf::from("/w/ACME-142/.agents/skills/deploy/SKILL.md"),
+            names: vec!["deploy".into()],
+        }];
+        let spec = command(&l, &CodexUserConfig::default());
+
+        let hooks: Value =
+            serde_json::from_str(file(&spec, "/s p/launches/x/.agents/hooks.json").unwrap())
+                .unwrap();
+        assert_eq!(
+            hooks,
+            json!({"ovenspring-guard": {"PreToolUse": [{"matcher": "*", "hooks": [{
+                "type": "command",
+                "command": "'/b in/oven'\\''s' hook --cli agy --rules '/s p/launches/x/guard.json'",
+            }]}]}})
+        );
+        assert!(file(&spec, "/s p/launches/x/guard.json").is_some());
+        let skills: Value =
+            serde_json::from_str(file(&spec, "/s p/launches/x/.agents/skills.json").unwrap())
+                .unwrap();
+        assert_eq!(
+            skills,
+            json!({"exclude": ["/w/ACME-142/.agents/skills/deploy"]})
+        );
+        assert!(
+            !spec
+                .files
+                .iter()
+                .any(|(p, _)| p.starts_with("/s p/launches/x/.agents/plugins")),
+            "no plugin when no server is allowed"
+        );
+
+        l.mcp = vec![crate::mcp::McpServer {
+            name: "docs".into(),
+            def: crate::mcp::McpDef::Http {
+                url: "https://docs.example.com/mcp".into(),
+                headers: std::collections::BTreeMap::default(),
+            },
+        }];
+        let spec = command(&l, &CodexUserConfig::default());
+        let plugin = "/s p/launches/x/.agents/plugins/ovenspring-mcp";
+        assert_eq!(
+            file(&spec, &format!("{plugin}/plugin.json")),
+            Some(r#"{"name":"ovenspring-mcp"}"#)
+        );
+        let servers: Value =
+            serde_json::from_str(file(&spec, &format!("{plugin}/mcp_config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            servers,
+            json!({"mcpServers": {"docs": {"url": "https://docs.example.com/mcp", "headers": {}}}})
+        );
+    }
+
+    #[test]
+    fn agy_excludes_manifest_skills_by_path_so_a_selected_skill_of_the_same_name_stays() {
+        let repo = tempfile::tempdir().unwrap();
+        let cwd = std::fs::canonicalize(repo.path()).unwrap();
+        for skill in [
+            ".agents/skills/alpha",
+            ".agents/skills/beta",
+            "tools/skills/alpha",
+            "tools/skills/gamma",
+        ] {
+            std::fs::create_dir_all(cwd.join(skill)).unwrap();
+            std::fs::write(cwd.join(skill).join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+        }
+        std::fs::write(
+            cwd.join(".agents/skills.json"),
+            r#"{"entries": [{"path": "tools/skills"}]}"#,
+        )
+        .unwrap();
+        let mut l = launch(Cli::Agy, Permissions::Auto);
+        l.cwd = cwd.clone();
+        l.selected_skills = vec!["alpha".into()];
+        l.unselected_skills = crate::assets::unselected_skills(&cwd, &l.selected_skills).unwrap();
+        l.unselected_skills
+            .extend(crate::assets::manifest_skills(&cwd));
+
+        let spec = command(&l, &CodexUserConfig::default());
+
+        let skills: Value =
+            serde_json::from_str(file(&spec, "/s/launches/x/.agents/skills.json").unwrap())
+                .unwrap();
+        let path = |p: &str| json!(cwd.join(p).display().to_string());
+        assert_eq!(
+            skills["exclude"],
+            json!([
+                path(".agents/skills/beta"),
+                path("tools/skills/alpha"),
+                path("tools/skills/gamma")
+            ])
+        );
+        assert!(
+            !skills["exclude"]
+                .as_array()
+                .unwrap()
+                .contains(&path(".agents/skills/alpha")),
+            "the selected skill is never excluded"
         );
     }
 
@@ -1568,6 +2112,180 @@ mod tests {
             read_stream(Cli::Opencode, opencode).messages,
             ["Planning.", "Task 1 done."]
         );
+    }
+
+    /// A run of agy 1.5.22 as captured: `init`, the user's step, an answer streamed over two
+    /// updates of one step, and the `result`.
+    const AGY_RUN: &str = r#"{"event":"init","conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","init":{"model":"gemini-4-hydrogen-low","cwd":"/w","tools":["run_command"],"permission_mode":"request-review"}}
+{"event":"step_update","step_update":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Task 1 "}}
+{"event":"step_update","step_update":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"done.","usage":{"input_tokens":10407,"output_tokens":2,"thinking_tokens":5,"cache_read_tokens":300,"total_tokens":10409}}}
+{"event":"result","result":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","status":"SUCCESS","response":"Task 1 done.","num_turns":1,"usage":{"input_tokens":20000,"output_tokens":40,"thinking_tokens":60,"cache_read_tokens":900,"total_tokens":20040}}}"#;
+
+    #[test]
+    fn an_agy_run_gives_its_conversation_model_usage_and_answer() {
+        let o = read_stream(Cli::Agy, AGY_RUN);
+
+        assert_eq!(
+            o.session.as_deref(),
+            Some("b51034ae-b927-4223-b6d8-5880d784e462")
+        );
+        assert_eq!(o.model.as_deref(), Some("gemini-4-hydrogen-low"));
+        assert_eq!(
+            o.usage,
+            Tokens {
+                input: 20000,
+                output: 100,
+                cache_read: 900,
+                cache_write: 0
+            },
+            "the result's total, thinking counted as output"
+        );
+        assert_eq!(o.cost_usd, None);
+        assert_eq!(o.message.as_deref(), Some("Task 1 done."));
+        assert_eq!(o.error, None);
+        assert_eq!(classify(true, &o, o.recorded.as_ref(), ""), None);
+    }
+
+    #[test]
+    fn an_agy_run_cut_off_before_its_result_counts_its_steps_and_last_answer() {
+        let more = r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool_call","usage":{"input_tokens":100,"output_tokens":10,"thinking_tokens":1,"cache_read_tokens":7}}}
+{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"Halfway"}}"#;
+        let stream = format!(
+            "{}\n{more}",
+            AGY_RUN.lines().take(4).collect::<Vec<_>>().join("\n")
+        );
+
+        let o = read_stream(Cli::Agy, &stream);
+
+        assert_eq!(
+            o.usage,
+            Tokens {
+                input: 10507,
+                output: 18,
+                cache_read: 307,
+                cache_write: 0
+            }
+        );
+        assert_eq!(o.message.as_deref(), Some("Halfway"));
+    }
+
+    #[test]
+    fn an_agy_error_line_names_an_overload_as_worth_a_wait_and_any_other_kind_as_it_is() {
+        let overloaded = r#"AGY_ERROR: {"error":"The model is overloaded. Please try again later.","short_error":"overloaded","http_status":503,"retryable":true,"error_id":"e-1"}"#;
+        let quota = r#"AGY_ERROR: {"short_error":"quota exhausted","error_type":"RESOURCE_EXHAUSTED","http_status":429}"#;
+
+        let o = read_stream(
+            Cli::Agy,
+            &format!("{}\n{overloaded}", AGY_RUN.lines().next().unwrap()),
+        );
+        assert_eq!(
+            o.recorded,
+            Some(RecordedError {
+                kind: "server_overloaded".into(),
+                message: "The model is overloaded. Please try again later.".into(),
+            })
+        );
+        assert_eq!(
+            classify(false, &o, o.recorded.as_ref(), ""),
+            Some(Failure::Transient(
+                "The model is overloaded. Please try again later.".into()
+            ))
+        );
+
+        let o = read_stream(Cli::Agy, quota);
+        assert_eq!(
+            o.recorded,
+            Some(RecordedError {
+                kind: "RESOURCE_EXHAUSTED".into(),
+                message: "quota exhausted".into()
+            })
+        );
+        assert_eq!(
+            classify(false, &o, o.recorded.as_ref(), ""),
+            Some(Failure::Fatal("quota exhausted".into()))
+        );
+
+        let o = read_stream(Cli::Agy, "AGY_ERROR: not json");
+        assert_eq!(
+            o.recorded.map(|r| (r.kind, r.message)),
+            Some(("agy_error".into(), "not json".into()))
+        );
+    }
+
+    #[test]
+    fn only_agys_own_wording_for_an_unknown_conversation_says_it_is_missing() {
+        let unknown = r#"{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000000","status":"ERROR","error":"conversation \"00000000-0000-0000-0000-000000000000\" not found","finished_reason":"error"}}"#;
+        let invalid_model = r#"{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"invalid model selection (--model \"no-such-model-x\" is not available)","finished_reason":"error"}}"#;
+
+        let o = read_stream(Cli::Agy, unknown);
+        assert!(o.conversation_missing);
+        assert_eq!(
+            o.error.as_deref(),
+            Some("conversation \"00000000-0000-0000-0000-000000000000\" not found")
+        );
+        assert_eq!(o.recorded, None);
+
+        let o = read_stream(Cli::Agy, invalid_model);
+        assert!(!o.conversation_missing);
+        assert_eq!(
+            o.error.as_deref(),
+            Some("invalid model selection (--model \"no-such-model-x\" is not available)")
+        );
+        assert_eq!(o.recorded, None);
+    }
+
+    #[test]
+    fn on_agy_only_an_unknown_conversation_loses_the_session_whatever_was_recorded() {
+        let overload = RecordedError {
+            kind: "server_overloaded".into(),
+            message: "overloaded".into(),
+        };
+        let missing = Outcome {
+            conversation_missing: true,
+            ..Outcome::default()
+        };
+        let failed = Outcome {
+            error: Some("invalid model selection".into()),
+            ..Outcome::default()
+        };
+
+        assert!(resume_lost(Cli::Agy, &missing, None));
+        assert!(resume_lost(Cli::Agy, &missing, Some(&overload)));
+        assert!(!resume_lost(Cli::Agy, &failed, None));
+        assert!(!resume_lost(Cli::Agy, &Outcome::default(), Some(&overload)));
+    }
+
+    #[test]
+    fn on_codex_a_resumed_failure_with_nothing_recorded_loses_the_session() {
+        let overload = RecordedError {
+            kind: "server_overloaded".into(),
+            message: "overloaded".into(),
+        };
+        let missing = Outcome {
+            conversation_missing: true,
+            ..Outcome::default()
+        };
+
+        assert!(resume_lost(Cli::Codex, &Outcome::default(), None));
+        assert!(!resume_lost(
+            Cli::Codex,
+            &Outcome::default(),
+            Some(&overload)
+        ));
+        assert!(!resume_lost(Cli::Codex, &missing, Some(&overload)));
+    }
+
+    #[test]
+    fn a_call_the_guard_denied_in_an_agy_run_that_succeeded_is_no_failure() {
+        let denied = r#"{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"run_command","tool_info":{"error":{"message":"tool call denied by pre-tool hook: agents do not push"}}}}"#;
+        let mut lines: Vec<&str> = AGY_RUN.lines().collect();
+        lines.insert(4, denied);
+
+        let o = read_stream(Cli::Agy, &lines.join("\n"));
+
+        assert_eq!(o.error, None);
+        assert_eq!(classify(true, &o, o.recorded.as_ref(), ""), None);
     }
 
     fn write(path: &Path, lines: &[Value]) {

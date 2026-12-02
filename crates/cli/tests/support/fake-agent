@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stands in for an agent CLI (installed as `claude`, `codex` and `opencode`) in integration tests.
+"""Stands in for an agent CLI (installed as `claude`, `codex`, `opencode` and `agy`) in integration tests.
 
 It records how it was launched, then does what a well-behaved agent does for its item: change
 files in the worktree (the factory commits; agents do not), write the step's output to the item's
@@ -13,7 +13,9 @@ issue (a `step@issue` key overrides `step` for that issue), each
 both, as an agent stages what it wrote), or
 `{"fail": "overloaded" | "fatal"}` to exit as the CLI does on those errors, or `{"crash": true}` to exit
 with an error and record nothing (as a CLI does when it cannot continue a session), recording the error
-in the session where the real CLI keeps it (under `home/` next to its directory), or `{"hang": true,
+in the session where the real CLI keeps it (under `home/` next to its directory; as `agy`, on an
+`AGY_ERROR:` line in its output, exiting 3), or `{"agy_result": "invalid-model" | "unknown-conversation"}`
+to end as agy does with the error `result` it prints for those (exit 1), or `{"hang": true,
 "app": bool}` to start a child process (and the worktree app) and wait to be killed or for
 `release-<issue>-<step>` next to its directory, then end without doing its work, or
 `{"leave": true, ...}` to leave a background process running when it finishes. A run's
@@ -44,7 +46,16 @@ if sys.argv[1:] == ["--version"]:
     print("1.18.20")
     sys.exit(0)
 
-prompt = sys.argv[-1] if cli == "opencode" else sys.stdin.read()
+def arg_after(flag, default=None):
+    return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else default
+
+
+if cli == "opencode":
+    prompt = sys.argv[-1]
+elif cli == "agy":
+    prompt = arg_after("-p")
+else:
+    prompt = sys.stdin.read()
 
 record_dir = os.environ.get("FAKE_AGENT_RECORD") or os.path.join(root, "records")
 os.makedirs(record_dir, exist_ok=True)
@@ -93,6 +104,27 @@ if prepare or os.path.exists(script_path):
     run = runs[min(n, len(runs) - 1)] if runs else {"status": "blocked", "output": None}
     if run.get("crash"):
         sys.exit(1)
+    if run.get("agy_result"):
+        # agy's error `result`, as captured: an invalid model names no conversation, an unknown
+        # one names the conversation it was given.
+        conversation = arg_after("--conversation", "")
+        named, error = {
+            "invalid-model": ("", 'invalid model selection (--model "no-such-model-x" is not available)'),
+            "unknown-conversation": (conversation, f'conversation "{conversation}" not found'),
+        }[run["agy_result"]]
+        print(json.dumps({"event": "result", "result": {"conversation_id": named, "status": "ERROR",
+                                                        "error": error, "finished_reason": "error"}}))
+        sys.exit(1)
+    if run.get("fail") and cli == "agy":
+        # agy keeps no session the factory reads: it names the error on an `AGY_ERROR:` line.
+        error = {
+            "overloaded": {"error": "The model is overloaded. Please try again later.",
+                           "short_error": "overloaded", "http_status": 503, "retryable": True},
+            "fatal": {"error": "Quota exhausted for this account.", "short_error": "quota exhausted",
+                      "error_type": "RESOURCE_EXHAUSTED", "http_status": 429},
+        }[run["fail"]]
+        sys.stderr.write("AGY_ERROR: " + json.dumps(error) + "\n")
+        sys.exit(3)
     if run.get("fail"):
         # The error the CLI records in its session: an overloaded provider, or the account's limit.
         kind, message = {
@@ -209,6 +241,23 @@ elif cli == "codex":
     print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": said}}))
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1000000,
                       "cached_input_tokens": 400000, "output_tokens": 100000}}))
+elif cli == "agy":
+    # agy's stream-json: the conversation in `init`, each step's own usage, the turn's total in
+    # `result`, and no cost.
+    conversation = arg_after("--conversation", "agy-conv-1")
+    step = {"input_tokens": 1200, "output_tokens": 30, "thinking_tokens": 20,
+            "cache_read_tokens": 400, "total_tokens": 1250}
+    total = {"input_tokens": 2600, "output_tokens": 70, "thinking_tokens": 30,
+             "cache_read_tokens": 900, "total_tokens": 2700}
+    print(json.dumps({"event": "init", "conversation_id": conversation,
+                      "init": {"model": arg_after("--model", "gemini-default"), "cwd": os.getcwd(),
+                               "permission_mode": "request-review"}}))
+    print(json.dumps({"event": "step_update", "step_update": {
+        "conversation_id": conversation, "step_index": 1, "state": "DONE",
+        "step_type": "agent_response", "text_delta": said, "usage": step}}))
+    print(json.dumps({"event": "result", "result": {
+        "conversation_id": conversation, "status": "SUCCESS" if done.returncode == 0 else "ERROR",
+        "response": said, "usage": total}}))
 else:
     print(json.dumps({"type": "text", "part": {"type": "text", "text": said}}))
     print(json.dumps({"type": "step_finish", "sessionID": session}))

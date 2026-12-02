@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode, useState } from 'react'
 import type { Cli, Role, RoleConfig, RoleSection, Skills } from '../../api/types.gen.ts'
-import { CLI, ROLE } from '../../lib/vocabulary.ts'
+import { AGY_LOADS, CLI, ROLE } from '../../lib/vocabulary.ts'
 import { CheckGroup, RadioGroup } from '../Choices/Choices.tsx'
 import { controlClass, Field } from '../Field/Field.tsx'
 import { type Reasons, SettingRow } from '../SettingRow/SettingRow.tsx'
@@ -17,15 +17,17 @@ const DOES: Record<Role, string> = {
 }
 
 /**
- * The effort levels a CLI takes from a fixed list: Claude Code's `--effort` levels, and the
- * levels every Codex model offers. OpenCode passes its provider's variant, which is free text.
+ * The effort levels a CLI takes from a fixed list: Claude Code's and Antigravity CLI's `--effort`
+ * levels, and the levels every Codex model offers. OpenCode passes its provider's variant, which
+ * is free text.
  */
 const EFFORTS: Partial<Record<Cli, readonly string[]>> = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['low', 'medium', 'high', 'xhigh', 'max'],
+  agy: ['low', 'medium', 'high', 'xhigh', 'max'],
 }
 
-const ALL_CLIS: readonly Cli[] = ['claude', 'codex', 'opencode']
+const ALL_CLIS: readonly Cli[] = ['claude', 'codex', 'opencode', 'agy']
 
 const MODEL_HINT: Record<Cli, ReactNode> = {
   claude: (
@@ -44,6 +46,7 @@ const MODEL_HINT: Record<Cli, ReactNode> = {
       As <code>provider/model</code>, the way OpenCode names it. Leave empty for OpenCode's default.
     </>
   ),
+  agy: <>As Antigravity CLI names it. Leave empty for Antigravity CLI's default.</>,
 }
 
 /** Each folder a CLI loads skills from, as code, joined by `word`. */
@@ -160,13 +163,13 @@ function EffortField({ draft, set }: { draft: Draft; set: (d: Partial<Draft>) =>
     <Field
       label="Effort"
       hint={
-        draft.cli === 'claude' ? (
+        draft.cli === 'codex' ? (
           <>
-            The levels Claude Code's <code>--effort</code> takes.
+            The levels every Codex model offers, as <code>model_reasoning_effort</code> takes them.
           </>
         ) : (
           <>
-            The levels every Codex model offers, as <code>model_reasoning_effort</code> takes them.
+            The levels {CLI[draft.cli]}'s <code>--effort</code> takes.
           </>
         )
       }
@@ -179,7 +182,7 @@ function EffortField({ draft, set }: { draft: Draft; set: (d: Partial<Draft>) =>
           onChange={(e) => set({ effort: e.target.value })}
         >
           <option value="">
-            {draft.cli === 'claude' ? "Claude Code's default" : "The model's default"}
+            {draft.cli === 'codex' ? "The model's default" : `${CLI[draft.cli]}'s default`}
           </option>
           {levels.map((e) => (
             <option key={e} value={e}>
@@ -220,6 +223,9 @@ export function RoleEditor({ role, config, skills, onSave, open = false }: Props
           </>
         ),
       })
+    }
+    if (cli === 'agy') {
+      said.push({ key: 'agy-loads', text: AGY_LOADS })
     }
     setNotes(said)
     setDraft((d) => ({

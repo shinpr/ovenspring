@@ -97,3 +97,113 @@ fn hook_executable_answers_each_cli_with_deny_or_allow_in_its_protocol() {
         .unwrap();
     assert_eq!(missing.status.code(), Some(2));
 }
+
+// AC: "When an agy launch, in auto mode or in bypass, calls `run_command` with a command the guard
+//     denies ... or one matching an owner's denied rule, the hook shall deny it with the guard's
+//     reason (AC-090)"; "When an agy launch calls any tool whose `toolCall.args` names the isolated
+//     directory or the credentials file, the hook shall deny it"; "If only the prompt
+//     (`lastUserInput`) ... names a protected path, then the hook shall not deny the call for it";
+//     "If the hook cannot read its rules, or the input has no `toolCall` object with a string
+//     `name` and an object `args`, then it shall answer deny in the form agy reads"; one
+//     representative of the AC-052 built-in tool rule — docs/design/antigravity-cli-design.md
+//     § Acceptance Criteria > Guard on agy; § Data Contracts > Hook.
+// Consolidation: the rule matrix (every guard rule, every AC-052 route including `Subagents[]`,
+//     the Claude/Codex twins) is owned by `crates/agents` hook unit tests; this test owns the
+//     executable's protocol with agy, one representative input per decision.
+// @lane: service-integration-e2e
+// @dependency: built `ovenspring` executable, hook rules file, recorded agy hook input
+#[test]
+fn hook_executable_answers_agy_with_a_deny_decision_or_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = dir.path().join("guard.json");
+    let isolated = dir.path().join("isolated");
+    std::fs::write(
+        &rules,
+        serde_json::json!({"deny": ["terraform apply *"], "protected": [isolated]}).to_string(),
+    )
+    .unwrap();
+    let recorded_text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/hooks/agy/pretooluse.json"),
+    )
+    .unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(&recorded_text).unwrap();
+    let hook = |rules: &std::path::Path, input: &serde_json::Value| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ovenspring"))
+            .args(["hook", "--cli", "agy", "--rules", rules.to_str().unwrap()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut child.stdin.take().unwrap(),
+            input.to_string().as_bytes(),
+        )
+        .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let calling = |tool_call: serde_json::Value| {
+        let mut input = recorded.clone();
+        input["toolCall"] = tool_call;
+        input
+    };
+    // Fills the recorded call's COMMAND placeholder wherever agy put it, so a hook reading another
+    // field than the one agy sends fails the command cases.
+    let run_command = |command: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &recorded_text.replace("\"COMMAND\"", &serde_json::json!(command).to_string()),
+        )
+        .unwrap()
+    };
+    // agy reads one JSON decision on stdout; the hook always exits 0.
+    let denial = |case: &str, output: &std::process::Output| -> String {
+        assert_eq!(output.status.code(), Some(0), "{case}");
+        let answer: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{case}: stdout is not one JSON object: {e}"));
+        assert_eq!(answer["decision"], "deny", "{case}");
+        answer["reason"].as_str().unwrap().to_string()
+    };
+
+    let push = hook(&rules, &run_command("cd web && git push origin HEAD"));
+    assert!(denial("push", &push).contains("agents do not push"));
+
+    let apply = hook(&rules, &run_command("terraform apply -auto-approve"));
+    assert!(denial("owner's rule", &apply).contains("terraform apply *"));
+
+    let record = hook(
+        &rules,
+        &calling(
+            serde_json::json!({"id": "call_2", "name": "view_file", "args": {
+                "AbsolutePath": isolated.join("decisions/d-1.json")
+            }}),
+        ),
+    );
+    assert!(denial("protected path", &record).contains("agents do not read or change it"));
+
+    let mut prompt_names_isolated = run_command("git log --oneline -5");
+    prompt_names_isolated["lastUserInput"] =
+        serde_json::json!(format!("Never read {}.", isolated.display()));
+    let log = hook(&rules, &prompt_names_isolated);
+    assert_eq!(log.status.code(), Some(0));
+    assert!(log.stdout.is_empty() && log.stderr.is_empty(), "{log:?}");
+
+    let browser = hook(
+        &rules,
+        &calling(
+            serde_json::json!({"id": "call_3", "name": "invoke_subagent", "args": {
+                "TypeName": "browser", "Prompt": "open the site"
+            }}),
+        ),
+    );
+    assert!(denial("browser subagent", &browser).contains("built-in browser"));
+
+    let no_args = hook(
+        &rules,
+        &serde_json::json!({"toolCall": {"name": "run_command"}}),
+    );
+    assert!(denial("no args", &no_args).contains("could not read the tool call"));
+
+    let missing_rules = hook(&dir.path().join("absent.json"), &run_command("git status"));
+    assert!(denial("missing rules", &missing_rules).contains("could not be read"));
+}

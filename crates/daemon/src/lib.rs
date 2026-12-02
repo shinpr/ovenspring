@@ -782,7 +782,7 @@ impl Daemon {
             (Some(why), Cli::Codex) => Err(DaemonError::Launch(format!(
                 "Codex's own configuration cannot be read, so the factory cannot keep its MCP servers out of a launch: {why}"
             ))),
-            (Some(_) | None, Cli::Claude | Cli::Codex | Cli::Opencode) => Ok(()),
+            (Some(_) | None, Cli::Claude | Cli::Codex | Cli::Opencode | Cli::Agy) => Ok(()),
         }
     }
 
@@ -805,8 +805,13 @@ impl Daemon {
             DaemonError::Launch(format!("writing skills into {}: {e}", cwd.display()))
         };
         assets::install_skills(&cwd).map_err(skills_error)?;
-        let unselected_skills =
+        let mut unselected_skills =
             assets::unselected_skills(&cwd, &role.skills).map_err(skills_error)?;
+        // agy also loads the skills a repository's own manifest adds from other folders, none of
+        // which a role can select.
+        if role.cli == Cli::Agy {
+            unselected_skills.extend(assets::manifest_skills(&cwd));
+        }
         let attempt = self.next_attempt(&name)?;
         let launch_dir = self.launch_dir(&name, attempt)?;
         let log = launch_dir.with_extension(format!("{attempt}.log"));
@@ -853,9 +858,7 @@ impl Daemon {
             resume: resume.clone(),
         };
         let spec = backend::command(&launch, &self.codex_user);
-        for (file, contents) in &spec.files {
-            fs::write(file, contents).map_err(StoreError::io(file))?;
-        }
+        spec.write_files()?;
 
         let started = self.start_process(path, &spec, &log)?;
         let pid = started.id();
@@ -986,11 +989,16 @@ impl Daemon {
         // every record of it; the issue's app runs in a group of its own and stays.
         app::stop_group(run.pid);
         let (output, outcome) = self.read_end(&run.launch);
-        let tail = last_lines(&output, 5);
-        let recorded = outcome
-            .session
-            .as_deref()
-            .and_then(|s| backend::recorded_error(run.launch.cli, s, &self.session_places()));
+        let tail = match last_lines(&output, 5) {
+            said if said.trim().is_empty() => silent_exit(run.launch.cli, exit.code),
+            said => said,
+        };
+        let recorded = outcome.recorded.clone().or_else(|| {
+            outcome
+                .session
+                .as_deref()
+                .and_then(|s| backend::recorded_error(run.launch.cli, s, &self.session_places()))
+        });
         let failure = backend::classify(exit.success, &outcome, recorded.as_ref(), &tail);
         let (usage, cost_usd) = spent(&outcome);
         records::append_launch(
@@ -1022,9 +1030,12 @@ impl Daemon {
             return Ok(());
         }
         // A session that could not be continued is not the work's failure: the item starts over
-        // in a new session, with the owner's answers among its refs. An error the CLI recorded in
-        // the session (an overload, the account's limit) is handled as any launch's.
-        if run.resumed && failure.is_some() && recorded.is_none() {
+        // in a new session, with the owner's answers among its refs. Any other error (an
+        // overload, the account's limit) is handled as any launch's.
+        if run.resumed
+            && failure.is_some()
+            && backend::resume_lost(run.launch.cli, &outcome, recorded.as_ref())
+        {
             self.store.update_item(&path, |i| {
                 i.front.status = Status::Open;
                 i.front.resume = None;
@@ -1285,6 +1296,20 @@ fn last_lines(text: &str, n: usize) -> String {
         .get(lines.len().saturating_sub(n)..)
         .unwrap_or_default()
         .join("\n")
+}
+
+/// What a launch that printed nothing leaves to tell its failure by: how its CLI ended.
+fn silent_exit(cli: Cli, code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!(
+            "{} exited with code {code} without printing anything",
+            cli.name()
+        ),
+        None => format!(
+            "{} was stopped by a signal without printing anything",
+            cli.name()
+        ),
+    }
 }
 
 fn failure_text(f: &Failure) -> String {

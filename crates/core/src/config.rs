@@ -203,6 +203,7 @@ pub enum Cli {
     Claude,
     Codex,
     Opencode,
+    Agy,
 }
 
 impl Cli {
@@ -212,6 +213,7 @@ impl Cli {
             Cli::Claude => "Claude Code",
             Cli::Codex => "Codex",
             Cli::Opencode => "OpenCode",
+            Cli::Agy => "Antigravity CLI",
         }
     }
 
@@ -219,7 +221,7 @@ impl Cli {
     pub fn skill_dirs(self) -> &'static [&'static str] {
         match self {
             Cli::Claude => &[".claude/skills"],
-            Cli::Codex => &[".agents/skills"],
+            Cli::Codex | Cli::Agy => &[".agents/skills"],
             Cli::Opencode => &[".agents/skills", ".claude/skills"],
         }
     }
@@ -842,6 +844,40 @@ owners = ["U0123456789"]
         assert!(err.contains(".claude/skills"), "{err}");
         skill(".claude/skills");
         assert!(Config::load(repo.path()).is_ok());
+    }
+
+    #[test]
+    fn every_cli_reads_back_from_its_name_with_its_skill_folders() {
+        for (cli, name, label, dirs) in [
+            (
+                Cli::Claude,
+                "claude",
+                "Claude Code",
+                &[".claude/skills"][..],
+            ),
+            (Cli::Codex, "codex", "Codex", &[".agents/skills"]),
+            (
+                Cli::Opencode,
+                "opencode",
+                "OpenCode",
+                &[".agents/skills", ".claude/skills"],
+            ),
+            (Cli::Agy, "agy", "Antigravity CLI", &[".agents/skills"]),
+        ] {
+            let text = MINIMAL.replace(
+                "[roles.lead]\ncli = \"codex\"",
+                &format!("[roles.lead]\ncli = \"{name}\""),
+            );
+            let config = Config::parse(&text, "config.toml").unwrap();
+            assert_eq!(config.roles.lead.cli, cli);
+            assert!(
+                config
+                    .to_toml()
+                    .unwrap()
+                    .contains(&format!("cli = \"{name}\""))
+            );
+            assert_eq!((cli.name(), cli.skill_dirs()), (label, dirs));
+        }
     }
 
     #[test]

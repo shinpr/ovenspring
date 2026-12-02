@@ -218,11 +218,11 @@ impl Env {
         ovenspring_store::isolated_of(&self.state())
     }
 
-    /// Installs the fake agent as `claude`, `codex` and `opencode`.
+    /// Installs the fake agent as `claude`, `codex`, `opencode` and `agy`.
     pub fn install_fake_agents(&self) {
         std::fs::create_dir_all(&self.fake_bin).unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake-agent");
-        for name in ["claude", "codex", "opencode"] {
+        for name in ["claude", "codex", "opencode", "agy"] {
             // Moved in whole, since a test can install them again while an agent starts.
             let draft = self.fake_bin.join(format!("{name}.new"));
             std::fs::copy(&source, &draft).unwrap();

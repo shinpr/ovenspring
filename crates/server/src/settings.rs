@@ -183,6 +183,7 @@ pub struct Skills {
     pub claude: CliSkills,
     pub codex: CliSkills,
     pub opencode: CliSkills,
+    pub agy: CliSkills,
 }
 
 pub(crate) fn skills(context: &Context) -> std::io::Result<Skills> {
@@ -196,6 +197,7 @@ pub(crate) fn skills(context: &Context) -> std::io::Result<Skills> {
         claude: of(Cli::Claude)?,
         codex: of(Cli::Codex)?,
         opencode: of(Cli::Opencode)?,
+        agy: of(Cli::Agy)?,
     })
 }
 

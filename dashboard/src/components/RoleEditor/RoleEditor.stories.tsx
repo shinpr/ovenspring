@@ -63,6 +63,35 @@ export const OpenCodeChosen: Story = {
   },
 }
 
+/** Choosing Antigravity CLI says what its runs load that the factory cannot keep out, offers its
+ * effort levels and the skills in .agents/skills, and the save carries agy. */
+export const AgyChosen: Story = {
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByText(/loads your own hooks/)).toBeNull()
+    await userEvent.click(canvas.getByRole('radio', { name: 'Antigravity CLI' }))
+    const notice = within(canvas.getByRole('group', { name: 'Agent' })).getByText(
+      /loads your own hooks/
+    )
+    await expect(notice).toBeVisible()
+    await expect(notice).toHaveTextContent(
+      'Note: Antigravity CLI loads your own hooks, skills, MCP servers and plugins, and its built-in skills, into every run. The factory cannot keep them out.'
+    )
+    await expect(canvas.getByText(/Found in/)).toHaveTextContent('Found in .agents/skills.')
+    await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'Effort' }), 'max')
+    await userEvent.click(canvas.getByRole('checkbox', { name: /payments-domain/ }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.onSave).toHaveBeenCalledWith({
+      role: 'lead',
+      cli: 'agy',
+      model: null,
+      effort: 'max',
+      skills: ['payments-domain'],
+      append: '',
+    })
+  },
+}
+
 export const SkillRefused: Story = {
   args: {
     role: 'reviewer',

@@ -5,7 +5,8 @@ import { Button } from '../../components/Button/Button.tsx'
 import { RadioGroup } from '../../components/Choices/Choices.tsx'
 import { ExternalLink } from '../../components/ExternalLink/ExternalLink.tsx'
 import { controlClass, Field, SecretInput } from '../../components/Field/Field.tsx'
-import { CLI } from '../../lib/vocabulary.ts'
+import { Warning } from '../../components/Warning/Warning.tsx'
+import { AGY_LOADS, CLI } from '../../lib/vocabulary.ts'
 import { MERGERS } from '../merging.ts'
 import styles from './Setup.module.css'
 
@@ -53,7 +54,7 @@ type Text = Exclude<keyof Values, 'mergeBy' | 'tracker' | 'cli'>
 
 const BLOCKS: Record<Block, string> = { github: 'GitHub', tracker: 'Issues', slack: 'Slack' }
 const BLOCK_LIST: readonly Block[] = ['github', 'tracker', 'slack']
-const CLIS = ['claude', 'codex', 'opencode'] as const
+const CLIS = ['claude', 'codex', 'opencode', 'agy'] as const
 
 /** The fields a block needs before it can be checked, with what to say when one is empty. */
 function needed(block: Block, v: Values): Array<[Text, string]> {
@@ -643,9 +644,12 @@ export function ConnectView({ manifest, origin, onCheck, onSave }: Props) {
           options={CLIS.map((c) => ({ value: c, label: <b>{CLI[c]}</b> }))}
           onChange={set('cli')}
           after={
-            attempted && values.cli === undefined ? (
-              <p className={`${styles['small']} ${styles['fail']}`}>Choose the agent.</p>
-            ) : undefined
+            <>
+              {attempted && values.cli === undefined && (
+                <p className={`${styles['small']} ${styles['fail']}`}>Choose the agent.</p>
+              )}
+              {values.cli === 'agy' && <Warning kind="Note">{AGY_LOADS}</Warning>}
+            </>
           }
         />
       </BlockSection>

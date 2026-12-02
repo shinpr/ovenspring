@@ -184,7 +184,12 @@ export const CLI: Record<Cli, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
+  agy: 'Antigravity CLI',
 }
+
+/** What an Antigravity CLI run loads beyond the factory's choices, shown wherever agy is chosen. */
+export const AGY_LOADS =
+  'Antigravity CLI loads your own hooks, skills, MCP servers and plugins, and its built-in skills, into every run. The factory cannot keep them out.'
 
 export const SCALE: Record<Scale, string> = {
   small: 'Small',
@@ -621,7 +626,9 @@ function trackerOf(fields: Fields): string | undefined {
 
 function cliOf(key: ErrorKey | undefined, fields: Fields): string | undefined {
   const named = field(fields, 'cli') ?? key?.replace(/^cli-/, '')
-  return named === 'claude' || named === 'codex' || named === 'opencode' ? CLI[named] : undefined
+  return named === 'claude' || named === 'codex' || named === 'opencode' || named === 'agy'
+    ? CLI[named]
+    : undefined
 }
 
 /** The error a line belongs to: from the server's reading of it, or its own `failure`. */
@@ -644,6 +651,7 @@ const ERROR_KEYS: readonly ErrorKey[] = [
   'cli-claude',
   'cli-codex',
   'cli-opencode',
+  'cli-agy',
   'filter',
 ]
 
@@ -701,6 +709,7 @@ function cleared(line: EventLine): string {
     case 'cli-claude':
     case 'cli-codex':
     case 'cli-opencode':
+    case 'cli-agy':
       return `${cliOf(key, line.fields) ?? 'The agent CLI'} starts again.`
     case 'filter':
       return line.fields['removed'] === true
@@ -1153,6 +1162,7 @@ export function errorName(e: ErrorNow): string {
     case 'cli-claude':
     case 'cli-codex':
     case 'cli-opencode':
+    case 'cli-agy':
       return `${cliOf(e.key, e.cli === null ? {} : { cli: e.cli }) ?? 'The agent CLI'} cannot start a run`
     case 'filter':
       return 'The issue filter fails'
@@ -1170,6 +1180,7 @@ export function errorFix(e: ErrorNow): Part[] {
     case 'cli-claude':
     case 'cli-codex':
     case 'cli-opencode':
+    case 'cli-agy':
       return ['Fix it in a terminal on this computer, as the error says.']
     case 'filter':
       return [

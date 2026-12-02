@@ -70,7 +70,7 @@ Connect has four blocks. GitHub, Issues and Slack are checked against the real s
 
 "The app is not in channel …" means the invitation in step 4 is missing.
 
-**Agents.** Choose Claude Code, Codex or OpenCode. Every role starts on that CLI, and you can give each role a different one later in Settings. The CLI runs as it is set up on this machine, so install it and sign in before you continue. Setup doesn't test it: a run that fails pauses the factory and shows the CLI's error.
+**Agents.** Choose Claude Code, Codex, OpenCode or Antigravity CLI. Every role starts on that CLI, and you can give each role a different one later in Settings. The CLI runs as it is set up on this machine, so install it and sign in before you continue. Setup doesn't test it: a run that fails pauses the factory and shows the CLI's error.
 
 ### Run the product
 
@@ -238,13 +238,13 @@ A step that fails, is blocked, or reaches a round limit you set becomes an **exc
 
 ### Agent configuration and tool access
 
-Each run uses the repository's configuration for its CLI. Your user-level skills are left out, and so are connectors that act in your name, image generation, computer use and your browser. Claude Code and Codex also leave out your plugins. OpenCode loads them as it does in your own sessions, so install there only plugins you would let run unattended.
+Each run uses the repository's configuration for its CLI. On Claude Code, Codex and OpenCode, your user-level skills are left out, and so are connectors that act in your name, image generation, computer use and your browser. Claude Code and Codex also leave out your plugins. OpenCode loads them as it does in your own sessions, so install there only plugins you would let run unattended. Antigravity CLI loads your own hooks, skills, MCP servers and plugins, and its built-in skills, into every run, and the factory cannot keep them out, so set up there only what you would let run unattended. Its image generation and built-in browser are kept out of every run.
 
-No MCP server reaches a run until you allow it, including the ones in the repository's `.mcp.json` and in your own configuration. Allow each by name under Agents in Settings. The factory finds it in the repository's `.mcp.json`, your `~/.claude.json` or your Codex configuration, and gives it to every run on every CLI. For a web product, a browser server such as chrome-devtools lets the agents look at the pages they change while they test and review them.
+No MCP server reaches a run until you allow it, including the ones in the repository's `.mcp.json` and in your own configuration. Allow each by name under Agents in Settings. The factory finds it in the repository's `.mcp.json`, your `~/.claude.json` or your Codex configuration, and gives it to every run on every CLI. Antigravity CLI runs also load the servers in your own Antigravity CLI configuration. For a web product, a browser server such as chrome-devtools lets the agents look at the pages they change while they test and review them.
 
 ### The guard
 
-On Claude Code and Codex, a hook stops an agent the factory started from:
+On Claude Code, Codex and Antigravity CLI, a hook stops an agent the factory started from:
 
 - running `git commit` or `git push` (the factory commits and pushes)
 - merging, approving, or calling the GitHub API to do either
@@ -259,7 +259,7 @@ OpenCode runs no hook. The factory sets its permissions to deny the same command
 
 By default every run uses its CLI's auto mode, which checks risky actions. When it refuses one a step needs, the lead finds another way or asks you.
 
-**Bypass** skips the permission checks of Claude Code and Codex for every run. Agents can then delete files, rewrite history in their worktree, and run any command your denied commands don't name. The guard still stops pushes, merges, approvals and your denied commands. OpenCode runs the same in either mode.
+**Bypass** skips the permission checks of Claude Code, Codex and Antigravity CLI for every run. Agents can then delete files, rewrite history in their worktree, and run any command your denied commands don't name. The guard still stops pushes, merges, approvals and your denied commands. OpenCode runs the same in either mode.
 
 ### Dashboard access
 
@@ -331,7 +331,7 @@ permissions = "auto"               # auto | bypass
 mcp = ["playwright"]
 
 [roles.lead]
-cli = "claude"                     # claude | codex | opencode
+cli = "claude"                     # claude | codex | opencode | agy
 model = "claude-opus-5-5"          # the CLI's default when unset
 effort = "high"
 skills = ["storefront-domain"]
@@ -391,7 +391,7 @@ path = ".ovenspring/knowledge"
 
 Choosing models is a cost decision. If cost matters, give the strong models to design and review, the lead first. The executor can run on a cheaper model. In my runs the price was time: implementation ran slower. If cost doesn't matter, run every role on the same strong model. If you worry that a design and its implementation share the same blind spots, give only the reviewer a different model. A change applies from the role's next run.
 
-A role can also load skills from the repository, in the folder its CLI reads (`.claude/skills` for Claude Code, `.agents/skills` for Codex, either for OpenCode), on top of the factory's skills. The factory's skills exist only in its worktrees and never enter a commit. Additional instructions are appended to the end of every prompt of the role.
+A role can also load skills from the repository, in the folder its CLI reads (`.claude/skills` for Claude Code, `.agents/skills` for Codex and Antigravity CLI, either for OpenCode), on top of the factory's skills. The factory's skills exist only in its worktrees and never enter a commit. Additional instructions are appended to the end of every prompt of the role.
 
 ## Records and downloads
 
