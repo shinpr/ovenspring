@@ -787,8 +787,8 @@ impl Daemon {
     }
 
     /// The rules the hook of a launch on `cli` in `cwd` enforces.
-    fn guard_rules(&self, cli: Cli, cwd: &Path) -> GuardRules {
-        GuardRules {
+    fn guard_rules(&self, cli: Cli, cwd: &Path) -> Result<GuardRules, DaemonError> {
+        Ok(GuardRules {
             deny: self.config.guard.deny.clone(),
             protected: vec![
                 self.store.isolated().to_path_buf(),
@@ -797,10 +797,14 @@ impl Daemon {
             // agy also starts the servers the repository configures for it, which no flag keeps
             // out; the hook refuses their calls.
             servers_not_allowed: match cli {
-                Cli::Agy => ovenspring_agents::mcp::agy_repository_servers(cwd),
+                Cli::Agy => ovenspring_agents::mcp::agy_repository_servers(cwd).map_err(|why| {
+                    DaemonError::Launch(format!(
+                        "the factory cannot tell which MCP servers this repository defines for Antigravity CLI, so it cannot keep them out of a launch: {why}"
+                    ))
+                })?,
                 Cli::Claude | Cli::Codex | Cli::Opencode => vec![],
             },
-        }
+        })
     }
 
     /// The directory a launch's files go in, made when missing.
@@ -861,7 +865,7 @@ impl Daemon {
                 .map(|d| self.store.root().join(d))
                 .chain([git_common_dir(&self.paths.repo)])
                 .collect(),
-            guard: self.guard_rules(role.cli, &cwd),
+            guard: self.guard_rules(role.cli, &cwd)?,
             opencode_v2: backend::opencode_v2(role.cli, &self.path_with_ovenspring()),
             selected_skills: role.skills.clone(),
             unselected_skills,

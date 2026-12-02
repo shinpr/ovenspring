@@ -952,8 +952,8 @@ const AGY_ERROR: &str = "AGY_ERROR: ";
 #[derive(Default)]
 struct AgySteps {
     usage: Tokens,
-    /// The `text_delta`s of the last `agent_response` step, by its index.
-    response: Option<(u64, String)>,
+    /// Each `agent_response` step's joined `text_delta`s with its index, in order.
+    responses: Vec<(u64, String)>,
     finished: bool,
 }
 
@@ -963,8 +963,8 @@ impl AgySteps {
             return;
         }
         o.usage = self.usage;
-        if let Some((_, text)) = self.response {
-            o.said(&text);
+        for (_, text) in &self.responses {
+            o.said(text);
         }
     }
 }
@@ -1004,9 +1004,9 @@ fn read_agy_event(v: &Value, o: &mut Outcome, steps: &mut AgySteps) {
                     .get("text_delta")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                match &mut steps.response {
+                match steps.responses.last_mut() {
                     Some((at, text)) if *at == index => text.push_str(delta),
-                    Some(_) | None => steps.response = Some((index, delta.to_owned())),
+                    Some(_) | None => steps.responses.push((index, delta.to_owned())),
                 }
             }
         }
@@ -1016,10 +1016,16 @@ fn read_agy_event(v: &Value, o: &mut Outcome, steps: &mut AgySteps) {
             };
             steps.finished = true;
             o.usage = result.get("usage").map_or(steps.usage, agy_tokens);
-            if let Some(response) = result.get("response").and_then(Value::as_str) {
-                o.said(response);
-            } else if let Some((_, text)) = steps.response.take() {
+            // `response` is the final step's text, so it takes that step's place.
+            let response = result.get("response").and_then(Value::as_str);
+            if response.is_some() {
+                steps.responses.pop();
+            }
+            for (_, text) in steps.responses.drain(..) {
                 o.said(&text);
+            }
+            if let Some(response) = response {
+                o.said(response);
             }
             if result.get("status").and_then(Value::as_str) == Some("ERROR") {
                 read_agy_result_error(result, o);
@@ -2154,6 +2160,25 @@ mod tests {
             read_stream(Cli::Opencode, opencode).messages,
             ["Planning.", "Task 1 done."]
         );
+        let agy_steps = r#"{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","text_delta":"First "}}
+{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response","text_delta":"look."}}
+{"event":"step_update","step_update":{"step_index":2,"step_type":"tool_call"}}
+{"event":"step_update","step_update":{"step_index":3,"step_type":"agent_response","text_delta":"Task 1 "}}
+{"event":"step_update","step_update":{"step_index":3,"step_type":"agent_response","text_delta":"done."}}"#;
+        let running = read_stream(Cli::Agy, agy_steps);
+        assert_eq!(running.messages, ["First look.", "Task 1 done."]);
+        assert_eq!(running.message.as_deref(), Some("Task 1 done."));
+        let agy = format!(
+            "{agy_steps}\n{}",
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"Task 1 done."}}"#
+        );
+        let finished = read_stream(Cli::Agy, &agy);
+        assert_eq!(
+            finished.messages,
+            ["First look.", "Task 1 done."],
+            "the result's response is the last message, once"
+        );
+        assert_eq!(finished.message.as_deref(), Some("Task 1 done."));
     }
 
     /// A run of agy 1.5.22 as captured: `init`, the user's step, an answer streamed over two
