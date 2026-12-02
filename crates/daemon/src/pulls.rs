@@ -182,12 +182,8 @@ impl Daemon {
             .ok_or_else(|| DaemonError::Launch("no GitHub connection is configured".into()))
     }
 
-    /// Pushes the issue branch, opens its pull request on the first push, and asks reviewers to
-    /// look again. A push that fails leaves the issue in `pushing`; reconciliation retries it.
-    ///
-    /// A base is brought in only when the push opens the pull request (the configured base it
-    /// targets) or the gate returned the issue for GitHub's conflict or out-of-date answer (the
-    /// target GitHub names). Every other push brings in only the branch's head on `origin`.
+    /// Bring in the configured base on the opening push, and the PR's target when the gate
+    /// requests a base update. Every push incorporates remote changes to the issue branch.
     pub(crate) fn push(&mut self, key: &str) -> Result<Option<Fact>, DaemonError> {
         let record = self.record_of(key)?;
         let worktree = self.worktree_of(key);
@@ -847,12 +843,8 @@ impl Daemon {
     }
 }
 
-/// The reviews an earlier batch accepted, as they read when accepted: those the record keeps, and
-/// each review in the batch an earlier release accepted (`findings`, written before findings named
-/// their change request and before the record kept reviews). A line comment GitHub listed only
-/// after its review's batch was accepted can reach a later batch, and its review's text is then
-/// in that earlier batch's findings alone. Which of those reviews requested changes is decided by
-/// the line comments that name them, as for the reviews the record keeps.
+/// Use the review text accepted with its batch, even if a line comment arrives later.
+/// Older records keep that text only in the batch findings.
 fn recorded_change_requests(
     kept: &BTreeMap<u64, Comment>,
     findings: Option<&Vec<serde_json::Value>>,
@@ -1258,7 +1250,6 @@ mod tests {
         );
     }
 
-    // AC: GH-88 (PRD AC-084): a batch with a bot's comment is a review; people's alone is not.
     #[test]
     fn a_batch_is_from_a_bot_when_any_of_its_comments_is() {
         let bot = comment(CommentKind::ReviewComment, "Escape commas.");
@@ -1292,8 +1283,6 @@ mod tests {
         )
     }
 
-    // Behavior: a line comment's Request changes review reaches the batch as context only when an
-    //     earlier batch recorded it; a linked review the acceptance never let through stays out.
     #[test]
     fn only_a_change_request_body_an_earlier_batch_accepted_is_given_as_context() {
         let body = |id: u64| Comment {
@@ -1315,9 +1304,6 @@ mod tests {
         assert_eq!(context, [body(1)]);
     }
 
-    // Behavior: a review an earlier release accepted is known by the findings it left, the review
-    //     the record keeps wins, and a line comment or a finding naming its change request is not
-    //     taken as a review.
     #[test]
     fn a_review_accepted_before_the_record_kept_reviews_is_read_from_its_findings() {
         let kept = Comment {

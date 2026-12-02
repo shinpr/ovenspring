@@ -933,6 +933,34 @@ impl PrepareOutput {
 }
 
 impl StepOutput {
+    /// The judgments of the findings handed to an author or the executor.
+    pub fn dispositions(&self) -> &[FindingDisposition] {
+        match self {
+            StepOutput::Document(d) => &d.dispositions,
+            StepOutput::Executor(e) => &e.dispositions,
+            StepOutput::Requirements(_)
+            | StepOutput::ScopeCheck(_)
+            | StepOutput::Prototype(_)
+            | StepOutput::Analysis(_)
+            | StepOutput::DocumentReview(_)
+            | StepOutput::Verifier(_)
+            | StepOutput::DesignSync(_)
+            | StepOutput::TestDesign(_)
+            | StepOutput::TestReview(_)
+            | StepOutput::Quality(_)
+            | StepOutput::CodeReview(_)
+            | StepOutput::SecurityReview(_)
+            | StepOutput::RerunCheck(_)
+            | StepOutput::AgreementsCheck(_)
+            | StepOutput::Exception(_)
+            | StepOutput::SprintPlan(_)
+            | StepOutput::Facts(_)
+            | StepOutput::SprintReview(_)
+            | StepOutput::Conversation(_)
+            | StepOutput::RunCommands(_) => &[],
+        }
+    }
+
     /// The PRD paths this output of `step` commits its issue to: every path a completed PRD output
     /// reports, in `path` or `paths`, and every `prdUpdates` path of a proceeding requirements
     /// output.

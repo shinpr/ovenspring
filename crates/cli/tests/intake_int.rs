@@ -27,15 +27,6 @@ use support::recording::{RecordingChannel, RecordingTracker};
 use support::scripts::always_passing;
 use support::{Env, daemon, daemon_timed, item as new_item};
 
-// AC: "If the command's reason contains a credential the daemon held at any moment from the
-//     command's start until its result was taken, then the system shall still drop the candidate
-//     and record its filter-dropped event, and events.jsonl shall not contain that credential, even
-//     when the credential is replaced while the command runs or before the event is recorded"
-// Behavior: while the sprint is Proposing, a gated command returns a drop reason containing secret
-//     A; Services then changes to secret B and Proposing ends -> the deferred event masks A.
-// @lane: integration
-// @dependency: Daemon::tick, Daemon::replace_services, Daemon::sprint_fact, Services::secrets,
-//     Store
 #[test]
 fn credentials_remain_masked_when_a_drop_waits_for_the_sprint_proposal_to_end() {
     let env = Env::new();
@@ -95,17 +86,6 @@ fn credentials_remain_masked_when_a_drop_waits_for_the_sprint_proposal_to_end() 
     assert!(!raw_events.contains(&secret_a));
 }
 
-// AC: "While an issue is selected (a working record exists for it, or it is in the current
-//     sprint's plan with no record of the current sprint), the system shall neither rewrite nor remove its snapshot because of
-//     tracker edits and shall not run the filter for it, with or without a filter configured"; and
-//     "If the configured filter changed, the issue left the tracker's open list (even if reopened),
-//     or its content when the result is taken differs from the content the command judged, or the
-//     issue is selected when the result arrives, then the system shall discard that result: no
-//     verdict, no publication change and no event come from it"
-// Behavior: X's gated run is taken while the plan selects X, shown by Y's command starting -> X's
-//     snapshot, open-list entry and the filter events are unchanged.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker, RecordingChannel
 #[test]
 fn selection_while_a_filter_run_is_in_flight_discards_the_result() {
     let env = Env::new();
@@ -161,12 +141,6 @@ fn selection_while_a_filter_run_is_in_flight_discards_the_result() {
     assert_no_filter_events(&env, "filter-failed");
 }
 
-// AC: "When a revised proposal leaves out an issue the earlier proposal included and no issue
-//     record exists for it, the system shall treat it as a candidate again"
-// Behavior: X is admitted, a proposal selects X, the tracker edits X, and a revised proposal leaves
-//     X out -> the command judges X's edited content and X's snapshot shows it.
-// @lane: integration
-// @dependency: Daemon::tick, Daemon::sprint_fact, Store, RecordingTracker, RecordingChannel
 #[test]
 fn a_selected_issue_left_out_of_a_revised_proposal_becomes_a_candidate_again() {
     let env = Env::new();
@@ -211,17 +185,6 @@ fn a_selected_issue_left_out_of_a_revised_proposal_becomes_a_candidate_again() {
     assert!(has_open_issue(&daemon, "ACME-131"));
 }
 
-// AC: "While an issue is selected (a working record exists for it, or it is in the current
-//     sprint's plan with no record of the current sprint), the system shall neither rewrite nor remove its snapshot because of
-//     tracker edits and shall not run the filter for it, with or without a filter configured";
-//     "While the sprint is in Proposing, the system shall neither write nor remove any snapshot";
-//     and "When the owner approves a proposal, the system shall take each issue's title and URL for
-//     its issue record, and so for its requirements request, from the snapshot the lead selected"
-// Behavior: while Proposing, the tracker edits still-open X, closes selected Z, and edits
-//     unselected Y; neither selected snapshot changes; approval uses the original snapshot title
-//     and URL for both X and Z, including X's requirements request.
-// @lane: integration
-// @dependency: Daemon::tick, Daemon::sprint_fact, Store, RecordingTracker, RecordingChannel
 #[test]
 fn a_proposal_freezes_its_selected_snapshot_and_saved_title_and_url() {
     let env = Env::new();
@@ -314,13 +277,6 @@ fn a_proposal_freezes_its_selected_snapshot_and_saved_title_and_url() {
     );
 }
 
-// AC: "While an issue is selected (a working record exists for it, or it is in the current
-//     sprint's plan with no record of the current sprint), the system shall neither rewrite nor remove its snapshot because of
-//     tracker edits and shall not run the filter for it, with or without a filter configured"
-// Behavior: the first PlanDone selects X and waits for approval; X is edited and Y becomes a
-//     candidate -> Y is judged while X is never sent to the command and keeps its snapshot.
-// @lane: integration
-// @dependency: Daemon::tick, Daemon::sprint_fact, Store, RecordingTracker
 #[test]
 fn a_selected_candidate_is_not_rejudged_while_awaiting_approval() {
     let env = Env::new();
@@ -365,14 +321,6 @@ fn a_selected_candidate_is_not_rejudged_while_awaiting_approval() {
     assert_candidate_retained(&env, &daemon, "ACME-131", &selected_snapshot);
 }
 
-// AC: "When a proposal with no issue ends and intake admitted an issue while the lead was
-//     proposing, the system shall publish that issue after the proposal ends and file a new
-//     proposal; an issue published before the proposal began shall not file another one"
-// Behavior: a candidate is admitted while the sprint is Proposing, with no snapshot before the
-//     stage ends; an empty PlanDone ends the proposal -> the next pass publishes it and files a new
-//     sprint-plan; a later empty proposal with no new admission files no duplicate.
-// @lane: integration
-// @dependency: Daemon::tick, Daemon::sprint_fact, Store, RecordingTracker
 #[test]
 fn an_issue_admitted_during_proposing_is_published_afterward_and_triggers_one_proposal() {
     let env = Env::new();
@@ -445,12 +393,6 @@ fn an_issue_admitted_during_proposing_is_published_afterward_and_triggers_one_pr
     assert_eq!(sprint_plan_filed(&env), 1);
 }
 
-// AC: issue intake PRD AC-080: an issue a person holds "is not a candidate: ... the filter command
-//     is not run on it".
-// Behavior: with a filter configured, the tracker lists ACME-130, held by a person, and ACME-131,
-//     free -> the command is run on ACME-131 alone and only ACME-131 is published.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker
 #[test]
 fn the_filter_is_never_run_on_an_issue_a_person_holds() {
     let env = Env::new();
@@ -483,13 +425,6 @@ fn the_filter_is_never_run_on_an_issue_a_person_holds() {
     assert_not_published(&env, &daemon, "ACME-130");
 }
 
-// AC: "While no filter is configured, the system shall publish every candidate without running
-//     anything"
-// Behavior: with no filter configured, one tick -> each tracker issue's snapshot equals its
-//     expected text, Daemon::open_issues lists every open key, and one tracker-issues event lists
-//     them.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker
 #[test]
 fn no_filter_poll_preserves_tracker_snapshots_and_publication_event() {
     let env = Env::new();
@@ -555,15 +490,6 @@ fn no_filter_poll_preserves_tracker_snapshots_and_publication_event() {
     assert_eq!(tracker_events[0]["open"], json!(["ACME-131", "ACME-132"]));
 }
 
-// AC: issue intake PRD AC-088 / AC-089: at the default depth (1), intake takes in the top issue of
-//     a tree and nothing under it: the filter command is not run on a sub-issue, which is not
-//     published and not open. That an unset `[tracker] depth` reads as 1 is proven by
-//     `minimal_configuration_takes_the_documented_defaults` in the config crate.
-// Behavior: with a filter configured at depth 1, the tracker lists ACME-141 (a sub-issue) and then
-//     ACME-140 (its parent) -> the command is run on ACME-140 alone and only ACME-140 is
-//     published.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker, real filter script
 #[test]
 fn at_the_default_depth_only_the_top_issue_of_a_tree_is_taken_in() {
     let env = Env::new();
@@ -582,13 +508,6 @@ fn at_the_default_depth_only_the_top_issue_of_a_tree_is_taken_in() {
     assert_eq!(last_open_event(&env), json!(["ACME-140"]));
 }
 
-// AC: issue intake PRD AC-089 "a change applies from the factory's next read of the tracker", and
-//     AC-088: at depth 2 the sub-issue is taken in instead of its parent.
-// Behavior: after ACME-140 is published at the default depth, `depth = 2` is saved in the config on
-//     the same running daemon -> ACME-140 is removed at the first tracker read after the save, and
-//     the command is run on ACME-141, which becomes the only open issue.
-// @lane: integration
-// @dependency: Daemon::reload_config, Daemon::tick, Store, RecordingTracker, real filter script
 #[test]
 fn a_saved_depth_applies_from_the_next_tracker_read_without_a_restart() {
     let env = Env::new();
@@ -620,13 +539,6 @@ fn a_saved_depth_applies_from_the_next_tracker_read_without_a_restart() {
     assert_eq!(last_open_event(&env), json!(["ACME-141"]));
 }
 
-// AC: design AC "If a read issue is held by a person, then it shall still count as a read parent
-//     for depth and exclusion, and shall itself not be a candidate."
-// Behavior: at depth 2, the tracker lists ACME-150, held by a person and with a sub-issue, and
-//     ACME-151, its sub-issue -> the command is run on ACME-151 alone, ACME-151 is published and
-//     ACME-150 is not.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker, real filter script
 #[test]
 fn a_held_parent_still_places_its_sub_issue_in_the_tree() {
     let env = Env::new();
@@ -950,14 +862,6 @@ fn sprint_plan_filed(env: &Env) -> usize {
         .count()
 }
 
-// AC: "When the owner first sets the filter or changes its command, the system shall judge every
-//     open candidate once under the new command, and until a candidate is judged publish its
-//     current content as without a filter, an issue the earlier command dropped included"
-// Behavior: command A has dropped X and admitted Y; changing to gated command B -> X is republished
-//     and Y keeps its snapshot until B judges each, B checks both once, and B's results (X admitted,
-//     Y dropped) decide the final snapshots.
-// @lane: integration
-// @dependency: Daemon::reload_config, Daemon::tick, Store, RecordingTracker
 #[test]
 fn changing_the_filter_command_rechecks_every_candidate_and_publishes_provisionally() {
     let env = Env::new();
@@ -1062,12 +966,6 @@ exit 1
     assert_no_filter_events(&env, "filter-failed");
 }
 
-// AC: "When the owner removes the filter, the system shall publish every candidate"
-// Behavior: a configured command drops a candidate -> the owner removes the command -> the
-//     publication pass restores its current snapshot and open-list entry without starting a
-//     command.
-// @lane: integration
-// @dependency: Daemon::reload_config, Daemon::tick, Store, RecordingTracker
 #[test]
 fn removing_a_filter_publishes_every_current_candidate() {
     let env = Env::new();
@@ -1111,14 +1009,6 @@ fn removing_a_filter_publishes_every_current_candidate() {
     assert_no_filter_events(&env, "filter-failed");
 }
 
-// AC: "If the configured filter changed, the issue left the tracker's open list (even if reopened),
-//     or its content when the result is taken differs from the content the command judged, or the
-//     issue is selected when the result arrives, then the system shall discard that result: no
-//     verdict, no publication change and no event come from it"
-// Behavior: command A is gated for X; the configuration changes to command B before A's result
-//     arrives -> A's result is discarded and B's judgment decides X.
-// @lane: integration
-// @dependency: Daemon::reload_config, Daemon::tick, Store, RecordingTracker
 #[test]
 fn a_result_from_a_command_changed_while_it_ran_is_discarded() {
     let env = Env::new();
@@ -1168,17 +1058,6 @@ fn a_result_from_a_command_changed_while_it_ran_is_discarded() {
     assert_no_filter_events(&env, "filter-failed");
 }
 
-// AC: "When the command drops a candidate, the system shall remove its snapshot, leave it out of
-//     Daemon::open_issues, fire no IssueOpened for it, and record one filter-dropped event with
-//     issue (key), url and reason, the reason recorded as the command wrote it except that each
-//     credential the daemon held at any moment from the command's start until its result was taken,
-//     and each value in a token format the downloads mask, is replaced by [masked]"; and AC-072
-//     "Nothing about a drop or a failure is posted to Slack or the tracker."
-// Behavior: a new candidate's command exits 2 with a plain reason -> it has no snapshot, no
-//     open-list entry and no IssueOpened, exactly one filter-dropped event holds its key, URL and
-//     reason, and nothing is sent to Slack or the tracker.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker, RecordingChannel
 #[test]
 fn a_dropped_candidate_is_removed_before_any_agent_can_read_it() {
     let env = Env::new();
@@ -1203,15 +1082,6 @@ fn a_dropped_candidate_is_removed_before_any_agent_can_read_it() {
     assert_eq!(channel.sent(), Vec::new());
 }
 
-// AC: "When the filter runs for an issue, the system shall run sh -c <filter> with the owner's
-//     checkout as working directory and write to its stdin one JSON object with exactly key, title,
-//     body, url, labels, author, and comments (each {author, body})"; and "If the command exits 0,
-//     then the system shall admit the issue"
-// Behavior: a new candidate's command records its stdin and working directory and exits 0 -> it
-//     receives the documented JSON from the repository root, and the candidate is published with
-//     one IssueOpened and one sprint-plan filing.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker
 #[test]
 fn exit_zero_admits_and_receives_the_documented_json_from_the_repository_root() {
     let env = Env::new();
@@ -1282,14 +1152,6 @@ fn exit_zero_admits_and_receives_the_documented_json_from_the_repository_root() 
     assert_no_filter_events(&env, "filter-failed");
 }
 
-// AC: "If the command's reason contains a credential the daemon held at any moment from the
-//     command's start until its result was taken, then the system shall still drop the candidate
-//     and record its filter-dropped event, and events.jsonl shall not contain that credential, even
-//     when the credential is replaced while the command runs or before the event is recorded"
-// Behavior: a candidate's command exits 2 with ordinary words around a secret held in Services ->
-//     the issue is dropped and its event masks only the secret as [masked].
-// @lane: integration
-// @dependency: Daemon::tick, Services::secrets, Store, RecordingTracker
 #[test]
 fn a_drop_reason_containing_a_held_credential_is_masked_without_changing_surrounding_text() {
     let env = Env::new();
@@ -1325,14 +1187,6 @@ fn a_drop_reason_containing_a_held_credential_is_masked_without_changing_surroun
     assert!(!raw_events.contains(&secret));
 }
 
-// AC: "If the command's reason contains a credential the daemon held at any moment from the
-//     command's start until its result was taken, then the system shall still drop the candidate
-//     and record its filter-dropped event, and events.jsonl shall not contain that credential, even
-//     when the credential is replaced while the command runs or before the event is recorded"
-// Behavior: a gated run starts with secret A, Services are replaced with B and then C, and the
-//     command exits 2 with A and B in its reason -> both are masked and the drop applies.
-// @lane: integration
-// @dependency: Daemon::tick, Daemon::replace_services, Services::secrets, Store, RecordingTracker
 #[test]
 fn credentials_replaced_while_a_filter_run_is_held_remain_masked() {
     let env = Env::new();
@@ -1390,12 +1244,6 @@ fn credentials_replaced_while_a_filter_run_is_held_remain_masked() {
     assert!(!raw_events.contains(&secret_b));
 }
 
-// AC: "When the command fails on a candidate, the system shall publish the candidate as without a
-//     filter and record one filter-failed event with issue (key) and error"
-// Behavior: a candidate's command exits 1 -> its snapshot is written, it is published, and one
-//     filter-failed event records it.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker
 #[test]
 fn a_failed_command_publishes_the_candidate_and_records_one_failure() {
     let env = Env::new();
@@ -1425,13 +1273,6 @@ fn a_failed_command_publishes_the_candidate_and_records_one_failure() {
     assert_eq!(failed[0]["error"], "exited with status 1");
 }
 
-// AC: "When a candidate's stdin JSON is identical to the one last judged by the configured command,
-//     the system shall not run the command for it again, whatever the last verdict was"
-// Behavior: two candidates receive exit 0 and exit 2; polls with identical inputs and then an edit
-//     to one candidate -> no repeated run for unchanged inputs, the earlier snapshot remains while
-//     the edit is judged, and one new run decides it.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker
 #[test]
 fn unchanged_admitted_and_dropped_inputs_run_once_and_changed_content_runs_again() {
     let env = Env::new();
@@ -1509,14 +1350,6 @@ fn unchanged_admitted_and_dropped_inputs_run_once_and_changed_content_runs_again
     assert_eq!(invocation_count(&env, "calls-132"), 1);
 }
 
-// AC: "If the configured filter changed, the issue left the tracker's open list (even if reopened),
-//     or its content when the result is taken differs from the content the command judged, or the
-//     issue is selected when the result arrives, then the system shall discard that result: no
-//     verdict, no publication change and no event come from it"
-// Behavior: a gated drop of content A is taken while the tracker shows edited content B, shown by
-//     B's command starting; restoring A then applies no drop, and a fresh run judges A.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker
 #[test]
 fn a_result_for_changed_content_is_discarded_and_the_current_content_is_judged() {
     let env = Env::new();
@@ -1586,15 +1419,6 @@ exit 0
     assert_no_filter_events(&env, "filter-dropped");
 }
 
-// AC: "While a filter is configured and a candidate is not awaiting its first judgment after a
-//     change of command (the command was already set when the daemon started, the candidate first
-//     appeared after the change, or the new command has judged it), the system shall leave the
-//     candidate's snapshot as it was until its new or changed content is judged: absent when it had
-//     none, the earlier content when it had one"
-// Behavior: a new candidate begins a gated filter run -> at each tick before its result it has no
-//     snapshot and is absent from the open list; after exit 0 it is published.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker
 #[test]
 fn a_new_steady_state_candidate_stays_unpublished_until_its_first_verdict() {
     let env = Env::new();
@@ -1623,12 +1447,6 @@ fn a_new_steady_state_candidate_stays_unpublished_until_its_first_verdict() {
     assert_no_filter_events(&env, "filter-dropped");
 }
 
-// AC: "When the tracker no longer reports an issue open, the system shall forget its verdict, so an
-//     issue reported open again is judged again"
-// Behavior: X is admitted; the tracker closes X and then reports it open again with the same
-//     content -> the command judges X a second time before X is published again.
-// @lane: integration
-// @dependency: Daemon::tick, Store, RecordingTracker
 #[test]
 fn a_closed_and_reopened_candidate_is_judged_again() {
     let env = Env::new();
@@ -1657,13 +1475,6 @@ fn a_closed_and_reopened_candidate_is_judged_again() {
     assert_eq!(invocation_count(&env, "calls"), 2);
 }
 
-// AC: "When the daemon starts, the system shall judge every open candidate once before publishing
-//     any candidate that has no snapshot"; and AC-073 "After a restart, each dropped issue is
-//     checked once more"
-// Behavior: a first daemon drops X; a new daemon over the same state and command -> X stays
-//     unpublished while the command judges it again, and the second drop keeps it out.
-// @lane: integration
-// @dependency: Daemon construction and startup tick, Store, RecordingTracker
 #[test]
 fn a_restart_rechecks_a_dropped_candidate_before_publishing_it() {
     let env = Env::new();
@@ -1704,23 +1515,11 @@ fn process_exists(pid: &str) -> bool {
     pid.parse::<u32>().is_ok_and(ovenspring_daemon::app::alive)
 }
 
-// AC: "When the daemon stops normally while a filter command runs, the system shall stop that
-//     command's process group"
-// Behavior: a gated filter spawns a child that remains alive; normal daemon stop -> both the filter
-//     and its child are gone before the filter timeout.
-// @lane: integration
-// @dependency: Daemon::stop_launches, Store, sh -c process group
 #[test]
 fn normal_daemon_stop_terminates_the_filter_process_group() {
     assert_filter_group_stops(|mut daemon| daemon.stop_launches());
 }
 
-// AC: "When the daemon stops normally or is dropped while a filter command runs, the system shall
-//     stop that command's process group"
-// Behavior: a gated filter spawns a child that remains alive; the daemon is dropped, as when a
-//     test ends or panics -> both the filter and its child are gone before the filter timeout.
-// @lane: integration
-// @dependency: Daemon drop, Store, sh -c process group
 #[test]
 fn dropping_the_daemon_terminates_the_filter_process_group() {
     assert_filter_group_stops(drop);

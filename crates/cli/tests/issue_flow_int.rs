@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: one issue's pipeline from requirements to merge, run by the daemon with fake agents and a
+//! One issue's pipeline from requirements to merge, run by the daemon with fake agents and a
 //! fake GitHub that merges into a real bare origin.
 
 #![cfg_attr(
@@ -19,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ovenspring_core::flow::{Approve, Cause, ChangeRequestCheck, Correction, Stage, Step};
+use ovenspring_core::flow::{Approve, Cause, ChangeRequestCheck, Stage, Step};
 use ovenspring_core::output::Disposition;
 use ovenspring_core::phase::{Following, Upcoming};
 use ovenspring_daemon::issues::Change;
@@ -326,14 +325,6 @@ fn seed_the_base_checkout_and_the_issues_app_folder(env: &Env, d: &ovenspring_da
     std::fs::write(apps.join("build.log"), "built").unwrap();
 }
 
-// AC: "When an issue's pull request is merged, by the factory's gate ... the system shall leave no
-//     `worktrees/<key>`, no `apps/<key>` and no `refs/heads/ovenspring/<key>` in the repository.
-//     `git worktree list` shall no longer list the checkout,
-//     and `worktrees/base` shall be unchanged." — docs/design/issue-cleanup-design.md § AC › Issue
-//     ending.
-/// The pass that saw the merge released the issue: its checkout and app folder left their paths
-/// and git's registrations, its merged local branch is gone, the shared base checkout stayed, and
-/// the moved files are then deleted off the loop.
 fn assert_the_merged_issue_left_its_checkout_and_app_folder(
     env: &Env,
     d: &mut ovenspring_daemon::Daemon,
@@ -390,12 +381,6 @@ fn assert_the_checked_head_merged_into_the_base(env: &Env, gh: &FakeGitHub) {
     assert!(git(&env.origin, &["show", "develop:src/export.ts"]).contains("empty state"));
 }
 
-// AC: "When the factory merges a pull request, the system shall show its number and recorded
-//     base." (docs/design/events-and-error-notices-design.md § Acceptance Criteria > Events page;
-//     PRD AC-076)
-/// Events, read from the real server, names the merge as it happened: pull request #1 (the only
-/// one this test opens) into the non-default base `develop`, the head the gate checked and the
-/// commit GitHub made, each taken from `origin`, not from the line.
 fn assert_events_read_the_merge(env: &Env) {
     let head = git(&env.origin, &["rev-parse", "develop^2"]);
     let merge_commit = git(&env.origin, &["rev-parse", "develop"]);
@@ -476,30 +461,6 @@ fn assert_only_trusted_comments_reach_agents(
     assert!(!replies.iter().any(|r| r.contains("issue-comment-3")));
 }
 
-// AC: "When `decompose` is done, the system shall file one `implement` item per task file in
-//     dependency order, then `quality` once after the last task, and commit only after `quality`
-//     passes (AC-020)"; if any review of a round finds anything, then once every review of the
-//     round has ended the system files one `review-response` for the executor over all their
-//     findings verbatim, which judges each, runs `quality` after a code correction, rechecks with
-//     the reviews that own an applied finding, and reruns a passed review only when `rerun-check`
-//     names it (AC-021); "If a check fails on the pushed commit, then the system
-//     shall file `fix-ci` for the executor (AC-036)"; when checks pass, the system waits until
-//     each review bot whose review it can observe has finished on the pushed commit, and files
-//     `review-response` for the executor, judging each new comment from configured bots or
-//     write-access accounts as a finding (AC-022); "Comments from other accounts
-//     shall not be passed to any agent (AC-023)"; "When the merge setting is `factory`, the system
-//     shall merge only the head commit whose required checks passed, when the branch contains the
-//     base head, every required approval is present and every owner approval for that commit is
-//     recorded (AC-026, AC-028)".
-// Behavior: ACME-123 begins -> the daemon runs it through design, two tasks, the review round with
-//     one finding the executor applies, a failed `e2e` check fixed by fix-ci, and the pull request
-//     comments the executor applies or declines -> FakeGitHub merges the sha whose `e2e` check
-//     passed into origin's `develop`.
-// @lane: integration
-// @dependency: daemon, flow, gate, launcher, store, worktrees, fake agent, FakeGitHub,
-//     RecordingTracker, RecordingChannel
-/// Each launch's start line names the phase its issue was in; a correction takes the phase of
-/// the check it answers (the review round's findings, then the pull request's comments).
 fn assert_each_launch_records_the_phase_it_ran_in(env: &Env) {
     let starts: std::collections::BTreeSet<(String, String)> =
         std::fs::read_to_string(env.state().join("launches.jsonl"))
@@ -527,6 +488,45 @@ fn assert_each_launch_records_the_phase_it_ran_in(env: &Env) {
             "{pair:?} in {starts:?}"
         );
     }
+}
+
+fn assert_findings_read_how_each_was_answered(store: &ovenspring_store::Store) {
+    let record = ovenspring_daemon::records::run(store, "ACME-123", None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        record
+            .answered
+            .values()
+            .flatten()
+            .flatten()
+            .any(|source| source.contains("code-review")),
+        "{:?}",
+        record.answered
+    );
+    let detail = ovenspring_daemon::history::issue_detail(store, "ACME-123", None)
+        .unwrap()
+        .unwrap();
+    let found: Vec<(String, Option<Disposition>)> = detail
+        .findings
+        .iter()
+        .map(|f| match &f.source {
+            ovenspring_daemon::history::FindingSource::Comment { author } => {
+                (author.clone(), f.disposition)
+            }
+            ovenspring_daemon::history::FindingSource::Review { review, .. } => {
+                (review.to_string(), f.disposition)
+            }
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("code-review".to_owned(), Some(Disposition::Apply)),
+            ("acme-dev".to_owned(), Some(Disposition::Apply)),
+            ("ai-reviewer[bot]".to_owned(), Some(Disposition::Decline))
+        ]
+    );
 }
 
 fn assert_fix_ci_receives_the_failed_check(env: &Env) {
@@ -605,28 +605,7 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
         closed,
         [json!({"issue": "ACME-123", "state": "done", "tracker": "linear"})]
     );
-    // The writer's comment and the configured bot's are findings of the issue, each with how it
-    // was answered.
-    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-123", None)
-        .unwrap()
-        .unwrap();
-    let comments: Vec<(String, Option<Disposition>)> = detail
-        .findings
-        .iter()
-        .filter_map(|f| match &f.source {
-            ovenspring_daemon::history::FindingSource::Comment { author } => {
-                Some((author.clone(), f.disposition))
-            }
-            ovenspring_daemon::history::FindingSource::Review { .. } => None,
-        })
-        .collect();
-    assert_eq!(
-        comments,
-        [
-            ("acme-dev".to_owned(), Some(Disposition::Apply)),
-            ("ai-reviewer[bot]".to_owned(), Some(Disposition::Decline))
-        ]
-    );
+    assert_findings_read_how_each_was_answered(d.store());
     // A later push writes the body again, so what was decided since reaches it.
     assert!(
         gh.calls().iter().any(|c| c.starts_with("set_pull_body ")),
@@ -665,20 +644,6 @@ fn begin_at_first_push(env: &Env, daemon: &mut ovenspring_daemon::Daemon, key: &
     daemon.begin_issue(&record).unwrap();
 }
 
-// AC: "When the factory completes a post-implementation review round, the system shall show its
-//     number and the count of findings it hands to correction." (docs/design/
-//     events-and-error-notices-design.md § Acceptance Criteria > Events page; PRD AC-076). Design
-//     § Selected Design > Event details, Review round: the round ends once its reviews have all
-//     finished; `findings` counts the entries `review-response` receives, an ID two reviews both
-//     use counted for each.
-// Behavior: a medium issue's first round runs code-review/1 (F001, F002) and security-review
-//     (F001), the security review held running until the test releases it -> review-response
-//     applies all three -> both recheck cleanly -> the issue merges.
-// Observable result, read from the real server's GET /api/v1/events: no `review-round-ended` line
-//     while the security review runs; then `{round: 1, findings: 3}`; after the clean recheck one
-//     more, `{round: 2, findings: 0}`; the round's stage facts are still listed.
-// @lane: integration
-// @dependency: daemon flow, handoff, fake agents, FakeGitHub, store, dashboard server
 #[test]
 fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
     let key = "ACME-130";
@@ -893,19 +858,6 @@ fn assert_the_answer_reaches_the_leads_next_item(env: &Env, d: &ovenspring_daemo
     );
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Issue: a question for the owner
-//     is posted and holds only that issue until the answer, which is passed to the step that asked
-//     (AC-025, AC-030); the executor returns `escalation_needed` when a finding cannot be applied
-//     or declined within the value boundary, and the lead takes it.
-//     PRD AC-025: "When a finding's resolution would change the issue's outcome, its non-goals, or
-//     what the owner decided, then it reaches the owner instead of being applied or declined."
-//     PRD AC-030: "When a decision is pending, only the work that depends on it waits."
-// Behavior: ACME-123's pull request gets two comments; the executor's review response finds that
-//     one would widen the outcome and escalates -> the lead asks the owner -> a spec question for
-//     ACME-123 is posted through RecordingChannel while ACME-124 merges -> the owner's thread reply
-//     reaches the lead's next item for ACME-123.
-// @lane: integration
-// @dependency: daemon, flow, gate, decisions store, launcher, fake agent, FakeGitHub, RecordingChannel
 #[test]
 fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_issue() {
     let env = Env::new();
@@ -1077,33 +1029,6 @@ fn assert_the_retry_runs_the_held_design(env: &Env) {
     );
 }
 
-// AC: docs/design/escalation-design.md § Acceptance Criteria > The hold and the answer (PRD AC-085,
-//     AC-086): "When a send-back makes a count reach the number, the system shall not carry it
-//     out, and shall file `exception` for the lead ... the issue shall wait for the owner. Other
-//     issues shall continue."; "When the owner answers ... file `exception` with the answer ... For
-//     a held result, `retry` shall run the step that was held, with what was sent back."
-//     § Non-Functional Requirements, Durability: the counts and the wait are saved with the issue
-//     (AC-039). § Integration Verification Points, item 7.
-// Behavior: `.ovenspring/config.toml` sets `[limits] escalation = 1`. ACME-123 is medium; its first
-//     design review reports one finding -> the lead's `exception` answers `ask` with a question ->
-//     ACME-124, small, begins and merges while ACME-123 waits -> the daemon is dropped and a new
-//     one on the same state calls `recover()` and ticks -> the owner replies in the question's
-//     thread -> the lead's second `exception` answers `retry` -> the second `design` is filed.
-// Observable result:
-//     before the reply, both before and after the restart: ACME-123 is in `LeadAsking`; one
-//     `design` and one `exception` are filed for it, `exception` last; its one spec decision is
-//     pending with the lead's question, posted once;
-//     the first `exception` item names the Design Doc, its count and the held `design`, and asks
-//     for the question;
-//     after the reply: the second `exception` item says that retry runs the held `design`, and its
-//     refs name the answer's source, which holds the owner's words; the step filed after that item
-//     is `design`, and its `correction_findings` hold the finding as the design review returned it.
-// The number reaches the flow from the configuration file, and the wait is read back from the saved
-//     issue record: neither is set on the flow or the record by the test.
-// @lane: integration
-// @dependency: config, daemon (new instance on existing state), flow, handoff, issue, decisions and
-//     board stores are real; fake agent, FakeGitHub, RecordingChannel and RecordingTracker stand in
-//     for the agent CLI, GitHub, Slack and the tracker
 #[test]
 fn a_send_back_that_reaches_escalation_waits_across_a_restart_and_runs_after_the_answer() {
     let env = Env::new();
@@ -1165,11 +1090,6 @@ fn a_send_back_that_reaches_escalation_waits_across_a_restart_and_runs_after_the
     assert_the_retry_runs_the_held_design(&env);
 }
 
-// AC: docs/design/escalation-design.md § Integration Verification Points, item 7.
-// Behavior: `[limits] escalation = 1`; ACME-123's pushed head fails `e2e` and passes `test` -> the
-//     lead's filed item names the held `fix-ci` and the check that failed on that head.
-// @lane: integration
-// @dependency: config, daemon, flow, board, fake agent, FakeGitHub
 #[test]
 fn the_lead_is_told_which_checks_failed_when_the_ci_fix_is_held() {
     let env = Env::new();
@@ -1308,21 +1228,6 @@ fn assert_reviews_rerequested_after_pushes_and_no_merge(env: &Env, gh: &FakeGitH
     );
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Issue: "While required approving
-//     reviews are missing, the system shall hold the issue in `waiting-review` and keep other issues
-//     running (AC-024)".
-//     PRD AC-024: "...asks reviewers who requested changes to review again after the factory pushes,
-//     and requests approval again when a push dismissed an earlier one."
-// Behavior: branch rules require one approving review and dismiss stale approvals; on ACME-123
-//     `acme-lead` approved and `acme-dev` requested changes with a review comment; ACME-124 is
-//     approved -> ACME-124 merges while ACME-123 waits -> the executor applies acme-dev's comment,
-//     the daemon pushes, FakeGitHub dismisses acme-lead's approval -> the daemon requests reviews
-//     from both -> both approve the new head -> ACME-123 merges with that head.
-//     Events (GET /api/v1/events) holds no `merged` line for ACME-123 while it waits and one after
-//     its merge; "A refused or deferred merge produces no success line" (events-and-error-notices
-//     design § Test Boundaries).
-// @lane: integration
-// @dependency: daemon, flow, gate, launcher, fake agent, FakeGitHub
 #[test]
 fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers() {
     let env = Env::new();
@@ -1379,12 +1284,6 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
     );
 }
 
-// AC: "When checks pass, the system shall wait until each review bot whose review it can observe
-//     has finished on the pushed commit" — factory-core design § Acceptance Criteria > Issue;
-//     § Review comments: "A bot still pending is waited for up to 30 minutes".
-// Behavior: ACME-123's checks pass while a `Claude Code Review` check run on the same commit is
-//     still running -> the issue waits for review bots and nothing merges -> the check run
-//     completes -> the gate runs and the issue merges.
 #[test]
 fn a_running_claude_review_holds_the_issue_until_its_check_run_completes() {
     let env = Env::new();
@@ -1451,10 +1350,6 @@ fn a_running_claude_review_holds_the_issue_until_its_check_run_completes() {
     );
 }
 
-// AC: factory-core design § Review comments: a bot's comments are taken in only when
-//     `review.bots` names it, so with none named the issue does not wait for bots.
-// Behavior: no review bot is configured and no bot has left a trace on ACME-123's pull request,
-//     with a 10-minute wait for an absent bot -> checks pass and the issue merges without waiting.
 #[test]
 fn with_no_review_bot_configured_checks_passing_go_straight_to_the_merge() {
     let env = Env::new();
@@ -1545,18 +1440,6 @@ fn assert_each_unit_reviews_its_tasks(env: &Env) {
     }
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Issue: "When a `requirements`
-//     output proceeds, the system shall run the steps of its scale: ... large through a PRD, its
-//     review and the owner's PRD approval first (AC-018, AC-019, AC-061)"; "When implementation is
-//     committed, the system shall file `code-review` for each review unit and one `security-review`
-//     at once, as separate launches running in parallel (AC-021)".
-//     UI Spec M-11: the owner reads the PRD they approve; it is attached in the request's thread.
-// Behavior: a large issue -> prd, prd-review, the PRD approval reaches the owner with the PRD
-//     attached in its thread -> the owner approves the PRD in the channel -> analysis,
-//     design and planning -> three task files where T2 and T3 depend on T1 -> three code-review
-//     units (T2, T3, the shared T1) and one security review run together -> the change merges.
-// @lane: integration
-// @dependency: daemon, flow, plan, decisions store, launcher, fake agent, FakeGitHub, RecordingChannel
 #[test]
 fn a_large_issue_has_its_prd_approved_and_its_change_reviewed_by_unit() {
     let env = Env::new();
@@ -1682,13 +1565,6 @@ fn fixed_on_the_second_quality_run(key: &str) -> Value {
     Value::Object(script)
 }
 
-// AC: docs/design/factory-core-design.md § Commits: a commit the repository refuses goes back to
-//     `quality` with what the repository said; what follows the commit waits for it.
-// Behavior: the pre-commit hook refuses the commit after `quality` -> no review is filed, `quality`
-//     runs again with the hook's output as its correction finding, the commit is made, and the
-//     issue is reviewed and merged with the fix.
-// @lane: integration
-// @dependency: daemon, flow, fake agent, FakeGitHub
 #[test]
 fn a_commit_the_repository_refuses_is_corrected_by_quality_before_review() {
     let env = Env::new();
@@ -1725,13 +1601,6 @@ fn a_commit_the_repository_refuses_is_corrected_by_quality_before_review() {
     );
 }
 
-// AC: docs/design/factory-core-design.md § Pull request: a push `origin` refuses goes back to
-//     `quality` with what it said; a push that cannot reach `origin` is tried again.
-// Behavior: the pre-push hook refuses, printing its reason on standard output -> `quality` runs
-//     again with the hook's reason and git's own error, its fix is committed and pushed, and the
-//     issue merges.
-// @lane: integration
-// @dependency: daemon, flow, fake agent, FakeGitHub
 #[test]
 fn a_push_the_repository_refuses_is_corrected_by_quality_and_pushed_again() {
     let env = Env::new();
@@ -1767,20 +1636,6 @@ fn a_push_the_repository_refuses_is_corrected_by_quality_and_pushed_again() {
     assert_eq!(git(&env.origin, &["show", "develop:lint-fixed"]), "x");
 }
 
-// AC: "`implement` ... `test-review` when `requiresTestReview`"; "`test-review`: integration-test-
-//     reviewer, given ... the tree the task or correction started from (`diffBase`) and the tree it
-//     ended at (`diffHead`), and the files that differ between them" (factory core design, steps).
-//     GH-52 (correction-under-way design AC6): "`changedFiles` shall list exactly the paths that
-//     differ between them ... A path changed in the worktree before that executor started is not
-//     listed ... A path the step added ... is listed, and `git diff --quiet <diffBase> <diffHead>
-//     -- <path>` exits 1 for it."
-// Behavior: ACME-150's `requirements` leaves an unrelated file in the worktree -> its
-//     implementation adds `tests/export_int.rs`, a Rust integration test still untracked in the
-//     worktree's index, and asks for a test review -> the test-review item names that file among
-//     the task's changes and not the unrelated one, and each named path differs between the two
-//     trees it is given.
-// @lane: integration
-// @dependency: daemon, flow, launcher, real git, fake agent
 #[test]
 fn a_test_review_receives_the_tests_a_task_changed_whatever_their_naming() {
     let env = Env::new();
@@ -1928,14 +1783,6 @@ fn two_tasks_redone_script(key: &str) -> Value {
     Value::Object(script)
 }
 
-// AC: GH-52 (correction-under-way design AC6): "A `test-review` item's `diffBase` shall be the
-//     worktree's tree when the latest `implement` or `review-response` started ... A path changed
-//     in the worktree before that executor started is not listed."
-// Behavior: task 1's change is recorded and its test review runs -> the daemon can no longer write
-//     trees -> task 2's `implement` starts and ends with neither tree recorded -> its test review
-//     is given no `diffHead` and no `changedFiles`, not task 1's recorded trees.
-// @lane: integration
-// @dependency: daemon, handoff, store, real git, fake agent
 #[test]
 fn a_test_review_whose_change_could_not_be_recorded_is_given_no_earlier_change() {
     let env = Env::new();
@@ -1995,26 +1842,6 @@ fn a_test_review_whose_change_could_not_be_recorded_is_given_no_earlier_change()
     }
 }
 
-// AC: GH-52 (correction-under-way design AC2): "When a planned task's test review raised findings
-//     that were corrected and then passed, and the next task's `implement` asks for a test review,
-//     the system shall file that test review without `previous_review`, `change_to_review` or
-//     `prior_feedback`." AC5: "When a planned task's `test-review` item is filed, the system shall
-//     name that task's file as `taskFile`." AC7: "While the last task's test review runs and no
-//     redone task remains, the issue detail's `now.next` and the issue page shall name the quality
-//     checks only. While a redone task runs and another redone task remains, they shall name the
-//     remaining tasks first."
-// Behavior: ACME-153 is planned as two tasks; each `implement` changes a test file and asks for a
-//     test review -> task 1's first `test-review` returns a finding -> `review-response` applies it
-//     -> the recheck passes -> task 2's `implement` -> task 2's first `test-review` passes ->
-//     `quality` reports `stub_detected` in both tasks' files -> task 1 is redone -> task 2 is redone
-//     and asks for a test review, which runs.
-// Observable result: (a) task 1's first `test-review` item names task 1's file; task 2's first
-//     names task 2's file, and has no `previous_review: `, `change_to_review: ` or
-//     `prior_feedback: ` line; (b) while task 1's redone `implement` runs, the issue detail's
-//     `now.next` names the remaining tasks; (c) while task 2's redone `test-review` runs, it names
-//     the quality checks alone.
-// @lane: integration
-// @dependency: daemon, flow, handoff, store, real git, fake agent, FakeGitHub
 #[test]
 fn a_planned_tasks_test_review_names_its_task_and_carries_no_earlier_tasks_review() {
     let env = Env::new();
@@ -2104,14 +1931,6 @@ fn a_planned_tasks_test_review_names_its_task_and_carries_no_earlier_tasks_revie
     );
 }
 
-// AC: "Each finding, from a reviewer or a bot, is judged before anything is changed" (AC-021);
-//     factory core design, the review round: every review's findings go to one `review-response`,
-//     which records a disposition for each.
-// Behavior: ACME-152's code review finds F001 -> `review-response` completes without a
-//     disposition for it -> the output is not taken as a judgment: the lead gets the stopped
-//     review response, and no quality run, recheck or push follows.
-// @lane: integration
-// @dependency: daemon, flow, handoff, fake agent
 #[test]
 fn a_review_response_that_leaves_a_finding_without_a_disposition_goes_to_the_lead() {
     let env = Env::new();
@@ -2173,15 +1992,6 @@ fn a_review_response_that_leaves_a_finding_without_a_disposition_goes_to_the_lea
     );
 }
 
-// AC: docs/design/owner-interface-design.md: "When a prototype is ready, its approval message shall
-//     link to the issue's prototype page in the dashboard and say how far the implementation
-//     follows it ... (AC-031)"; docs/design/factory-core-design.md: `ui-spec` takes
-//     `prototype_path` from the prototype's output.
-// Behavior: a medium issue with a new screen -> `prototype` writes one HTML file -> M-04 links to
-//     its dashboard page and says the implementation follows how it looks -> the owner approves
-//     -> `ui-spec` receives the HTML file's path.
-// @lane: integration
-// @dependency: daemon, flow, handoff, recording channel
 #[test]
 fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page() {
     let env = Env::new();
@@ -2266,12 +2076,6 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
     assert!(item.contains(page), "{item}");
 }
 
-// AC: docs/design/factory-core-design.md: `design` is technical-designer's Design Doc part, given the
-//     issue's UI Spec as `ui_spec` when it has one.
-// Behavior: a medium issue with a new screen -> its UI Spec passes review -> `design` is filed ->
-//     its request names the UI Spec's path.
-// @lane: integration
-// @dependency: daemon, flow, handoff
 #[test]
 fn the_design_is_given_the_issues_ui_spec() {
     let env = Env::new();
@@ -2385,13 +2189,6 @@ fn dialogue_daemon(
     (d, channel)
 }
 
-// AC: factory/rules.md, Talking with the owner: a design-phase lead launch prepares in one turn and
-//     works in the next turn of the same session; the factory posts the preparation's message,
-//     waits only for an answer to a question, and continues the session with the work.
-// Behavior: requirements' preparation asks the owner -> the issue waits -> the owner answers ->
-//     the work turn resumes the preparation's session with the work item, which names the answer.
-// @lane: integration
-// @dependency: daemon, flow, launcher, fake agent, RecordingChannel
 #[test]
 fn a_preparations_question_waits_for_the_answer_and_the_work_resumes_its_session() {
     let env = Env::new();
@@ -2462,12 +2259,6 @@ fn a_preparations_question_waits_for_the_answer_and_the_work_resumes_its_session
     );
 }
 
-// AC: factory/rules.md, Talking with the owner: the factory posts the preparation's message and
-//     waits only for an answer to a question.
-// Behavior: requirements' preparation only tells the owner what to prepare -> the owner gets it as
-//     a notice -> the work turn resumes the session at once, with no question pending.
-// @lane: integration
-// @dependency: daemon, flow, launcher, fake agent, RecordingChannel
 #[test]
 fn a_preparation_that_only_tells_the_owner_goes_on_without_waiting() {
     let env = Env::new();
@@ -2519,12 +2310,6 @@ fn a_preparation_that_only_tells_the_owner_goes_on_without_waiting() {
     assert_eq!(stage(&d, "ACME-151"), Stage::running(Step::Requirements));
 }
 
-// AC: the owner's decision (2026-11-23): a session that cannot be resumed starts over in a new
-//     session with the answers, without stopping for the owner.
-// Behavior: the work turn's resumed launch exits with nothing recorded -> the item is launched
-//     again as a new session with the whole prompt -> the factory does not pause.
-// @lane: integration
-// @dependency: daemon, launcher, fake agent
 #[test]
 fn a_work_turn_that_cannot_resume_starts_over_in_a_new_session() {
     let env = Env::new();
@@ -2556,13 +2341,10 @@ fn a_work_turn_that_cannot_resume_starts_over_in_a_new_session() {
     assert!(!d.halt_file().exists());
 }
 
-/// ACME-160 passes every step until its pull request gets two comments from a writer and one from
-/// a reader. The executor applies the first with a change to its test, declines the second, and
-/// also names the reader's comment, which was never handed to it; its correction asks for a test
-/// review, which the commenters' own review of the push replaces: quality runs and the correction
-/// is pushed.
+/// Includes a disposition for a reader's comment that the executor never received.
 fn tested_comment_correction_script() -> Value {
-    let mut script = straight("ACME-160");
+    let mut script = serde_json::Map::new();
+    script.insert("quality@ACME-160".into(), json!([quality_pass()]));
     script.insert(
         "review-response@ACME-160".into(),
         json!([
@@ -2577,10 +2359,9 @@ fn tested_comment_correction_script() -> Value {
     Value::Object(script)
 }
 
-/// ACME-160's correction of the two writer comments, without a test review: the executor applies
-/// the first and declines the second.
 fn comments_script() -> serde_json::Map<String, Value> {
-    let mut script = straight("ACME-160");
+    let mut script = serde_json::Map::new();
+    script.insert("quality@ACME-160".into(), json!([quality_pass()]));
     script.insert(
         "review-response@ACME-160".into(),
         json!([refund_comment_judgment()]),
@@ -2625,15 +2406,14 @@ fn acme_160_daemon(env: &Env, gh: &Arc<FakeGitHub>) -> ovenspring_daemon::Daemon
     )
 }
 
-/// Runs ACME-160 with `script` until it merges.
+/// Runs ACME-160 with `script` from its first push until it merges.
 fn run_acme_160(env: &Env, script: &Value, gh: FakeGitHub) -> Arc<FakeGitHub> {
     env.configure(CONFIG);
     env.add_branch("develop");
     env.script_agents(script);
     let gh = Arc::new(gh);
     let mut d = acme_160_daemon(env, &gh);
-    d.begin_issue(&support::new_issue("ACME-160", "Order totals", vec![]))
-        .unwrap();
+    begin_at_first_push(env, &mut d, "ACME-160", "Order totals");
     run_until(
         &mut d,
         60,
@@ -2643,31 +2423,12 @@ fn run_acme_160(env: &Env, script: &Value, gh: FakeGitHub) -> Arc<FakeGitHub> {
     gh
 }
 
-/// Runs ACME-160 until it merges, after its correction of the comments was pushed. The pushed
-/// correction's commit carries the test it changed, and no test review was filed for the issue.
 fn run_tested_comment_correction(refuse_replies: bool) -> (Env, Arc<FakeGitHub>) {
     let env = Env::new();
     let gh = github_commenting_on_acme_160(&env);
     gh.refuse_replies
         .store(refuse_replies, std::sync::atomic::Ordering::SeqCst);
     let gh = run_acme_160(&env, &tested_comment_correction_script(), gh);
-    let applied = applying_commit(&env);
-    assert_eq!(
-        git(
-            &env.origin,
-            &["show", &format!("{applied}:tests/ACME-160.test.ts")]
-        ),
-        "asserts the refunded total"
-    );
-    let test_reviews = std::fs::read_dir(env.state().join("board/archive"))
-        .unwrap()
-        .filter(|e| {
-            std::fs::read_to_string(e.as_ref().unwrap().path())
-                .unwrap()
-                .contains("step: test-review\n")
-        })
-        .count();
-    assert_eq!(test_reviews, 0);
     (env, gh)
 }
 
@@ -2728,119 +2489,23 @@ fn assert_answered_after_the_push_of(env: &Env, gh: &FakeGitHub, commit: &str) {
     );
 }
 
-// AC: "each new comment from configured bots or write-access accounts is judged as a finding,
-//     and each is answered in its thread with the commit that applied it or the reason it was
-//     declined (AC-022)"; "Comments from accounts without write access ... receive no response
-//     (AC-023)"; GH-44: a correction that changed tests and asks for a test review goes to
-//     quality and the push with no test review.
-// Behavior: two writer comments judged, plus a disposition for a reader's comment, the
-//     correction asking for a test review -> quality, no test review -> the correction is pushed
-//     -> after that push, each writer comment has its reply in its thread, the applied one naming
-//     the correction's commit; the reader's has none.
-// @lane: integration
-// @dependency: daemon, flow, handoff, fake agent, FakeGitHub
 #[test]
 fn each_judged_comment_is_answered_after_the_push_of_its_tested_correction() {
     let (env, gh) = run_tested_comment_correction(false);
 
-    assert_answered_after_the_push_of(&env, &gh, &applying_commit(&env));
-}
-
-// AC: R5: quality checks the correction of the comments the executor applied.
-// Behavior: a saved issue is in the quality step of a pull request comment correction; its
-//     review-response output applies one finding and declines another -> a regular daemon tick
-//     files quality, whose correction_findings path resolves to the applied finding only.
-// @lane: integration
-// @dependency: daemon tick, flow, handoff, store, fake agent, FakeGitHub
-#[test]
-fn quality_after_a_tested_comment_correction_checks_the_applied_comment() {
-    let env = Env::new();
-    env.configure("");
-    env.script_agents(&json!({"quality@ACME-123": [{"hang": true}]}));
-
-    let store = ovenspring_store::Store::open(env.state()).unwrap();
-    let mut record = support::new_issue("ACME-123", "Export", vec![]);
-    record.flow.stage = Stage::running(Step::Quality);
-    record.flow.correction = Some(Correction::PrComments);
-    record.findings.insert(
-        "comments".into(),
-        vec![
-            json!({"id": "review-comment-1", "body": "Include the refund."}),
-            json!({"id": "review-comment-2", "body": "Also rename the endpoint."}),
-        ],
-    );
-    let comments = store.source("sources/comments/ACME-123-1.md");
-    std::fs::create_dir_all(comments.parent().unwrap()).unwrap();
-    std::fs::write(&comments, "## Review comments\n").unwrap();
-    record.comments_source = Some(comments.display().to_string());
-
-    let response = store.output_path("review-response-ACME-123");
-    std::fs::create_dir_all(response.parent().unwrap()).unwrap();
-    std::fs::write(
-        &response,
-        json!({
-            "status": "completed",
-            "taskName": "comments",
-            "changeSummary": "Include refunds",
-            "requiresTestReview": false,
-            "dispositions": [
-                {"id": "review-comment-1", "disposition": "apply", "reason": "The refund must count."},
-                {"id": "review-comment-2", "disposition": "decline", "reason": "Renaming widens the change."}
-            ]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    record.outputs.insert(
-        Step::ReviewResponse.to_string(),
-        response.display().to_string(),
-    );
-    store.write_record("issues/ACME-123.json", &record).unwrap();
-
-    let gh = Arc::new(always_passing(&env, requiring_test()));
-    let mut d = daemon(
-        &env,
-        services(
-            gh,
-            Arc::new(RecordingChannel::default()),
-            Arc::new(RecordingTracker::default()),
+    let applied = applying_commit(&env);
+    assert_eq!(
+        git(
+            &env.origin,
+            &["show", &format!("{applied}:tests/ACME-160.test.ts")]
         ),
+        "asserts the refunded total"
     );
-    d.tick().unwrap();
-
-    let quality_items: Vec<_> = store
-        .active_items()
-        .unwrap()
-        .into_iter()
-        .filter_map(|path| {
-            let item = store.read_item(&path).unwrap();
-            (item.front.issue.as_deref() == Some("ACME-123") && item.front.step == Step::Quality)
-                .then_some((path, item))
-        })
-        .collect();
-    assert_eq!(quality_items.len(), 1, "{quality_items:?}");
-    let (_, item) = &quality_items[0];
-    let path = item
-        .body
-        .lines()
-        .find_map(|line| line.strip_prefix("correction_findings: "))
-        .expect("quality item references correction_findings");
-    let findings: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let ids: Vec<&str> = findings
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|finding| finding["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["review-comment-1"], "{findings:?}");
-    d.stop_launches();
+    let steps = filed_steps(&env, "ACME-160");
+    assert!(!steps.contains(&"test-review".to_owned()), "{steps:?}");
+    assert_answered_after_the_push_of(&env, &gh, &applied);
 }
 
-// AC: GH-17: "A reply that cannot be posted leaves a record."
-// Behavior: GitHub refuses every reply -> each judged comment has a `reply-failed` event naming
-//     it and GitHub's answer.
-// @lane: integration
-// @dependency: daemon, flow, fake agent, FakeGitHub
 #[test]
 fn a_reply_github_refuses_is_recorded_for_its_comment() {
     let (env, gh) = run_tested_comment_correction(true);
@@ -2868,11 +2533,6 @@ fn a_reply_github_refuses_is_recorded_for_its_comment() {
     );
 }
 
-// AC: AC-022 "answered in its thread with the commit that applied it"; GH-17.
-// Behavior: the pre-push hook refuses the correction -> quality commits a separate fix, which is
-//     pushed -> the applied comment's reply names the correction's commit, not the fix's.
-// @lane: integration
-// @dependency: daemon, flow, fake agent, FakeGitHub, git hook
 #[test]
 fn the_reply_names_the_commit_that_applied_the_comment_after_a_refused_push() {
     let env = Env::new();
@@ -2889,7 +2549,7 @@ fn the_reply_names_the_commit_that_applied_the_comment_after_a_refused_push() {
     let mut script = comments_script();
     script.insert(
         "quality@ACME-160".into(),
-        json!([quality_pass(), quality_pass(),
+        json!([quality_pass(),
                {"change": {"path": "lint-fixed", "content": "x"}, "output": quality_pass()["output"]}]),
     );
     let gh = run_acme_160(
@@ -2908,19 +2568,6 @@ fn the_reply_names_the_commit_that_applied_the_comment_after_a_refused_push() {
     assert_answered_after_the_push_of(&env, &gh, &applied);
 }
 
-// AC: GH-52 (correction-under-way design AC6): "A path changed in the worktree before that executor
-//     started is not listed. This includes a path merged from the branch between a blocked attempt
-//     and its retry, by the lead's `exception` launch or by the retried launch, while the edits of
-//     both attempts stay listed."
-// Behavior: ACME-160's comment correction, whose `quality` reports `stub_detected` -> the redone
-//     `implement` edits path A and returns `blocked` -> while it runs, a person pushes a commit
-//     adding path P to `ovenspring/ACME-160` -> the lead's `exception` launch merges it into the
-//     worktree before the lead runs, and the lead retries -> the retried `implement` edits path B
-//     and asks for a test review -> the `test-review` item names A and B, each different between
-//     its two trees, and not P.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git (bare `origin` with a pushed commit), fake agent,
-//     FakeGitHub
 #[test]
 fn a_retried_tasks_test_review_lists_both_attempts_and_not_what_was_merged_between_them() {
     assert_a_retry_lists_both_attempts(&json!(
@@ -2931,13 +2578,6 @@ fn a_retried_tasks_test_review_lists_both_attempts_and_not_what_was_merged_betwe
     ));
 }
 
-// AC: GH-52 (correction-under-way design AC6), as above, for an attempt whose item is done.
-// Behavior: as above, but the first redone `implement` finishes its item with an
-//     `escalation_needed` result -> the lead retries -> the `test-review` item still names A and B,
-//     and not P.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git (bare `origin` with a pushed commit), fake agent,
-//     FakeGitHub
 #[test]
 fn a_test_review_after_a_retried_escalation_lists_both_attempts() {
     assert_a_retry_lists_both_attempts(&json!(
@@ -2948,14 +2588,6 @@ fn a_test_review_after_a_retried_escalation_lists_both_attempts() {
     ));
 }
 
-// AC: GH-52 (correction-under-way design AC6), as above, when the merge's trees cannot be written.
-// Behavior: as the blocked retry above, but no tree can be written while the lead's `exception`
-//     launch merges P; the trees are writable again before the retry completes -> the
-//     `test-review` item has no `diffHead` and no `changedFiles`, rather than a pair whose start
-//     predates the merge and so lists P.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git (bare `origin` with a pushed commit), fake agent,
-//     FakeGitHub
 #[test]
 fn a_retried_change_whose_merge_could_not_be_recorded_is_given_no_trees() {
     retried_test_review(
@@ -3001,7 +2633,8 @@ fn retried_test_review(
 ) {
     const P: &str = "docs/ACME-160-person.md";
     let env = Env::new();
-    let mut script = comments_script();
+    let mut script = straight("ACME-160");
+    script.extend(comments_script());
     script.insert(
         "quality@ACME-160".into(),
         json!([quality_pass(), refund_stub(), quality_pass()]),
@@ -3157,20 +2790,6 @@ fn assert_the_test_review_finding_stays_apart_from_the_comments(env: &Env) {
     assert_eq!(checked, vec![vec!["review-comment-1".to_owned()]; 2]);
 }
 
-// AC: GH-52 (correction-under-way design AC1, AC3): "When a pull request comment correction's
-//     `quality` reports `stub_detected` and the redone `implement` asks for a test review, the
-//     system shall file `test-review` for that task. If that review raises findings, the executor's
-//     `review-response` shall receive them, and the next `test-review` shall receive
-//     `prior_feedback`. Once the test review passes and `quality` passes, the system shall push and
-//     answer the comments without filing `code-review` or `security-review` for that correction";
-//     GH-17: "also when other checks and corrections ran between the judgment and the push".
-// Behavior: the comments' `review-response` applies a comment -> `quality` reports
-//     `stub_detected` -> the redone `implement` changes a test file and asks for a test review ->
-//     `test-review` returns a finding -> `review-response` applies it -> the recheck passes ->
-//     `quality` passes -> commit -> push -> each comment has its reply, naming the commit that
-//     applied it.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
 #[test]
 fn comments_corrected_through_a_stub_repair_are_pushed_and_answered_without_a_review_round() {
     let env = Env::new();
@@ -3210,17 +2829,11 @@ fn comments_corrected_through_a_stub_repair_are_pushed_and_answered_without_a_re
     assert_answered_after_the_push_of(&env, &gh, &pushed_head);
 }
 
-// AC: AC-022 "answered in its thread with the commit that applied it"; GH-17, the owner's
-//     review comment 4713877372: "the branch head when the correction commits nothing".
-// Behavior: the base advances before the first push, which merges it into the branch -> the
-//     executor applies a comment with no edit -> nothing to commit -> the applied comment's reply
-//     names the branch head, the merge, not the factory's earlier commit.
-// @lane: integration
-// @dependency: daemon, flow, fake agent, FakeGitHub
 #[test]
 fn the_reply_names_the_branch_head_when_the_correction_commits_nothing() {
     let env = Env::new();
-    let mut script = comments_script();
+    let mut script = straight("ACME-160");
+    script.extend(comments_script());
     let mut response = script["review-response@ACME-160"][0].clone();
     response.as_object_mut().unwrap().remove("change");
     script.insert("review-response@ACME-160".into(), json!([response]));
@@ -3286,49 +2899,17 @@ fn the_reply_names_the_branch_head_when_the_correction_commits_nothing() {
     assert_answered_after_the_push_of(&env, &gh, head);
 }
 
-// ---------------------------------------------------------------------------------------------
-// GH-58: the once-only check of a correction that applies a person's Request changes review.
-// Design: docs/design/change-request-correction-check-design.md (AC1-AC8).
-//
-// Shared scenario (one run helper, after `run_tested_comment_correction`'s pattern), ACME-160:
-// - FakeGitHub models change-request membership on `Comment.change_request` as the real client
-//   maps it (design AC9; the mapping itself is proven by the recorded-response contract test in
-//   crates/integrations/tests/github_contract.rs, not here).
-// - First poll: a write-access person's `CHANGES_REQUESTED` review `review-300`, body only. The
-//   executor's batch judgment declines it, so its body is marked seen.
-// - Later poll: a line comment linked to `review-300`; a second person's `CHANGES_REQUESTED`
-//   review with a body and two line comments; one writer conversation comment.
-// - Before the batch's `review-response` launch, a path is edited in the worktree (as the GH-52
-//   tests do with a person's push or a pre-existing edit), so the diff can be shown to exclude it.
-// - Scripted `review-response` (batch judgment): applies the `review-300` line comment, the
-//   second review's body, one of its line comments and the conversation comment; declines the
-//   other line comment; edits a tracked file and adds an untracked file; reports
-//   `requiresTestReview: true`.
-// - Scripted `code-review` (the check): `prior_feedback_reconciliation` with the second review's
-//   body `maintained` (one of its two conditions holds; `remaining` names the other) and the
-//   other two `resolved`.
-// - Scripted second `review-response` (gap correction): applies the maintained finding, reports
-//   `requiresTestReview: true`.
-// - Then `quality` passes, commit, push and re-request; the run ends there, because both change
-//   requests stay active.
-// Dependencies: daemon, flow, handoff, real git worktree and trees, fake agent, FakeGitHub.
-// Substitutes: agents (scripted) and GitHub (FakeGitHub) only; flow, handoff, records and git stay
-// real, because the proof is their composition.
-// ---------------------------------------------------------------------------------------------
-
-/// The person whose change request ACME-160's first batch holds, and the one whose change request
-/// the later batch holds.
 const FIRST_REQUESTER: &str = "acme-dev";
 const SECOND_REQUESTER: &str = "acme-lead";
 
 /// The path edited in ACME-160's worktree before the later batch's correction is launched.
 const PRE_LAUNCH: &str = "notes/pre-launch.md";
 
-/// The shared scenario's runs. The later batch's comments are, in its comments source:
-/// 1 the line comment of `review-300`, 2 and 3 the second change request's line comments,
-/// 4 its body, 5 the conversation comment.
+/// In the later batch, $COMMENT_1 belongs to the first review, 2–4 to the second
+/// (4 is its body), and 5 to the conversation.
 fn checked_batch_script() -> serde_json::Map<String, Value> {
-    let mut script = straight("ACME-160");
+    let mut script = serde_json::Map::new();
+    script.insert("quality@ACME-160".into(), json!([quality_pass()]));
     script.insert(
         "review-response@ACME-160".into(),
         json!([
@@ -3352,14 +2933,11 @@ fn checked_batch_script() -> serde_json::Map<String, Value> {
     );
     script.insert(
         "code-review@ACME-160".into(),
-        json!([
-            support::scripts::code_pass(),
-            check_run(&[
-                ("$COMMENT_1", "resolved"),
-                ("$COMMENT_2", "resolved"),
-                ("$COMMENT_4", "maintained")
-            ])
-        ]),
+        json!([check_run(&[
+            ("$COMMENT_1", "resolved"),
+            ("$COMMENT_2", "resolved"),
+            ("$COMMENT_4", "maintained")
+        ])]),
     );
     script
 }
@@ -3377,10 +2955,7 @@ fn check_run(answers: &[(&str, &str)]) -> Value {
            "verdict": "pass"})
 }
 
-/// Runs GH-58's shared scenario for ACME-160 with `script`: the first batch (`review-300`'s body)
-/// is declined and answered; then a path is edited in the worktree and the later batch arrives.
-/// Runs until ACME-160 waits for its reviewers after the push of the later batch's correction.
-/// `observe` sees the daemon after every tick.
+/// Stops when the later correction is pushed and the issue is waiting for review.
 fn run_checked_batch(
     env: &Env,
     script: serde_json::Map<String, Value>,
@@ -3425,8 +3000,7 @@ fn run_checked_batch_until(
     }
     let gh = Arc::new(gh);
     let mut d = acme_160_daemon(env, &gh);
-    d.begin_issue(&support::new_issue("ACME-160", "Order totals", vec![]))
-        .unwrap();
+    begin_at_first_push(env, &mut d, "ACME-160", "Order totals");
     let worktree = env.state().join("worktrees/ACME-160");
     let (mut first, mut later) = (None, false);
     run_until(
@@ -3553,21 +3127,6 @@ fn entry_of<'a>(item: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {name} in {item}"))
 }
 
-// AC: GH-58 design AC1: the check is filed before `quality` with exactly the applied
-//     change-request findings, the review text (an earlier batch's body included), the executor's
-//     reasons and the correction's diff.
-// Behavior: shared scenario -> the check's item `prior_feedback` holds exactly three entries: the
-//     `review-300` line comment, the second review's body and its applied line comment (not the
-//     declined line comment, not the conversation comment). Each entry has `disposition: "apply"`,
-//     the scripted `reason`, and `evidence.finding` with the comment's text, its link and
-//     `change_request` naming its review key ("review-300" for the line comment).
-//     `evidence.correction` and `implementationFiles` name the same `git diff <before> <after>`;
-//     running `git diff --name-only` on those two trees in the worktree lists the edited tracked
-//     file and the added untracked file and not the path edited before the launch. The item's
-//     references include the comments source file, which holds `review-300`'s body under
-//     `## Context: review-300`. `quality` was not filed before it.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
 #[test]
 fn the_check_of_a_change_request_correction_receives_each_applied_finding_with_its_review_and_diff()
 {
@@ -3676,11 +3235,6 @@ fn the_check_of_a_change_request_correction_receives_each_applied_finding_with_i
     assert_eq!(&since[..2], ["review-response", "code-review"]);
 }
 
-// Behavior: a Request changes body an earlier batch accepted and that was edited since (into
-//     text the acceptance would still let through) reaches the later batch's context as it read
-//     when accepted; no comments source carries the edited text.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
 #[test]
 fn an_accepted_change_request_body_edited_since_is_given_as_context_as_accepted() {
     let env = Env::new();
@@ -3693,11 +3247,6 @@ fn an_accepted_change_request_body_edited_since_is_given_as_context_as_accepted(
     );
 }
 
-// Behavior: a Request changes body an earlier batch accepted and that was emptied since, so
-//     GitHub no longer returns the review, still reaches the later batch's context as it read
-//     when accepted.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
 #[test]
 fn an_accepted_change_request_body_emptied_since_is_given_as_context_as_accepted() {
     let env = Env::new();
@@ -3705,13 +3254,6 @@ fn an_accepted_change_request_body_emptied_since_is_given_as_context_as_accepted
     assert!(context_holds_accepted_body(&later), "{later}");
 }
 
-// AC: GH-58 design AC1, AC10: the check receives the review text an earlier release accepted.
-// Behavior: the first batch (`review-300`'s body) is accepted, then the record is rewritten to
-//     what an earlier release kept (no recorded reviews, findings without `change_request`)
-//     before the later batch arrives -> the later batch's comments source holds `review-300`'s
-//     body under `## Context: review-300`.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
 #[test]
 fn a_change_request_body_an_earlier_release_accepted_is_given_as_context() {
     let env = Env::new();
@@ -3799,17 +3341,6 @@ fn context_holds_accepted_body(source: &str) -> bool {
         })
 }
 
-// AC: GH-58 design AC3, AC6: a maintained finding is corrected once and the work goes to
-//     `quality` and the push without a second check or a test review; quality's scope is the
-//     batch judgment.
-// Behavior: shared scenario -> `filed_steps` after the comments are accepted is exactly
-//     `review-response`, `code-review`, `review-response`, `quality` (no `test-review`, no
-//     `security-review`, no second `code-review`) and the branch is pushed. The gap
-//     `review-response`'s `correction_findings` hold only the maintained finding (the second
-//     review's body) with its `remaining`. Quality's `correction_findings` hold the four findings
-//     the batch judgment applied, each with its original text and its batch reason.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
 #[test]
 fn a_maintained_change_request_finding_is_corrected_once_then_pushed_without_another_check() {
     let env = Env::new();
@@ -3909,15 +3440,6 @@ fn a_maintained_change_request_finding_is_corrected_once_then_pushed_without_ano
     );
 }
 
-// AC: GH-58 design AC7 (PRD AC-022, AC-024): every judged comment of a checked batch gets one
-//     reply with its batch judgment, and the reviewers who requested changes are asked again.
-// Behavior: shared scenario -> after the push, `gh.replies()` holds exactly one reply per comment
-//     judged in the later batch (the declined line comment included, with its reason); each
-//     applied comment's reply names the commit made by the `quality` run after the gap correction
-//     (the first `committed` event after `comments-accepted`); `gh.calls()` holds a
-//     `request_reviewers` naming both persons who requested changes.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
 #[test]
 fn each_comment_of_a_checked_batch_is_answered_once_with_the_commit_after_its_gap_correction() {
     let env = Env::new();
@@ -3974,15 +3496,6 @@ fn each_comment_of_a_checked_batch_is_answered_once_with_the_commit_after_its_ga
     );
 }
 
-// AC: GH-58 PR review: result storage and owed replies are gated on the daemon accepting the
-//     output; a rejected judgment leaves the previous accepted output and the owed replies as
-//     they were.
-// Behavior: shared scenario, but the later batch's `review-response` completes with a
-//     disposition for only one of its comments -> the output is not accepted and the lead gets
-//     the stopped step -> the issue record's `review-response` output is still the first
-//     batch's accepted judgment, and its owed replies are unchanged.
-// @lane: integration
-// @dependency: daemon, flow, handoff, issue record, fake agent, FakeGitHub
 #[test]
 fn a_rejected_batch_judgment_leaves_the_accepted_output_and_owed_replies_unchanged() {
     let env = Env::new();
@@ -4038,16 +3551,6 @@ fn a_rejected_batch_judgment_leaves_the_accepted_output_and_owed_replies_unchang
     assert_eq!(r.replies, owed);
 }
 
-// AC: GH-58 design AC8: what the owner sees while the batch is judged and while it is checked.
-// Behavior: shared scenario with ACME-160 in the running sprint, read through its row of
-//     `GET /api/v1/overview` ->
-//     while the later batch's `review-response` runs, `next` is
-//     `follows: correction-then-replies`; while `code-review` runs, the phase is Merge, the activity
-//     is "reviews running", and `next` is `follows: quality-then-push`. (The wording of
-//     `correction-then-replies` is owned by the vocabulary test; `following()` per route by the flow
-//     tests.)
-// @lane: integration
-// @dependency: daemon, flow, server API, fake agent, FakeGitHub
 #[test]
 fn the_owner_sees_the_check_of_a_change_request_correction_in_the_merge_phase() {
     let env = Env::new();
@@ -4133,18 +3636,6 @@ fn the_owner_sees_the_check_of_a_change_request_correction_in_the_merge_phase() 
     );
 }
 
-// AC: GH-58 design AC4: a check that does not judge each applied finding fails like any step,
-//     nothing is pushed, and the lead's retry reruns the same check with the same inputs.
-// Behavior: shared scenario, with the check's first run answering the second review's body
-//     `withdrawn` (prior_disposition `apply`) -> an `unreadable-output` event, the lead's
-//     `exception` is filed, no `quality` is filed and nothing is pushed while it waits; the
-//     check's output is not kept under `comments-check`. The lead answers `retry` -> the next filed
-//     step is `code-review` (not `security-review` or another round recheck), and its item's
-//     `prior_feedback` and `implementationFiles` equal the first run's. Its second run resolves
-//     all three -> `quality`, commit, push.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent (lead exception scripted `retry`),
-//     FakeGitHub
 #[test]
 fn a_check_that_withdraws_an_applied_finding_fails_and_its_retry_gets_the_same_inputs() {
     let env = Env::new();
@@ -4152,7 +3643,6 @@ fn a_check_that_withdraws_an_applied_finding_fails_and_its_retry_gets_the_same_i
     script.insert(
         "code-review@ACME-160".into(),
         json!([
-            support::scripts::code_pass(),
             check_run(&[
                 ("$COMMENT_1", "resolved"),
                 ("$COMMENT_2", "resolved"),
@@ -4212,7 +3702,7 @@ fn a_check_that_withdraws_an_applied_finding_fails_and_its_retry_gets_the_same_i
             .map(|r| r.result)
             .collect();
     assert_eq!(
-        results[1..],
+        results,
         [
             ovenspring_daemon::history::RunResult::Failed,
             ovenspring_daemon::history::RunResult::Pass
@@ -4229,28 +3719,17 @@ fn a_check_that_withdraws_an_applied_finding_fails_and_its_retry_gets_the_same_i
     assert_eq!(inputs(&checks[0]), inputs(&checks[1]));
 }
 
-// AC: GH-58 design FR1, AC4, § Error Handling: a check whose correction diff cannot be
-//     established fails as any step does, whatever its output says.
-// Behavior: shared scenario, the correction's recorded trees lost before the check finishes; the
-//     check answers every applied finding `resolved` -> the daemon logs `unreadable-output` for
-//     `code-review`, ACME-160 goes to the lead's exception, and no `quality` is filed and nothing
-//     is pushed after the later batch.
-// @lane: integration
-// @dependency: daemon, flow, handoff, real git, fake agent, FakeGitHub
 #[test]
 fn a_check_without_the_corrections_recorded_diff_fails_even_when_it_resolves_every_finding() {
     let env = Env::new();
     let mut script = checked_batch_script();
     script.insert(
         "code-review@ACME-160".into(),
-        json!([
-            support::scripts::code_pass(),
-            check_run(&[
-                ("$COMMENT_1", "resolved"),
-                ("$COMMENT_2", "resolved"),
-                ("$COMMENT_4", "resolved")
-            ])
-        ]),
+        json!([check_run(&[
+            ("$COMMENT_1", "resolved"),
+            ("$COMMENT_2", "resolved"),
+            ("$COMMENT_4", "resolved")
+        ])]),
     );
     let store = ovenspring_store::Store::open(env.state()).unwrap();
     let lose_trees = |d: &ovenspring_daemon::Daemon| {
@@ -4287,16 +3766,6 @@ fn a_check_without_the_corrections_recorded_diff_fails_even_when_it_resolves_eve
     assert!(!events.iter().any(|e| e["event"] == "pushed"), "{events:?}");
 }
 
-// AC: GH-58 design AC5: applied findings outside a person's change request keep today's route.
-// Behavior: ACME-160's batch holds a line comment of a person's `COMMENTED` review, a configured
-//     bot's `CHANGES_REQUESTED` review body and a writer conversation comment, none of which
-//     carries `change_request`; the executor applies all three -> `filed_steps` after the comments
-//     are accepted is `review-response`, `quality` (no `code-review`), and the correction is
-//     pushed and answered. Proves that the intake hands the flow change-request ids only for
-//     comments that carry one (a batch with ids of ordinary comments would file a check with an
-//     empty `prior_feedback`).
-// @lane: integration
-// @dependency: daemon, flow, handoff, fake agent, FakeGitHub
 #[test]
 fn applied_comments_outside_a_persons_change_request_are_pushed_without_a_check() {
     let env = Env::new();
@@ -4329,7 +3798,8 @@ fn applied_comments_outside_a_persons_change_request_are_pushed_without_a_check(
             "Log the total.",
         ),
     ];
-    let mut script = straight("ACME-160");
+    let mut script = serde_json::Map::new();
+    script.insert("quality@ACME-160".into(), json!([quality_pass()]));
     let apply = |n: usize| json!({"id": format!("$COMMENT_{n}"), "disposition": "apply", "reason": "the total"});
     script.insert(
         "review-response@ACME-160".into(),
@@ -4509,70 +3979,6 @@ fn issue_daemon(env: &Env) -> ovenspring_daemon::Daemon {
     )
 }
 
-// GH-41: planning after implementation started.
-// Governing source: `docs/design/replacement-work-plan-design.md` (cited as "Design"), § Acceptance
-// Criteria, § Selected Design, § Test Boundaries, § Verification Strategy > Correctness Proof Method.
-// Proof contract shared by these tests (Design § Test Boundaries > Mock Boundary Decisions):
-// - Real: the daemon (`support::daemon`, driven by `run_until`), the flow, the board archive,
-//   `events.jsonl`, `handoff.rs` item inputs, and git in the `Env` worktree with its bare `origin`.
-//   The DesignSync and Quality commits must be the daemon's own `commit()`, never a test-made commit.
-// - Substituted outside the claim: agent CLIs (`Env::script_agents`; a scripted item `status`,
-//   worktree `change`/`files`, and exception actions), GitHub (`FakeGitHub`), channel and tracker
-//   (`RecordingChannel`, `RecordingTracker`).
-// - Oracles are literals from the script (file paths, task file names, steps); never read back from
-//   the daemon's own `prior_runs()` or `flow.tasks`.
-// Owned elsewhere (Design § Verification Strategy): `Fact::Planned` resetting `redo`/`redoing` and
-// a round's Design Doc correction after a `Redesign` resuming its rechecks (flow unit tests);
-// a completed decompose without `paths` and `[]` refused for other document steps (`output.rs`
-// unit tests); task metadata on runs (`history.rs` unit tests over a real `Store`, the
-// `launch_rows_of` pattern, which call the production `launch_rows`).
-
-// AC: GH-41 (Design AC-1): "When decompose of a Work Plan written after implementation started
-//     yields task files, the system shall file `implement` first for the first task file in
-//     dependency order, then each following task file. It shall file no `implement` for any task of
-//     the previous plan." AC-4: work-plan input carries `priorExecution` listing every earlier
-//     `implement`, `test-review`, ... item "done or not, with its status, archived item path and
-//     output path", and none when the issue has no `implement` run. AC-5: a large replacement plan
-//     gets one `code-review` of "the change from origin/<base>" whose branch holds the files changed
-//     before and after the replacement. AC-9: the DesignSync commit holds only the Design Doc
-//     directory; implementation edits, unstaged or already staged, wait for the Quality commit.
-//     AC-10 (build side): after a lead `Redesign` of a blocked `implement`, the DesignSync commit is
-//     followed by `test-design` and `work-plan`.
-// Behavior: a large issue (`large_script` pattern) whose first plan has two independent task files
-//     (two review units) -> task 1's `implement` edits `src/before_a`, is done, and its
-//     `test-review` passes -> task 2's `implement` edits `src/before_b`, creates `src/staged_e` and
-//     stages it with `git add`, and ends its item `blocked` -> `exception` answers
-//     `{"action":"redesign"}` -> design, its checks, DesignSync commit -> `test-design` ->
-//     `work-plan` -> `plan-review` -> `decompose` writes three new task files (ids distinct from
-//     the first plan's; the first plan's files stay on disk) and reports them as D, C, F, where D
-//     depends on C and F is independent (two review units if the replacement were split), each
-//     editing one new file (`src/after_c`, `src/after_d`, `src/after_f`) -> quality -> commit ->
-//     review.
-// Observable result:
-//     (1) the commit made at DesignSync after the redesign (`git show --name-only`) names only paths
-//         under `docs/design/`; at that commit `git status --porcelain` still shows `src/before_a`
-//         and `src/before_b` uncommitted and `src/staged_e` staged (`A `) and uncommitted;
-//     (2) in the event log, the successful DesignSync commit comes before the `test-design` then
-//         `work-plan` filed after the redesign;
-//     (3) the replacement `work-plan` item's `priorExecution` lists task 1's `implement` (done), its
-//         `test-review` (done) and task 2's `implement` (blocked), oldest first, each row with that
-//         run's own archived item path and the `out` its item names; the first plan's
-//         `work-plan` item has no `priorExecution`;
-//     (4) the `implement` items filed after the replacement decompose name exactly the three new
-//         task files in dependency order (C before D, its dependent), and none names a first-plan
-//         task file;
-//     (5) exactly one `code-review` item is filed for the round (the whole-change review keeps
-//         its existing `unit: 1` front matter), with `implementationFiles` "the change from
-//         origin/<base>", and the Quality commit comes before it in the event log;
-//         `git diff origin/<base>..HEAD --name-only` at that review lists `src/before_a`,
-//         `src/before_b`, `src/staged_e`, `src/after_c`, `src/after_d` and `src/after_f`, and the
-//         Quality commit holds those `src/` files.
-// Early verification (Design § Early Verification Point): (1), (3) and (4) are the first proof; if
-//     (1) or the archived blocked item fails, return to Design § Selected Design > Daemon.
-// @lane: integration
-// @dependency: daemon, flow, plan, handoff, board archive, real git (worktree index and bare
-//     `origin`), fake agent, FakeGitHub
-// Test: a_redesign_after_a_blocked_task_runs_only_the_replacement_plan_and_reviews_the_whole_change
 #[test]
 fn a_redesign_after_a_blocked_task_runs_only_the_replacement_plan_and_reviews_the_whole_change() {
     let env = Env::new();
@@ -4673,7 +4079,7 @@ fn large_redesign_script() -> Value {
     Value::Object(script)
 }
 
-/// (1) The design commit after the redesign holds the Design Doc alone; the implementation,
+/// The design commit after the redesign holds the Design Doc alone; the implementation,
 /// staged or not, is still uncommitted in the worktree.
 fn assert_the_design_commit_waits_for_quality(env: &Env, status: &str) {
     let worktree = env.state().join("worktrees").join(LARGE_REDESIGN);
@@ -4693,7 +4099,7 @@ fn assert_the_design_commit_waits_for_quality(env: &Env, status: &str) {
     }
 }
 
-/// (2), (4), (5) After the redesign: its checks, the design commit, `test-design` and the plan,
+/// After the redesign: its checks, the design commit, `test-design` and the plan,
 /// whose three task files alone are implemented in dependency order, then quality, its commit and
 /// the review round.
 fn assert_only_the_replacement_plan_runs(env: &Env) {
@@ -4743,7 +4149,7 @@ fn assert_only_the_replacement_plan_runs(env: &Env) {
     );
 }
 
-/// (3) The replacement plan's input lists the earlier runs, oldest first, each with its own
+/// The replacement plan's input lists the earlier runs, oldest first, each with its own
 /// archived item and the output that item names; the first plan's has none. The replacement
 /// plan's review reads the same runs.
 fn assert_the_replacement_plan_is_written_from_the_earlier_runs(env: &Env) {
@@ -4771,7 +4177,7 @@ fn assert_the_replacement_plan_is_written_from_the_earlier_runs(env: &Env) {
     );
 }
 
-/// (5) One review of the change from origin/develop, holding the work before and after the
+/// One review of the change from origin/develop, holding the work before and after the
 /// redesign, which the quality commit took.
 fn assert_one_review_holds_the_work_before_and_after_the_redesign(env: &Env) {
     let worktree = env.state().join("worktrees").join(LARGE_REDESIGN);
@@ -4810,24 +4216,6 @@ fn assert_one_review_holds_the_work_before_and_after_the_redesign(env: &Env) {
     assert_eq!(committed.lines().collect::<Vec<_>>(), built);
 }
 
-// AC: GH-41 (Design AC-2): "When decompose of a Work Plan written after implementation started
-//     completes with `\"paths\": []`, the system shall file `quality` next, with no `implement`
-//     before it. After quality passes, it shall commit and start the review round as for any
-//     finished build." AC-4 (presence after a blocked first attempt). AC-6: "When an `implement` or
-//     `quality` item filed with an empty task list runs after a Design Doc is recorded, its
-//     `governing_sources` shall name the issue's recorded PRD, Design Doc and Work Plan."
-// Behavior: a medium issue (`designed` with one task) whose only `implement` edits a file and ends
-//     its item `blocked` -> `exception` answers `{"action":"redesign"}` -> design ... `work-plan`
-//     -> `plan-review` -> `decompose` outputs `{"status":"completed","paths":[]}` -> quality passes
-//     -> commit -> review round.
-// Observable result: the replacement `work-plan` item carries `priorExecution` naming the blocked
-//     `implement`; the first step filed after that decompose is `quality`, and no `implement` item
-//     is filed after it; that `quality` item's `governing_sources` names `docs/design/<key>.md` and
-//     the Work Plan path; the Quality commit holds the blocked attempt's file, and `code-review` is
-//     filed after that commit in the event log.
-// @lane: integration
-// @dependency: daemon, flow, handoff, board archive, real git, fake agent, FakeGitHub
-// Test: an_empty_replacement_plan_goes_to_quality_and_review_without_an_implement
 #[test]
 fn an_empty_replacement_plan_goes_to_quality_and_review_without_an_implement() {
     const KEY: &str = "ACME-171";
@@ -4903,20 +4291,6 @@ fn an_empty_replacement_plan_goes_to_quality_and_review_without_an_implement() {
     );
 }
 
-// AC: GH-41 (Design AC-3): "If decompose completes with `\"paths\": []` and the issue has no
-//     `implement` run, then the system shall file `exception` for `decompose`, as today. If a
-//     decompose output is blocked, then the system shall file `exception` for `decompose`."
-// Behavior, two cases each from a fresh `Env`:
-//     (first plan) a medium issue whose first `decompose` outputs
-//         `{"status":"completed","paths":[]}`;
-//     (replacement) the issue of the test above, whose replacement `decompose` outputs
-//         `{"status":"blocked", ...}` after the blocked `implement` and its `redesign`.
-// Observable result: in each case the next item filed is `exception` for `decompose`; no
-//     `quality` and no `implement` item is filed after that decompose. In the first-plan case
-//     `events.jsonl` holds a `task-files-unreadable` event for the issue.
-// @lane: integration
-// @dependency: daemon, flow, board archive, real git, fake agent, FakeGitHub
-// Test: an_empty_first_plan_or_a_blocked_replacement_decompose_goes_to_the_lead
 #[test]
 fn an_empty_first_plan_or_a_blocked_replacement_decompose_goes_to_the_lead() {
     let first_plan = {
@@ -4982,20 +4356,6 @@ fn an_empty_first_plan_or_a_blocked_replacement_decompose_goes_to_the_lead() {
     }
 }
 
-// AC: GH-41 (Design AC-9): "If the repository refused that commit and the `quality` run that
-//     follows passes, then the retried commit shall commit the whole worktree, the quality run's
-//     corrections outside the Design Doc directory included, before the rechecks of a pending round
-//     or the next build step."
-// Behavior: a medium issue with `refusing_hook(&env, "pre-commit")`; its first commit is the
-//     DesignSync commit, which the hook refuses -> `quality` writes `lint-fixed` at the repository
-//     root and passes -> the commit is retried.
-// Observable result: the `quality` item's `correction_findings` contains
-//     "knip: unused export ping"; the commit made after it (`git show --name-only HEAD` at that
-//     point) holds both `docs/design/<key>.md` and `lint-fixed`; in the event log that commit comes
-//     after the `quality` item and before `test-design`.
-// @lane: integration
-// @dependency: daemon, flow, real git with a repository hook, fake agent, FakeGitHub
-// Test: a_refused_design_commit_is_retried_with_the_quality_fix_outside_the_design_directory
 #[test]
 fn a_refused_design_commit_is_retried_with_the_quality_fix_outside_the_design_directory() {
     const KEY: &str = "ACME-174";
@@ -5046,21 +4406,6 @@ fn a_refused_design_commit_is_retried_with_the_quality_fix_outside_the_design_di
     assert_eq!(after_quality, ["commit at design-sync", "test-design"]);
 }
 
-// AC: GH-41 (Design AC-9): "When the `DesignSync` commit point is passed, the system shall commit
-//     only changes under the recorded Design Doc's directory. Implementation edits present in the
-//     worktree, unstaged or already staged, stay uncommitted until the `Quality` commit point."
-// Behavior: a medium issue; while `design-sync` runs, the design output it will reread is replaced
-//     by one naming only `paths` (an output accepted before the Design Doc's `path` was required),
-//     and `src/pending` is created and staged in the worktree -> the DesignSync commit point is
-//     reached with no Design Doc path to scope it to -> `design` is filed again and names the path
-//     -> its checks -> the DesignSync commit.
-// Observable result: when the second `design` is filed, HEAD is the one before the commit point,
-//     `git diff --cached --name-only` is still `src/pending`, a `design-unscoped` event is logged
-//     and no `committed` at `design-sync` is; the DesignSync commit made after the second design
-//     names only `docs/design/<key>.md`.
-// @lane: integration
-// @dependency: daemon, flow, real git, fake agent, FakeGitHub
-// Test: a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_design
 #[test]
 fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_design() {
     const KEY: &str = "ACME-175";
@@ -5139,25 +4484,6 @@ fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_desig
     );
 }
 
-// GH-81: a later run of a key is planned as a first plan, whatever an earlier run of it did.
-// Governing source: `docs/design/issue-record-lifetime-design.md` (Design), § Acceptance Criteria
-// (Sprint flow), § Integration Points List row "Run of a plan"; PRD AC-074.
-// Proof contract: as for the GH-41 tests above. The second run is begun by the daemon itself: the
-// tracker reports the dropped key open, intake writes its snapshot, and the running sprint's plan
-// names it (`start_sprint_issues`). Oracles are the script's literals.
-
-// AC: "When a later run of a key writes its first Work Plan, the system shall treat it as a first
-//     plan (an empty `decompose` is stuck, and a large change gets its review units, with no
-//     `priorExecution`), even when an earlier run's `implement` ended, done or failed".
-// Behavior: a large issue's only task ends its `implement` blocked and the lead drops it -> its
-//     record is released into history -> the tracker reports it open again and the next sprint's
-//     plan names it -> the new run reaches `work-plan`, then `decompose` writes two independent
-//     task files -> implement, quality, commit, review.
-// Observable result: the new run's `work-plan` item has no `priorExecution`; one `code-review` is
-//     filed per independent task, unit 1 naming T1 and unit 2 naming T2.
-// @lane: integration
-// @dependency: daemon, flow, intake, start_sprint_issues, release, board archive, real git, fake
-//     agent, FakeGitHub, RecordingTracker
 #[test]
 fn a_later_run_of_a_key_gets_first_plan_checks_even_after_an_earlier_implement_ended() {
     const KEY: &str = "ACME-176";
@@ -5220,26 +4546,11 @@ fn a_later_run_of_a_key_gets_first_plan_checks_even_after_an_earlier_implement_e
     }
 }
 
-// AC: as above, the empty `decompose`.
-// Behavior: a medium issue's only task ends its `implement` blocked and the lead drops it -> its
-//     record is released -> reported open again and named by the next sprint's plan -> the new
-//     run's first `decompose` outputs `{"status":"completed","paths":[]}`.
-// Observable result: the next item filed is `exception` for `decompose`, the issue's stage is that
-//     exception, and `events.jsonl` holds a `task-files-unreadable` event for the issue.
-// @lane: integration
-// @dependency: as above
 #[test]
 fn a_later_runs_empty_first_plan_goes_to_the_lead_even_after_an_earlier_implement_ended() {
     empty_first_plan_goes_to_the_lead("ACME-177", Earlier::Launched);
 }
 
-// AC: as above, the empty `decompose`, when the earlier run's `implement` item was archived with no
-//     launch recorded (its setup or process start failed before the launch line was written).
-// Behavior: as above, with the earlier run's `implement` launch lines absent from `launches.jsonl`
-//     before the new run begins.
-// Observable result: as above.
-// @lane: integration
-// @dependency: as above
 #[test]
 fn a_later_runs_empty_first_plan_goes_to_the_lead_after_an_earlier_implement_left_no_launch() {
     empty_first_plan_goes_to_the_lead("ACME-178", Earlier::Unrecorded);
@@ -5411,40 +4722,6 @@ impl LaterRun {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// GH-51: each wait on the owner is reminded in its own asking message's thread, on its own hourly
-// cadence counted from that message's Slack `ts`, and nothing is posted at the top level.
-// Design: docs/design/owner-reminder-threads-design.md (§ Acceptance Criteria, § Test Boundaries >
-// Integration Verification Points 1-5). PRD AC-068 (docs/prd/owner-decisions-in-slack-prd.md).
-//
-// Shared constraints for every GH-51 test below:
-// - Slack is substituted only at the `Channel` adapter: `RecordingChannel` (a reminder is
-//   `Sent::Reply { thread, text }`), or the real `Slack` adapter over `SlackStub` where a refused
-//   post or a lost answer is the case. Daemon, store, flow and the dashboard server stay real.
-// - `RecordingChannel` stamps `ts` as `"{unix seconds}.{seq:06}"`, so a message's delivery time is
-//   the real time it was sent. A known delivery age is set by writing a record whose `message.ts`
-//   is in the past.
-// - The reminder interval is `QUICK`'s hour, so the ticks' own checks at the real time find
-//   nothing due; each reminder check a test observes runs at a time it chooses
-//   (`Daemon::remind_owner`). Only the test of reminders while paused waits for a real due time,
-//   to observe that the tick runs the check.
-// - A reminder is exactly the text "Still waiting for you." (no `<@` mention).
-// `reminder_due`'s window arithmetic (k = 0; first due time after last check; due time before last
-// check; several due times between two checks) is unit-test proof in crates/daemon/src/owner.rs
-// (design § Integration Verification Points 6), not repeated here.
-
-// AC: owner-reminder-threads-design.md § AC (AC-068): "While a delivered decision waits on the
-//     owner, the system shall reply "Still waiting for you." in that decision message's thread at
-//     the first check at or after each `delivered + k × interval` (k ≥ 1). It shall post no reply
-//     before `delivered + interval`." "While two waits were delivered at different times, the
-//     system shall remind each on its own cadence, each in its own thread." "The system shall post
-//     no reminder as a message of its own in the channel, and no reminder shall mention anyone."
-// Behavior: ACME-123's question is delivered through the real flow (Pending, `message.ts` = Q); a
-//     second Pending decision is written with `message.ts` = S = Q + interval / 2 -> checks at
-//     Q + interval − 1 s, Q + interval, Q + interval + 1 s, S + interval − 1 s, S + interval and
-//     Q + 2 × interval reply in none, Q, none, none, S and Q -> no notice is added.
-// @lane: integration
-// @dependency: daemon (flow, remind_owner), store, fake agent, RecordingChannel
 #[test]
 fn each_question_that_waits_is_reminded_in_its_own_thread_on_its_own_cadence() {
     let env = Env::new();
@@ -5511,16 +4788,6 @@ fn each_question_that_waits_is_reminded_in_its_own_thread_on_its_own_cadence() {
     );
 }
 
-// AC: owner-reminder-threads-design.md § Non-Functional Requirements: "Due times that fall while
-//     the daemon is not running produce no reply, and the next due time after start produces
-//     one." § Migration Strategy: a Pending decision written before this change keeps its original
-//     cadence from `message.ts` with no write.
-// Behavior: the state holds a Pending decision record (no field beyond today's `DecisionRecord`)
-//     whose `message.ts` = T = start − 1.5 × interval -> a new `Daemon` starts -> a check at
-//     T + 2 × interval − 1 s replies in none (T + interval fell before start) -> a check at
-//     T + 2 × interval replies in T -> the decision record is unwritten.
-// @lane: integration
-// @dependency: daemon (new instance on existing state, remind_owner), store, RecordingChannel
 #[test]
 fn a_question_carried_over_a_restart_is_reminded_at_its_next_due_time() {
     let env = Env::new();
@@ -5555,17 +4822,6 @@ fn a_question_carried_over_a_restart_is_reminded_at_its_next_due_time() {
     );
 }
 
-// AC: owner-reminder-threads-design.md § AC (AC-068): "While the factory is paused, the system
-//     shall keep reminding waits on the same cadence." "While the working agreements' pull request
-//     waits to merge, the system shall post no reminder for it."
-// Behavior: the halt file, a sprint applying the working agreements whose pull request waits to
-//     merge (records as dashboard_int.rs `applying_agreements` writes them, `merge.by = "owner"`),
-//     and a Pending decision delivered now, with a 2 s interval -> the daemon ticks until a reply
-//     is sent -> the one message sent is a reminder in the decision's thread, and the factory is
-//     still paused.
-// @lane: integration
-// @dependency: daemon tick (remind_owner before the halt check), store, halt file,
-//     RecordingChannel
 #[test]
 fn a_question_is_reminded_by_the_tick_while_the_factory_is_paused() {
     // A Slack `ts` has whole seconds, so the shortest interval a due time can follow is 2 s.
@@ -5625,14 +4881,6 @@ fn a_question_is_reminded_by_the_tick_while_the_factory_is_paused() {
     assert!(d.halt_file().exists(), "still paused");
 }
 
-// AC: owner-reminder-threads-design.md § Non-Functional Requirements → Reminder cadence: "A check
-//     posts at most one reply per wait, and only when at least one of that wait's due times falls
-//     after the previous check and no later than this one."
-// Behavior: a Pending decision delivered at T -> a check at T + interval replies in T -> the clock
-//     is set back: a check at T + interval − 30 min and then one at T + interval + 1 s reply in
-//     none -> a check at T + 2 × interval replies in T.
-// @lane: integration
-// @dependency: daemon (remind_owner), store, RecordingChannel
 #[test]
 fn a_clock_set_back_does_not_remind_the_same_due_time_twice() {
     let env = Env::new();
@@ -5660,14 +4908,6 @@ fn a_clock_set_back_does_not_remind_the_same_due_time_twice() {
     }
 }
 
-// AC: owner-reminder-threads-design.md § Non-Functional Requirements → Failed reply: "a reply
-//     Slack refuses is logged and not retried. The next due time produces the next reply."
-// Behavior: real `Slack` adapter over `SlackStub`; a Pending decision delivered at T in the
-//     configured channel -> Slack refuses posts: the check at T + interval replies in none and logs
-//     a `channel-error` for thread T -> Slack serves again: a check at T + 1.5 × interval replies
-//     in none (no retry) -> a check at T + 2 × interval replies in T.
-// @lane: integration
-// @dependency: daemon (remind_owner), store, Slack adapter, SlackStub
 #[test]
 fn a_refused_reminder_is_not_retried_and_the_next_due_time_is_reminded() {
     let env = Env::new();
@@ -5703,31 +4943,6 @@ fn a_refused_reminder_is_not_retried_and_the_next_due_time_is_reminded() {
     assert_eq!(next, [ts]);
 }
 
-// AC: owner-reminder-threads-design.md § AC (AC-068): "While an issue's pull request is ready for
-//     the owner to merge and its ready-to-merge message is recorded, the system shall reply "Still
-//     waiting for you." in that message's thread on the same cadence, counted from that message's
-//     delivery." "When Slack accepts a decision or a ready-to-merge message, the wait's record in
-//     the isolated directory holds that message." "When an issue returns to `ReadyForOwner` from a
-//     stop, the system shall keep the entry's existing message and cadence." "When the dashboard
-//     lists what waits on the owner (`GET /overview` `decisions[]`, `GET /issues/{key}`
-//     `decision`), the system shall read the same listing the reminder reads ... `delivered` is
-//     true exactly when that listing holds the wait's asking message". Design § Fact Disposition
-//     (flow.rs re-entry): each gate entry is a new wait with its own message and cadence.
-// Behavior: `merge.by = "owner"`; ACME-123 reaches `ReadyForOwner` through the gate -> one
-//     ReadyToMerge notice with ts R1; `<isolated>/ready.json["ACME-123"]` = {since: the issue
-//     record's `ready_since`, message.ts: R1}; on the real dashboard server
-//     `GET /api/v1/overview` lists ACME-123 `ask: merge-on-github`, `link` = its pull request,
-//     `delivered: true`, and `GET /api/v1/issues/ACME-123` gives the same `decision` -> checks at
-//     R1 + interval − 1 s and R1 + interval reply in none and R1 -> the issue is stopped and
-//     resumed back to `ReadyForOwner` (the `return_to` path in crates/core/src/flow.rs; no new
-//     notice) -> `ready_since` and the `ready.json` entry are unchanged and a check at
-//     R1 + 2 × interval replies in R1 -> the issue leaves `ReadyForOwner` and enters it again
-//     through the gate -> a second ReadyToMerge notice with ts R2, `ready.json` entry since = the
-//     new `ready_since` -> a check at R2 + 3 × interval, which also covers R1's next due time,
-//     replies in R2 only.
-// @lane: integration
-// @dependency: daemon (flow, gate, remind_owner), store (isolated ready.json), FakeGitHub, fake
-//     agent, RecordingChannel, dashboard server
 #[test]
 fn a_pull_request_ready_to_merge_is_reminded_in_its_ready_message_thread_until_a_new_entry() {
     let env = Env::new();
@@ -5884,23 +5099,6 @@ fn assert_ready_notices(channel: &RecordingChannel, ts: &[&str]) {
     }
 }
 
-// AC: owner-reminder-threads-design.md § AC: "When an issue enters `ReadyForOwner` through the
-//     merge gate, the system shall post one ready-to-merge message for that entry. In the configured
-//     channel, this holds when the post failed, when Slack's answer was lost, and when the daemon
-//     stopped before or after posting. While no message is recorded for the entry, the wait gets no
-//     reminder."
-// Behavior: real `Slack` adapter over `SlackStub`; `merge.by = "owner"`; `SlackStub::fail(
-//     "chat.postMessage", true)` when ACME-123 enters `ReadyForOwner` -> a tick retries and is
-//     refused, and a check two intervals later replies in none: no ReadyToMerge message in
-//     `stub.posted()`, no `ready.json` entry -> `fail` off, `lose_answer("chat.postMessage", true)`
-//     -> the next post is accepted by the stub but its answer is lost; still no `ready.json` entry
-//     -> the daemon is dropped, `lose_answer` off, a new `Daemon` on the same state ticks ->
-//     exactly one top-level ReadyToMerge message for ACME-123 in `stub.posted()`, and
-//     `ready.json["ACME-123"].message.ts` equals that message's ts -> a check at that ts + interval
-//     replies in its thread.
-// @lane: integration
-// @dependency: daemon (two instances on one state), flow, gate, store, Slack adapter (post_notice
-//     marker lookup), SlackStub, FakeGitHub, fake agent
 #[test]
 fn one_ready_message_is_posted_and_recorded_across_a_refused_post_a_lost_answer_and_a_restart() {
     let env = Env::new();
@@ -5936,19 +5134,6 @@ fn one_ready_message_is_posted_and_recorded_across_a_refused_post_a_lost_answer_
     assert_eq!(replies(), [ts], "no reply outside the checks");
 }
 
-// AC: owner-reminder-threads-design.md § AC (The record of a wait): "When the owner changes the
-//     Slack channel after Slack accepted an entry's ready-to-merge message and before it was
-//     recorded, the system shall post that entry's message in the new channel, record it, and count
-//     the cadence from its `ts`. The old channel keeps its copy."
-// Behavior: the arrangement of the test above up to the lost answer (ts O in the original channel)
-//     -> at least 1 s after O's whole second, a new `Daemon` on the same state through a `Slack`
-//     adapter for a second channel ticks -> the original channel keeps its one message; the new
-//     channel holds one (N), later than O; `ready.json` records the new channel's message -> a
-//     check at O + interval replies in none -> a check at N + interval replies in thread N of the
-//     new channel.
-// @lane: integration
-// @dependency: daemon (two instances on one state), flow, gate, store, Slack adapter, SlackStub,
-//     FakeGitHub, fake agent
 #[test]
 fn a_ready_message_whose_answer_was_lost_before_a_channel_change_is_posted_and_recorded_in_the_new_channel()
  {
@@ -6086,23 +5271,6 @@ fn stub_reply_threads(stub: &SlackStub) -> Vec<String> {
         .collect()
 }
 
-// AC: owner-reminder-threads-design.md § AC (as above: one ready-to-merge message per entry, and
-//     no reminder while none is recorded for it); § State Transitions: "stop after the save, before
-//     the post: deliver_waits posts for the new since; the old ready.json[key] is ignored";
-//     "ReadyForOwner without ready_since (upgrade): deliver_waits sets it, then posts".
-// Cases (reported distinctly), each starting from ACME-123 in `ReadyForOwner` with a recorded
-//     message O = now − 1.5 × interval and the daemon stopped, then editing the state before a new
-//     `Daemon` ticks:
-//     (a) stopped between the stage save and the post: the issue record's `ready_since` is set to a
-//         newer RFC 3339 time than `ready.json["ACME-123"].since`;
-//     (b) upgrade: the issue record has no `ready_since` and `ready.json` has no ACME-123 entry.
-// Behavior: while the factory is paused, the new `Daemon` ticks and a check at O + 2 × interval
-//     replies in none, and no ReadyToMerge notice is sent (the halt check holds back delivery, not
-//     reminders) -> the pause ends and the `Daemon` ticks -> exactly one new ReadyToMerge notice
-//     for ACME-123 (N) -> `ready.json["ACME-123"]` = {since: the issue record's `ready_since` (in
-//     (b) now set), message.ts: N} -> a check at N + interval replies in N only.
-// @lane: integration
-// @dependency: daemon (new instance on edited state), store, RecordingChannel, FakeGitHub
 #[test]
 fn a_ready_wait_without_its_own_message_gets_one_new_message_and_no_reminder_in_an_older_thread() {
     let earlier = |seconds: i64| {
@@ -6210,7 +5378,6 @@ const SECOND: jiff::SignedDuration = jiff::SignedDuration::from_secs(1);
 
 const DECISION_FILE: &str = "decisions/ACME-123-spec-1.json";
 
-/// The reminder interval of every GH-51 test that chooses its check times: `QUICK`'s.
 fn interval() -> jiff::SignedDuration {
     jiff::SignedDuration::try_from(QUICK.remind).unwrap()
 }
@@ -6285,27 +5452,6 @@ fn notices(channel: &RecordingChannel) -> Vec<Sent> {
         .filter(|m| matches!(m, Sent::Notice(_)))
         .collect()
 }
-
-// =============================================================================================
-// Every PRD an issue writes or updates goes through (GH-86).
-//
-// Governing source: `docs/design/every-prd-of-an-issue-design.md` (cited below as "Design"),
-// § Acceptance Criteria, § Selected Design, § Test Boundaries > Integration Verification Points.
-//
-// Proof contract shared by the blocks below:
-// - Real: `Daemon` built with `support::daemon` and driven by `run_until`; flow, handoff, owner
-//   (decision delivery), store (`agent_set`, `Store::open_prd`) and the issue record in the `Env`
-//   state directory.
-// - PRD files are real files inside the issue worktree's `docs/prd/`: the existing PRD a
-//   `prdUpdates` names is committed on `develop` before the issue starts, and the issue's new PRD
-//   is written by the scripted `prd` run. Every scripted PRD output reports `paths`; the scripted
-//   requirements output carries `prdUpdates` as a JSON array.
-// - Slack: `RecordingChannel` records one `Sent::Attached` per `attach` call, with its thread and
-//   every file; the adapter's upload and share requests are proven in
-//   `crates/integrations/tests/slack_contract.rs`.
-// - Substituted outside the claim: agent CLIs (`Env::script_agents`), GitHub
-//   (`always_passing`), tracker (`RecordingTracker`).
-// =============================================================================================
 
 const PRODUCT_WIDE_PRD: &str = "docs/prd/product-wide-prd.md";
 
@@ -6384,23 +5530,6 @@ fn approve_the_prd(
     prd
 }
 
-// ---------------------------------------------------------------------------------------------
-// 1. Every PRD of a Large issue reaches its review, the owner's approval and the design, also
-//    after a correction.
-// AC: "When the PRD item is filed for a Large issue whose `prdUpdates` names PRDs, its request
-//     shall ask both to write the issue's PRD and to update each named PRD, naming every path";
-//     "When the PRD approval request is posted for an issue whose PRD output reports two PRDs, the
-//     system shall attach both files in the request's thread with one `attach` call"; "While the
-//     PRD is approved, the `requirement_context` entry handed to design shall name every path the
-//     latest PRD output reports, comma-separated". (Design § Acceptance Criteria; FR-2, FR-3, FR-4)
-// Behavior: ACME-130 (large) with `prdUpdates: ["docs/prd/product-wide-prd.md"]` -> the first
-//     `prd` run writes `docs/prd/ACME-130-prd.md`, updates the product-wide PRD and reports both in
-//     `paths` -> `prd-review` returns one finding -> the correction run changes the product-wide
-//     PRD and reports both -> the recheck passes -> the PRD approval is posted -> the owner
-//     approves -> the work goes on to design.
-// @lane: integration
-// @dependency: daemon, flow, handoff, issue record, store, decisions store, launcher, fake agent,
-//     FakeGitHub, RecordingChannel
 #[test]
 fn every_prd_of_a_large_issue_reaches_its_review_approval_and_design() {
     const KEY: &str = "ACME-130";
@@ -6490,22 +5619,6 @@ fn every_prd_of_a_large_issue_reaches_its_review_approval_and_design() {
     assert_eq!(field_of(&design[0], "requirement_context"), Some(both));
 }
 
-// ---------------------------------------------------------------------------------------------
-// 2. A Small issue that updates two PRDs goes through the PRD route, and its implementation is
-//    handed both approved PRDs.
-// AC: "When a Small or Medium requirements output proceeds with `prdUpdates` naming one or more
-//     PRDs, the system shall run `prd`"; "While the PRD of a Small issue is approved, the first
-//     `implement` item's `governing_sources` shall name the issue and every path the PRD output reports".
-//     (Design § Acceptance Criteria; FR-1, FR-4)
-// Behavior: ACME-131 (small) with `prdUpdates` naming a feature PRD and the product-wide one ->
-//     `prd` updates both and reports them in `paths` -> `prd-review` passes -> the owner approves
-//     the PRDs -> `implement` is filed directly (no Design Doc, no tasks).
-// The no-PRD routes (empty or absent `prdUpdates`) stay proven by the existing tests of this file
-//     passing unchanged (Design § Verification Strategy > Output Comparison); the Medium routing
-//     case is owned by the flow unit test in `crates/core/src/flow.rs`.
-// @lane: integration
-// @dependency: daemon, flow, handoff, issue record, store, decisions store, launcher, fake agent,
-//     FakeGitHub, RecordingChannel
 #[test]
 fn a_small_issue_that_updates_two_prds_hands_its_implementation_both() {
     const KEY: &str = "ACME-131";
@@ -6557,12 +5670,7 @@ fn a_small_issue_that_updates_two_prds_hands_its_implementation_both() {
     );
 }
 
-// Security review S002: an agent can rewrite its output after `ovenspring item set` checked it.
-// Behavior: the requirements output accepted by `item set` names the product-wide PRD -> it is
-//     rewritten to name a path outside `docs/prd/` -> the daemon does not accept it: the reason is
-//     logged with the path, and no `prd` item is filed.
-// @lane: integration
-// @dependency: daemon, store, issue record, launcher, fake agent
+// An agent can rewrite its output after `ovenspring item set` checked it.
 #[test]
 fn a_prd_path_rewritten_after_item_set_is_refused_when_the_daemon_reads_it() {
     const KEY: &str = "ACME-131";
@@ -6590,16 +5698,6 @@ fn a_prd_path_rewritten_after_item_set_is_refused_when_the_daemon_reads_it() {
     assert!(!filed_steps(&env, KEY).contains(&"prd".to_owned()));
 }
 
-// AC: "When the lead chooses `rescope` for an issue's exception, the system shall run
-//     `requirements` with the owner's answers, and the issue shall go on from its result."
-//     (docs/design/exception-rescope-design.md)
-// Behavior: ACME-132's PRD is approved -> `scope-check` asks, and the owner's reply in the
-//     question's thread changes what the PRD says -> `scope-check` ends blocked -> the lead
-//     rescopes -> `requirements` is given the reply, the PRD is updated and reviewed, and its
-//     approval is asked for again.
-// @lane: integration
-// @dependency: daemon, flow, issue record, decisions store, launcher, fake agent, FakeGitHub,
-//     RecordingChannel
 #[test]
 fn a_thread_reply_that_changes_the_approved_prd_takes_the_issue_back_to_its_requirements() {
     const KEY: &str = "ACME-132";

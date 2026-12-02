@@ -634,7 +634,6 @@ mod tests {
         assert!(pending.slack());
     }
 
-    // AC: docs/design/issue-tree-intake-design.md § Depth setting (PRD AC-089).
     #[test]
     fn tracker_settings_save_writes_the_depth_and_refuses_zero() {
         let temp = tempfile::tempdir().unwrap();
@@ -662,7 +661,6 @@ mod tests {
         assert_eq!(stored(), 2, "a refused save stores nothing");
     }
 
-    // AC: docs/design/escalation-design.md § Integration Verification Points, item 9 (PRD AC-083).
     #[test]
     fn limits_settings_save_sets_refuses_and_clears_escalation_and_keeps_the_other_limits() {
         let temp = tempfile::tempdir().unwrap();

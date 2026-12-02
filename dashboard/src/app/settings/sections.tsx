@@ -3,6 +3,7 @@
 
 import { Fragment, useState } from 'react'
 import { Link } from 'react-router'
+import type { SettingsBodies } from '../../api/client.ts'
 import type {
   Approval,
   Config,
@@ -29,7 +30,10 @@ import { PersonReviewsRow } from './PersonReviewsRow.tsx'
 import { SecretSetting } from './SecretSetting.tsx'
 import styles from './Settings.module.css'
 
-export type Save = (section: SettingsSection, body: unknown) => Promise<Reasons>
+export type Save = <S extends SettingsSection>(
+  section: S,
+  body: SettingsBodies[S]
+) => Promise<Reasons>
 
 export interface SectionProps {
   settings: Settings

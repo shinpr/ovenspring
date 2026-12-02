@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: exceptions and resilience of the running daemon (retry, pause, restart, stop).
+//! Exceptions and resilience of the running daemon (retry, pause, restart, stop).
 //!
 //! No clock is injected: the daemon's waits are shortened (`support::QUICK`) and the tests read real
 //! timestamps.
@@ -236,13 +235,6 @@ fn pids(env: &Env, issue: &str, step: &str) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-// AC: "A git command that fails on two passes in a row ... stops the issue and files `exception`"
-//     — docs/design/factory-core-design.md § Exceptions, recovery and resilience (AC-062).
-// Behavior: `origin` answers but fetching into the worktree keeps failing ->
-//     the push cannot bring the branch in -> after the second pass the issue stops and the lead
-//     takes it, instead of the push being retried quietly forever.
-// @lane: integration
-// @dependency: daemon, flow, fake agent
 #[test]
 fn a_push_that_cannot_bring_the_branch_in_stops_the_issue_for_the_lead() {
     let env = Env::new();
@@ -285,13 +277,6 @@ fn a_push_that_cannot_bring_the_branch_in_stops_the_issue_for_the_lead() {
     assert!(record.stopped.is_some(), "{:?}", record.flow.stage);
 }
 
-// AC: "On start, items `doing` whose process is gone return to `open`" — docs/design/
-//     factory-core-design.md § Exceptions, recovery and resilience (AC-039).
-// Behavior: the daemon ends without stopping its launches (a crash) while an agent works -> a new
-//     daemon starts -> it stops the agent the old one left before the item runs again, and the
-//     history records that launch as ended.
-// @lane: integration
-// @dependency: daemon, launcher, fake agent
 #[test]
 fn a_restart_after_a_crash_stops_the_agent_the_old_daemon_left_before_relaunching() {
     let env = Env::new();
@@ -336,20 +321,8 @@ fn a_restart_after_a_crash_stops_the_agent_the_old_daemon_left_before_relaunchin
     );
 }
 
-// AC: "When an agent CLI fails because its provider is overloaded, the factory retries it a bounded
-//     number of times; any other failure pauses the factory" (AC-037); factory-core design
-//     § Exceptions and resilience: the kind the CLI records decides.
-// Behavior: the lead runs on Codex, whose session records `server_overloaded` -> relaunch after the
-//     wait, three times -> (a) after the bound, pause with a notice, and after the owner resumes,
-//     three retries again; (b) the relaunch succeeds.
 const CODEX_LEAD: &str = "[roles.lead]\ncli = \"codex\"\n";
 
-// AC: PRD AC-044, AC-045: the owner sees each launch's cost, and an issue's.
-// Behavior: the lead works on Codex -> the factory stops it mid-turn, before its stream reports any
-//     tokens -> the launch is recorded with the model and tokens its session recorded so far, and
-//     their cost.
-// @lane: integration
-// @dependency: daemon, launcher, backend adapters, price table, store, fake agent
 #[test]
 fn a_launch_the_factory_stops_is_priced_by_what_its_session_used_until_then() {
     let env = Env::new();
@@ -452,10 +425,6 @@ fn a_launch_overloaded_once_is_relaunched_after_the_wait_and_goes_on() {
     assert_eq!(paused_notices(&channel), [] as [std::string::String; 0]);
 }
 
-// AC: "...any other failure pauses the factory and tells the owner the cause and how to resume
-//     (AC-037)".
-// Behavior: ACME-123's launch exits with the usage-limit output -> pause and notify; ACME-124's
-//     item does not launch -> the owner sends `!resume` in Slack -> both run.
 #[test]
 fn fatal_launch_failure_pauses_with_the_cause_until_resume() {
     let env = Env::new();
@@ -536,12 +505,6 @@ fn fatal_launch_failure_pauses_with_the_cause_until_resume() {
     ));
 }
 
-// AC: "The owner can pause and resume the factory from Slack" (AC-034); UI Spec § Slack Messages:
-//     "Commands: `!pause` (stops new launches; running ones finish) and `!resume`; the factory
-//     confirms each in the command's thread."
-// Behavior: an owner sends `!pause` in a thread -> no new launch starts, the thread gets the
-//     confirmation and the channel gets no pause notice -> someone who is not an owner sends
-//     `!resume` -> nothing changes -> the owner sends `!resume` -> launches start again.
 #[test]
 fn an_owner_pauses_and_resumes_from_slack_and_hears_back_in_the_thread() {
     let env = Env::new();
@@ -615,11 +578,6 @@ fn write_record(env: &Env, record: &IssueRecord) {
         .unwrap();
 }
 
-// Behavior: an owner answers a preparation question, but item publication fails -> restart keeps
-// the answer and session, files only the work turn, and does not repeat the preparation or pass
-// that session to the next step.
-// @lane: integration
-// @dependency: daemon, flow, store, launcher, RecordingChannel
 #[test]
 fn an_answered_preparation_survives_a_failed_work_item_publication() {
     let env = Env::new();
@@ -702,10 +660,6 @@ fn an_answered_preparation_survives_a_failed_work_item_publication() {
     restarted.stop_launches();
 }
 
-// Behavior: the work item is on disk but the issue still has its resume -> restart consumes the
-// saved session without filing a duplicate, and the next step starts without that session.
-// @lane: integration
-// @dependency: daemon, flow, store, launcher
 #[test]
 fn a_published_work_item_consumes_resume_once_during_recovery() {
     let env = Env::new();
@@ -834,11 +788,6 @@ fn seed_ci_and_planning(env: &Env) -> Arc<FakeGitHub> {
     gh
 }
 
-// AC: "When the daemon starts, items left `doing` shall run again (AC-039)"; "When the daemon
-//     finds an issue in a non-waiting state with no item open or doing, it shall file the item
-//     that state calls for (AC-039)"; PRD AC-039: "...keeps track of the pull requests it opened."
-// Behavior: a first instance leaves ACME-123's item `doing`; ACME-124 is in `ci` with its pull
-//     request open; ACME-125 is `planning` with no item -> a new instance recovers each.
 #[test]
 fn restart_relaunches_doing_items_repairs_missing_items_and_keeps_open_pull_requests() {
     let env = Env::new();
@@ -932,19 +881,6 @@ fn restart_relaunches_doing_items_repairs_missing_items_and_keeps_open_pull_requ
     );
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Observation, exceptions and
-//     recovery: "If the same daemon operation ... fails for the same issue or sprint on two passes
-//     in a row, then the system shall record the issue or sprint as stopped on that operation, keep
-//     its state, and file `exception` for the lead with the operation and its error (AC-062)"; "An
-//     error for one issue or the sprint shall not keep the daemon's pass from handling the others
-//     (AC-062)"; "When the daemon starts, each stopped issue or sprint shall run its stopped
-//     operation again (AC-039, AC-062)".
-// Behavior: GitHub refuses to show ACME-123's pull request (403) on every poll -> after two polls
-//     ACME-123 stops on reading it, keeps the state it was in, and the lead's `exception` asks the
-//     owner -> ACME-124 merges meanwhile -> the refusal ends and the daemon restarts -> ACME-123
-//     returns to its state and merges.
-// @lane: integration
-// @dependency: daemon, flow, gate, store, fake agent, FakeGitHub
 #[test]
 fn a_failure_that_repeats_for_one_issue_stops_only_it_and_a_restart_resumes_it() {
     let env = Env::new();
@@ -1098,20 +1034,6 @@ fn merged(d: &mut ovenspring_daemon::Daemon) {
     );
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Observation, exceptions and
-//     recovery: "When an `exception` output is `recover`, the system shall copy its procedure to the
-//     isolated directory and post M-09 with the procedure as copied (AC-064)"; "When an owner
-//     approves M-09, the system shall run the copied procedure and nothing else; on success, or when
-//     an owner presses Resolved, it shall clear the stop, read the current state and run the stopped
-//     operation again; on failure it shall file `exception` with the procedure's output (AC-064)".
-// Behavior: ACME-123 stops on reading its pull request -> the lead writes a procedure that fails
-//     -> the owner approves it -> it fails, and the lead gets its output and writes another -> the
-//     lead's output file is edited after the request was posted, and someone who is not an owner
-//     presses Approve -> the owner approves -> the copy runs, ACME-123 resumes and merges. In a
-//     second case the owner fixes it and presses Resolved -> it resumes and merges, and the
-//     procedure never runs.
-// @lane: integration
-// @dependency: daemon, flow, owner channel, store, fake agent, FakeGitHub
 #[test]
 fn a_recovery_runs_only_the_copy_an_owner_approved_and_a_failure_returns_to_the_lead() {
     let (env, gh, channel, mut d) = stopping_on_its_pull_request(&[
@@ -1179,13 +1101,6 @@ fn a_recovery_runs_only_the_copy_an_owner_approved_and_a_failure_returns_to_the_
     merged(&mut d);
 }
 
-// AC: docs/design/issue-cleanup-design.md § Acceptance Criteria: "If an approved procedure's first
-//     line does not name an interpreter (`#!`), then the system shall run none of it, not under
-//     `sh` either, write why it could not start to its log, and take it as failed".
-// Behavior: the lead writes a procedure without `#!` -> the owner approves it -> nothing runs, its
-//     log says why, and the lead gets it as failed and writes another.
-// @lane: integration
-// @dependency: daemon, flow, owner channel, store, fake agent, FakeGitHub
 #[test]
 fn an_approved_procedure_naming_no_interpreter_runs_nothing_and_returns_to_the_lead_as_failed() {
     let (env, _gh, channel, mut d) =
@@ -1229,14 +1144,6 @@ fn an_approved_procedure_naming_no_interpreter_runs_nothing_and_returns_to_the_l
     assert!(!env.state().join("worktrees/ACME-123/RAN").exists());
 }
 
-// AC: "When an owner approves M-09, the system shall run the copied procedure ...; on failure it
-//     shall file `exception` with the procedure's output (AC-064)"; "A restart reconstructs
-//     everything from the directory" (AC-039).
-// Behavior: the owner approves a procedure that is still running when the factory stops -> the
-//     factory starts again -> the procedure is not run again; the lead gets it as failed, with its
-//     output saying its result is unknown.
-// @lane: integration
-// @dependency: daemon, flow, owner channel, store, fake agent, FakeGitHub
 #[test]
 fn a_procedure_still_running_when_the_factory_stops_returns_to_the_lead_unknown() {
     let (env, gh, channel, mut d) = stopping_on_its_pull_request(&[
@@ -1318,12 +1225,6 @@ fn resolved_resumes_the_issue_without_running_the_procedure() {
     );
 }
 
-// AC: "Each launch runs in its own process group, which ends with the agent: what the agent left
-//     running in the background stops when its launch ends" (factory core design, Launcher).
-// Behavior: ACME-123's requirements agent starts a background process and finishes -> the daemon
-//     takes the finished launch -> the background process no longer runs.
-// @lane: integration
-// @dependency: daemon, launcher, fake agent
 #[test]
 fn what_a_finished_launch_left_running_ends_with_it() {
     let env = Env::new();
@@ -1352,15 +1253,6 @@ fn what_a_finished_launch_left_running_ends_with_it() {
     )));
 }
 
-// AC: "the overview shows the service as unreachable since the first failure, until a call
-//     succeeds" — docs/design/factory-core-design.md § Exceptions, recovery and resilience; UI Spec
-//     § FactoryStatus "Service out of reach".
-// Behavior: GitHub stops answering while an issue opens its pull request, and the tracker while it
-//     is read -> each is recorded with the time of its first failure and why it fails (no
-//     connection), and the tracker's is not a prerequisite to fix -> both answer again -> both
-//     records are removed and the issue merges.
-// @lane: integration
-// @dependency: daemon, store, FakeGitHub, RecordingTracker
 #[test]
 fn a_service_out_of_reach_is_recorded_from_its_first_failure_until_it_answers() {
     let env = Env::new();
@@ -1452,15 +1344,6 @@ fn refusal_now(d: &ovenspring_daemon::Daemon) -> Vec<String> {
         .collect()
 }
 
-// AC: PRD AC-077: "When an error starts, the owner is told once in Slack; when it clears, once
-//     more"; Design § Selected Design > Errors (`tracker-refused`: starts when `poll_tracker` gets
-//     any error but an out-of-reach one, repeats each poll, clears when the tracker is read) and
-//     § Notice text; UI Spec § FactoryStatus (a refused connection is a prerequisite on Now).
-// Behavior: the connected tracker refuses its key on several polls -> one start naming the
-//     tracker and the refusal's status, repeats for the others, one M-13, and Now asks to fix the
-//     connection -> the tracker reads again -> one clear and one M-14, and Now asks nothing.
-// @lane: integration
-// @dependency: daemon, store, RecordingTracker, RecordingChannel
 #[test]
 fn a_tracker_that_refuses_is_one_error_told_when_it_starts_and_when_it_reads_again() {
     let env = Env::new();
@@ -1541,14 +1424,6 @@ fn a_tracker_that_refuses_is_one_error_told_when_it_starts_and_when_it_reads_aga
     assert_eq!(refusal_now(&d), Vec::<String>::new());
 }
 
-// AC: UI Spec § FactoryStatus: Now shows the connection in use; Design § Selected Design > Errors
-//     (`tracker-refused` clears when the tracker is read); PRD AC-060, AC-076.
-// Behavior: the tracker refuses and the factory is paused -> the owner enters a new key, which
-//     replaces the connection -> Now no longer asks to fix the connection, while the Events page
-//     still shows the refusal going on, since nothing has read the tracker -> the owner resumes ->
-//     the new connection reads it -> the error clears once and Events shows nothing going on.
-// @lane: integration
-// @dependency: daemon, store, the real dashboard server, RecordingTracker, RecordingChannel
 #[test]
 fn replacing_a_refused_connection_while_paused_clears_now_and_the_error_waits_for_a_read() {
     let env = Env::new();
@@ -1601,14 +1476,6 @@ fn replacing_a_refused_connection_while_paused_clears_now_and_the_error_waits_fo
     assert_eq!(cleared, 1);
 }
 
-// AC: Design § Interface Change Matrix and § Field Propagation Map: `sprint` on
-//     `operation-failed`, `service-unreachable` and `github-error` is the sprint's id (was `true`,
-//     or the id in `issue`); PRD AC-076 (each event names what it concerns).
-// Behavior: the sprint applies its agreements -> reading their pull request is refused, then out
-//     of reach -> the agreements are merged and deleting their branch is refused -> each line
-//     names the sprint by its id, and none names it as an issue.
-// @lane: integration
-// @dependency: daemon, store, FakeGitHub
 #[test]
 fn the_sprint_s_failing_operations_are_recorded_with_its_id() {
     use ovenspring_core::sprint::{SprintStage, SprintState};

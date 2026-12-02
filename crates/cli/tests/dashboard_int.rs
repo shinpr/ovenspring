@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: the dashboard server's HTTP boundary over the real state directory.
+//! The dashboard server's HTTP boundary over the real state directory.
 //!
 //! Setup's connection checks are a stand-in here; the checks against the real services are their
 //! contract tests'.
@@ -83,19 +82,6 @@ fn goal_events(store: &Store) -> usize {
         .count()
 }
 
-// AC: "The dashboard answers only on 127.0.0.1 and only requests addressed to this machine
-//     (AC-055)" —
-//     docs/design/owner-interface-design.md § Dashboard server: another site's page cannot read or
-//     change anything through the owner's browser, including one that reaches the port under its
-//     own host name (DNS rebinding); a write takes only a JSON body.
-// Behavior: requests to the running server -> it checks each one's `Host` and body -> data is
-//     served and changed only for requests addressed to the dashboard itself.
-// Cases (reported distinctly): (a) the listener's address; (b) `GET /api/v1/overview` naming
-//     another host; (c) a client route `GET /issues/ACME-123`; (d) `GET /api/v1/overview` at
-//     `localhost` on another port, as an SSH port forward sends; (e) a cancel posted as a form, as
-//     another site's page can send.
-// @lane: integration
-// @dependency: dashboard server (host check, JSON bodies, embedded assets), store
 #[test]
 fn only_requests_addressed_to_the_dashboard_reach_it() {
     let env = Env::new();
@@ -152,16 +138,6 @@ fn form_post(addr: std::net::SocketAddr, path: &str) -> u16 {
     raw.split(' ').nth(1).unwrap().parse().unwrap()
 }
 
-// AC: "The goal band shall show the current goal on every screen, and when the owner saves a new
-//     goal, the system shall store it and record the change (AC-056)" —
-//     docs/design/owner-interface-design.md § Acceptance Criteria > Dashboard. § Data Contracts >
-//     Goal: "{text} trimmed, non-empty ... goal.md replaced; events.jsonl gains {event: goal-set,
-//     at, old, new}".
-// Behavior: `PUT /api/v1/goal` with "  Make checkout fast on mobile  " -> the server validates and
-//     stores it -> `GET /api/v1/overview` serves the new goal.
-// Cases (reported distinctly): valid text; whitespace-only text.
-// @lane: integration
-// @dependency: dashboard server, goal store
 #[test]
 fn goal_saved_through_the_api_is_stored_logged_and_served_back() {
     let env = Env::new();
@@ -307,18 +283,6 @@ fn write_overview_records(store: &Store) {
     }
 }
 
-// AC: "The overview shall return the factory's one state in the UI Spec's FactoryStatus order, the
-//     sprint with its done count, every pending decision with its kind, and each issue of the
-//     sprint with its section ... (AC-043)" — docs/design/owner-interface-design.md § Acceptance
-//     Criteria > Dashboard. "A `merge.by = owner` issue ready to merge is a decision of kind
-//     `merge-on-github` with the pull request as its link" — § Dashboard server.
-// Behavior: the state directory holds the records of the case -> `GET /api/v1/overview` -> the
-//     response carries the state, the decisions, the sprint's done count and each issue's place.
-// Cases (reported distinctly): (a) `HALT` with a usage-limit cause; (b) two `pending` decisions with
-//     permalinks, one `unsent`, and an issue ready for the owner to merge; (c) a running sprint
-//     with 2 of 8 issues done, one running while paused, one waiting on a dependency.
-// @lane: integration
-// @dependency: dashboard server, store, overview
 #[test]
 fn overview_reports_pause_cause_pending_decisions_and_sprint_progress_from_the_store() {
     let env = Env::new();
@@ -395,16 +359,6 @@ fn overview_reports_pause_cause_pending_decisions_and_sprint_progress_from_the_s
     );
 }
 
-// AC: "When the daemon starts with a `services-unanswered.json` from the previous version, Now
-//     shall keep that service's 'since' and reason" — docs/design/events-and-error-notices-design.md
-//     § Acceptance Criteria > Error notices; `status.unreachable` comes from the open errors in
-//     `events.jsonl` (§ Selected Design > Error state). The upgrade itself is errors_int's.
-// Behavior: `events.jsonl` holds a `github-unreachable` start and a repeat with a later reason, and
-//     a `tracker-unreachable` start and its clear -> `GET /api/v1/overview`.
-// Observable result: `status.unreachable` is GitHub since its start, with the latest reason; the
-//     cleared tracker is not named.
-// @lane: integration
-// @dependency: dashboard server, store, overview
 #[test]
 fn overview_names_the_service_out_of_reach_from_the_errors_in_the_event_log() {
     let env = Env::new();
@@ -437,11 +391,6 @@ fn overview_names_the_service_out_of_reach_from_the_errors_in_the_event_log() {
     );
 }
 
-// AC: UI Spec S-04 Activity: runs newest first, each at the time it ended.
-// Behavior: a code review starts before a security review and ends after it, and a third run is
-//     still running -> the list reads running, then the code review, then the security review.
-// @lane: integration
-// @dependency: dashboard API, launch records
 #[test]
 fn activity_lists_runs_by_when_they_ended_with_a_running_one_first() {
     let env = Env::new();
@@ -478,11 +427,6 @@ fn activity_lists_runs_by_when_they_ended_with_a_running_one_first() {
     assert_eq!(steps, ["review-response", "code-review", "security-review"]);
 }
 
-// AC: UI Spec GlanceRow, Waiting for you: each row names what the owner answers.
-// Behavior: a sprint proposal waits on the owner -> its row is titled by the sprint's purpose, not
-//     by the kind of decision.
-// @lane: integration
-// @dependency: dashboard API, overview, store
 #[test]
 fn a_sprint_decision_waiting_on_the_owner_is_titled_by_the_sprints_purpose() {
     let env = Env::new();
@@ -556,11 +500,6 @@ fn applying_agreements(store: &Store, need_approval: bool) {
         .unwrap();
 }
 
-// AC: UI Spec FactoryStatus, Merging the working agreements: Now says what the sprint waits for.
-// Behavior: the factory merges and the agreements' pull request is open -> the overview links it,
-//     and nothing waits on the owner.
-// @lane: integration
-// @dependency: dashboard API, overview, configuration, store
 #[test]
 fn agreements_the_factory_merges_are_linked_while_they_wait_to_merge() {
     let env = Env::new();
@@ -579,12 +518,6 @@ fn agreements_the_factory_merges_are_linked_while_they_wait_to_merge() {
     );
 }
 
-// AC: UI Spec GlanceRow, Waiting for you: the agreements' pull request waits on the owner when
-//     GitHub requires their approving review, even though the factory merges it.
-// Behavior: `merge.by = factory`, the pull request is open and GitHub requires an approving review
-//     -> it waits for the owner as Approve on GitHub, linked to the pull request.
-// @lane: integration
-// @dependency: dashboard API, overview, configuration, store
 #[test]
 fn agreements_waiting_for_an_approving_review_wait_for_the_owner() {
     let env = Env::new();
@@ -606,11 +539,6 @@ fn agreements_waiting_for_an_approving_review_wait_for_the_owner() {
     );
 }
 
-// AC: UI Spec GlanceRow, Waiting for you: a pull request the owner merges is theirs to act on.
-// Behavior: `merge.by = owner` and the agreements' pull request is open -> it waits for the owner,
-//     linked to the pull request.
-// @lane: integration
-// @dependency: dashboard API, overview, configuration, store
 #[test]
 fn agreements_the_owner_merges_wait_for_the_owner() {
     let env = Env::new();
@@ -632,15 +560,6 @@ fn agreements_the_owner_merges_wait_for_the_owner() {
     );
 }
 
-// AC: PRD AC-067: the owner cancels an issue that has not ended from its page on the dashboard;
-//     issue-record-lifetime Design "If the owner asks to cancel an issue whose work ended, then the
-//     system shall refuse with "<key> has already ended"".
-// Behavior: a cancel for an issue in progress, naming the run its page shows, is accepted and left,
-//     out of the agents' reach, for the daemon; one for a merged issue, whose record its release
-//     moved into its sprint's history, is refused as ended; one for no issue of the factory is
-//     refused as such.
-// @lane: integration
-// @dependency: dashboard API, store
 #[test]
 fn a_cancel_is_left_for_the_daemon_only_for_an_issue_that_has_not_ended() {
     let env = Env::new();
@@ -689,12 +608,6 @@ fn a_cancel_is_left_for_the_daemon_only_for_an_issue_that_has_not_ended() {
     );
 }
 
-// AC: UI Spec Now: "No sprint running" while the next sprint is proposed, waits on the owner, or
-//     waits for an issue (prototype situations `approve-sprint` and `noissues`).
-// Behavior: a proposal with a purpose that has not started running -> the overview has no sprint
-//     line and keeps the last ended sprint's time.
-// @lane: integration
-// @dependency: dashboard API, overview, store
 #[test]
 fn a_sprint_not_yet_running_has_no_sprint_line_whatever_its_proposal_says() {
     let env = Env::new();
@@ -805,19 +718,6 @@ fn assert_connected(env: &Env, dash: &Dashboard) {
     );
 }
 
-// AC: "While setup is not finished, the dashboard shall open on its first step not done: Connect
-//     while there is no configuration ..."; "When the owner continues from Connect, the system shall
-//     check GitHub, the tracker and Slack, then write `.ovenspring/config.toml` with every role on
-//     the agent the owner chose and store the credentials outside the repository" —
-//     docs/design/owner-interface-design.md § Acceptance Criteria > Dashboard; "...and change
-//     nothing else in the repository" — docs/design/distribution-design.md.
-// Behavior: a block check -> Connect refused by Slack -> Connect saved -> a second save.
-// Cases (reported distinctly): (a) Connect first; (b) one block is checked without writing; (c) a
-//     failing check writes nothing; (d) a passing save writes only `.ovenspring/` and the
-//     credentials, every role on the chosen agent, and moves to Run the product; (e) a second save
-//     is refused.
-// @lane: integration
-// @dependency: dashboard server, setup, configuration, credentials file
 #[test]
 fn connect_checks_each_block_and_writes_the_connections_with_the_chosen_agent() {
     let env = Env::new();
@@ -867,16 +767,6 @@ fn connect_checks_each_block_and_writes_the_connections_with_the_chosen_agent() 
     assert_eq!(dash.put("/api/v1/setup", &setup_request()).status, 409);
 }
 
-// AC: "When the owner keeps or changes the product's commands, the system shall start the product
-//     once with them and write `[app]` only when it answered"; "...Set the goal while there is no
-//     goal" — docs/design/owner-interface-design.md § Acceptance Criteria > Dashboard.
-// Behavior: a configuration with `[app]` unsettled -> commands that do not start -> commands that
-//     start -> the goal -> setup is done.
-// Cases (reported distinctly): (a) Run the product is the step; (b) commands that do not start are
-//     refused with their output and not written; (c) commands that start are written and setup
-//     moves to the goal; (d) the goal finishes it.
-// @lane: integration
-// @dependency: dashboard server, setup, configuration, base worktree, goal store
 #[test]
 fn run_the_product_writes_commands_only_once_they_start_then_the_goal_finishes_setup() {
     let env = Env::new();
@@ -911,14 +801,6 @@ fn run_the_product_writes_commands_only_once_they_start_then_the_goal_finishes_s
     assert_eq!(dash.get("/api/v1/setup").json()["step"], "done");
 }
 
-// AC: "When the owner records that there is nothing to run, the system shall write that" and
-//     `PUT /setup/run` starts only "commands other than the lead's that already started"
-//     (AC-066) — docs/design/owner-interface-design.md.
-// Behavior: the owner keeps the lead's commands, already started -> `[app]` is written without
-//     starting them again; in another repository the owner says there is nothing to run ->
-//     `nothing_to_run` is written; both go on to the goal.
-// @lane: integration
-// @dependency: dashboard server, product-run record
 #[test]
 fn keeping_the_leads_started_commands_or_nothing_to_run_settles_how_the_product_runs() {
     let env = Env::new();
@@ -955,13 +837,6 @@ fn keeping_the_leads_started_commands_or_nothing_to_run_settles_how_the_product_
     assert!(app.nothing_to_run && app.start.is_none(), "{app:?}");
 }
 
-// AC: "While the repository has no `.ovenspring/config.toml`, the dashboard shall open on setup and
-//     the factory shall start no work (AC-002, AC-060)" — docs/design/distribution-design.md.
-// Behavior: `ovenspring daemon` in a repository without configuration -> it serves the dashboard and
-//     records its address -> setup, at that address, reports the repository not
-//     set up, and nothing is launched.
-// @lane: integration
-// @dependency: the executable's daemon command, dashboard server
 #[test]
 fn a_first_start_serves_setup_and_starts_no_work() {
     let env = Env::new();
@@ -1048,18 +923,6 @@ fn started_daemon(start: &std::process::Output, pid_file: &Path) -> String {
     pid
 }
 
-// AC: docs/design/distribution-design.md § Acceptance Criteria: "When the owner runs `ovenspring
-//     start` in a repository, the system shall start that repository's daemon detached from the
-//     terminal and open its dashboard in the browser; when the daemon already runs, it shall only
-//     open the dashboard (AC-059)"; "When the owner runs `ovenspring stop` in a repository, the
-//     system shall stop its daemon after the daemon's current pass (AC-059)".
-// Behavior: `ovenspring start` -> the daemon runs detached and the browser is asked to open the
-//     dashboard's address -> `start` again -> the same daemon, the address opened again ->
-//     `ovenspring stop` -> `start` at once -> a new daemon at the same address, so the owner's
-//     address keeps working, and the stopped daemon's process ends.
-// @lane: integration
-// @dependency: the executable's start, stop and daemon commands, dashboard server
-// Substitutes: `open` and `xdg-open` on PATH record the address instead of opening a browser.
 #[test]
 fn start_runs_one_daemon_and_opens_its_dashboard_and_stop_ends_it() {
     let env = Env::new();
@@ -1120,12 +983,6 @@ fn start_runs_one_daemon_and_opens_its_dashboard_and_stop_ends_it() {
     assert!(stopped_again.status.success(), "{stopped_again:?}");
 }
 
-// Behavior: a log holding an earlier daemon's line -> `ovenspring start` with a state directory
-//     the daemon cannot open (a file where its board directory goes) -> `start` fails and its
-//     error carries what this daemon wrote before it ended, not the earlier line, so the reason
-//     reaches whoever ran `start` without the log file.
-// @lane: integration
-// @dependency: the executable's start and daemon commands
 #[test]
 fn start_reports_what_the_daemon_wrote_when_it_ends_before_serving() {
     let env = Env::new();
@@ -1170,14 +1027,6 @@ fn recorded_issue_script() -> Value {
     })
 }
 
-// AC: "The issue screen shows the issue's outcome, progress, findings with how each was answered,
-//     links, launches and cost (AC-044)" — UI Spec S-02, IssueHeader; owner-interface design
-//     § Dashboard server `GET /issues/{key}`.
-// Behavior: ACME-123 runs through the factory with fake agents: requirements, design, a design
-//     review with one finding, the author's answer, a passing review, and a plan still running ->
-//     `GET /api/v1/issues/ACME-123` reads the records the run left.
-// @lane: integration
-// @dependency: daemon, launcher, fake agents, dashboard server, history
 #[test]
 fn an_issue_is_read_back_from_the_records_its_run_left() {
     let env = Env::new();
@@ -1330,19 +1179,6 @@ fn write_sprint_runs(store: &Store) {
     }
 }
 
-// AC: "Earlier sprints lists the sprints that ended, each with its key results and agreement
-//     changes" — UI Spec S-03; owner-interface design § Dashboard server `GET /sprints`;
-//     docs/design/issue-record-lifetime-design.md "When the owner opens Sprints, each ended sprint
-//     shall list its issues with key, title and outcome ... plus the sprint's launches and cost",
-//     "When an issue dropped in sprint A is worked again in sprint B, sprint A shall list it as
-//     dropped with sprint A's launches and cost, and sprint B shall list it with sprint B's
-//     outcome, launches and cost".
-// Behavior: two ended sprints are archived with their reviews; their issues' records sit in each
-//     sprint's history, one key in both, and their launches carry the sprint -> `GET
-//     /api/v1/sprints` lists each sprint's issues with its own run's title and ending, and each
-//     sprint's launches and cost.
-// @lane: integration
-// @dependency: dashboard server, history, store
 #[test]
 fn ended_sprints_come_back_newest_first_with_their_results() {
     let env = Env::new();
@@ -1442,16 +1278,6 @@ fn ended_sprints_come_back_newest_first_with_their_results() {
     );
 }
 
-// AC: PRD AC-045: "The owner can list the factory's launches filtered by sprint and issue, and open
-//     each one's model, duration, cost and log." docs/design/owner-interface-design.md § Dashboard
-//     server: `GET /launches?sprint=&issue=`, `GET /launches/{id}`.
-//     PRD AC-044 (part): "...its launches and cost."
-// Behavior: the daemon launches the fake agent for ACME-123 and ACME-124 of one sprint, the agent
-//     printing the CLI's result with its cost and last message, and ACME-123's record then moves
-//     into the sprint's history -> the launches API lists and details what the launcher logged,
-//     with what each run's output names (the judged scale).
-// @lane: integration
-// @dependency: daemon launcher, launch log, dashboard server, fake agent
 #[test]
 fn launches_recorded_by_the_launcher_are_listed_and_detailed_by_the_api() {
     let env = Env::new();
@@ -1558,18 +1384,6 @@ fn launches_recorded_by_the_launcher_are_listed_and_detailed_by_the_api() {
     assert_eq!(dash.get("/api/v1/launches/..%2F..%2Fgoal.md").status, 404);
 }
 
-// AC: "Credentials shall be stored only in the OS credential store or the explicit file fallback,
-//     never in the repository (AC-013)" — docs/design/distribution-design.md § Acceptance Criteria.
-//     docs/design/owner-interface-design.md § Dashboard server: "`GET /settings` / `PUT
-//     /settings/{section}` ... which credentials are held, each by its last four characters
-//     (values are write-only)".
-//     PRD AC-012: "The owner can set ... the Slack credentials and channel, and the Slack users who
-//     are owners."
-// Behavior: `PUT /api/v1/settings/slack` with bot token `xoxb-fixture-0001`, app token
-//     `xapp-fixture-0001`, channel and owners -> the server splits settings from
-//     credentials -> `GET /api/v1/settings` names each credential by its last four characters.
-// @lane: integration
-// @dependency: dashboard server, configuration writer, credential store (file fallback)
 #[test]
 fn credentials_saved_through_settings_are_write_only_and_stay_out_of_config_toml() {
     let env = Env::new();
@@ -1617,13 +1431,6 @@ fn credentials_saved_through_settings_are_write_only_and_stay_out_of_config_toml
     assert_eq!(changed(&env.repo), "M .ovenspring/config.toml");
 }
 
-// AC: UI Spec "Settings not applied": change it in Settings or fix the file; distribution-design
-//     § Error Handling (Validation): the owner fixes it in the dashboard.
-// Behavior: a selected skill is missing from the repository -> `GET /settings` serves the file
-//     with why the factory cannot use it -> a save that unchecks the skill is written, and the
-//     problem is gone.
-// @lane: integration
-// @dependency: dashboard server, configuration
 #[test]
 fn settings_the_factory_refuses_are_shown_and_corrected_in_settings() {
     let env = Env::new();
@@ -1643,11 +1450,6 @@ fn settings_the_factory_refuses_are_shown_and_corrected_in_settings() {
     assert!(Config::load(&env.repo).is_ok());
 }
 
-// AC: PRD AC-059: "After `ovenspring start`, the owner works with the factory only through Slack and
-//     the dashboard." How the product runs in a worktree (AC-031), the commands agents must not run
-//     (AC-054) and the review bots whose comments count (AC-022, AC-023) are set in Settings.
-// Behavior: `PUT /api/v1/settings/{app,guard,review}` -> `.ovenspring/config.toml` holds them, blank
-//     lines and fields left out; changed commands that do not start are refused.
 #[test]
 fn app_guard_and_review_settings_are_saved_to_the_configuration() {
     let env = Env::new();
@@ -1692,18 +1494,6 @@ fn general_with_token(token: Option<&str>) -> Value {
            "knowledgePath": "docs/knowledge"})
 }
 
-// AC: docs/design/github-git-identity-design.md AC4 and § Implementation Path Mapping
-//     (`SetupChecks::github`): the factory's Git commands refuse an SSH `origin` and one whose URL
-//     carries a password, so Connect and Settings › General refuse to record such a connection.
-// Behavior: a recorded connection -> `origin` set to an SSH URL, then to an HTTPS URL with a
-//     password -> the Connect check, the Settings › General save and, on a repository not yet
-//     set up, Connect's save are refused.
-// Cases (reported distinctly): (a) SSH: the refusal asks for an HTTPS origin; (b) password: the
-//     refusal shows it as `***`; in both, the recorded connection is the one before, Connect's
-//     save records none and writes no configuration, and neither the response nor the record
-//     carries the password.
-// @lane: integration
-// @dependency: dashboard server, setup and settings saves, connection record
 #[test]
 fn an_origin_the_factorys_git_would_refuse_is_refused_before_the_connection_is_recorded() {
     let env = Env::new();
@@ -1746,18 +1536,6 @@ fn an_origin_the_factorys_git_would_refuse_is_refused_before_the_connection_is_r
     }
 }
 
-// AC: docs/design/github-git-identity-design.md § Selected Design item 5: the dashboard's base
-//     fetch reaches only the URL the last passed GitHub check recorded, with the token it was
-//     checked with.
-// Behavior: a save whose GitHub check passed for a new `origin` and token fails at one of its
-//     writes -> `origin` is restored to the repository connected before -> the base fetch is
-//     refused before any request reaches that repository, until a save passes.
-// Cases (reported distinctly): (a) Settings › General, the credentials cannot be written: the old
-//     token stays; (b) Settings › General, the token is written but the connection record cannot
-//     be; (c) Connect records no connection and writes no configuration.
-// @lane: integration
-// @dependency: dashboard server, setup and settings saves, connection record, credentials file,
-//     Git HTTP endpoint
 #[test]
 fn a_save_that_fails_partway_leaves_no_connection_the_base_fetch_can_use() {
     let credentials_staging = |dash: &Dashboard| dash.credentials.with_extension("toml.new");
@@ -1828,13 +1606,6 @@ fn a_save_that_fails_partway_leaves_no_connection_the_base_fetch_can_use() {
     assert!(!fresh.repo.join(".ovenspring/config.toml").exists());
 }
 
-// AC: PRD AC-069 (the owner names kinds of change a person reviews) and AC-070 (the working
-//     agreements and knowledge folders follow the repository's layout), both set in Settings.
-// Behavior: `PUT /api/v1/settings/general` with a kind of change and the folders -> the
-//     configuration holds them, each folder without its trailing slash; a folder outside the
-//     repository and a kind with no words are refused with the field to correct.
-// @lane: integration
-// @dependency: dashboard API, settings, configuration validation
 #[test]
 fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from_settings() {
     let env = Env::new();
@@ -1881,14 +1652,6 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
     );
 }
 
-// AC: docs/design/owner-interface-design.md: "When a prototype is ready, its approval message shall
-//     link to the issue's prototype page in the dashboard and say how far the implementation
-//     follows it; the page shows the lead's HTML in a sandbox without the dashboard's origin (AC-031)"
-// Behavior: an issue's `prototype` output names an HTML file in its worktree ->
-//     `GET /api/v1/issues/<key>/prototype` answers the page under a sandbox policy, and the issue
-//     says it has one; an output naming a file outside the worktree is not served.
-// @lane: integration
-// @dependency: dashboard server, history, store
 #[test]
 fn a_prototype_is_served_sandboxed_from_its_issue_worktree_only() {
     let env = Env::new();
@@ -1948,17 +1711,6 @@ fn install(path: &Path, content: &[u8]) {
     std::fs::rename(&next, path).unwrap();
 }
 
-// AC: "The dashboard's header shows the version the repository's factory runs; when a newer
-//     release is out it says so with how to update, and when a newer executable is installed
-//     but not yet running it says a restart runs it (AC-071)" —
-//     docs/design/distribution-design.md § Version and updates.
-// Behavior: the daemon started from the installed executable and a newer release is out -> the
-//     version answer offers the release -> the install script puts that release in place ->
-//     the answer asks for a restart instead.
-// Cases (reported distinctly): (a) the built executable installed, so its own `--version` is
-//     what is read; (b) a newer executable moved over it.
-// @lane: integration
-// @dependency: dashboard server (version answer, release watch), installed executable
 #[test]
 fn the_version_answer_offers_a_newer_release_then_a_restart_once_it_is_installed() {
     let env = Env::new();
@@ -2001,15 +1753,6 @@ fn the_version_answer_offers_a_newer_release_then_a_restart_once_it_is_installed
     );
 }
 
-// AC: Design `docs/design/events-and-error-notices-design.md` § Risks and Mitigation:
-//     `events.jsonl` grows without rotation (about 360 lines a day), and the Events page reads it
-//     whole on each 5-second poll; "Measure on a large seeded file". § Non-Functional Requirements:
-//     the page reflects a new event at its next 5 s poll.
-// Behavior: a year of lines at that rate, with errors among them, is seeded -> `GET /api/v1/events`
-//     is asked for the newest lines and for every line -> each answers well within one poll.
-// @lane: integration
-// @dependency: dashboard server, `events::page`, store
-/// A year of `events.jsonl` at about 360 lines a day.
 const YEAR_OF_LINES: usize = 130_000;
 /// The poll bounds the release build the owner runs; the unoptimized build `cargo test` makes was
 /// measured about ten times slower. A factor below that ratio still fails before the release build
@@ -2056,18 +1799,6 @@ fn the_events_page_answers_within_a_poll_over_a_year_of_lines() {
     }
 }
 
-// AC: "While an issue is in progress with `Stage::Exception { cause: Unsettled { step }, .. }`,
-//     its Position shall have `problem` set to that cause ... and `feedback` set to the reviews
-//     with outstanding findings ... A security-only round gives `\"feedback\":[\"security-review\"]`"
-//     — docs/design/review-feedback-progress-design.md § Acceptance Criteria > Addressing feedback.
-// Behavior: the state directory holds an issue of the running sprint in an unsettled code/security
-//     round whose only finding under correction is the security review's -> `GET /api/v1/overview`.
-// Observable result: the issue is in progress with the unsettled cause as its problem, the
-//     security review as its feedback, and no activity. This boundary proves the variant and the
-//     round state survive the store's write and read and reach the HTTP response; the
-//     classification and the other sections are the flow and overview unit tests'.
-// @lane: integration
-// @dependency: dashboard server, store, overview
 #[test]
 fn an_unsettled_security_round_is_served_with_the_security_review_as_its_feedback() {
     let env = Env::new();

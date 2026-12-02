@@ -1,24 +1,4 @@
-//! @lane: integration
-//! Area: what an issue used on the owner's disk is released when its work ends (merged or
-//! dropped), and the sprint's agreements checkout when the sprint ends.
-//!
-//! Governing design: `docs/design/issue-cleanup-design.md` (cited below as "Design"), sections
-//! Acceptance Criteria, Test Boundaries › Integration Verification Points and Verification
-//! Strategy.
-//!
-//! Proof contract for every test here:
-//! - Entry: a real `ovenspring_daemon::Daemon` driven through `tick` / `run_until` (the
-//!   `support::{Env, daemon, run_until}` harness), so `Daemon::apply` (sets `release_due` in the
-//!   ending save) and `Daemon::release_owed` (runs `end_work` + `release_issue` after
-//!   `reconcile`) are both traversed.
-//!   Calling `release_issue` or `remove_checkout` directly does not prove the ending reaches them.
-//! - Real: git (the repository, `worktrees/<key>`, `git worktree list`, `refs/heads/...`), the
-//!   state directory, the dashboard HTTP server for `GET /api/v1/issues/<key>/prototype`.
-//! - Substitutes: `FakeGitHub` (support/fake_github.rs; it keeps `refs/pull/<n>/head` in its
-//!   remote and records `merge_commit_sha` on merge), `RecordingTracker`, `RecordingChannel`, fake
-//!   agents. No other substitute for git or the filesystem.
-//! - Oracles: literal paths and refs, and `git cat-file blob <commit>:<path>` read untrimmed for
-//!   prototype bytes. Never the daemon's own prototype read.
+//! Resource cleanup after an issue or sprint ends.
 
 #![cfg_attr(
     test,
@@ -376,17 +356,6 @@ fn merge_as_owner(f: &mut Factory) {
 // Dropped endings
 // ---------------------------------------------------------------------------------------------
 
-// AC: "When an issue is dropped (the owner's cancel, a requirements close or the lead's drop, from
-//     any stage Held included), the system shall leave no `worktrees/<key>` and no `apps/<key>`.
-//     `refs/heads/ovenspring/<key>` shall remain at its last commit." — Design › AC › Issue ending.
-// Why each ending is a case: the owner's words "Handling each way on its own will miss one sooner
-//     or later" — every ending must reach the release through `apply`'s save; the requirements
-//     close never stopped the app before this change (Design › Current Challenges).
-// Behavior: ACME-123 has a checkout and `apps/ACME-123` -> the issue is dropped -> after the
-//     ending's tick the checkout and app folder are gone, and the branch is at the commit it was
-//     at before the drop.
-// @dependency: daemon, real git, FakeGitHub, RecordingTracker, RecordingChannel
-
 /// After the drop: released into the sprint's history as Dropped, the branch where it was, and the
 /// moved files deleted off the loop.
 fn assert_dropped_and_released(env: &Env, d: &mut Daemon, tip: &str) {
@@ -529,17 +498,6 @@ fn an_issue_the_lead_drops_leaves_no_checkout_or_app_folder_and_keeps_its_branch
 // Owed release: interruption
 // ---------------------------------------------------------------------------------------------
 
-// AC: "If the daemon stops, or `end_work` fails, after an ending is saved and before its release
-//     has run, then the system shall carry out the release on a later pass. An issue that ended
-//     before this change shall keep its checkout." — Design › AC › Issue ending; Non-Goal "Removing
-//     the checkouts already left behind by issues that finished before this change".
-// Behavior: two records in the store, each with a checkout present: ACME-123 saved as `ended`
-//     with `release_due: true`, as a stop right after the ending save leaves it; ACME-124 saved as
-//     Merged with no `release_due` field (an earlier ending) -> a new daemon runs one `tick` ->
-//     ACME-123's checkout and app folder are gone and its record is not due; ACME-124's
-//     `worktrees/ACME-124` still exists.
-// @dependency: daemon (started on an existing state directory), real git, FakeGitHub
-
 /// ACME-123 ended as `ended` with its release owed, and ACME-124 merged before releases existed,
 /// both with their checkouts; then a new daemon on that state directory.
 fn left_by_a_stop(env: &Env, ended: &str) -> Daemon {
@@ -647,22 +605,6 @@ impl HeldDeletion {
     }
 }
 
-// AC: "When an issue ends, the pass that releases it shall return without deleting the checkout's
-//     files: `worktrees/<key>` and `apps/<key>` are gone from their paths when the release returns,
-//     and their files are deleted off the loop. While a release is owed, a changed board item for
-//     another issue shall be taken up within 5 seconds, also when the deletion is slow ..." — Design
-//     › AC › Issue ending; NFR Daemon responsiveness.
-// Behavior: ACME-123's checkout and app folder each hold a file, and the daemon deletes released
-//     folders with a deletion the test holds open; ACME-124's requirements run waits -> ACME-123
-//     merges -> the `tick` that releases it returns with `worktrees/ACME-123` and `apps/ACME-123`
-//     gone from their paths, both folders' files under `removing/`, and the deletion entered but
-//     not returned -> ACME-124's requirements run finishes -> with the deletion still held, the
-//     daemon's ticks take up ACME-124's item -> once the deletion is let finish, `removing/`
-//     empties with no `cleanup-error`.
-// Control: the test decides when the deletion may finish. The 5 seconds are not timed here, as
-//     how fast the agent's exit reaches the daemon would decide them: a pass that deleted inline or
-//     waited on the deletion returns only once the deletion does, which the gate's assertions see.
-// @dependency: daemon, real git, real filesystem, FakeGitHub, fake agents
 #[test]
 fn a_slow_deletion_does_not_hold_the_pass_and_another_issues_item_is_taken_up() {
     let env = Env::new();
@@ -781,15 +723,6 @@ fn replies_to(f: &Factory, ts: &str) -> Vec<String> {
         .collect()
 }
 
-// AC: "... also when ... a Preview start holds the `previews` lock." — Design › AC › Issue ending;
-//     Design › Main Components › `Daemon::release_issue` ("returns Ok without changing anything while
-//     ... a Preview start holds the `previews` lock (`try_lock`)").
-// Behavior: the owner presses Preview for ACME-123, whose app does not become ready until a file
-//     the test creates exists -> ACME-123 merges while the start holds the lock -> the `tick` that
-//     saw the merge returns with the checkout present and the release still due -> the test lets
-//     the app become ready, the preview's URL reply arrives and its app is running -> the next
-//     `tick`s release the checkout and stop that app.
-// @dependency: daemon, owner channel (RecordingChannel), app start, real git, FakeGitHub
 #[test]
 fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     let env = Env::new();
@@ -834,15 +767,6 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     assert_released(&env, &f.d, "ACME-123");
     assert!(!ovenspring_daemon::app::alive(pid));
 }
-
-// AC: "If a cleanup step fails, then the system shall record a `cleanup-error` event naming the
-//     issue (or sprint) with the error, and still carry out the remaining cleanup steps and the
-//     ending's other actions." — Design › AC › Issue ending; NFR Failure visibility.
-// Behavior: a directory inside ACME-123's checkout is made non-writable so deleting it fails ->
-//     the issue merges -> `worktrees/ACME-123` and `apps/ACME-123` are gone from their paths, the
-//     ending's actions happened (FakeGitHub saw the remote branch deletion), the record is not due, and the `tick` that takes in the deletion logs exactly one
-//     `cleanup-error` with `issue: "ACME-123"` and the folder under `removing/`.
-// @dependency: daemon, real git, real filesystem permissions, FakeGitHub
 
 /// ACME-123 waits for its approval with an undeletable directory in its checkout and an app
 /// folder.
@@ -897,8 +821,6 @@ fn a_failed_deletion_after_a_merge_is_logged_once_and_a_restart_deletes_it() {
     assert_eq!(cleanup_errors(&env).len(), 1);
 }
 
-// Behavior: the factory is paused -> the owner cancels ACME-123 -> the cancel's tick, which stops
-//     before the paused work, releases the checkout and app folder all the same.
 #[test]
 fn an_issue_canceled_while_the_factory_is_paused_is_released() {
     let env = Env::new();
@@ -973,22 +895,6 @@ fn an_app_that_cannot_be_stopped_is_logged_once_and_the_rest_is_still_released()
 // The kept prototype after the end
 // ---------------------------------------------------------------------------------------------
 
-// AC: "When the prototype of a dropped issue is requested, the system shall serve the file as
-//     committed on the kept branch." — Design › AC › Prototype after the end.
-// Behavior: dropped case (a) above, with a committed prototype later edited and left uncommitted
-//     in the checkout -> after the cancel, `GET /api/v1/issues/ACME-123/prototype` returns exactly
-//     `git cat-file blob ovenspring/ACME-123:<prototype path>` (not the uncommitted bytes) with the
-//     existing sandbox headers.
-// @dependency: daemon, dashboard server, real git, FakeGitHub, RecordingTracker, RecordingChannel
-
-// AC: "If the prototype was never committed, then the system shall answer 404 'This issue has no
-//     prototype.'" — Design › AC › Prototype after the end. With
-//     `docs/design/issue-record-lifetime-design.md` › Data Contracts › Dashboard API: "prototype is
-//     set for a history entry only while its copy exists".
-// Behavior: ACME-123 writes a prototype file in its checkout but never commits it -> the owner
-//     cancels -> `GET /api/v1/issues/ACME-123/prototype` answers 404 with that message,
-//     `history/<sprint>/ACME-123.html` does not exist, and the issue's page advertises no prototype.
-// @dependency: daemon, dashboard server, real git
 #[test]
 fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released() {
     let env = Env::new();
@@ -1027,13 +933,6 @@ fn a_prototype_never_committed_is_not_found_once_its_dropped_issue_is_released()
     assert_eq!(page.json()["prototype"], false, "{}", page.body);
 }
 
-// AC: `docs/design/issue-record-lifetime-design.md` › Data Contracts › Dashboard API: "prototype
-//     is set for a history entry only while its copy exists" — a page offers only a copy its
-//     prototype route serves.
-// Behavior: ACME-123 commits a prototype that is not UTF-8 text -> the owner cancels -> the release
-//     keeps the committed bytes in history, the issue's page advertises no prototype, and the
-//     prototype route answers 404, so no link leads to a page that cannot be served.
-// @dependency: daemon, dashboard server, real git
 #[test]
 fn a_kept_prototype_the_dashboard_cannot_serve_is_not_offered_on_the_page() {
     let env = Env::new();
@@ -1080,15 +979,6 @@ fn a_kept_prototype_the_dashboard_cannot_serve_is_not_offered_on_the_page() {
 // Merged endings: branch decision and the merged prototype
 // ---------------------------------------------------------------------------------------------
 
-// AC: "If the owner merges on GitHub a pull request head that does not contain the local branch's
-//     tip (the factory had committed again and not pushed), then the system shall remove the
-//     checkout, keep `refs/heads/ovenspring/<key>` at that tip, and record a `cleanup-error` naming
-//     the issue and the kept branch." — Design › AC › Issue ending.
-// Behavior: ACME-123's head is pushed and waits on the owner -> a commit is made in the checkout and
-//     not pushed -> `gh.merge_as_owner` merges the pushed head -> the checkout is gone,
-//     `refs/heads/ovenspring/ACME-123` equals the unpushed commit, and exactly one `cleanup-error`
-//     event has `issue: "ACME-123"` and an error naming `ovenspring/ACME-123`.
-// @dependency: daemon, real git, FakeGitHub (merge of the pushed head only)
 #[test]
 fn an_owner_merge_of_an_older_head_keeps_the_branch_at_the_unpushed_commit() {
     let env = Env::new();
@@ -1130,23 +1020,6 @@ fn an_owner_merge_of_an_older_head_keeps_the_branch_at_the_unpushed_commit() {
     );
 }
 
-// AC: "When the prototype of a merged issue is requested, the system shall serve the file byte for
-//     byte as it is in the commit the merge produced on the base (`merge_commit_sha`), including an
-//     edit the base had and the head did not and the file's final newline, even when the checkout
-//     held different bytes at the end, with the existing sandbox headers." — Design › AC ›
-//     Prototype after the end; Design › Verification Strategy › Output Comparison.
-// Behavior: ACME-123 commits a prototype ending in a newline -> the base branch gets a commit that
-//     edits another part of the same file -> the owner pushes a new head on FakeGitHub that changes
-//     the prototype, and the checkout holds yet other bytes -> FakeGitHub squash-merges (one parent,
-//     so the local tip is in the merged head but not in the base's history), and the base is edited
-//     again before the next poll -> the response body equals `git cat-file blob
-//     <merge_commit_sha>:<path>` read untrimmed (base edit and final newline present), differs from
-//     the checkout's last bytes, the head's bytes and the later base's bytes, the three sandbox
-//     headers equal those asserted in `a_prototype_is_served_sandboxed_from_its_issue_worktree_only`,
-//     and `refs/heads/ovenspring/ACME-123` is deleted.
-// Substitute constraint: FakeGitHub must create a real merge commit on the base in its remote and
-//     report it as `merge_commit_sha`; a fake that reports the head sha does not prove this AC.
-// @dependency: daemon, dashboard server, real git, FakeGitHub
 #[test]
 fn a_merged_prototype_is_served_byte_for_byte_as_the_merge_commit_holds_it() {
     let env = Env::new();
@@ -1215,15 +1088,6 @@ fn a_merged_prototype_is_served_byte_for_byte_as_the_merge_commit_holds_it() {
     );
 }
 
-// AC: "If an ending issue's checkout directory is already gone but still registered, then the
-//     system shall remove that registration (and on merge delete the branch), and leave other
-//     worktree registrations unchanged." — Design › AC › Issue ending.
-// Behavior: ACME-123's checkout directory is deleted by the test while still registered, and an
-//     unrelated worktree is registered in the repository with its directory also gone, so a
-//     repository-wide prune would forget it too -> the issue merges -> `git worktree list`
-//     no longer lists ACME-123's path, `refs/heads/ovenspring/ACME-123` is deleted, and the
-//     unrelated worktree is still listed.
-// @dependency: daemon, real git, FakeGitHub
 #[test]
 fn a_registered_checkout_whose_directory_is_gone_is_unregistered_on_merge() {
     let env = Env::new();
@@ -1263,16 +1127,6 @@ fn a_registered_checkout_whose_directory_is_gone_is_unregistered_on_merge() {
 // Owed release: GitHub
 // ---------------------------------------------------------------------------------------------
 
-// AC: "If GitHub is out of reach when a merged issue is released, then the system shall still have
-//     closed the issue on the tracker and deleted its GitHub branch, shall keep the checkout and the
-//     release owed, and shall release it on the first pass where GitHub answers. The issue stays
-//     Merged and is not stopped." — Design › AC › Issue ending.
-// Behavior: ACME-123 merges -> FakeGitHub answers pull reads with a 5xx from then on -> over several
-//     `tick`s: the tracker saw the close, FakeGitHub saw `delete_branch ovenspring/ACME-123`, the
-//     checkout exists, the record is Merged, `release_due` true, `stopped` unset, and no
-//     `exception` item is filed -> reads succeed again -> the next `tick` releases (checkout gone,
-//     not due).
-// @dependency: daemon, real git, FakeGitHub (5xx on pull reads), RecordingTracker
 #[test]
 fn a_merged_issue_is_released_on_the_first_pass_github_answers_again() {
     let env = Env::new();
@@ -1316,20 +1170,6 @@ fn a_merged_issue_is_released_on_the_first_pass_github_answers_again() {
     assert_released(&env, &f.d, "ACME-123");
     assert!(!branch_tip_exists(&env, "ACME-123"));
 }
-
-// AC: "If GitHub answers but the merge cannot be read (the pull request read is refused, it names no
-//     merge commit, or the fetch is refused), then the system shall release the checkout and the app
-//     folder, keep `refs/heads/ovenspring/<key>`, keep the prototype from the branch tip, record one
-//     `cleanup-error` naming the issue and what could not be read, and leave the issue Merged and
-//     not stopped." — Design › AC › Issue ending.
-// Behavior: ACME-123 with an app folder and a prototype whose pushed, locally committed and
-//     uncommitted bytes all differ merges -> FakeGitHub refuses the pull read -> one `tick`
-//     releases: checkout and `apps/ACME-123` gone, `refs/heads/ovenspring/ACME-123` kept, `GET
-//     /prototype` equals `git cat-file blob ovenspring/ACME-123:<path>`, exactly one `cleanup-error`
-//     with `issue: "ACME-123"` saying what could not be read, the record Merged, not due, not
-//     stopped.
-// Cases: (a) pull read answers 404 (`refuse_pull_of`); (b) a merged pull without `merge_commit_sha`.
-// @dependency: daemon, dashboard server, real git, FakeGitHub
 
 /// One pass released ACME-123 without reading the merge: the branch and the prototype on it kept,
 /// one `cleanup-error` saying the merge could not be read and `why`, and the issue Merged, neither
@@ -1449,13 +1289,6 @@ fn recovery_ended(env: &Env) -> Vec<Value> {
         .collect()
 }
 
-// AC: "While an approved recovery procedure for the issue is running, ... the system shall keep
-//     `worktrees/<key>`, and shall release it on the first pass after the procedure ends." — Design
-//     › AC › Work under way in the checkout.
-// Behavior: an approved procedure works in ACME-123's checkout when it is canceled -> over `tick`s
-//     the checkout stays and the record stays due -> the procedure ends -> the pass that takes it
-//     in releases.
-// @dependency: daemon, real git, real child process
 #[test]
 fn a_checkout_a_recovery_procedure_works_in_is_released_on_the_first_pass_after_it_ends() {
     let env = Env::new();
@@ -1476,23 +1309,6 @@ fn a_checkout_a_recovery_procedure_works_in_is_released_on_the_first_pass_after_
     assert_released(&env, &f.d, "ACME-123");
 }
 
-// AC: the same AC "including one still running after the daemon restarted", and "When the daemon
-//     starts while a procedure is still marked under way, the system shall take it as failed with an
-//     unknown result on the first pass and not run it again, as today, whether or not it still runs.
-//     One still running stays recorded only to hold its issue's release, and is not reported again
-//     when it ends." — Design › AC › Work under way in the checkout.
-// Behavior: a daemon with `TZ=UTC` approves a recovery for ACME-123 whose script first runs
-//     `exec >other.log 2>&1`, then writes in the checkout and waits on a file the test controls ->
-//     the daemon is stopped after the spawn and ACME-123 is canceled -> a new daemon with
-//     `TZ=Asia/Tokyo` on its first `tick` records one `recovery-ended` event, the log note, and
-//     the failure taken in; on each later `tick` the marker (now `reported`) and the checkout
-//     stay, with no second `recovery-ended` -> the test lets the script finish -> the marker is
-//     deleted with no event, and the checkout is released.
-// Why the TZ change: the saved start time must match across daemon environments (Design › Assumed
-//     Behaviors, `ps -o lstart=` with `TZ=UTC0 LC_ALL=C`); without it the procedure would be taken
-//     as gone and the checkout released under a running script. The daemon runs in the test's
-//     process, so each daemon runs in its own run of this test, under its own `TZ`.
-// @dependency: daemon (two instances in two processes, real child process), real git, real `ps`
 #[test]
 fn a_procedure_still_running_after_a_restart_in_another_timezone_holds_the_release_until_it_ends() {
     const TEST: &str = "a_procedure_still_running_after_a_restart_in_another_timezone_holds_the_release_until_it_ends";
@@ -1579,18 +1395,6 @@ fn after_a_restart_while_the_procedure_runs(env: &Env) {
     assert_eq!(recovery_ended(env).len(), 1, "not reported again");
     assert_released(env, &d, "ACME-123");
 }
-
-// AC: the same AC "and not run it again" — Design › AC › Work under way in the checkout; Design ›
-//     Integration Points List › Recovery marker (stdin gate, pid and start time).
-// Behavior: (a) a daemon in another process launches the approved procedure for ACME-123 and is
-//     killed after the spawn, at its lookup of the gate's start time (a `ps` on its PATH stalls
-//     only that lookup), before the marker gets the pid -> the gate, its input closed with the
-//     daemon, exits; the procedure's file outside the checkout was never written and the marker
-//     has no pid -> ACME-123 is canceled and the first pass of a new daemon takes the marker as
-//     failed, deletes it, and releases the checkout; (b) a marker whose pid names another live process (its saved
-//     start time differs) is taken as failed and deleted on the first pass, and the issue's
-//     release is not held by it.
-// @dependency: daemon (case (a): two instances in two processes), real child process, real `ps`
 
 /// ACME-123 dropped with its release owed, and the procedure `decision` with `marker`, left by a
 /// stopped daemon; then a new daemon. The procedure's path.
@@ -1765,21 +1569,6 @@ fn a_marker_whose_pid_now_names_another_process_is_taken_as_failed_and_holds_no_
 // Preview after the end
 // ---------------------------------------------------------------------------------------------
 
-// AC: "If the owner presses Preview for an ended issue, then the system shall reply that the issue
-//     has ended, and shall not create `apps/<key>` or start an app. This holds for a press accepted
-//     before the ending whose start had not yet begun, also while the release waits on a
-//     recovery." — Design › AC › Work under way in the checkout.
-// Behavior: (a) ACME-123 has ended -> the owner presses Preview -> the channel reply says the issue
-//     has ended and `apps/ACME-123` does not exist; (b) a Preview press for ACME-123 is accepted
-//     while ACME-124's Preview start holds the `previews` lock (its app does not become ready
-//     until a file the test creates exists), a `running-recoveries/` marker names ACME-123, and
-//     the issue is canceled -> the test lets ACME-124's app become ready -> the worker replies that
-//     the issue has ended and `apps/ACME-123` does not exist (the checkout is still present because
-//     the recovery holds the release).
-// Harness: `owner_channel_int.rs` `preview_press_starts_the_issue_app_and_replies_with_its_local_address`
-//     (RecordingChannel, configured `app.start`).
-// @dependency: daemon, owner channel (RecordingChannel), real git, app start configured
-
 // Case (a): the press comes after the ending.
 #[test]
 fn a_preview_pressed_for_an_ended_issue_replies_that_it_has_ended_and_starts_nothing() {
@@ -1863,15 +1652,6 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
     assert!(checkout(&env, "ACME-123").join(".git").exists());
 }
 
-// AC: issue-record-lifetime Design "When the owner presses a Slack Preview button posted before the
-//     key's working record began, the reply shall say "<key> has ended, so there is nothing to
-//     preview", and no app shall start".
-// Behavior: ACME-123's first run waits for review and a message with its Preview button is posted
-//     -> the owner cancels it and its release moves the record to history -> ACME-123 is begun
-//     again in a later sprint and waits for review -> the owner presses the first run's button ->
-//     the reply says the issue has ended and `apps/ACME-123` does not exist -> a press on a button
-//     posted in the current run still starts the app (control).
-// @dependency: daemon, owner channel (RecordingChannel), real git, app start configured
 #[test]
 fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_has_ended() {
     let env = Env::new();

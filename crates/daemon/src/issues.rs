@@ -51,6 +51,9 @@ pub(crate) fn implementation_started(prior_runs: &[PriorRun]) -> bool {
     prior_runs.iter().any(|r| r.step == Step::Implement)
 }
 
+/// Source output paths in disposition order. PR comments have no check output.
+pub type Answered = Vec<Option<String>>;
+
 /// What the daemon keeps about an issue: the flow's state and what the daemon's own actions need.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IssueRecord {
@@ -124,6 +127,9 @@ pub struct IssueRecord {
     /// `prior_feedback` and `correction_findings` carry.
     #[serde(default)]
     pub findings: BTreeMap<String, Vec<serde_json::Value>>,
+    /// What each accepted judgment's dispositions answer, by the judgment's output.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answered: BTreeMap<String, Answered>,
     /// The daemon operation that stopped the issue, while it is stopped.
     #[serde(default)]
     pub stopped: Option<crate::stops::StopRecord>,
@@ -232,6 +238,7 @@ impl IssueRecord {
             refusal: None,
             pending_commit: None,
             findings: BTreeMap::new(),
+            answered: BTreeMap::new(),
             stopped: None,
             recovery_log: None,
             resume: None,
@@ -1097,12 +1104,15 @@ impl Daemon {
             .issue(&key)?
             .is_some_and(|r| r.in_dialogue(item.front.step));
         let unit = item.front.unit;
-        let fact = match item.front.status {
+        let (fact, answered) = match item.front.status {
             Status::Done => self.done_fact(&key, item)?,
-            Status::Blocked | Status::Failed => Fact::Stuck {
-                step: item.front.step,
-                unit,
-            },
+            Status::Blocked | Status::Failed => (
+                Fact::Stuck {
+                    step: item.front.step,
+                    unit,
+                },
+                None,
+            ),
             Status::Open | Status::Doing => return Ok(()),
         };
         // An output the factory did not accept fails its item, so the run reads as failed.
@@ -1129,6 +1139,9 @@ impl Daemon {
                     .and_then(|v| crate::handoff::findings_of(&v));
                 if let Some(found) = found {
                     r.findings.insert(key.clone(), found);
+                }
+                if let Some(sources) = answered {
+                    r.answered.insert(item.front.out.clone(), sources);
                 }
                 // Replies are owed from the batch's judgment only; the judgment of what the
                 // correction's check maintained is kept under its own key.
@@ -1197,11 +1210,12 @@ impl Daemon {
             }))
     }
 
-    fn done_fact(&self, key: &str, item: &Item) -> Result<Fact, DaemonError> {
+    fn done_fact(&self, key: &str, item: &Item) -> Result<(Fact, Option<Answered>), DaemonError> {
         let step = item.front.step;
         let unit = item.front.unit;
+        let stuck = Ok((Fact::Stuck { step, unit }, None));
         let Some(output) = self.read_output(item)? else {
-            return Ok(Fact::Stuck { step, unit });
+            return stuck;
         };
         let record = self.record_of(key)?;
         // The change-request check judges the correction's recorded diff; without it, a judgment
@@ -1212,33 +1226,35 @@ impl Daemon {
         {
             let error = "the correction's diff was not recorded, so its check had nothing to judge";
             self.event(&json!({"event": "unreadable-output", "step": step, "error": error}))?;
-            return Ok(Fact::Stuck { step, unit });
+            return stuck;
         }
         // Only a finished judgment must name every finding: an escalation or a question is not one.
-        let judged = if let StepOutput::Executor(e) = &output
-            && step == Step::ReviewResponse
-            && e.status == ExecutorStatus::Completed
-        {
-            Some(&e.dispositions)
-        } else if let StepOutput::Document(d) = &output
-            && d.question.is_none()
-            && d.status == DocumentStatus::Completed
-        {
-            Some(&d.dispositions)
+        let finished = if let StepOutput::Executor(e) = &output {
+            step == Step::ReviewResponse && e.status == ExecutorStatus::Completed
+        } else if let StepOutput::Document(d) = &output {
+            d.question.is_none() && d.status == DocumentStatus::Completed
         } else {
-            None
+            false
         };
-        if let Some(dispositions) =
-            judged.filter(|_| step == Step::ReviewResponse || record.flow.correcting())
-        {
-            let undisposed = crate::handoff::undisposed(&record, dispositions);
-            if !undisposed.is_empty() {
-                let error = format!("no disposition for {}", undisposed.join(", "));
-                self.event(&json!({"event": "unreadable-output", "step": step, "error": error}))?;
-                return Ok(Fact::Stuck { step, unit });
+        let mut answered = None;
+        if finished && (step == Step::ReviewResponse || record.flow.correcting()) {
+            match crate::handoff::answered(&record, output.dispositions()) {
+                Ok(keys) => {
+                    let sources = keys
+                        .into_iter()
+                        .map(|key| key.and_then(|k| record.outputs.get(&k).cloned()));
+                    answered = Some(sources.collect());
+                }
+                Err(problems) => {
+                    let error = problems.join(", ");
+                    self.event(
+                        &json!({"event": "unreadable-output", "step": step, "error": error}),
+                    )?;
+                    return stuck;
+                }
             }
         }
-        Ok(Fact::Done { step, unit, output })
+        Ok((Fact::Done { step, unit, output }, answered))
     }
 
     /// What the daemon learns from a finished item beyond its output: an implementation's tree and
@@ -1463,12 +1479,8 @@ impl Daemon {
         {
             return self.finish_commit(&record, pending.after, &sha);
         }
-        // The design commit takes only the Design Doc directory: implementation in the worktree,
-        // staged or not, waits for a passing quality run. Once a refusal's quality run passed on
-        // the whole worktree, the retried commit takes all of it, the run's corrections included.
-        // A Design Doc at the repository's root is its own directory. The directory is matched
-        // literally, so a name holding pattern characters cannot widen it. Without a Design Doc
-        // path to scope it to, nothing is staged: the design step names it again.
+        // Unrelated edits, including staged ones, wait for quality. A retry after quality
+        // may commit the whole worktree because quality checked all of it.
         let design_dir = if after == CommitPoint::DesignSync && record.flow.refused.is_none() {
             let Some(p) = record.design_path() else {
                 self.event(&json!({"event": "design-unscoped", "issue": key}))?;
@@ -1709,14 +1721,8 @@ impl Daemon {
         Ok(())
     }
 
-    /// Releases what an ended issue used on disk: its app stops, its committed prototype is kept,
-    /// and its app folder and checkout leave their paths, their files deleted off the loop. A
-    /// merged issue's branch is deleted when the head GitHub merged holds its tip; every other
-    /// branch is kept. While a recovery procedure for the issue is under way (one an earlier run
-    /// left running included) or a preview start holds the lock, nothing changes and the release
-    /// stays due for a later pass; it also stays due when GitHub is out of reach for reading what the
-    /// merge holds, the one `Err`. A step that fails is logged as a `cleanup-error` and the next
-    /// one still runs; the release is not retried.
+    /// Defer cleanup while recovery or preview owns the checkout, or GitHub cannot confirm
+    /// the merged head. Once cleanup starts, log individual failures and continue.
     fn release_issue(&self, key: &str) -> Result<(), DaemonError> {
         if self.recovery_names(key)? {
             return Ok(());
@@ -2473,9 +2479,6 @@ mod tests {
         record
     }
 
-    // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
-    // Behavior: a task's correction, or a CI fix past its limit, is held -> the lead's request
-    //     names the work, its count and the step, and asks for the question.
     #[test]
     fn the_request_of_a_held_step_names_the_work_its_count_and_the_step() {
         for (cause, work, named) in [
@@ -2503,9 +2506,6 @@ mod tests {
         }
     }
 
-    // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
-    // Behavior: the lead's redesign is held, after a CI fix that stopped too -> the request names
-    //     the redesign its latest output chose, and no step.
     #[test]
     fn the_request_of_a_held_lead_action_names_the_action() {
         let dir = tempfile::tempdir().unwrap();
@@ -2529,9 +2529,6 @@ mod tests {
         }
     }
 
-    // AC: docs/design/escalation-design.md § Integration Verification Points, item 8.
-    // Behavior: a comment batch is open, alone or with a test review inside its correction -> the
-    //     lead's refs hold the comments source; with no batch open they do not.
     #[test]
     fn the_lead_is_given_the_comments_while_their_batch_is_open() {
         let comments = "sources/comments/ACME-1-1.md".to_owned();
@@ -2592,8 +2589,6 @@ mod tests {
         assert_eq!(comment_correction_request(&record, Step::CodeReview), None);
     }
 
-    // Behavior: the PRD request names every `prdUpdates` path; a Large issue also writes its own
-    //     PRD, and with no update it only writes it.
     #[test]
     fn prd_request_text_names_every_prd_to_update() {
         let two = ["docs/prd/export-prd.md", "docs/prd/oven-spring-prd.md"].map(String::from);
@@ -2611,10 +2606,7 @@ mod tests {
         );
     }
 
-    // Security review S002: the task folder can be swapped for a link after the daemon listed it.
-    // Behavior: the folder's path is a link to an outside folder holding the named file -> the
-    //     removal through it fails, and the outside file stays; through a real folder the file is
-    //     removed.
+    // The task folder can be swapped for a link after the daemon listed it.
     #[test]
     fn a_removal_through_a_folder_swapped_for_a_link_deletes_nothing_outside() {
         let dir = tempfile::tempdir().unwrap();
@@ -2631,9 +2623,6 @@ mod tests {
         assert!(!outside.join(name).exists());
     }
 
-    // Behavior: a recheck given two applied findings -> an output with no reconciliation, one
-    //     answering only one of them, or one withdrawing an applied finding from code-review is
-    //     refused; a document review may withdraw an applied finding.
     #[test]
     fn a_code_review_recheck_must_resolve_or_maintain_each_applied_finding() {
         let filed = [
@@ -2668,8 +2657,6 @@ mod tests {
         );
     }
 
-    // Behavior: a change open across a merge (a blocked attempt, then its retry) -> its moved
-    //     start lists both attempts' edits, additions and deletions, and not the merged path.
     #[test]
     fn moved_start_keeps_both_attempts_and_leaves_out_what_the_merge_brought_in() {
         let dir = tempfile::tempdir().unwrap();
@@ -2703,8 +2690,6 @@ mod tests {
         );
         assert!(!trees.index.exists());
     }
-    // Behavior: a change adds an ignore rule matching tracked tests and edits one of them -> the
-    //     trees around it list the rule and the edited test, and not the untouched tracked test.
     #[test]
     fn a_tracked_path_an_ignore_rule_matches_stays_in_the_worktrees_tree() {
         let dir = tempfile::tempdir().unwrap();

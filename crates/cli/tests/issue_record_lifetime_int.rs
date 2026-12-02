@@ -1,35 +1,4 @@
-//! @lane: integration
-//! Area: an issue's working record lasts only while the factory works on it. Its release moves the
-//! record into the history of its sprint, an issue reported open after its work ended is an
-//! ordinary candidate, and every view of past work reads each sprint's own run of a key.
-//!
-//! Governing design: `docs/design/issue-record-lifetime-design.md` (cited below as "Design"),
-//! sections Acceptance Criteria, Test Boundaries › Integration Verification Points, and Verification
-//! Strategy. The design's ACs have no IDs; each test quotes the AC's opening words under its heading.
-//! Requirement context: `docs/prd/issue-intake-filter-prd.md` AC-074, SC-6;
-//! `docs/prd/dashboard-progress-prd.md` AC-079.
-//!
-//! Proof contract for every test here:
-//! - Entry: a real `ovenspring_daemon::Daemon` driven through `tick` / `run_until` (the
-//!   `support::{Env, daemon, run_until}` harness). The ending save (`apply_with`), `reconcile`,
-//!   `release_issue`, `intake_pass` and `start_sprint_issues` must all be traversed. A test that
-//!   calls `release_issue`, `selected` or a `records::` history function directly does not prove
-//!   the ending reaches it. Dashboard claims go through the real HTTP server
-//!   (`support::dashboard::Dashboard`) over the state the daemon wrote.
-//! - Real: git (repository, `worktrees/<key>`, `refs/heads/ovenspring/<key>`), the state directory
-//!   (`issues/`, `history/<sprint>/`, `sources/`, `plans/`), the filter command run as a process,
-//!   the dashboard server.
-//! - Substitutes allowed: `RecordingTracker` (a reopen is the tracker reporting the issue open
-//!   again), `FakeGitHub`, `RecordingChannel` / `SlackStub`, fake agents. Nothing else replaces git
-//!   or the filesystem (Design › Test Boundaries › Mock Boundary Decisions).
-//! - Oracles: literal paths, stages, keys, titles, sprint ids, event kinds and message texts taken
-//!   from the Design. Not the daemon's own history readers.
-//! - Unremovable path: a non-empty directory placed where the file should be (Design › Integration
-//!   Verification Points). It is made removable again by deleting that directory.
-//!
-//! Dashboard rendering of these runs (Sprints issue links, `?sprint=` on the issue and prototype
-//! pages, cancel offered only on the working record's page and naming its run) is proved in
-//! `dashboard/e2e/issue-runs.fixture.e2e.test.ts`.
+//! Working records, archived sprint runs, and dashboard reads across issue restarts.
 
 #![cfg_attr(
     test,
@@ -218,23 +187,6 @@ fn merge_as_owner(f: &mut Factory, env: &Env, key: &str) {
     run_until(&mut f.d, 60, |_| {}, |_| !working.exists());
 }
 
-// ---------------------------------------------------------------------------------------------
-// Slice 1: the release moves the record and removes the run's files
-// ---------------------------------------------------------------------------------------------
-
-// AC: "When an issue's work ends, merged or dropped, and its release runs to the end, the system
-//     shall have no `issues/<key>.json` and shall have `history/<sprint>/<key>.json`"; "When an
-//     issue's release runs, the system shall remove its Work Plan (`plans/<key>.md`), its task files
-//     (`plans/tasks/<key>-task-*.md`) and its pull request comment sources"; "When a run's page
-//     advertises a prototype, `/issues/{key}/prototype?sprint={id}` shall serve that run's copy,
-//     including the first copy kept in a sprint's new history directory".
-// Behavior: an issue whose run wrote a Work Plan, task files, a pull request comment source and a
-//     committed prototype merges in a sprint with no `history/<sprint>/` yet -> after the release:
-//     no `issues/<key>.json`, `history/<sprint>/<key>.json` stage Merged, `history/<sprint>/<key>.html`
-//     present, `GET /api/v1/issues/<key>/prototype?sprint=<sprint>` serves its bytes sandboxed, no
-//     `plans/<key>.md`, no `plans/tasks/<key>-task-*.md`, no `sources/comments/<key>-*.md`, no
-//     `sources/issues/<key>.md`, no `cleanup-error`.
-// @dependency: Daemon::tick, release_issue, FakeGitHub (merge), git, dashboard server
 #[test]
 fn a_released_issue_leaves_no_run_files_and_its_prototype_is_served_from_its_sprints_history() {
     let env = Env::new();
@@ -308,12 +260,6 @@ fn a_released_issue_leaves_no_run_files_and_its_prototype_is_served_from_its_spr
     assert_eq!(cleanup_errors(&env), Vec::<Value>::new());
 }
 
-// AC: "If a removal fails, then the system shall record one `cleanup-error` naming the issue and
-//     the path, and the release shall still move the record to history".
-// Behavior: one `sources/comments/<key>-*.md` made unremovable -> the issue is dropped and
-//     released -> exactly one `cleanup-error` whose issue is the key and whose text names that path,
-//     no `issues/<key>.json`, `history/<sprint>/<key>.json` stage Dropped.
-// @dependency: Daemon::tick, release_issue, state directory
 #[test]
 fn an_unremovable_comment_source_is_one_cleanup_error_and_the_record_still_moves() {
     let env = Env::new();
@@ -336,14 +282,6 @@ fn an_unremovable_comment_source_is_one_cleanup_error_and_the_record_still_moves
     removable_again(&comments);
 }
 
-// AC: "When an issue's release runs, the system shall remove ... its task files
-//     (`plans/tasks/<key>-task-*.md`) ... If a removal fails, then the system shall record one
-//     `cleanup-error` naming the issue and the path, and the release shall still move the record to
-//     history"; security review S002: removal stays inside the state directory.
-// Behavior: an agent-writable `plans/tasks` is replaced by a link to a folder outside the state
-//     directory holding `<key>-task-1.md` -> the owner cancels -> the outside file is still there,
-//     one `cleanup-error` names the issue and the task folder, and the record moves to history.
-// @dependency: Daemon::tick, release_issue (remove_run_files), state directory
 #[test]
 fn a_task_folder_replaced_by_a_link_leads_no_deletion_outside_the_state_directory() {
     let env = Env::new();
@@ -374,16 +312,6 @@ fn a_task_folder_replaced_by_a_link_leads_no_deletion_outside_the_state_director
     assert_moved(&env, KEY, &Stage::Dropped);
 }
 
-// AC: "When an issue's work ends ... the system shall remove its snapshot `sources/issues/<key>.md`
-//     before it saves the record in the ended stage ... If the removal fails, then the record shall
-//     keep its previous stage ... An owner's cancel is applied again while the record keeps their
-//     words. The second failure in a row stops an issue whose stage can stop".
-// Behavior: the snapshot path made unremovable, then the owner cancels the issue together with a
-//     second issue in the same pass's request set -> the second issue is dropped; the first keeps its
-//     stage with `canceled` holding the owner's words, and each failing pass records
-//     `operation-failed`. The second failure in a row stops the issue -> the path is made removable
-//     -> on the first pass after that the issue is Dropped and its snapshot is absent.
-// @dependency: Daemon::tick, take_cancels, stops (settle), state directory
 #[test]
 fn an_unremovable_snapshot_holds_a_cancel_until_it_can_be_removed() {
     let env = Env::new();
@@ -452,14 +380,6 @@ fn an_unremovable_snapshot_holds_a_cancel_until_it_can_be_removed() {
     );
 }
 
-// AC: "If the removal fails, then the record shall keep its previous stage, and the ending shall be
-//     applied on the first pass after the file can be removed ... An owner's cancel is applied again
-//     while the record keeps their words"; Factory Core Design › Worktrees and apps: a cancel and its
-//     release go on while the factory is paused.
-// Behavior: the snapshot path made unremovable and the factory paused -> the owner cancels -> the
-//     issue keeps its stage with `canceled` holding the owner's words -> the path is made removable
-//     while the factory stays paused -> on the next pass the issue is Dropped and released.
-// @dependency: Daemon::tick (paused), take_cancels, release_owed, state directory
 #[test]
 fn a_cancel_held_by_an_unremovable_snapshot_applies_while_the_factory_is_paused() {
     let env = Env::new();
@@ -484,13 +404,6 @@ fn a_cancel_held_by_an_unremovable_snapshot_applies_while_the_factory_is_paused(
     assert_moved(&env, KEY, &Stage::Dropped);
 }
 
-// AC: same AC, "A merge of a held issue leaves it Held until then" and "If the removal fails"
-//     (Design › Error Handling: a Held issue cannot stop).
-// Behavior: a Held issue's snapshot path made unremovable, then the owner merges its pull request
-//     on FakeGitHub -> after several passes the record is still Held, with one `operation-failed`
-//     per pass and no stop -> the path is made removable -> on the first pass after that the record
-//     is Merged and `sources/issues/<key>.md` is absent.
-// @dependency: Daemon::tick, observe_pull, FakeGitHub, state directory
 #[test]
 fn an_unremovable_snapshot_keeps_a_held_issue_held_until_its_merge_can_apply() {
     let env = Env::new();
@@ -541,12 +454,6 @@ fn an_unremovable_snapshot_keeps_a_held_issue_held_until_its_merge_can_apply() {
     assert!(!snapshot(&env, KEY).exists());
 }
 
-// AC: same AC, "A requirements `close` or an exception `drop` runs its step again".
-// Behavior: the snapshot path made unremovable, and the requirements step outputs `close` -> the
-//     record keeps the Requirements stage, `operation-failed` is recorded, and the requirements
-//     step is filed again -> the path is made removable and that step outputs `close` again -> the
-//     record is Dropped and the snapshot is absent.
-// @dependency: Daemon::tick, reconcile (refile), fake agent, state directory
 #[test]
 fn an_unremovable_snapshot_files_the_requirements_step_again_on_a_close() {
     let env = Env::new();
@@ -589,10 +496,6 @@ fn an_unremovable_snapshot_files_the_requirements_step_again_on_a_close() {
 
     assert!(!snapshot(&env, KEY).exists());
 }
-
-// ---------------------------------------------------------------------------------------------
-// Slice 2: intake and the sprint flow (early verification point)
-// ---------------------------------------------------------------------------------------------
 
 /// The sprint running while its issues end, apart from `SPRINT`, which the factory records as
 /// ended.
@@ -757,28 +660,6 @@ fn dropped_with_its_release_held(env: &Env, mut script: Map<String, Value>, go: 
     f
 }
 
-// AC: "When an issue's work ends ... remove its snapshot ... before it saves the record in the
-//     ended stage"; "When the tracker reports open an issue whose work ended and whose working
-//     record has left `issues/` ... This holds whether or not the sprint it ended in is still
-//     running"; "When an issue merged and closed in a sprint is later reported open again with a
-//     filter configured, the filter command shall run on it ... the next `tracker-issues` event shall
-//     list its key"; Sprint flow: "When an issue merges and its record moves to history, a queued
-//     issue of the same sprint that depends on it shall start"; "When every planned issue of the
-//     running sprint has ended or is held, the system shall settle the sprint"; "When sprint issues
-//     are put on the board again while an issue of this sprint has already ended and been moved to
-//     history, the system shall not begin it again".
-// Behavior (Design › Verification Strategy › Early Verification Point): one sprint with A and B,
-//     B depending on A, and a filter command that records each run and admits. A merges ->
-//     A's `sources/issues/A.md` is absent once its record says Merged, though the plan names A ->
-//     the tracker closes A and A is released -> B starts -> the tracker reports A open with a new
-//     body while the sprint still runs -> a new filter run for A is recorded, `sources/issues/A.md`
-//     holds the new body, and a `tracker-issues` event's `open` lists A -> B is dropped and released
-//     -> the sprint reaches `IssuesSettled`, `issues/` is empty, and `history/<sprint>/A.json` and
-//     `B.json` exist. Across the whole run there is exactly one `issue-begun` for A and one for B.
-// Failure response: if a working-record reader still needs the record after release, return to
-//     Design › Selected Design before building the views (Early Verification Point).
-// @dependency: Daemon::tick, intake_pass, filter command process, start_sprint_issues,
-//     plan_settled, unmerged_dependencies, RecordingTracker, FakeGitHub
 #[test]
 fn a_merged_issue_reported_open_again_is_judged_and_published_while_its_sprint_runs() {
     let env = Env::new();
@@ -885,20 +766,6 @@ fn a_merged_issue_reported_open_again_is_judged_and_published_while_its_sprint_r
     }
 }
 
-// AC: "When a proposal begins (the sprint enters Proposing) while an issue whose work ended is
-//     reported open with changed content and its verdict is still pending, whether its release has
-//     finished or is still due, the planner shall find no snapshot of the key under
-//     `sources/issues/` ... its snapshot is published once proposing ends"; "While a key ... is in
-//     the current sprint's plan with no record of the current sprint ... (no snapshot write, no
-//     filter run)".
-// Behavior (release finished): an issue dropped in sprint A is still reported open. Its body
-//     changes while the filter command blocks (verdict pending). Sprint A ends, so the next sprint
-//     enters Proposing and its sprint-plan item is filed -> at that filing, `sources/issues/<key>.md`
-//     is absent and the published open list omits the key -> the filter admits the changed body ->
-//     the snapshot stays unpublished until proposing ends, and then holds the changed body -> a
-//     proposal names the key -> a later body change no longer rewrites the snapshot and starts no
-//     filter run.
-// @dependency: Daemon::tick, intake_pass, filter command process (gated), sprint flow, fake agent
 #[test]
 fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_snapshot_of_it() {
     let env = Env::new();
@@ -979,12 +846,6 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
     assert!(!judged_since(KEY), "a proposed key is not judged");
 }
 
-// AC: same AC as above, "or is still due".
-// Behavior (release held by a recovery under way): the same arrangement, with A's release held ->
-//     at the sprint-plan filing, `sources/issues/<key>.md` is absent and the open list omits the key
-//     -> no filter run starts for the key while the release is due -> the recovery ends and the
-//     release finishes -> a filter run starts for the key on its current body.
-// @dependency: Daemon::tick, intake_pass, release_issue (recovery marker), filter command process
 #[test]
 fn a_proposal_begun_while_an_ended_issues_release_is_held_reads_no_snapshot_of_it() {
     let env = Env::new();
@@ -1017,13 +878,6 @@ fn a_proposal_begun_while_an_ended_issues_release_is_held_reads_no_snapshot_of_i
     assert_moved(&env, KEY, &Stage::Dropped);
 }
 
-// AC: "cancellation reaches unfinished work and history holds the record as it ended" (Design ›
-//     Acceptance Criteria, cancel); PRD AC-067, AC-079.
-// Behavior: an issue dropped with its release held -> a cancel request for that same run, with other
-//     words, accepted while the run was live (written as the dashboard writes it, since the
-//     dashboard now refuses it), is taken while the release is still due -> the record keeps the
-//     words of the cancel that dropped it, and its history entry, once released, holds those words.
-// @dependency: Daemon::tick, take_cancels, cancel_issue, release_owed
 #[test]
 fn a_cancel_taken_after_its_run_ended_leaves_the_ending_as_it_was() {
     let env = Env::new();
@@ -1061,20 +915,6 @@ fn a_cancel_taken_after_its_run_ended_leaves_the_ending_as_it_was() {
     );
 }
 
-// AC: "When an approved proposal includes an issue whose work ended in an earlier sprint and whose
-//     snapshot intake wrote after that run's release, the system shall begin a new working record for
-//     it in the new sprint from that snapshot, starting from the kept branch when one exists"; "When
-//     a key is about to be begun and any of those files of the key is still present, the system
-//     shall remove them before creating the working record"; Requirements "A later run of a key is a
-//     run of its own".
-// Behavior: an issue dropped in sprint A after committing work (its branch kept), with a Work Plan
-//     and task file left in `plans/` -> the tracker reports it open with a new body, the filter
-//     admits it, and sprint B's approved proposal names it -> `issue-begun` for the key with sprint
-//     B; `issues/<key>.json` has sprint B, a `begun_at` and the new title; `worktrees/<key>` is on
-//     `refs/heads/ovenspring/<key>` and contains A's commit; the requirements item reads the new
-//     body; no earlier `plans/<key>.md`, task file or comment source exists before B writes its
-//     own; `history/A/<key>.json` still says Dropped with sprint A.
-// @dependency: Daemon::tick, start_sprint_issues, begin_issue, worktree::ensure, git, filter command
 #[test]
 fn a_dropped_issue_reopened_and_approved_next_sprint_begins_a_new_run_on_its_kept_branch() {
     let env = Env::new();
@@ -1182,17 +1022,6 @@ fn a_dropped_issue_reopened_and_approved_next_sprint_begins_a_new_run_on_its_kep
     );
 }
 
-// AC: "While the earlier run's release is still due, the earlier record shall keep its sprint, and
-//     its history entry shall be written under that sprint"; "When an approved proposal includes a
-//     key that has no working record and no snapshot under `sources/issues/` and has a history entry
-//     (... an ended run brought back while its release was still due), the system shall begin no run
-//     for it ... and write its latest history entry, relabeled with the new sprint, under
-//     `history/<new sprint>/`".
-// Behavior: key K ends in sprint A with its release held (a recovery under way), and sprint B's
-//     approved plan names K -> while held, `issues/K.json` keeps sprint A and no `issue-begun` for K
-//     is logged in B -> the recovery ends -> the release writes `history/A/K.json` -> the next pass
-//     writes `history/B/K.json` with K's ending and sprint B, and logs no `issue-begun` for K.
-// @dependency: Daemon::tick, release_issue (recovery marker), start_sprint_issues, reconcile_sprint
 #[test]
 fn an_ended_run_of_an_earlier_sprint_is_filed_there_before_the_next_sprint_files_it_as_ended() {
     let env = Env::new();
@@ -1223,25 +1052,6 @@ fn an_ended_run_of_an_earlier_sprint_is_filed_there_before_the_next_sprint_files
     assert!(!snapshot(&env, KEY).exists());
 }
 
-// AC: "When an approved proposal includes a key that has no working record and no snapshot under
-//     `sources/issues/` and has a history entry (a held run the plan carried forward that the owner
-//     merged or canceled before approval, whether during the planner's run or after `PlanDone` ...)
-//     ... This holds when the tracker reports the issue open with changed content that the filter
-//     would drop"; Sprint flow "When every planned issue of the running sprint has ended or is held,
-//     the system shall settle the sprint".
-// Behavior, run once per timing, each reported as its own case (after `PlanDone` and before
-//     approval; during the planner's run, while the sprint-plan item is doing): a Held issue of
-//     sprint A is carried into B's plan. Its pull request is merged by the owner. The release
-//     finishes. The tracker reports the issue open with changed content, and the filter command
-//     drops it. A later-listed new issue is reported open with it, and its filter run waits until B
-//     files the key: the filter runs one issue at a time, taking the first candidate in the
-//     tracker's order, so that run starting shows the key was no candidate, and its wait keeps any
-//     run from starting before the filing -> on approval: no `issue-begun` for the key;
-//     `issues/<key>.json` and `sources/issues/<key>.md` absent; no filter run for the key before B
-//     files it;
-//     `history/B/<key>.json` says Merged -> B's other issues end -> B reaches `IssuesSettled` -> the
-//     filter runs on the key's current content, drops it, and logs `filter-dropped`.
-// @dependency: Daemon::tick, start_sprint_issues, intake_pass, filter command process, FakeGitHub
 #[test]
 fn a_held_issue_merged_after_plan_done_is_filed_in_the_new_sprint_without_a_new_run() {
     let env = Env::new();
@@ -1273,16 +1083,6 @@ fn a_held_issue_merged_during_the_planners_run_is_filed_in_the_new_sprint_withou
     assert_filed_as_merged_once_approved(&mut f, &env);
 }
 
-// AC: "When an approved proposal includes a key that has no working record and no snapshot under
-//     `sources/issues/` and has a history entry (a held run the plan carried forward that the owner
-//     merged or canceled before approval ...) ... so the new sprint lists it with its earlier
-//     outcome and settles"; PRD AC-067: the issues that depend on a canceled issue go to the lead.
-// Behavior: a Held issue of sprint A is carried into B's plan, and B's other issue depends on it ->
-//     the owner cancels the held issue after `PlanDone` and its release finishes -> on approval the
-//     key is filed in B as Dropped, and the dependent, begun in B after that ending, is told
-//     `DependencyLost` (its exception step goes to the lead) instead of staying Queued -> once the
-//     dependent is canceled, B reaches `IssuesSettled`.
-// @dependency: Daemon::tick, start_sprint_issues, schedule, take_cancels, release_owed, FakeGitHub
 #[test]
 fn the_dependent_of_a_held_issue_canceled_before_approval_learns_of_it_and_the_sprint_settles() {
     let env = Env::new();
@@ -1340,11 +1140,6 @@ fn the_dependent_of_a_held_issue_canceled_before_approval_learns_of_it_and_the_s
     );
 }
 
-// AC: Design › Selected Design §7: `ended_at` is "set by `save_issue` when the stage is finished",
-//     and a run's page shows when it ended; PRD AC-079.
-// Behavior: an issue is held, then the owner cancels it later -> its history entry says Dropped,
-//     and its `ended_at` is later than the time it was held.
-// @dependency: Daemon::tick, apply_with, save_issue, take_cancels, release_owed
 #[test]
 fn a_held_issue_canceled_later_ends_at_the_time_of_its_cancel() {
     let env = Env::new();
@@ -1493,15 +1288,6 @@ fn assert_filed_as_merged_once_approved(f: &mut Factory, env: &Env) {
     assert!(!working_record(env, KEY).exists());
 }
 
-// AC: "When an issue held for a sprint's review is carried into a later sprint, the earlier sprint
-//     shall still list it as held"; "When a run's page advertises a prototype ... including ... a
-//     held run's copy kept at carry-over".
-// Behavior: a Held issue of sprint A with a committed prototype is carried into sprint B ->
-//     `history/A/<key>.json` says Held with sprint A, `history/A/<key>.html` exists,
-//     `issues/<key>.json` has sprint B -> `GET /api/v1/sprints` lists the key in A with ending held
-//     -> `GET /api/v1/issues/<key>?sprint=A` has `live: false` -> the checkout's page changes ->
-//     `GET /api/v1/issues/<key>/prototype?sprint=A` serves A's copy, and `?sprint=B` the checkout's.
-// @dependency: Daemon::tick, start_sprint_issues (carry-over), git, dashboard server
 #[test]
 fn a_held_issue_carried_into_the_next_sprint_stays_held_in_the_earlier_sprint_with_its_prototype() {
     let env = Env::new();
@@ -1587,18 +1373,6 @@ fn a_held_issue_carried_into_the_next_sprint_stays_held_in_the_earlier_sprint_wi
     assert_eq!(current.body, changed);
 }
 
-// AC: "When a key is about to be begun and any of those files of the key is still present ... If a
-//     removal fails, then the key shall not be begun on that pass; the failure shall be settled as an
-//     operation of the sprint, so a second failure in a row stops the sprint for the owner, and the
-//     key is begun on the first pass after the files are removable".
-// Behavior: the owner approves a proposal of two keys, where K has a leftover `plans/K.md` made
-//     unremovable -> on the approval's pass the other key begins; K does not; one
-//     `operation-failed` names the sprint, which still runs -> a second failing pass stops the
-//     sprint; the lead's `exception` ends blocked, so the owner is sent the sprint's Stopped
-//     decision -> the path is made removable and the owner presses Resolved -> K begins
-//     (`issue-begun`), and none of the earlier run's plan, task or comment files exist.
-// @dependency: Daemon::tick, take_channel_events (approval), start_sprint_issues, reconcile_sprint,
-//     begin_issue, settle_sprint, stops, RecordingChannel (Stopped decision, Resolved)
 #[test]
 fn an_unremovable_run_file_holds_only_its_key_and_stops_the_sprint_on_the_second_failure() {
     let env = Env::new();
@@ -1710,14 +1484,6 @@ fn an_unremovable_run_file_holds_only_its_key_and_stops_the_sprint_on_the_second
     assert_eq!(remaining, Vec::<&PathBuf>::new());
 }
 
-// AC: "When a stopped sprint is resumed, the system shall supersede only the open Spec, Recovery
-//     and Stopped decisions about the sprint ... and leave open the issue decisions made in that
-//     sprint. The items the factory files for a sprint step shall name the answers of the sprint's
-//     own decisions only".
-// Behavior: a running sprint with an issue's pending Spec decision (it carries the sprint) is
-//     stopped and resumed -> the sprint's Stopped decision is superseded; the issue's Spec decision
-//     stays open -> the next sprint-step item filed names no answer of an issue decision.
-// @dependency: Daemon::tick, Daemon::recover (resume_sprint), file_sprint_step, new_decision
 #[test]
 fn a_resumed_sprint_leaves_its_issue_decisions_open_and_its_items_name_only_sprint_answers() {
     let env = Env::new();
@@ -1798,14 +1564,6 @@ fn a_resumed_sprint_leaves_its_issue_decisions_open_and_its_items_name_only_spri
     assert_eq!(f.d.sprint().unwrap().unwrap().stage, SprintStage::Running);
 }
 
-// AC: "When the owner presses a Slack ... button posted before the key's working record began ...
-//     no app shall start", and the cancel refusal for another run (Design › Acceptance Criteria);
-//     security review S003: a decision of a run that ended must not stay open for a later run of
-//     the key.
-// Behavior: `KEY` waits on a pending Spec decision -> the ending's save is made and the daemon
-//     stops before it superseded the issue's decisions (the record written Dropped with its release
-//     due) -> the release runs -> the decision is superseded and the record moves to history.
-// @dependency: Daemon::tick, release_owed, supersede_open_decisions
 #[test]
 fn a_release_supersedes_the_decisions_an_interrupted_ending_left_open() {
     let env = Env::new();
@@ -1920,17 +1678,6 @@ fn exception_refs(d: &Daemon, env: &Env) -> Vec<Vec<String>> {
     })
     .collect()
 }
-
-// ---------------------------------------------------------------------------------------------
-// Slice 3: views of past work over a key worked in two sprints
-// ---------------------------------------------------------------------------------------------
-//
-// Shared arrangement `worked_in_two_sprints` (built through the daemon, not written by hand): key
-// K runs in sprint A. Its requirements output, findings and launches are A's. K is canceled and
-// released. The tracker reports K open with a new title, the filter admits it, and sprint B's
-// approved proposal names it. K's run in B produces distinct requirements and findings, and it
-// waits on a pending Merge decision. Oracles are the literal texts the fake agents wrote for each
-// run, and the launch ids logged before B began.
 
 /// The title the tracker gives K once it is reported open again.
 const RETITLED: &str = "Export refunds";
@@ -2128,23 +1875,6 @@ fn sorted(ids: &[String]) -> Vec<String> {
     ids
 }
 
-// AC: "When the owner opens `/issues/{key}?sprint={id}`, the page shall show that sprint's run of
-//     the issue ... When no sprint is given, the page shall show the working record when there is
-//     one"; "While sprint B works on a key that sprint A worked on before, A's page and the Activity
-//     rows and drawer of A's launches shall show A's requirements, findings and task context, and a
-//     pending decision shall appear only on B's page"; "When an issue dropped in sprint A is worked
-//     again in sprint B, sprint A shall list it as dropped with sprint A's launches and cost";
-//     "The events page shall name every issue that has a working record or a history entry by its
-//     title"; Error Handling "unknown `sprint` query ... 404".
-// Behavior: over `worked_in_two_sprints`:
-//     `GET /api/v1/issues/K?sprint=A` has A's title, outcome (canceled), A's requirements and
-//     findings, only A's launches and their cost, no decision, `live: false`;
-//     `GET /api/v1/issues/K?sprint=B` has B's, the pending decision, `live: true` and B's `begunAt`;
-//     `GET /api/v1/issues/K` equals the B answer; `GET /api/v1/issues/K?sprint=<unknown id>` is 404
-//     "No such issue."; `GET /api/v1/sprints` lists K in A as canceled with A's launches and cost
-//     only; `GET /api/v1/launches?sprint=` lists each run's own launches, and the drawer of A's
-//     review shows its own finding; the events page's issue filter names K by its newest title.
-// @dependency: Daemon::tick, dashboard server, history readers (through the API only)
 #[test]
 fn each_sprints_page_of_a_key_worked_twice_shows_only_that_runs_work() {
     let env = Env::new();
@@ -2284,12 +2014,6 @@ fn assert_runs_listed_by_sprint(dash: &Dashboard, runs: &TwoRuns) {
     }
 }
 
-// AC: "While sprint B works on a key that sprint A worked on before, ... the Activity rows and
-//     drawer of A's launches shall show A's requirements".
-// Behavior: K's requirements judge it small in A; K is canceled and begun again in B, whose
-//     requirements judge it medium -> each sprint's requirements launch shows its own run's scale
-//     (A small, B medium) in the Activity list and the drawer alike.
-// @dependency: Daemon::tick, dashboard server (`/launches`, `/launches/<id>`), fake agents
 #[test]
 fn a_requirements_launch_shows_the_scale_its_own_run_judged() {
     let env = Env::new();
@@ -2365,16 +2089,6 @@ fn task_context(dash: &Dashboard) -> BTreeMap<String, (Value, Value)> {
         .collect()
 }
 
-// AC: "A task number and count shall come from A's own latest installation and A's task list, so a
-//     launch of A shows none from B, and a launch of A before A's latest installation shows none, as
-//     `docs/design/replacement-work-plan-design.md` AC-7 states ... a run that ended shows no task
-//     names".
-// Behavior: in run A, K installs a first plan of two independent tasks; T2 ends blocked, the lead redesigns, and a
-//     replacement plan reuses T2's task path. K is canceled and begun again in B, where it installs
-//     its own plan of three tasks -> A's launches from before the replacement have no task number
-//     or count. A's replacement decompose counts one task, and A's launch after it shows task 1 of
-//     1 with no name. B's decompose counts three, and B's first launch shows task 1 of 3, named.
-// @dependency: Daemon::tick, dashboard server (`/launches`, `/launches/<id>`), fake agents
 #[test]
 fn a_launch_shows_the_task_number_of_its_own_runs_installation_only() {
     let env = Env::new();
@@ -2460,18 +2174,6 @@ fn a_launch_shows_the_task_number_of_its_own_runs_installation_only() {
     );
 }
 
-// AC: "When the owner downloads a sprint's records, the download shall include the launches,
-//     events, decisions and approvals of that sprint, and none of another sprint's run of the same
-//     key. Its `issue-begun` events and the `cleanup-error` events of its issues' releases, an
-//     off-the-loop deletion failure included, shall be in it. When the owner downloads an issue's
-//     records, the download shall include every run of the key".
-// Behavior: over `worked_in_two_sprints`, with A's release given a deletion that fails off the loop
-//     and is logged while B works -> sprint A's export holds A's launches, A's `issue-begun`, A's
-//     fact events and that `cleanup-error`, and nothing of B. Once the owner approves B's Merge
-//     decision, sprint B's export holds B's own launches, `issue-begun`, fact events, Merge decision,
-//     its approval and its `decision-answered` event, and nothing of A. The `issue:K` export holds both runs' lines. Fact lines
-//     are compared whole against each run's own lines.
-// @dependency: Daemon::tick, dashboard server (download), append_event sprint stamping
 #[test]
 fn a_sprint_export_holds_only_its_own_run_of_a_key_and_the_issue_export_holds_every_run() {
     let env = Env::new();
@@ -2638,14 +2340,6 @@ fn exported(dash: &Dashboard, scope: &str) -> Holdings {
     }
 }
 
-// AC: "When the owner submits a cancel from a page loaded for one run of a key after that run ended
-//     or another run of the key began, the system shall refuse it with "<key> has already ended" and
-//     leave the current run unchanged, also when the request was accepted before the other run began
-//     and taken up after it".
-// Behavior (case a, sent late): over `worked_in_two_sprints`, `POST /api/v1/issues/K/cancel` with
-//     A's `begunAt` while B works -> 409 "K has already ended", and after a pass K's working record
-//     keeps B's stage and is not canceled.
-// @dependency: Daemon::tick, dashboard server, request_cancel, cancel_issue
 #[test]
 fn a_cancel_sent_for_a_run_that_is_no_longer_the_working_record_leaves_the_current_run() {
     let env = Env::new();
@@ -2673,14 +2367,6 @@ fn a_cancel_sent_for_a_run_that_is_no_longer_the_working_record_leaves_the_curre
     assert_eq!(after.begun_at, b.begun_at);
 }
 
-// AC: as above, "also when the request was accepted before the other run began and taken up after
-//     it".
-// Behavior (case b, taken up late): the dashboard accepts a cancel carrying A's `begunAt` while A
-//     is the working record. The request file is set aside before any daemon pass, A is canceled
-//     and released, and B begins K and waits for review. The request file is put back -> the pass
-//     that takes it up leaves B waiting for review, `issues/K.json` is not canceled, no second
-//     `canceled` event is logged, and the queued request is gone.
-// @dependency: Daemon::tick, dashboard server, request_cancel, take_cancels, cancel_issue
 #[test]
 fn a_cancel_taken_up_after_another_run_of_the_key_began_leaves_that_run() {
     let env = Env::new();

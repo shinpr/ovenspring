@@ -573,8 +573,6 @@ mod tests {
 
     const PUSH: [&str; 4] = ["push", "-q", "origin", "HEAD:refs/heads/feature"];
 
-    // Behavior: origin uses SSH, in either form the connection accepts -> refused before Git
-    //     runs, so the configured `core.sshCommand` never runs.
     #[test]
     fn an_ssh_origin_is_refused_without_running_ssh() {
         for url in [
@@ -605,8 +603,6 @@ mod tests {
         }
     }
 
-    // Behavior: origin's pushurl leads to another repository -> refused locally naming both URLs,
-    //     and nothing reaches that repository.
     #[test]
     fn a_pushurl_elsewhere_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -630,8 +626,6 @@ mod tests {
         assert_eq!(refs(&elsewhere), "");
     }
 
-    // Behavior: origin changed to another repository after the connection was built -> a fetch
-    //     is refused naming both URLs, and no tracking ref of the other repository appears.
     #[test]
     fn an_origin_changed_to_another_repository_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -674,8 +668,6 @@ mod tests {
         );
     }
 
-    // Behavior: an inherited `GIT_CONFIG_*` entry rewrites origin to another repository -> the
-    //     guard sees the rewrite the push would apply and refuses it naming both URLs.
     #[test]
     fn an_inherited_rewrite_of_origin_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -702,8 +694,6 @@ mod tests {
         assert_eq!(refs(&connected), "");
     }
 
-    // Behavior: origin's URL carries a password -> refused, and the error shows `***` in its
-    //     place.
     #[test]
     fn an_origin_with_a_password_is_refused_without_naming_it() {
         let url = "https://u:secret@127.0.0.1:1/x.git";
@@ -775,9 +765,6 @@ mod tests {
         std::fs::write(variable(CHILD_RESULT), text).unwrap();
     }
 
-    // Behavior: the daemon inherits a `GIT_CONFIG_PARAMETERS` rewrite (from `git -c`) of origin
-    //     to another repository -> it never reaches the command, so the push goes to the connected
-    //     repository only.
     #[test]
     fn an_inherited_git_config_parameters_rewrite_never_reaches_the_command() {
         let dir = tempfile::tempdir().unwrap();
@@ -852,7 +839,6 @@ mod tests {
         "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\n".into()
     }
 
-    // Behavior: the owner's netrc holds a login for the connected host -> only the token is sent.
     #[test]
     fn a_netrc_login_for_the_connected_host_is_never_sent() {
         let dir = tempfile::tempdir().unwrap();
@@ -890,8 +876,6 @@ mod tests {
         );
     }
 
-    // Behavior: the daemon inherits Git's curl trace with redaction turned off, and an
-    //     authenticated command fails -> its error carries the trace with the token redacted.
     #[test]
     fn an_inherited_trace_never_carries_the_token_into_an_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -926,8 +910,6 @@ mod tests {
         }
     }
 
-    // Behavior: the connected URL redirects to another repository on the same host -> Git does
-    //     not follow it, so that repository receives no request and no token.
     #[test]
     fn a_redirect_to_another_repository_on_the_host_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
@@ -949,8 +931,6 @@ mod tests {
         );
     }
 
-    // Behavior: the daemon inherits `GIT_SSL_NO_VERIFY` and the repository turns `http.sslVerify`
-    //     off -> the remote command still verifies the connected URL's certificate.
     #[test]
     fn certificate_verification_stays_on_whatever_the_daemon_inherits() {
         let dir = tempfile::tempdir().unwrap();
@@ -972,8 +952,6 @@ mod tests {
         assert_eq!(result, Ok("true".to_owned()));
     }
 
-    // Behavior: the machine's Git is older than the one that honors proactive authentication ->
-    //     the command is refused locally, naming the version, before anything is contacted.
     #[test]
     fn a_git_too_old_to_send_only_the_token_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -1022,8 +1000,6 @@ mod tests {
             .into()
     }
 
-    // Behavior: the owner's Git config routes HTTP through a proxy whose credentials Git asks the
-    //     helpers for -> the proxy never receives the token as its credential.
     #[test]
     fn a_proxy_asking_for_credentials_never_receives_the_token() {
         let dir = tempfile::tempdir().unwrap();
@@ -1103,8 +1079,6 @@ mod tests {
         .unwrap();
     }
 
-    // Behavior: the repository's config recurses fetches into submodules -> the factory's fetch
-    //     leaves the submodule's remote untouched, which a plain fetch then reaches.
     #[test]
     fn a_fetch_never_recurses_into_a_submodule() {
         let dir = tempfile::tempdir().unwrap();
@@ -1131,8 +1105,6 @@ mod tests {
         assert!(extra().is_ok(), "control: plain Git fetches the submodule");
     }
 
-    // Behavior: the repository's config pushes submodules on demand -> the factory's push sends
-    //     nothing to the submodule's remote, which a plain push then reaches.
     #[test]
     fn a_push_never_recurses_into_a_submodule() {
         let dir = tempfile::tempdir().unwrap();

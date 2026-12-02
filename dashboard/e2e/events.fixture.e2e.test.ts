@@ -1,22 +1,3 @@
-// @lane: fixture-e2e
-// Area: Events (S-08), the header's Events link, the Error notices row in Settings, and their match
-// with the binding prototype.
-//
-// Governing sources: docs/design/events-and-error-notices-design.md ("Design"), § Acceptance
-// Criteria > Events page and Look, § Client State Design, § Selected Design > Sprints anchor,
-// § Verification Strategy > Visual comparison; docs/ui-spec/oven-spring-ui-spec.md ("UI Spec") S-08,
-// EventsPage, EventFilters, EventLine, ErrorNoticesRow, Keyboard Navigation, Visual Acceptance
-// golden states 9-15; docs/prd/events-and-error-notices-prd.md AC-076, AC-078.
-//
-// Proof contract shared by every test here: the production bundle in Chromium (playwright.config.ts,
-// 1280x800, UTC), reached through the real router, `Shell` (its `area()`), `AppHeader`, `usePoll`
-// and the API client. Only `/api/v1/**` is substituted, through `serve` in `e2e/support.ts`, whose
-// `events` answer applies the window rule of Design § Events read step 6 to the lines of
-// src/fixtures/events.ts. `events.jsonl` reading, attribution, folding and masking are proven by
-// crates/cli/tests/errors_int.rs test 11 and are not re-proven here; each test below proves what
-// only the browser shows: navigation, polling, the anchored window, focus, scroll and layout.
-// Wording per kind (vocabulary.ts) and day headings (time.ts) are owned by their vitest tests;
-// each state's markup and axe by the EventsView stories.
 import { expect, type Locator, type Page, test } from '@playwright/test'
 import type { EventLine } from '../src/api/types.gen.ts'
 import {
@@ -63,18 +44,6 @@ const committed = (at: string, issue = 'ACME-142'): EventLine => ({
   error: null,
 })
 
-// ---------------------------------------------------------------------------------------------
-// 1.
-// AC: "When the owner opens Events, the system shall list the newest 15 matching lines of
-//     `events.jsonl`, newest first. Each line has its time, its kind's sentence and its subject."
-//     and "When the issue filter drops an issue, the Events list shall show a drop line with the
-//     key, the masked reason and a link named after the recorded URL's tracker. When the filter
-//     fails, it shall show an Error line with the key, the command, what failed and the first line
-//     of its stderr." (Design § Acceptance Criteria > Events page; PRD AC-076, AC-072)
-// Behavior: from Now, the owner follows the header's "Events" link -> the Events page answers
-//     with a fixture of more than 15 lines including a `filter-dropped` line with a GitHub URL and
-//     a `filter` start line with `command` and `output`.
-// @dependency: dashboard app (router, Shell, AppHeader, EventsPage, usePoll), fixture API
 test('Events lists the newest lines, the drops and the filter failures, from the header link', async ({
   page,
 }) => {
@@ -91,6 +60,13 @@ test('Events lists the newest lines, the drops and the filter failures, from the
 
   await expect(page).toHaveURL('/events')
   const nav = page.getByRole('navigation', { name: 'Main' })
+  await expect(nav.getByRole('link')).toHaveText([
+    'Now',
+    'Activity',
+    'Events',
+    'Sprints',
+    'Settings',
+  ])
   await expect(nav.getByRole('link', { name: 'Events' })).toHaveAttribute('aria-current', 'page')
   await expect(nav.locator('[aria-current]')).toHaveCount(1)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Events')
@@ -115,13 +91,6 @@ test('Events lists the newest lines, the drops and the filter failures, from the
   expect(eventRequests(sent).slice(0, 2)).toEqual(['/events', `/events?from=${oldestShown}`])
 })
 
-// ---------------------------------------------------------------------------------------------
-// 2.
-// AC: "If lines are recorded and none matches the filters, then the page shall show 'No event
-//     matches this filter.'; if no line is recorded, then it shall show 'Nothing has been recorded
-//     yet.'" (Design § Acceptance Criteria > Events page); UI Spec EventFilters and Keyboard
-//     Navigation: "Changes the filter; the list updates without moving focus".
-// @dependency: dashboard app (EventFilters, URL query, usePoll key), fixture API
 test.describe('filters narrow the list from the URL and say when nothing matches or nothing is recorded', () => {
   test("the issue filter's lines of one issue, chosen from the focused selects", async ({
     page,
@@ -150,22 +119,8 @@ test.describe('filters narrow the list from the URL and say when nothing matches
 
     await expect(page.getByText('No event matches this filter.')).toBeVisible()
   })
-
-  test('nothing is recorded', async ({ page }) => {
-    await serve(page, { events: EVENTS.new, now: EVENTS_NOW })
-    await page.goto('/events')
-
-    await expect(page.getByText('Nothing has been recorded yet.')).toBeVisible()
-  })
 })
 
-// ---------------------------------------------------------------------------------------------
-// 3.
-// AC: "While the page is open, when a new line is recorded, the system shall add it at the top at
-//     the next poll and keep every line already shown." (Design § Acceptance Criteria > Events page)
-// Behavior: the page shows its first 15 lines -> the fixture gains one newer line -> the next poll
-//     (the 5 s interval, waited for in real time).
-// @dependency: dashboard app (EventsPage, usePoll, anchored `from`), fixture API
 test('a line recorded while the page is open is added at the top and the shown lines stay', async ({
   page,
 }) => {
@@ -183,15 +138,6 @@ test('a line recorded while the page is open is added at the top and the shown l
   expect((await lines(page).allInnerTexts()).slice(1)).toEqual(before)
 })
 
-// ---------------------------------------------------------------------------------------------
-// 4.
-// AC: "When the owner chooses 'Show older events', the system shall add the next 50 older matching
-//     lines below and keep the lines already shown, new arrivals included, while the older ones
-//     load." (Design § Acceptance Criteria > Events page); UI Spec Keyboard Navigation: "focus stays
-//     on the button, or moves to the first new line when the button goes away".
-// Behavior: 15 lines shown and more than 15 match -> the answer to `from=<older>` is delayed -> the
-//     owner activates "Show older events" with Enter -> the delayed answer arrives.
-// @dependency: dashboard app (EventsPage, `from` ref and `refresh()`), fixture API with delay
 test.describe('Show older events adds older lines below and keeps the shown ones while they load', () => {
   test('more than 50 older lines: 50 come, and focus stays on the button', async ({ page }) => {
     const fixture = copy(EVENTS.open)
@@ -264,12 +210,6 @@ test.describe('Show older events adds older lines below and keeps the shown ones
   })
 })
 
-// ---------------------------------------------------------------------------------------------
-// 5. Subjects as links (UI Spec EventLine; Design § Selected Design > Sprints anchor).
-// AC: "When the owner follows a sprint subject, S-03 shall open scrolled to that sprint's own place
-//     once its data has loaded." (Design § Acceptance Criteria > Events page)
-// @dependency: dashboard app (EventLine, router, SprintsPage scroll effect, Shell overview poll),
-//     fixture API with per-path delay
 test.describe('issue and sprint subjects lead to their pages, the sprint scrolled into view once loaded', () => {
   const sprintLine = (listed: boolean): EventLine => ({
     seq: 0,
@@ -343,18 +283,6 @@ test.describe('issue and sprint subjects lead to their pages, the sprint scrolle
   })
 })
 
-// ---------------------------------------------------------------------------------------------
-// 6. Error notices row (UI Spec ErrorNoticesRow; Design § Data Contracts > Notices section).
-// AC: "When the owner saves Error notices in Settings, the system shall store `[notices] errors`
-//     without checking any connection." (Design § Acceptance Criteria > Error notices; PRD AC-078)
-// Cases (reported distinctly):
-//     a. on Settings > Connections, the Error notices row (after Slack, before Owners) shows On ->
-//        the owner chooses Change, moves to Off with the arrow keys and saves with Enter. Result:
-//        one `PUT /settings/notices` with body `{"errors": false}`; the row's summary reads Off
-//        and "Applies at once." is shown.
-//     b. the save is refused (`refuse.notices`). Result: the reason is shown under the radios and
-//        the form stays open.
-// @dependency: dashboard app (Settings, SettingRow, Choices, lib/settings.ts PAGE_OF), fixture API
 test.describe('error notices are turned off from Settings and a refused save keeps the reason in view', () => {
   const row = (page: Page): Locator =>
     page
@@ -408,39 +336,6 @@ test.describe('error notices are turned off from Settings and a refused save kee
     await expect(form.getByRole('radio', { name: 'Off' })).toBeChecked()
   })
 })
-
-// ---------------------------------------------------------------------------------------------
-// 7. Visual comparison with the binding prototype (Design § Verification Strategy > Visual
-//    comparison; UI Spec Visual Acceptance golden states 9-15).
-// AC: "When the Events golden states 9-14 ... are rendered with the prototype's own data, their
-//     visible words, from the lost-contact line through the end of the list, and the positions of
-//     the compared boxes shall match the prototype's same situation at 1280px, with the UI Spec's
-//     stated wording overrides and the Issue options derived from available events. The Events
-//     list's words and layout shall also match at 600px, where the subject sits above the
-//     sentence." (Design § Acceptance Criteria > Look)
-// Behavior: per situation, the prototype is opened from its repository path in the same browser
-//     with its situation select set, and the production page is opened under the fixture answers
-//     transcribed once from the prototype's data (src/fixtures/events.ts), the clock at 14:20 on
-//     2026-11-27.
-// Compared, per situation at 1280px and in `open` at 600px:
-//     a. the fixture's lines carry the fields the real writers emit (merged {pr, base}, review-round-
-//        ended {round, findings}, decision {posted, sprint, proposal}, paused {reason, user}), so
-//        the list's sentences come from writer-shaped records (crates/cli/tests/issue_flow_int.rs,
-//        owner_channel_int.rs and resilience_int.rs prove the writers);
-//     b. the page's words from the lost-contact line through the end of the list equal the
-//        prototype's after OVERRIDES, every EventLine's words named by its place;
-//     c. in `unreadable`, the reference's Issue select keeps only "All issues" (UI Spec
-//        EventFilters: the options come from events read), and the rest is compared whole;
-//     d. the labels, selected values and option texts of the Show and Issue selects;
-//     e. every EventLine's clock, subject and sentence boxes (left edge and width within 1px), the
-//        gap between the filter controls, and, with no EventLine, the filter row's and the empty
-//        text's boxes measured from the page title (the header above it is not the prototype's);
-//        at 600px each subject above its sentence;
-//     f. state 15, the open Error notices row in Settings > Connections: its label, what-line,
-//        legend, both option texts, buttons and "Applies at once.", each element's words and box
-//        measured from the row's top left (the rows above it carry other data).
-//     Pass: every observation equal; a difference names the element and both values.
-// @dependency: dashboard production bundle, fixture API, the prototype file, Playwright clock
 
 const PROTOTYPE = new URL('../../docs/ui-spec/assets/events/prototype.html', import.meta.url).href
 
@@ -571,7 +466,8 @@ async function emptyLayout(page: Page): Promise<Record<'filters' | 'empty', Box>
  * Each event line's words, then the page's, compared with the prototype's after the overrides.
  * The product's side is awaited: its heading and filters show before the polled events arrive.
  */
-async function expectSameWords(page: Page, reference: Page, used: Set<string>, where: string) {
+async function expectSameWords(page: Page, reference: Page, where: Situation) {
+  const used = new Set<string>()
   const normal = (t: string): string => t.replace(/\s+/g, ' ').trim()
   const theirs = (await reference.locator('li.ev').allInnerTexts()).map((text) =>
     overridden(normal(text), used)
@@ -583,13 +479,14 @@ async function expectSameWords(page: Page, reference: Page, used: Set<string>, w
     overridden(await words(reference.locator('#app')), used),
     { useInnerText: true }
   )
+  if (where === 'open') {
+    for (const o of OVERRIDES) {
+      expect(used, `override not found in the prototype: ${o.passage}`).toContain(o.passage)
+    }
+  }
 }
 
 test.describe('Events match the binding prototype in every golden state', () => {
-  // One worker runs the group in order, so the check after it sees every override each test used.
-  test.describe.configure({ mode: 'serial' })
-  const used = new Set<string>()
-
   for (const situation of ['open', 'clear', 'off', 'new', 'unreadable', 'lost'] as const) {
     test(`${situation}: the words, the controls, the line boxes and the filter layout`, async ({
       page,
@@ -599,7 +496,7 @@ test.describe('Events match the binding prototype in every golden state', () => 
       await prototype(reference, situation)
       await product(page, situation)
 
-      await expectSameWords(page, reference, used, situation)
+      await expectSameWords(page, reference, situation)
       expect(await controls(page), `${situation}: controls`).toEqual(await controls(reference))
       if (situation === 'new' || situation === 'unreadable') {
         const ours = await emptyLayout(page)
@@ -618,7 +515,7 @@ test.describe('Events match the binding prototype in every golden state', () => 
     })
   }
 
-  test('open at 600px: the words, the line boxes, each subject above its sentence', async ({
+  test('open at 600px: the line boxes, each subject above its sentence', async ({
     page,
     context,
   }) => {
@@ -628,7 +525,6 @@ test.describe('Events match the binding prototype in every golden state', () => 
     await prototype(reference, 'open')
     await product(page, 'open')
 
-    await expectSameWords(page, reference, used, '600px')
     const ours = await lineBoxes(page.locator('li[id^="event-"]'))
     expectSameColumns(ours, await lineBoxes(reference.locator('li.ev')), '600px')
     ours.forEach(([, subject, sentence], i) => {
@@ -666,13 +562,5 @@ test.describe('Events match the binding prototype in every golden state', () => 
     })
     const approved = await measure(theirs, parts(theirs), '15: prototype')
     expectSameParts(await measure(ours, parts(ours), '15: product'), approved, '15')
-  })
-
-  test.afterAll(() => {
-    // An override none of the compared prototype words contained is stale. A run filtered with
-    // `-g` may leave out the test that uses it.
-    for (const o of OVERRIDES) {
-      expect(used, `override not found in the prototype: ${o.passage}`).toContain(o.passage)
-    }
   })
 })

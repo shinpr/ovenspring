@@ -536,9 +536,6 @@ pub fn pause_reason(store: &Store) -> Result<Option<String>, DaemonError> {
 mod tests {
     use super::*;
 
-    // Behavior: a write cut inside a multibyte character leaves a torn last line with no newline,
-    //     then a line is appended -> every whole line, the appended one included, is returned and
-    //     only the torn line is skipped.
     #[test]
     fn a_line_torn_inside_a_multibyte_character_is_the_only_line_skipped() {
         let dir = tempfile::tempdir().unwrap();
@@ -559,9 +556,6 @@ mod tests {
         );
     }
 
-    // Behavior: `issues/ACME-1.json` holds a record whose key leads out of the issue directory ->
-    //     reading it by its key, alone or in the listing, refuses it as corrupt, naming its file,
-    //     instead of returning a key the daemon would read and write by.
     #[test]
     fn an_issue_record_whose_key_is_not_its_file_name_is_corrupt() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: agent launching (configuration -> launcher -> agent child process -> `ovenspring item set`
+//! Agent launching (configuration -> launcher -> agent child process -> `ovenspring item set`
 //! -> store).
 
 #![cfg_attr(
@@ -35,18 +34,6 @@ use support::recording::RecordingTracker;
 use support::scripts::{requirements, requiring_test};
 use support::{Env, Running, git, run_until, wait_until};
 
-// AC: "Each launch shall run on the role's configured CLI, model and effort with the same rules,
-//     role and step files (AC-007, AC-051)"; "Each launch shall run in its role's permission mode,
-//     `auto` unless the owner set `bypass` (AC-058)" — docs/design/factory-core-design.md
-//     § Acceptance Criteria > Issue, Launching and guard.
-//     PRD AC-054 (part): "people's own sessions in the same repository are unaffected."
-// Behavior: an `implement` item for ACME-123 is on the board with `roles.executor.cli` set to the
-//     case's CLI -> the daemon launches that CLI (fake agent) in the issue worktree with the prompt
-//     on stdin -> the fake agent commits, writes its output and runs `ovenspring item set <item>
-//     status=done` -> the item is `done` with a valid output and the launch is logged.
-// Cases (reported distinctly): claude, codex, opencode, agy (agy's own checks: `check_agy_launch`).
-// @lane: integration
-// @dependency: daemon, launcher, backend adapters, prompt assembly, store, built `ovenspring` executable, fake agent
 #[test]
 fn implement_item_runs_on_each_configured_cli_and_reaches_done_through_item_set() {
     let mut prompts = Vec::new();
@@ -59,12 +46,6 @@ fn implement_item_runs_on_each_configured_cli_and_reaches_done_through_item_set(
     );
 }
 
-// AC: PRD AC-044, AC-045: the owner sees each launch's cost, and an issue's.
-// Behavior: an `implement` item runs on Codex with no model set -> Codex records the model it ran
-//     in its session and reports tokens with cached input inside its input -> the launch is
-//     recorded with that model and its cost at that model's price.
-// @lane: integration
-// @dependency: daemon, launcher, backend adapters, price table, store, fake agent
 #[test]
 fn a_codex_run_is_priced_by_the_model_its_session_records() {
     let env = Env::new();
@@ -295,20 +276,6 @@ fn check_repository_untouched(env: &Env, cli: &str) {
     );
 }
 
-// AC: "When the owner saves a role's settings, the system shall write `.ovenspring/config.toml` and
-//     the next launch of that role shall use them (AC-007 to AC-009)" —
-//     docs/design/owner-interface-design.md § Acceptance Criteria > Dashboard.
-//     "Each launch's prompt shall end with the role's additional instructions when set (AC-009)";
-//     "Each launch shall have the factory's skills and the role's selected repository skills
-//     available as skills through its CLI, and no other repository skill (AC-008)" —
-//     docs/design/factory-core-design.md § Launching and guard.
-// Behavior: while the daemon runs, `PUT /api/v1/settings/roles` saves the lead as cli `codex`,
-//     model `model-b`, effort `high`, skills `["payments-domain"]`, append `Prefer small pull
-//     requests.`, and `PUT /api/v1/settings/agents` sets permissions `bypass` ->
-//     `.ovenspring/config.toml` is rewritten -> the next lead item launches on the `codex` shim with
-//     those values.
-// @lane: integration
-// @dependency: dashboard server, configuration, daemon, launcher, prompt assembly, store, fake agent
 #[test]
 fn saved_role_settings_apply_from_that_roles_next_launch() {
     let env = env_with_skills(&["payments-domain", "migrations"]);
@@ -367,17 +334,6 @@ fn saved_role_settings_apply_from_that_roles_next_launch() {
     );
 }
 
-// AC: "When the owner saves a role with Antigravity CLI, the system shall store `cli = "agy"` for
-//     that role, and the role's next launch shall run `agy` (AC-007, AC-051)"; "When the owner
-//     opens a role's skill choices with Antigravity CLI selected, the system shall list the
-//     repository's skills in `.agents/skills` (AC-008)" — docs/design/antigravity-cli-design.md
-//     § Acceptance Criteria > Selecting agy.
-// Behavior: the lead is configured on Codex -> `PUT /api/v1/settings/roles` with cli `agy` and a
-//     skill only in `.claude/skills` is refused under `roles.lead.skills`; with `payments-domain`
-//     from `.agents/skills` it is saved -> the next lead launch runs `agy`, its launch directory's
-//     `skills.json` excludes the unselected `migrations` and keeps `payments-domain`.
-// @lane: integration
-// @dependency: dashboard server, configuration, daemon, launcher, agy adapter, store, fake agent as `agy`
 #[test]
 fn a_role_saved_on_agy_runs_its_next_launch_on_agy_with_skills_from_agents_skills() {
     let env = env_with_skills(&["payments-domain", "migrations"]);
@@ -629,24 +585,6 @@ impl SetupChecks for Unchecked {
 // the daemon, launcher, `backend::command`, `read_stream`, `Daemon::finished`, store and the built
 // `ovenspring` executable stay real.
 
-// AC: "When the owner saves a role with Antigravity CLI, the system shall store `cli = "agy"` for
-//     that role, and the role's next launch shall run `agy` (AC-007, AC-051)"; "An agy launch shall
-//     pass the role's model and effort, the factory's prompt, `--output-format stream-json`, its
-//     writable directories and its own launch directory as `--add-dir` through the working
-//     directory's `.agents/ovenspring/` links"; "An agy launch's agent shall work in the checkout
-//     `Daemon::place_for` gives it"; "When an agy launch ends, the system shall record its session
-//     from the `init` event's `conversation_id`, its model from `init.model`, and its token usage
-//     from `result.usage`"; "An agy launch shall write nothing into the worktree beyond the
-//     factory's skills and the git-ignored `.agents/ovenspring/` links ... (AC-054)" —
-//     docs/design/antigravity-cli-design.md § Acceptance Criteria > Selecting agy, Launching on agy,
-//     Isolation on agy.
-// Consolidation: argument order, auto/bypass flags, quoting and the plugin-only-when-servers rule
-//     are owned by `backend` unit tests; this check owns the daemon's writing of `spec.files`
-//     (parents created) and `spec.links`, and the stream-to-record wiring. The run itself, the
-//     record's cwd and model/effort, the item reaching `done` and the prompt comparison are the
-//     `agy` case of `implement_item_runs_on_each_configured_cli_and_reaches_done_through_item_set`.
-// @lane: integration
-// @dependency: daemon, launcher, agy adapter, store, built `ovenspring` executable, fake agent as `agy`
 fn check_agy_launch(env: &Env, name: &str) {
     let worktree = env.state().join("worktrees/ACME-123");
     let links = worktree.join(".agents/ovenspring");
@@ -727,17 +665,6 @@ fn check_agy_launch(env: &Env, name: &str) {
     assert!(!env.home.join(".gemini").exists());
 }
 
-// AC: "An agy launch shall load ... no other repository skill ... This holds whatever other
-//     launches run in the same worktree" (AC-008); design § Selected Design 3: "Launches that share
-//     a working directory therefore write the same links without disturbing one another."
-// Behavior: two agy items for the same issue worktree launch together -> each launch directory
-//     holds its own `hooks.json` naming its own `guard.json`, each run gets the writable
-//     directories as `--add-dir` through the shared links and, last, its own launch directory
-//     through the shared `launches` link, and each end record holds the model agy reported (the
-//     role names none) -> the worktree's `.agents/ovenspring/` holds one set of links (same names,
-//     same targets) and `git status` lists only the agents' change.
-// @lane: integration
-// @dependency: daemon (`launch_open`, `launch`), agy adapter, store, fake agent as `agy`
 #[test]
 fn two_agy_launches_in_one_worktree_share_the_same_links_and_keep_their_own_files() {
     let env = Env::new();
@@ -842,17 +769,6 @@ fn two_agy_launches_in_one_worktree_share_the_same_links_and_keep_their_own_file
     );
 }
 
-// AC: "If an agy launch prints an `AGY_ERROR:` line for an overloaded provider (HTTP 503), then the
-//     system shall relaunch it after a wait, up to the existing retry limit, and then pause under
-//     `cli-agy` (AC-037)" — design § Launching on agy.
-// Pattern: resilience_int.rs `a_launch_overloaded_once_is_relaunched_after_the_wait_and_goes_on`
-//     (Codex, recorded in its session); here the kind comes only from the stream's `AGY_ERROR` line
-//     (`Outcome.recorded`).
-// Behavior: the executor runs on agy; its first run is {"fail":"overloaded"}, its second succeeds
-//     -> the item is relaunched after the wait and reaches `done`; the factory never paused (no halt
-//     file, no `cli-agy` failure in events.jsonl).
-// @lane: integration
-// @dependency: daemon (`finished`, retry wait made short as the resilience tests do), store, fake agent as `agy`
 #[test]
 fn an_agy_launch_overloaded_once_is_relaunched_after_the_wait_and_goes_on() {
     let env = Env::new();
@@ -913,23 +829,6 @@ fn an_agy_launch_overloaded_once_is_relaunched_after_the_wait_and_goes_on() {
     assert_eq!(cli_agy_failures(&env), [] as [serde_json::Value; 0]);
 }
 
-// AC: "If an agy launch exits non-zero for any other reason, or prints any other `AGY_ERROR:` line,
-//     then the system shall record a failure with that message and pause the factory under
-//     `cli-agy`. On a resumed turn, a failure with an `AGY_ERROR:` line, an error `result` other
-//     than an unknown conversation (an invalid model among them), or no readable error at all shall
-//     be handled the same way, keep the item's `resume`, and shall not start a new session (AC-037)";
-//     "When an agy launch ends ... the next turn of a prepare/work pair shall resume that session".
-// Pattern: issue_flow_int.rs `a_work_turn_that_cannot_resume_starts_over_in_a_new_session`
-//     (dialogue step whose work turn resumes).
-// Behavior: the lead runs on agy; the requirements step's prepare turn succeeds with `init`
-//     `conversation_id` `agy-conv-1` -> the work turn is launched with `--conversation agy-conv-1`
-//     -> that resumed run fails. Cases (reported distinctly): (a) {"fail":"fatal"} (`AGY_ERROR`,
-//     exit 3); (b) {"agy_result":"invalid-model"} (exit 1); (c) {"crash":true} (exit 1, nothing
-//     printed). For each: the factory pauses (halt file), the failure is recorded under key
-//     `cli-agy` with agy's message (case c: the log tail / exit text), the issue keeps its `resume`
-//     with session `agy-conv-1`, and no launch without `--conversation` follows while paused.
-// @lane: integration
-// @dependency: daemon (`finished`, `backend::resume_lost`, pause), store, scripted fake agent as `agy`, recording channel
 #[test]
 fn a_resumed_agy_turn_failing_with_an_agy_error_pauses_and_keeps_the_session() {
     let cause = a_resumed_agy_failure_pauses_and_keeps_the_session(&json!({"fail": "fatal"}));
@@ -992,16 +891,6 @@ fn a_resumed_agy_failure_pauses_and_keeps_the_session(run: &serde_json::Value) -
     failures[0]["failure"]["cause"].as_str().unwrap().to_owned()
 }
 
-// AC: "If a resumed agy launch ends with the error `result` `conversation "<id>" not found`, then
-//     the system shall start the item again in a new session" — design § Launching on agy.
-// Behavior: as above, but the resumed work turn prints {"agy_result":"unknown-conversation"} ->
-//     the item is launched again without `--conversation` and with the whole prompt
-//     ("# Context" present) -> the factory does not pause.
-// Existing proof kept: the Claude case of a resumed failure with nothing recorded starting a new
-//     session is `a_work_turn_that_cannot_resume_starts_over_in_a_new_session`; Codex and OpenCode
-//     share that `resume_lost` arm, proven by its unit cases.
-// @lane: integration
-// @dependency: daemon (`finished`, `backend::resume_lost`), store, scripted fake agent as `agy`
 #[test]
 fn a_resumed_agy_turn_whose_conversation_is_unknown_starts_over_in_a_new_session() {
     let env = Env::new();

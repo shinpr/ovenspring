@@ -1,5 +1,4 @@
-//! @lane: service-integration-e2e
-//! Area: `ovenspring hook` as the agent CLIs call it, with each CLI's hook input as recorded under
+//! `ovenspring hook` as the agent CLIs call it, with each CLI's hook input as recorded under
 //! `tests/fixtures/hooks/<cli>/`.
 
 #![cfg_attr(
@@ -13,23 +12,6 @@
     )
 )]
 
-// AC: "When an agent on Claude Code or Codex runs `git push`, a merge, an approval, or a configured
-//     production command, the hook shall deny it (AC-054)" — docs/design/factory-core-design.md
-//     § Acceptance Criteria > Launching and guard. Integration Verification Point: "`ovenspring hook`
-//     with each CLI's recorded hook inputs for each guard rule, including
-//     commands chained with `&&`, `;` or `|` and commands after environment assignments, and with
-//     allowed commands that resemble guarded ones (`git log`, `gh pr view`)."
-// Consolidation: the matrix of every guard rule against every wrapping is owned by the hook rule
-//     table tests of P1-T5 (`crates/agents` hook rules). This test owns the executable's contract with
-//     each CLI, with one representative input per decision.
-// Behavior: the CLI calls `ovenspring hook` with a recorded `PreToolUse` payload on stdin -> the
-//     hook reads the command and the launch's guard rules -> it answers deny with a reason, or
-//     allow, in that CLI's protocol.
-// Cases (reported distinctly): for each of `claude` and `codex`: `cd web && git push origin HEAD`
-//     (deny); `terraform apply -auto-approve` (deny through `guard.deny`); `cat <isolated>/...`
-//     (deny: a protected path); `git log --oneline -5` (allow).
-// @lane: service-integration-e2e
-// @dependency: built `ovenspring` executable, hook rules, configuration
 #[test]
 fn hook_executable_answers_each_cli_with_deny_or_allow_in_its_protocol() {
     let dir = tempfile::tempdir().unwrap();
@@ -98,20 +80,6 @@ fn hook_executable_answers_each_cli_with_deny_or_allow_in_its_protocol() {
     assert_eq!(missing.status.code(), Some(2));
 }
 
-// AC: "When an agy launch, in auto mode or in bypass, calls `run_command` with a command the guard
-//     denies ... or one matching an owner's denied rule, the hook shall deny it with the guard's
-//     reason (AC-090)"; "When an agy launch calls any tool whose `toolCall.args` names the isolated
-//     directory or the credentials file, the hook shall deny it"; "If only the prompt
-//     (`lastUserInput`) ... names a protected path, then the hook shall not deny the call for it";
-//     "If the hook cannot read its rules, or the input has no `toolCall` object with a string
-//     `name` and an object `args`, then it shall answer deny in the form agy reads"; one
-//     representative of the AC-052 built-in tool rule — docs/design/antigravity-cli-design.md
-//     § Acceptance Criteria > Guard on agy; § Data Contracts > Hook.
-// Consolidation: the rule matrix (every guard rule, every AC-052 route including `Subagents[]`,
-//     the Claude/Codex twins) is owned by `crates/agents` hook unit tests; this test owns the
-//     executable's protocol with agy, one representative input per decision.
-// @lane: service-integration-e2e
-// @dependency: built `ovenspring` executable, hook rules file, recorded agy hook input
 #[test]
 fn hook_executable_answers_agy_with_a_deny_decision_or_nothing() {
     let dir = tempfile::tempdir().unwrap();

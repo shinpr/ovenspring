@@ -137,9 +137,6 @@ fn agents_set_only_the_status_and_only_to_done_or_blocked() {
     assert!(refused(set(&store, &path, &[("verdict", "pass")], "x")).contains("cannot be set"));
 }
 
-// Behavior: a preparation turn's item is checked against the preparation's output, not the
-//     step's -> a question without its text and an empty message are refused, a valid one is
-//     accepted.
 #[test]
 fn a_preparation_turn_is_done_only_with_a_valid_preparation_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,9 +199,6 @@ fn records_kept_from_agents_live_in_the_isolated_directory_beside_the_state() {
     assert_eq!(read.unwrap()["id"], "d-1");
 }
 
-// Behavior: a new item is named while items of the same step and second sit on the board and in
-//     the archive -> the name taken is one neither holds, so the new item never replaces an older
-//     one or its output.
 #[test]
 fn a_new_item_name_is_one_no_item_on_the_board_or_in_the_archive_has() {
     let dir = tempfile::tempdir().unwrap();
@@ -226,9 +220,6 @@ fn a_new_item_name_is_one_no_item_on_the_board_or_in_the_archive_has() {
     );
 }
 
-// Behavior: a JSON Lines file ends in part of a line with no newline, as an interrupted write
-//     leaves it, then a line is appended -> the part stays a line of its own and the appended
-//     line is a whole line after it.
 #[test]
 fn an_appended_line_starts_its_own_line_after_a_part_left_with_no_newline() {
     let dir = tempfile::tempdir().unwrap();
