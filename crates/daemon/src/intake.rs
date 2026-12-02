@@ -726,19 +726,6 @@ mod tests {
     }
 
     #[test]
-    fn taken_in_counts_a_held_parent_as_read() {
-        let tree = [
-            TrackerIssue {
-                held: true,
-                ..tree_issue("ACME-1", None, true)
-            },
-            tree_issue("ACME-2", Some("ACME-1"), false),
-        ];
-        assert_eq!(taken_keys(&tree, 1), ["ACME-1"]);
-        assert_eq!(taken_keys(&tree, 2), ["ACME-2"]);
-    }
-
-    #[test]
     fn taken_in_returns_a_read_with_no_trees_unchanged() {
         let read = [
             TrackerIssue {

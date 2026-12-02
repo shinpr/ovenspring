@@ -590,7 +590,7 @@ export const SubIssueDepth: Story = {
     const field = canvas.getByRole('textbox', { name: 'Sub-issue depth' })
     await expect(field).toHaveValue('1')
     await userEvent.clear(field)
-    await userEvent.type(field, '1.5')
+    await userEvent.type(field, '2.0000000000000001')
     await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
     await expect(field).toHaveAccessibleDescription(
       expect.stringContaining('Enter a whole number from 1 to 4294967295.')

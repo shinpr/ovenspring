@@ -781,8 +781,12 @@ function count(text: string, optional: boolean): number | null | 'invalid' {
   if (entered === '' && optional) {
     return null
   }
+  // Checked as text: Number() rounds a long fraction such as 2.0000000000000001 to a whole number.
+  if (!/^\d+$/.test(entered)) {
+    return 'invalid'
+  }
   const n = Number(entered)
-  return entered !== '' && Number.isInteger(n) && n >= 0 && n <= MAX_COUNT ? n : 'invalid'
+  return n <= MAX_COUNT ? n : 'invalid'
 }
 
 export function Safety(props: SectionProps) {
