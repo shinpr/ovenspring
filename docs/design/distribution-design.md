@@ -209,6 +209,7 @@ kind = "linear"                    # linear | github
 team = "ACME"                      # linear team key; for github, the repository's own issues
 # optional, unset by default (no filter):
 # filter = "scripts/issue-filter"  # the owner's command that drops issues before any agent reads them (issue-filter design)
+depth = 1                          # sub-issue depth: 1 when absent (issue-tree-intake design)
 
 [slack]
 channel = "C0123456789"
@@ -307,7 +308,7 @@ The dashboard tells the owner which version the repository runs and when there i
 Contract: .ovenspring/config.toml
 Input:
   Type: TOML as above
-  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; slack ids match Slack id shape and slack.owners non-empty; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`)
+  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; slack ids match Slack id shape and slack.owners non-empty; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; tracker.depth a whole number at least 1, 1 when absent (`docs/design/issue-tree-intake-design.md` § Data Contracts); limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`)
 Output:
   Type: typed Config
   On Error: the dashboard shows the key and the reason; the factory starts no work
