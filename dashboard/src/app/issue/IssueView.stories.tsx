@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import type { LaunchRow } from '../../api/types.gen.ts'
-import { inReview, runs } from '../../fixtures/issue.ts'
+import { inReview, NO_DETAIL, runs } from '../../fixtures/issue.ts'
 import { NOW } from '../../fixtures/overview.ts'
 import { IssueView } from './IssueView.tsx'
 
@@ -280,6 +280,7 @@ const lead = (id: string, step: LaunchRow['step'], change: Partial<LaunchRow> = 
     phase: 'design',
     cli: 'claude',
     result: 'done',
+    detail: NO_DETAIL,
     ...change,
   }
 }
@@ -336,25 +337,18 @@ export const PreparationTurns: Story = {
   },
 }
 
-/** A run's detail with nothing in it but `change`. */
-const detail = (change: Partial<LaunchRow['detail']>): LaunchRow['detail'] => ({
-  ...lead('x', 'design').detail,
-  judging: null,
-  ...change,
-})
-
 /** The lead rewrote the design on a review's findings; its line in the design phase says how it judged them. */
 export const LeadJudgedDesignFindings: Story = {
   args: {
     runs: [
       ...runs,
-      lead('design-2.1', 'design', { detail: detail({ applied: 2, declined: 1 }) }),
+      lead('design-2.1', 'design', { detail: { ...NO_DETAIL, applied: 2, declined: 1 } }),
       lead('design-review.1', 'design-review', {
         role: 'reviewer',
         result: 'findings',
-        detail: detail({ found: 3 }),
+        detail: { ...NO_DETAIL, found: 3 },
       }),
-      lead('design-1.1', 'design', { detail: detail({}) }),
+      lead('design-1.1', 'design'),
     ],
   },
   play: async ({ canvasElement }) => {

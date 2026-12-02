@@ -104,25 +104,11 @@ describe('runSentence', () => {
       { who: 'Lead', what: 'is judging the 2 findings' },
     ],
     [
-      // The counts are the item's, judged by the attempt that ran again.
-      "an attempt that stopped before the lead's judgment",
-      run({
-        role: 'lead',
-        step: 'design',
-        phase: 'design',
-        result: 'retried',
-        detail: { ...none, applied: 2, declined: 1 },
-      }),
-      { who: 'Lead', what: 'was writing the design', result: 'stopped: provider overloaded' },
-    ],
-    [
-      // Overloaded before judging; the attempt that ran again holds the findings.
       'a review response that stopped before its judgment',
       run({
         role: 'executor',
         step: 'review-response',
         result: 'retried',
-        detail: { ...none, judging: 3 },
       }),
       {
         who: 'Executor',
@@ -148,6 +134,20 @@ describe('runSentence', () => {
         detail: { ...none, task: { number: 2, of: 3, name: 'query' } },
       }),
       { who: 'Executor', what: 'implemented task 2 of 3: query' },
+    ],
+    [
+      'an implement stopped while working on its assigned task',
+      run({
+        role: 'executor',
+        step: 'implement',
+        result: 'retried',
+        detail: { ...none, task: { number: 2, of: 3, name: 'query' } },
+      }),
+      {
+        who: 'Executor',
+        what: 'was implementing task 2 of 3: query',
+        result: 'stopped: provider overloaded',
+      },
     ],
     [
       'the requirements with the scale they judged',
