@@ -1,45 +1,4 @@
-//! @lane: integration
-//! Area: errors (start, repeat, clear), their Slack notices (M-13, M-14, and M-08 for an agent CLI
-//! error), and the events read (`GET /api/v1/events`), over the real daemon, store and server.
-//!
-//! Skeleton (GH-9, test-design). A block still written as comments only is a planned test whose
-//! boundary is not executable yet; the implementing task replaces it with the test.
-//!
-//! Governing sources: `docs/design/events-and-error-notices-design.md` (cited below as "Design"),
-//! § Acceptance Criteria, § Selected Design, § Test Boundaries > Integration Verification Points;
-//! `docs/prd/issue-intake-filter-prd.md` AC-072 and
-//! `docs/prd/events-and-error-notices-prd.md` AC-076, AC-077, AC-078.
-//!
-//! Proof contract shared by every daemon test here (Design § Test Boundaries > Mock Boundary
-//! Decisions):
-//! - Real: `ovenspring_daemon::Daemon` built with `support::daemon` and driven by `tick()` /
-//!   `support::run_until`; the store and `events.jsonl` in the `support::Env` temporary state
-//!   directory; a restart is a new `Daemon` over the same `Env`; the filter command is a real
-//!   `sh -c` script (`Env::write_filter_script`, `Env::configure_filter`); git `origin` is a real
-//!   local repository (an unreachable path, then a reachable bare repository).
-//! - Slack: the real `Slack` adapter over `support::slack_stub::SlackStub` (`SlackStub::channel()`),
-//!   never `RecordingChannel`, because placement (`thread_ts`) and the ✅ are request bodies the
-//!   adapter builds. The stub refuses a method (`fail`) or stores a post and then fails the
-//!   transport (`lose_answer`, a lost answer).
-//! - Substituted outside the claim: GitHub HTTP (`support::fake_github::FakeGitHub`, its
-//!   `unreachable` switch, and a way to fail pull reads while `viewer` answers), tracker HTTP
-//!   (`support::recording::RecordingTracker`, `unreachable` and a refusing mode), agent CLIs
-//!   (`Env::script_agents`).
-//! - Counting oracle: error notices in the stub by their wording and placement (`notices()`),
-//!   and lines in `events.jsonl` (`Env::events()`): start lines (`failure.start`), `error-cleared`,
-//!   `error-notice` by `outcome`. Expected counts are literals from the AC, never read back from
-//!   the daemon's own `Errors`.
-//!
-//! Consolidation: the per-line rules (fold order, attribution order, told state, window, masking
-//! of served strings) are owned by the single `GET /events` test at the end; the daemon tests assert
-//! only counts, order and the lines a transition writes. The adapter's request shape (no
-//! metadata and no history read on an error notice, `thread_ts`, the ✅) is owned by
-//! `crates/integrations/tests/slack_contract.rs`. `append_line` ending a torn line, `records::lines`
-//! decoding per line, the `[notices]` default, the notices section saving without a connection
-//! check, and the `config-reloaded.changes` diff are owned by their unit tests (Design § Test
-//! Boundaries). The existing `resilience_int.rs` test
-//! `a_service_out_of_reach_is_recorded_from_its_first_failure_until_it_answers` keeps its
-//! behavior and reads `Errors::unreachable()` once `records::unreachable` is removed.
+//! Error transitions across daemon restarts. Slack's HTTP stub can accept a post and lose its reply.
 
 #![cfg_attr(
     test,
@@ -220,28 +179,6 @@ fn bring_origin_back(env: &Env) {
     std::fs::rename(env.dir.path().join("origin-away.git"), &env.origin).unwrap();
 }
 
-// ---------------------------------------------------------------------------------------------
-// 1. Each start and clear is told once; a lost answer is not posted again.
-// AC: "While notices are on, when an error starts, the system shall post one M-13. Repeats shall
-//     post nothing. When the error clears, the system shall post one M-14. A daemon restart while
-//     it lasts shall post nothing more." (Design § Acceptance Criteria > Error notices; PRD
-//     AC-077) and "If Slack refuses an M-13, M-14 or M-08, or Slack accepts it but its answer is
-//     lost, then the system shall append `error-notice` with `outcome: "failed"`, log one
-//     `channel-error` naming the notice, and not post that notice again in later passes or after a
-//     restart." (GH-55 Design § Acceptance Criteria > Single attempt; GH-55-spec-39.md)
-// Behavior: GitHub unreachable (`FakeGitHub.unreachable`) for three passes -> the stub stores the
-//     M-13 and loses its answer -> the daemon is dropped and a new `Daemon` is built over the same
-//     `Env` -> GitHub fails once more -> GitHub answers.
-// Observable result:
-//     - the stub holds exactly one M-13 and then one M-14 at top level (its start was not
-//       confirmed, so no thread), and no `reactions.add` call was made;
-//     - `events.jsonl` has exactly one start line for `github-unreachable`, one `error-cleared`
-//       for it, one `error-notice` for the start with `outcome: "failed"` and one told clear;
-//     - `status.unreachable` names GitHub with the first failure's `since` after the first
-//       failure, after the restart and after the last failure, and no longer after the clear.
-// @lane: integration
-// @dependency: daemon (restart included), store, real `Slack` over `SlackStub` (lost-answer mode),
-//     FakeGitHub
 #[test]
 fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_across_a_lost_answer_and_a_restart()
  {
@@ -329,20 +266,6 @@ fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_acr
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// 2.
-// AC: "If Slack refuses an M-13, M-14 or M-08 …, then the system shall append `error-notice` with
-//     `outcome: "failed"`, log one `channel-error` naming the notice, and not post that notice
-//     again in later passes or after a restart. The notices after it in the same pass shall still
-//     be attempted, in order." (GH-55 Design § Acceptance Criteria > Single attempt;
-//     GH-55-spec-39.md)
-// Behavior: `events.jsonl` holds a `tracker-unreachable` start and its clear, both waiting; the
-//     stub refuses `chat.postMessage` for one pass, then accepts for three more.
-// Observable result: that one pass attempts the M-13 and then the M-14, each recorded `failed`
-//     with one `channel-error` naming it; the later passes post nothing and attempt nothing.
-//     A pass that stops at the first refusal fails this test.
-// @lane: integration
-// @dependency: daemon, store, real `Slack` over `SlackStub` (refusing mode), RecordingTracker
 #[test]
 fn notices_slack_refuses_are_each_attempted_once_and_the_later_ones_still_in_that_pass() {
     let env = Env::new();
@@ -413,26 +336,6 @@ fn notices_slack_refuses_are_each_attempted_once_and_the_later_ones_still_in_tha
     assert_eq!(error_messages(&slack), Vec::<Value>::new());
 }
 
-// ---------------------------------------------------------------------------------------------
-// 3.
-// AC: "While notices are off, the system shall post no M-13 or M-14 and drop the waiting ones, and
-//     the Events page shall still list every line. M-08 is unaffected." and "The daemon shall apply
-//     it on its next pass and record 'Settings changed: Error notices are now off/on.'" (Design §
-//     Acceptance Criteria > Error notices; PRD AC-078)
-// Behavior: notices on, the stub refusing -> the tracker becomes unreachable (an M-13 waits) ->
-//     `config.toml` is rewritten with `[notices]\nerrors = false` (`Env::configure`) -> next pass ->
-//     the stub accepts again -> the tracker fails again, then answers.
-// Observable result:
-//     - the stub holds no `tracker-unreachable` notice;
-//     - `events.jsonl` has the start line, its repeat lines and the `error-cleared` line, an
-//       `error-notice` with `outcome: "dropped"` for the waiting start, and the clear's
-//       `failure.notice` is `"off"`;
-//     - `events.jsonl` has one `config-reloaded` line whose `changes` holds
-//       `{"setting": "notices.errors", "value": false}`.
-// Not here: "M-08 is unaffected" is a case of test 6.
-// @lane: integration
-// @dependency: daemon (`reload_config`), store, `config.toml`, real `Slack` over `SlackStub`,
-//     RecordingTracker
 #[test]
 fn with_error_notices_turned_off_the_waiting_notice_is_dropped_and_nothing_is_posted() {
     let env = Env::new();
@@ -504,27 +407,6 @@ fn with_error_notices_turned_off_the_waiting_notice_is_dropped_and_nothing_is_po
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// 4.
-// AC: "When a GitHub operation keeps failing as unreachable while another way to GitHub, or another
-//     GitHub request, answers, the error shall stay open with no clear and no new start. It shall
-//     clear once a pass finds every way that failed answering and no GitHub operation failing as
-//     unreachable." (Design § Acceptance Criteria > Error notices; § Selected Design > Errors,
-//     GitHub clear rule)
-// Cases (reported distinctly; each starts from a fresh `Env`):
-//     a. `via: git`: `origin` is the token-required Git endpoint fixture, whose bare repository is
-//        taken away while the API (`viewer`) answers -> several passes -> it is brought back; only
-//        the token-authenticated probe sees it answer.
-//     b. `via: api`: pull reads fail as unreachable (HTTP 502) while `viewer` answers -> several
-//        passes -> pull reads answer.
-// Observable result (each case): while the failing way still fails, `events.jsonl` has exactly one
-//     start line for `github-unreachable` and no `error-cleared`, and the stub one M-13; after the
-//     way answers, exactly one `error-cleared` and one M-14 in the M-13's thread.
-// @lane: integration
-// @dependency: daemon, store, real git `origin` over the GitHttp fixture (case a), FakeGitHub, real
-//     `Slack` over `SlackStub`
-// Name: github_stays_one_open_error_until_every_failing_way_answers
-
 /// GitHub's error while one way to it keeps failing, then after `answer` makes that way answer:
 /// one start and one M-13 while it fails, one clear and one M-14 in its thread after.
 fn stays_open_until_it_answers(
@@ -595,9 +477,6 @@ fn github_stays_one_open_error_until_every_failing_way_answers_by_git() {
     stays_open_until_it_answers(&env, &slack, &mut d, || bring_origin_back(&env));
 }
 
-// AC: GH-34 AC5 "... it shall clear once that probe answers." A refused probe is not an answer.
-// Behavior: GitHub is out of reach by Git -> `origin` is changed to another repository, so the
-//     probe is refused locally -> the open error stays open with no recovery notice.
 #[test]
 fn an_origin_changed_during_a_git_outage_does_not_clear_it() {
     let env = Env::new();
@@ -640,15 +519,6 @@ fn an_origin_changed_during_a_git_outage_does_not_clear_it() {
     );
 }
 
-// AC: GH-34 AC5 "When a factory Git command fails while `origin` passes the check in AC4 and its
-//     token-authenticated probe also fails, ... it shall be retried as `github-unreachable` with
-//     `via: git`, and it shall clear once that probe answers." (docs/design/github-git-identity-design.md
-//     § Tests, "AC5 push after a successful fetch")
-// Behavior: the repository's `pre-push` hook takes the bare repository away and exits 1, so the
-//     pass's pre-push fetch succeeds, Git aborts the push without sending anything, and the probe
-//     after it fails -> the hook is removed and the repository brought back.
-// @lane: integration
-// @dependency: daemon, flow, stops (`probe_git`), real Git push and hook, FakeGitHub
 #[test]
 fn a_push_that_fails_after_its_fetch_succeeded_opens_github_unreachable_on_that_pass() {
     let env = Env::new();
@@ -753,27 +623,6 @@ fn github_stays_one_open_error_until_every_failing_way_answers_by_the_api() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// 5. Upgrade from `services-unanswered.json` (Design § Migration Strategy).
-// AC: "When the daemon starts with a `services-unanswered.json` from the previous version, Now
-//     shall keep that service's 'since' and reason, and the next confirmed answer shall clear it
-//     once." (Design § Acceptance Criteria > Error notices)
-// Behavior: the state directory is seeded with `services-unanswered.json` holding GitHub failing
-//     since a literal time T with reason no connection -> a daemon is built (recover imports) ->
-//     before any poll, a second daemon is built over the same `Env` with the file put back (an
-//     interruption before the delete) -> `origin` unreachable while `viewer` answers for a pass ->
-//     `origin` reachable.
-// Observable result:
-//     - before any poll, `GET /api/v1/overview` `status.unreachable` is GitHub, `since` T, the
-//       no-connection reason (the same JSON the overview returned before this change);
-//     - `services-unanswered.json` is gone and `events.jsonl` has exactly one start line with
-//       `failure.imported: true` and `failure.via` `["api", "git"]`;
-//     - after the pass with `origin` unreachable, no `error-cleared`; after `origin` answers,
-//       exactly one `error-cleared` and one `/cleared` message in the stub.
-// @lane: integration
-// @dependency: daemon `recover`, store, seeded `services-unanswered.json`, real git `origin`,
-//     FakeGitHub, real `Slack` over `SlackStub`, dashboard server for `GET /overview`
-// Name: an_outage_recorded_by_the_previous_version_keeps_its_since_and_clears_once
 #[test]
 fn an_outage_recorded_by_the_previous_version_keeps_its_since_and_clears_once() {
     let env = Env::new();
@@ -826,41 +675,6 @@ fn an_outage_recorded_by_the_previous_version_keeps_its_since_and_clears_once() 
     assert_eq!(unreachable_now(&d), Value::Null);
 }
 
-// ---------------------------------------------------------------------------------------------
-// 6. Agent CLI errors (Design § Selected Design > Errors, `cli-*`; Transitions).
-// AC: "When an error that pauses the factory starts (the agent CLI fails a run), the system shall
-//     post one M-08 that names that error's cause. Its start line shall read 'You were told in
-//     Slack.' once that M-08 is accepted. A restart before it is accepted shall still post it. If
-//     the daemon stops after that start line is recorded and before the factory is paused, then
-//     the restart shall pause the factory with the recorded reason before it launches anything."
-//     and "While notices are off, … M-08 is unaffected." (Design § Acceptance Criteria > Error
-//     notices)
-// Cases (reported distinctly):
-//     a. A launch exits with a fatal failure (`{"fail": "fatal"}`, as
-//        `resilience_int.rs` `fatal_launch_failure_pauses_with_the_cause_until_resume`) while the
-//        stub refuses -> the halt file exists -> restart -> the stub accepts -> `!resume` -> a later
-//        launch of the same CLI succeeds. Result (single attempt, GH-55-spec-39.md): no M-08 in
-//        the stub and one `error-notice failed` for the start; the pause holds; one
-//        `error-cleared` for `cli-<cli>` and one top-level clear, with no `reactions.add`.
-//     b. Same failure with `[notices] errors = false`. Result: exactly one M-08; no `/cleared`
-//        message after the later good launch.
-//     c. `events.jsonl` seeded to end with a `launch-error` start line for `cli-claude` (with
-//        `failure.reason`) and no `paused` line, and no halt file -> a daemon is built and ticked.
-//        Result: the halt file exists before any launch is recorded in `launches.jsonl`; exactly
-//        one M-08, naming the recorded reason.
-//     d. A launch of one CLI fails while another of the same CLI, begun before that failure, still
-//        runs and then ends well. Result: no `error-cleared` while paused; after `!resume` a launch
-//        begun after the failure clears it: exactly one M-08, one `/cleared` message and one
-//        `error-cleared`.
-//     e. With notices off, a waiting M-08 Slack refuses is followed by an ordinary waiting
-//        notice. Result: the M-08 is recorded `failed` and that notice dropped in the same pass;
-//        once notices are on and Slack accepts, nothing is posted.
-// Block 7 makes the spawn fail on its log, a directory, rather than on a program missing from
-//     `PATH`: an agent CLI installed on the machine would otherwise run.
-// @lane: integration
-// @dependency: daemon (`finished`, `pause`, restart), store, halt file, scripted agent CLIs, real
-//     `Slack` over `SlackStub`
-// Name: an_agent_cli_error_pauses_once_and_is_told_by_one_m08
 fn ok_requirements() -> Value {
     json!({"output": {"convergence": {"outcome": "o"}, "structuralScale": "medium", "decision": "proceed"}})
 }
@@ -1245,26 +1059,6 @@ fn an_agent_cli_error_pauses_once_and_stays_open_when_a_launch_of_its_cli_begun_
     assert_eq!(cleared(&env, &key), 1);
 }
 
-// ---------------------------------------------------------------------------------------------
-// 7. A CLI that cannot be spawned is not an error (Design § Selected Design > Errors, CLI spawn).
-// AC: "When the agent CLI cannot be spawned, the system shall launch the step again on the next
-//     pass and record no error line for it. If it fails on two passes in a row, then the system
-//     shall stop the issue or sprint that owns the item and file `exception`, or pause the factory
-//     with M-08 when no issue or sprint owns it, as today." (Design § Acceptance Criteria > Error
-//     notices)
-// Cases (reported distinctly): the configured CLI program does not exist on `PATH`
-//     a. for an issue's item: after the first failed pass the item is launched again; after the
-//        second, the issue is stopped with an `exception` item and no halt file exists;
-//     b. for an item no issue or sprint owns: the second failed pass writes the halt file and the
-//        stub holds exactly one M-08 (from `announce_pause`).
-// Observable result (both): `events.jsonl` has no line with a `failure` field.
-// @lane: integration
-// @dependency: daemon (`start_process`, `settle`, `settle_part`), store, real process spawn,
-//     real `Slack` over `SlackStub`
-// Name: a_cli_that_cannot_be_spawned_is_retried_and_records_no_error
-/// An open `requirements` item for ACME-123 (`issue`) or for nothing, whose launches cannot be
-/// spawned: the log each of its first attempts writes to is a directory. A program missing from
-/// `PATH` fails the same spawn, but an agent CLI installed on the machine would then run.
 fn unspawnable_item(env: &Env, issue: Option<&str>) {
     let store = ovenspring_store::Store::open(env.state()).unwrap();
     let name = "requirements-unspawnable";
@@ -1364,28 +1158,6 @@ fn a_cli_that_cannot_be_spawned_is_retried_and_records_no_error_for_an_item_noth
     assert_eq!(failure_lines(&env), 0);
 }
 
-// ---------------------------------------------------------------------------------------------
-// 8. Filter error lifecycle (Design § Selected Design > Errors, `filter`; PRD AC-072, AC-077).
-// AC: "A filter failure is such an error." and "When the filter judges an issue freshly (admitted
-//     or dropped) while the filter's error is open, the system shall clear it once, naming that
-//     issue. A verdict reapplied from the cache shall not clear it." (Design § Acceptance Criteria
-//     > Error notices)
-// Behavior: a filter script admits ACME-1 -> the script is changed to exit 1 with a stderr line ->
-//     ACME-2 and ACME-3 arrive and fail -> several intake passes reapply ACME-1's cached verdict ->
-//     the script is changed to admit -> ACME-4 arrives and is judged freshly.
-// Observable result:
-//     - after ACME-2 and ACME-3: exactly one start line for `filter` (issue ACME-2, `command`, and
-//       `output` = the stderr line) and one repeat line (ACME-3); one `/started` message in the
-//       stub;
-//     - after the cached passes: no `error-cleared`;
-//     - after ACME-4: exactly one `error-cleared` with `issue: "ACME-4"` and one `/cleared` message.
-// @lane: integration
-// @dependency: daemon intake (`judge`, `take_filter_run`, `intake_pass`), real `sh -c` filter,
-//     RecordingTracker, store, real `Slack` over `SlackStub`
-// Name: a_failing_filter_is_one_error_until_an_issue_is_judged_freshly
-// The clear that follows the fresh judgment is proved twice: appended at once, and appended by a
-//     later pass after its first append failed (`events.jsonl` read-only for that pass), when the
-//     fresh verdict is cached and the command never runs again.
 #[test]
 fn a_failing_filter_is_one_error_until_an_issue_is_judged_freshly() {
     a_failing_filter_is_one_error_until(false);
@@ -1563,21 +1335,6 @@ fn set_read_only(path: &std::path::Path, read_only: bool) {
     std::fs::set_permissions(path, permissions).unwrap();
 }
 
-// ---------------------------------------------------------------------------------------------
-// 9.
-// AC: "When the filter command is absent while the filter's error is open, whether the daemon sees
-//     it on reload or at start, the system shall clear the error once with 'The issue filter was
-//     removed.'" (Design § Acceptance Criteria > Error notices)
-// Cases (reported distinctly):
-//     a. on reload: a failing filter opens the error -> `Env::set_tracker_filter(None)` -> passes.
-//     b. at start: a failing filter opens the error -> the daemon is dropped -> the filter is
-//        removed from `config.toml` -> a new daemon is built and ticked.
-// Observable result (each): exactly one `error-cleared` for `filter` with `removed: true`, after
-//     any number of passes.
-// @lane: integration
-// @dependency: daemon (`reload_config`, `clear_removed_filter`, `recover`), real `sh -c` filter,
-//     store
-// Name: removing_the_filter_clears_its_error_once
 #[test]
 fn removing_the_filter_clears_its_error_once_on_reload() {
     let env = Env::new();
@@ -1620,26 +1377,6 @@ fn assert_removed_once(env: &Env) {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// 10. Masking (Design § Security Considerations; § Selected Design > Filter output).
-// AC: "No held credential and no value in a common token format shall appear in a new event field,
-//     the endpoint's response or a Slack error notice, including when the 300-byte cut of the
-//     filter's stderr would fall inside a credential." (Design § Acceptance Criteria > Events page;
-//     PRD AC-047)
-// Cases (reported distinctly):
-//     a. a held credential (planted in the credentials file) is printed on the filter's stderr at
-//        a position where the 300-byte cut falls inside it -> the filter error starts and its M-13
-//        is posted. Result: no substring of 8 or more of the credential's characters appears in
-//        `events.jsonl`, in the `GET /api/v1/events` response body, or in any stub
-//        `chat.postMessage` payload.
-//     b. the same credential printed by a failing command while the sprint is Proposing (as
-//        `intake_int.rs` `credentials_remain_masked_when_a_drop_waits_for_the_sprint_proposal_to_end`
-//        sets it up), then replaced in the credentials file before the proposal ends. Result: the
-//        `filter-failed` line written after the proposal does not contain it.
-// @lane: integration
-// @dependency: daemon intake, real `sh -c` filter, credentials file, store, dashboard server
-//     (`GET /events`), real `Slack` over `SlackStub`
-// Name: a_credential_in_the_filters_output_never_reaches_events_the_page_or_slack
 #[test]
 fn a_credential_in_the_filters_output_never_reaches_events_the_page_or_slack_across_the_cut() {
     let env = Env::new();
@@ -1764,46 +1501,6 @@ fn complete_sprint_plan(d: &mut Daemon, path: &std::path::Path) {
     d.tick().unwrap();
 }
 
-// ---------------------------------------------------------------------------------------------
-// 11. Events read (Design § Selected Design > Events read; § Data Contracts > GET /api/v1/events).
-// AC: the Events page criteria (Design § Acceptance Criteria > Events page; PRD AC-076):
-//     newest 15 matching lines newest first with time, kind and subject; attribution of `item`
-//     lines through `launches.jsonl` and of an `issue` naming only a sprint record; drop and filter
-//     Error lines; folding of a repeat with the same issue and cause, an Error repeat line
-//     otherwise; "Show older events" adds the next 50; `recorded` tells "No event matches" from
-//     "Nothing has been recorded yet."; masking of served strings.
-// Behavior: a state directory seeded (as `dashboard_int.rs` seeds records) with issue records,
-//     a current sprint and an ended sprint, `launches.jsonl`, and an `events.jsonl` written as
-//     literal lines, including: lines naming `issue`, a `sprint` id, `sprint: true`, a sprint id in
-//     `issue` (`github-error`), and only an `item`; a `filter-dropped` and a `filter` start, a
-//     folded repeat and an unfolded repeat (other issue), an `error-cleared`; `error-notice` lines
-//     (`told` carrying the posted `message`, `dropped`, `failed`); a start with `notice: "off"`; a
-//     `channel-error` naming its notice; a kind with no sentence; a `replay-reset`
-//     line written with other JSON spacing; a torn last line; a held credential inside an old
-//     line's string; more than 65 lines -> the server (`ovenspring_server::Server` over the
-//     `Context`, as `dashboard_int.rs` builds it) is requested over HTTP.
-// Cases (reported distinctly; each compared with literal expected JSON):
-//     a. `GET /api/v1/events`: 15 lines newest first with `seq`, `kind`, masked `fields`,
-//        `issue`/`sprint` subjects as Design § Events read step 2 orders them, `error` roles
-//        (`started` with `times`/`last`/`open`/`told`, `repeat` with `startedAt`, `cleared` with
-//        `removed`), told states `told {at}` / `waiting` (not attempted yet) / `failed` / `off`;
-//        no `error-notice` line; the `channel-error` listed with its `error` masked; the
-//        unknown kind listed; `older` set; `errorsNow` holding the open errors oldest first;
-//        `notices`; `issues` sorted with titles.
-//     b. `?from=<older>`: every matching line with `seq ≥ from`, `older` for the next 50, then null.
-//     c. `?show=errors`, `?show=filter`, `?issue=ACME-2`: only the lines Design step 5 keeps.
-//     d. `?issue=<a key with no line>`: `lines` empty, `recorded: true`; a state directory with no
-//        `events.jsonl`: `recorded: false`.
-//     e. an open `github-unreachable` start seeded: `errorsNow[0].since` equals
-//        `GET /api/v1/overview` `status.unreachable` `since` for GitHub.
-//     f. `events.jsonl` present but unreadable (a directory at its path, or no read permission):
-//        200 with `unreadable: true` and `lines` empty.
-//     g. `?show=other` and `?from=abc`: 400 with `ApiErrors` naming `show` / `from`.
-//     h. the planted credential: absent from the whole response body.
-// @lane: integration
-// @dependency: dashboard server router, `events::page`, store, seeded `events.jsonl` and
-//     `launches.jsonl`, credentials file
-// Name: the_events_endpoint_lists_the_recorded_lines_with_their_subjects_errors_and_told_states
 #[test]
 fn the_events_endpoint_lists_the_recorded_lines_with_their_subjects_errors_and_told_states() {
     let env = Env::new();
@@ -2357,17 +2054,6 @@ fn assert_cleared_in_the_starts_thread_with_a_check_mark(env: &Env, slack: &Slac
     );
 }
 
-// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "When an error
-//     whose M-13 was told clears while notices are on, the system shall post one M-14, unchanged
-//     in wording, with `thread_ts` equal to that M-13's `ts` and no `reply_broadcast`. It shall
-//     then make one `reactions.add` call with `name: white_check_mark` and that M-13's channel and
-//     `ts`, and make no `chat.update` on it." and "When an error starts and clears before the next
-//     delivery pass, the system shall post the M-13 and then the M-14 in the M-13's thread in that
-//     one pass."
-// Behavior: a start and its clear wait for one pass, a start told in an earlier pass, or a start
-//     told before a restart -> the clear -> the M-14 in the M-13's thread, then one ✅ on the M-13.
-// @lane: integration
-// @dependency: daemon, store, real `Slack` over `SlackStub`, FakeGitHub
 #[test]
 fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_when_both_wait_for_one_pass()
  {
@@ -2468,16 +2154,6 @@ fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_w
     assert_eq!(start_messages(&env), json!({}));
 }
 
-// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "If the start
-//     was told in a channel other than the one in force, then the system shall post the M-14 at
-//     top level in the channel in force."
-// Behavior: a start told in the configured channel -> the owner saves another channel, which
-//     the pass reads while Slack is still the old channel's -> nothing is attempted -> the
-//     daemon's loop rebuilds Slack for the new channel and the next pass delivers the clear ->
-//     one M-14, top level in the new channel; the ✅ on the start in the old one.
-// @lane: integration
-// @dependency: daemon (`tick`, `replace_services`), store, `config.toml`, real `Slack` over
-//     `SlackStub`
 #[test]
 fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top_level_there() {
     const SECOND_CHANNEL: &str = "C0SECOND001";
@@ -2531,17 +2207,6 @@ fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top
     );
 }
 
-// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅; Notices switch):
-//     "When an agent CLI error whose M-08 was told clears while notices are on, the system shall
-//     post its M-14 in that M-08's thread and add the ✅ to that M-08." and "While error notices
-//     are off, when an error clears (including an agent CLI error whose M-08 was told), the system
-//     shall post no reply and make no `reactions.add` call."
-// Behavior: notices on: a fatal launch pauses the factory and its M-08 is told -> `!resume` and a
-//     launch succeeds -> the M-14 in the M-08's thread and one ✅ on it. Notices off: a clear whose
-//     start was told waits -> one pass -> it is dropped, with no reply and no ✅.
-// @lane: integration
-// @dependency: daemon (`finished`, `pause`, `!resume`), store, halt file, scripted agent CLIs,
-//     `config.toml`, real `Slack` over `SlackStub`, RecordingTracker
 #[test]
 fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_and_check_mark_while_notices_are_on()
  {
@@ -2632,15 +2297,6 @@ fn assert_cleared_at_top_level_without_a_check_mark(env: &Env, slack: &SlackStub
     assert_eq!(told_clears.len(), 1, "{told_clears:?}");
 }
 
-// AC: error-clear-in-thread-design.md § AC (Clear in the start's thread, with ✅): "If the error's
-//     start has no told message (notices were off, it was dropped, its attempt failed, or it was
-//     told by the previous version), then the system shall post the M-14 once at top level and make
-//     no `reactions.add` call."
-// Behavior: a start told by the previous version, a start dropped while notices were off, or a
-//     start whose message `events.jsonl` alone names (a file agents can write) -> the clear -> one
-//     top-level M-14, told, and no ✅.
-// @lane: integration
-// @dependency: daemon, store, `config.toml`, real `Slack` over `SlackStub`, RecordingTracker
 #[test]
 fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_check_mark_when_the_previous_version_told_it()
  {
@@ -2727,15 +2383,6 @@ fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_chec
     assert_cleared_at_top_level_without_a_check_mark(&env, &slack);
 }
 
-// AC: error-clear-in-thread-design.md § AC (Single attempt): "If `reactions.add` fails (no answer,
-//     `missing_scope`, or any other error), then the system shall log one `channel-error` and not
-//     try the ✅ again. The M-14's recorded outcome shall stay as it was, and the notices after it
-//     shall still be attempted."
-// Behavior: `reactions.add` refused; a clear whose start was told waits, then a tracker M-13 ->
-//     one pass: the M-14 in the start's thread, told, then the M-13 -> three more passes: one
-//     `channel-error` for the clear and one `reactions.add` attempt in all.
-// @lane: integration
-// @dependency: daemon, store, real `Slack` over `SlackStub` (`reactions.add` refusing)
 #[test]
 fn a_check_mark_slack_refuses_is_logged_once_and_the_clear_and_later_notices_still_go_out() {
     let env = Env::new();
@@ -2845,13 +2492,6 @@ fn a_clear_slack_refuses_still_gets_one_check_mark_attempt_on_its_start() {
     );
 }
 
-// AC: error-clear-in-thread-design.md § AC (Single attempt): "If a notice's outcome line cannot be
-//     appended, then the system shall not attempt that notice again while the daemon runs."
-// Behavior: the stub refuses an M-13 while `events.jsonl` is read-only, so the pass fails on its
-//     outcome line -> the file is writable and the stub accepts -> two more passes -> one attempt
-//     of that M-13 in all. A repeat after a restart is the accepted residual and is not asserted.
-// @lane: integration
-// @dependency: daemon, store with a read-only `events.jsonl`, real `Slack` over `SlackStub`
 #[test]
 fn a_notice_whose_outcome_line_cannot_be_appended_is_not_attempted_again_in_that_run() {
     let env = Env::new();

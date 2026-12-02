@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn a_sprint_beginning_in_the_second_the_latest_began_takes_the_next_second() {
-        let earlier = ["20261129-071704".to_owned(), "20261129-071705".to_owned()];
+        let earlier = ["20261129-071705", "s1", "20261129-071704"].map(str::to_owned);
 
         let id = sprint_id(at("2026-11-29 07:17:05.900"), &earlier);
 
@@ -974,14 +974,5 @@ mod tests {
         let id = sprint_id(at("2026-11-29 08:00:00.100"), &earlier);
 
         assert_eq!(id, "20261129-080000");
-    }
-
-    #[test]
-    fn an_earlier_id_that_is_not_a_time_does_not_hide_the_latest_sprint() {
-        let earlier = ["20261129-071705".to_owned(), "s1".to_owned()];
-
-        let id = sprint_id(at("2026-11-29 07:17:05.900"), &earlier);
-
-        assert_eq!(id, "20261129-071706");
     }
 }

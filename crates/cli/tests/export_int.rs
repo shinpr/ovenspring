@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: the download of a sprint's or an issue's records through the dashboard server.
+//! The download of a sprint's or an issue's records through the dashboard server.
 //!
 //! The secrets the download must mask are generated at test time, never committed as literals.
 
@@ -36,17 +35,6 @@ use serde_json::{Value, json};
 use support::Env;
 use support::http::request;
 
-// AC: "When the owner requests a download, the system shall produce the records of the chosen scope
-//     in one form, with secrets masked (AC-046, AC-047)" — docs/design/owner-interface-design.md
-//     § Acceptance Criteria > Dashboard; § Download: "Masking runs on every downloaded byte".
-//     Integration Verification Point: "Download: the records of a fixture sprint, with every
-//     credential the factory holds and every listed token format masked."
-// Behavior: `GET /api/v1/export?scope=sprint:20261121-0905` and `scope=issue:ACME-123` -> the server
-//     builds one JSON Lines file from the records -> the downloaded bytes hold the scoped records in
-//     time order with every planted secret replaced by `[masked]`.
-// Cases (reported distinctly): sprint scope; issue scope.
-// @lane: integration
-// @dependency: dashboard server, download builder, masking, store, credentials file
 #[test]
 fn the_download_masks_every_held_credential_and_token_pattern() {
     let env = Env::new();
@@ -154,14 +142,6 @@ fn the_download_masks_every_held_credential_and_token_pattern() {
     assert!(issue.body.contains("ACME-123"));
 }
 
-// AC: "A newly recorded scoped line, such as `filter-failed` with `command`, `output` and `failure`,
-//     is exported whole with its added fields" (docs/design/events-and-error-notices-design.md
-//     § Change Impact Map, § Output Comparison).
-// Behavior: an issue's events include a `filter-failed` start whose command and output hold a held
-//     credential -> `GET /api/v1/export?scope=issue:ACME-123` -> the record is exported whole,
-//     masked, between the issue's earlier and later lines.
-// @lane: integration
-// @dependency: dashboard server, download builder, masking, store, credentials file
 #[test]
 fn an_issues_download_holds_its_filter_failure_whole_and_masked() {
     let env = Env::new();

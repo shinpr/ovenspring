@@ -275,13 +275,8 @@ fn owner_words(c: &Conversation, message: &Turn) -> String {
 }
 
 impl Daemon {
-    /// What a turn on the owner's message `said_ts` may act on: every open question that takes a
-    /// text answer, and every issue that has not ended, since the owner can name another issue
-    /// than the thread's. The thread's own issue is shown as the run its root, posted at
-    /// `root_ts`, was about, even when that run has ended, so the turn can tell the owner so, with
-    /// that run's record. Words written about one run do not reach another: a run that began after
-    /// the message, or after the root for the thread's own issue, is not shown, nor is a question
-    /// it asks.
+    /// An owner can refer to any active issue or open text question that existed at message
+    /// time. For the thread's own issue, use the run its root referred to, even if it ended.
     pub(crate) fn expose(
         &self,
         subject: Option<&Subject>,

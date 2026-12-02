@@ -1,21 +1,7 @@
-// @lane: fixture-e2e
-// Area: Settings golden state for the role editor, a refused connection, unsaved changes, and the
-// Changes a person reviews row's match with its binding prototype.
-//
-// The token cookie is proven by the dashboard's integration tests, so each test starts on a
-// signed-in page.
 import { expect, type Locator, type Page, test } from '@playwright/test'
 import { settings } from '../src/fixtures/settings.ts'
 import { expectSameParts, loadFont, measure, serve } from './support.ts'
 
-// AC: "When the owner saves a role's settings, the system shall write `.ovenspring/config.toml` and
-//     the next launch of that role shall use them (AC-007 to AC-009)" —
-//     docs/design/owner-interface-design.md § Acceptance Criteria > Dashboard. UI Spec RoleEditor:
-//     Codex's effort is chosen from its levels; a change of agent clears the model and effort.
-//     UI Spec § Visual Acceptance, golden state 7.
-// Behavior: the owner opens Settings, Agents -> changes the lead to Codex with effort xhigh -> saves
-//     -> the app sends `PUT /api/v1/settings/roles` with the lead's new agent.
-// @dependency: dashboard app (Settings, RoleEditor, API client), fixture API
 test('golden state 7: the lead moved to Codex', async ({ page }) => {
   const sent = await serve(page)
   await page.goto('/settings')
@@ -45,11 +31,6 @@ test('golden state 7: the lead moved to Codex', async ({ page }) => {
   ])
 })
 
-// AC: PRD AC-010 to AC-012: the owner changes the tracker and Slack connections in Settings; UI
-//     Spec SettingRow: "A refused save shows the reason under the field."
-// Behavior: the owner changes the tracker's team -> the server refuses the connection -> the form
-//     stays open with the reason.
-// @dependency: dashboard app (Settings, SettingRow, API client), fixture API
 test('a connection the tracker refuses keeps the form open with the reason', async ({ page }) => {
   await serve(page, { refuse: { tracker: { tracker: 'Linear has no team ACMX.' } } })
   await page.goto('/settings/connections')
@@ -62,11 +43,6 @@ test('a connection the tracker refuses keeps the form open with the reason', asy
   await expect(form.getByRole('alert')).toHaveText('Linear has no team ACMX.')
 })
 
-// AC: UI Spec SettingRow: "leaving with an unsaved change discards it and says so"; owner-interface
-//     design Client State: drafts are "discarded on Cancel or on leaving, with a notice".
-// Behavior: the owner opens a row and leaves the section without typing -> no notice; opens it,
-//     types, and leaves -> the notice names the row.
-// @dependency: dashboard app (Settings, SettingRow, router), fixture API
 test('leaving a section says a change was discarded only when one was typed', async ({ page }) => {
   await serve(page)
   await page.goto('/settings/merging')
@@ -320,10 +296,6 @@ const CASES: readonly Case[] = [
   },
 ]
 
-// AC: the owner's "Binding" (GH-18): the row's layout, spacing and words match the prototype's, and
-//     at 320px the page does not scroll sideways; docs/design/person-reviews-form-design.md, AC8 and
-//     § Verification Strategy > Visual comparison. UI Spec golden states 16 and 17.
-// @dependency: dashboard production bundle, fixture API, the prototype file
 test.describe('Changes a person reviews matches the binding prototype, with no sideways scroll', () => {
   for (const { state, show, merger, saved, reach, parts, viewport, colorScheme } of CASES) {
     test(`${state}, ${viewport.width}px, ${colorScheme}`, async ({ page, context }) => {

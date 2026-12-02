@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: what a person does to a pull request outside the factory, and the base moving under it.
+//! What a person does to a pull request outside the factory, and the base moving under it.
 
 #![cfg_attr(
     test,
@@ -74,17 +73,6 @@ fn in_daemon(env: &Env, gh: &Arc<FakeGitHub>) -> ovenspring_daemon::Daemon {
     )
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Observation, exceptions and
-//     recovery: "When the daemon is about to work on an issue branch that has a pull request (an
-//     agent step, a push), it shall first bring the branch's current head into the worktree, so
-//     commits a person pushed are carried along; what the factory takes in from others is neither
-//     checked nor reviewed by the factory (AC-063)"; § Issue: "The gate shall judge the pull
-//     request's current head, whoever pushed it".
-// Behavior: ACME-123 waits for a required approval -> a person pushes a commit to its branch ->
-//     the daemon takes that head as it is -> the reviewer approves the new head -> the gate merges
-//     that head.
-// @lane: integration
-// @dependency: daemon, flow, gate, FakeGitHub, fake agent
 #[test]
 fn a_persons_commit_pushed_while_the_issue_waits_is_judged_by_the_gate_and_merged() {
     let env = Env::new();
@@ -127,15 +115,6 @@ fn a_persons_commit_pushed_while_the_issue_waits_is_judged_by_the_gate_and_merge
     assert_eq!(filed_steps(&env, "ACME-123"), steps_before);
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Issue: "When reviews pass, the
-//     system shall bring the branch's current head and the base into the worktree, push the issue
-//     branch and open or update its pull request; if bringing them in conflicts, then it shall file
-//     `merge-base` for the executor instead (AC-026)".
-// Behavior: ACME-123 is under review -> `develop` gains a file of the same name with other content
-//     -> at the push the base conflicts -> `merge-base` resolves it -> the push carries the base ->
-//     the gate merges a head that contains the base's commit.
-// @lane: integration
-// @dependency: daemon, flow, gate, FakeGitHub, fake agent
 #[test]
 fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
     let env = Env::new();
@@ -198,13 +177,6 @@ fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
     );
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Observation, exceptions and
-//     recovery: "On every GitHub poll, for each issue with a pull request in any state ... merged →
-//     the merged path; closed without merging → `exception`" (AC-063).
-// Behavior: ACME-123's checks never finish -> a person merges its pull request -> the issue ends
-//     merged; ACME-124's pull request is closed by a person -> the lead gets an `exception`.
-// @lane: integration
-// @dependency: daemon, flow, FakeGitHub, fake agent
 #[test]
 fn a_pull_request_merged_or_closed_by_a_person_while_ci_runs_moves_the_issue_on() {
     let env = Env::new();
@@ -306,11 +278,6 @@ fn pending_merge(d: &ovenspring_daemon::Daemon) -> Vec<DecisionRecord> {
         .collect()
 }
 
-// AC: "An owner approval is tied to the sha shown in its request; a later push requests it
-//     again" — docs/design/factory-core-design.md § Merge gate.
-// Behavior: ACME-123's merge is held for the owner -> a person pushes a commit to its branch -> the
-//     request for the earlier head is superseded and the owner is asked for the new head.
-// @dependency: daemon, gate, owner channel, FakeGitHub
 #[test]
 fn a_head_a_person_pushes_while_the_merge_is_held_is_asked_for_again() {
     let env = Env::new();
@@ -331,14 +298,6 @@ fn a_head_a_person_pushes_while_the_merge_is_held_is_asked_for_again() {
     assert_eq!(pending_merge(&d).len(), 1);
 }
 
-// AC: "for each issue with a pull request in any state ... merged -> the merged path" (AC-063)
-//     — docs/design/factory-core-design.md § Acceptance Criteria > Observation.
-//     Also "While an issue is Held, the system shall keep its `worktrees/<key>`", and the merge from
-//     Held releases it — docs/design/issue-cleanup-design.md § AC › Issue ending.
-// Behavior: the owner holds ACME-123's merge for the sprint review -> its checkout stays while it is
-//     held -> they merge its pull request on GitHub themselves -> the issue ends merged: closed on
-//     the tracker, its branch deleted and its checkout gone.
-// @dependency: daemon, gate, owner channel, FakeGitHub, RecordingTracker
 #[test]
 fn a_held_pull_request_the_owner_merges_takes_the_merged_path() {
     let env = Env::new();
@@ -382,11 +341,6 @@ fn a_held_pull_request_the_owner_merges_takes_the_merged_path() {
     );
 }
 
-// AC: "While the issue waits on the pull request, a head someone else pushed is taken" — and only
-//     that — docs/design/factory-core-design.md § Observation.
-// Behavior: ACME-123 waits for an approval after the factory's push -> GitHub still reports the
-//     head before that push -> the factory keeps its own head and takes nothing.
-// @dependency: daemon, FakeGitHub
 #[test]
 fn a_head_github_has_not_caught_up_with_is_not_taken_as_someone_elses() {
     let env = Env::new();
@@ -419,13 +373,6 @@ fn a_head_github_has_not_caught_up_with_is_not_taken_as_someone_elses() {
     assert!(!env.events().iter().any(|e| e["event"] == "head-taken"));
 }
 
-// AC: "When the daemon is about to work on an issue branch that has a pull request (an agent step,
-//     a push), it shall first bring the branch's current head into the worktree" (AC-063) —
-//     docs/design/factory-core-design.md § Acceptance Criteria > Observation.
-// Behavior: a reviewer's comment on ACME-123 goes to the executor -> while the executor judges and
-//     corrects it, a person pushes a commit to the branch -> the quality run after the correction
-//     starts with that commit already in its worktree.
-// @dependency: daemon, launcher, fake agent, FakeGitHub
 #[test]
 fn a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree() {
     let env = Env::new();
@@ -493,13 +440,6 @@ fn a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree() {
     std::fs::write(root.join("release-ACME-123-quality"), "").unwrap();
 }
 
-// AC: "When the owner approves the sprint proposal, the system shall file `requirements` for every
-//     proposed issue whose dependencies are met" (AC-016), and a held issue returns "only through
-//     the owner's reply" (`factory/steps/sprint-plan.md`).
-// Behavior: the owner holds ACME-123's merge -> a later sprint the owner approves takes it up
-//     again -> it goes back to the gate, which asks the owner for its head, instead of staying
-//     held and being counted as settled.
-// @dependency: daemon, sprint flow, gate, owner channel, fake agent
 #[test]
 fn a_held_issue_a_sprint_takes_up_again_goes_back_to_the_gate() {
     let env = Env::new();

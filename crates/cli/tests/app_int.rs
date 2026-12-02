@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: `ovenspring app run` (an agent's command in its worktree -> the issue's app on its port ->
+//! `ovenspring app run` (an agent's command in its worktree -> the issue's app on its port ->
 //! the command's result).
 #![cfg_attr(
     test,
@@ -53,12 +52,6 @@ fn in_worktree(
     cmd.output().unwrap()
 }
 
-// AC: "Each issue runs on its own branch and worktree" (AC-016), with the app an agent checks its
-// work against running from that worktree on the issue's own port, as the owner set it in Settings
-// (AC-059).
-// Behavior: the owner's `[app]` is saved in their working tree only -> agent runs
-// `ovenspring app run -- <cmd>` in its worktree -> the app starts on the issue's port -> the command
-// reaches it -> the command's exit status is returned
 #[test]
 fn an_agent_runs_its_check_against_its_own_issues_app() {
     let env = Env::new();
@@ -98,7 +91,6 @@ fn an_agent_runs_its_check_against_its_own_issues_app() {
     assert_eq!(out.status.code(), Some(7), "the command's own exit status");
 }
 
-// Behavior: a command from outside a launch, or from another issue's launch -> refused -> no app
 #[test]
 fn only_a_launch_of_the_issue_runs_its_app() {
     let env = Env::new();
@@ -132,12 +124,6 @@ fn only_a_launch_of_the_issue_runs_its_app() {
     );
 }
 
-// AC: "`ovenspring stop`: Stops the repository's daemon after its current pass, ending the agents
-//     it runs and the issues' apps; their items run again on the next start" (distribution design).
-// Behavior: an agent's `ovenspring app run` leaves ACME-1's app running -> the daemon stops -> the
-//     app no longer runs and its pid file is gone.
-// @lane: integration
-// @dependency: daemon, worktree app control, store
 #[test]
 fn the_daemons_stop_ends_the_apps_it_started() {
     let env = Env::new();

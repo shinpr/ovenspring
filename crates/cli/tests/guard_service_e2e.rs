@@ -1,5 +1,4 @@
-//! @lane: service-integration-e2e
-//! Area: `ovenspring hook` as the agent CLIs call it, with each CLI's hook input as recorded under
+//! `ovenspring hook` as the agent CLIs call it, with each CLI's hook input as recorded under
 //! `tests/fixtures/hooks/<cli>/`.
 
 #![cfg_attr(
@@ -13,23 +12,6 @@
     )
 )]
 
-// AC: "When an agent on Claude Code or Codex runs `git push`, a merge, an approval, or a configured
-//     production command, the hook shall deny it (AC-054)" — docs/design/factory-core-design.md
-//     § Acceptance Criteria > Launching and guard. Integration Verification Point: "`ovenspring hook`
-//     with each CLI's recorded hook inputs for each guard rule, including
-//     commands chained with `&&`, `;` or `|` and commands after environment assignments, and with
-//     allowed commands that resemble guarded ones (`git log`, `gh pr view`)."
-// Consolidation: the matrix of every guard rule against every wrapping is owned by the hook rule
-//     table tests of P1-T5 (`crates/agents` hook rules). This test owns the executable's contract with
-//     each CLI, with one representative input per decision.
-// Behavior: the CLI calls `ovenspring hook` with a recorded `PreToolUse` payload on stdin -> the
-//     hook reads the command and the launch's guard rules -> it answers deny with a reason, or
-//     allow, in that CLI's protocol.
-// Cases (reported distinctly): for each of `claude` and `codex`: `cd web && git push origin HEAD`
-//     (deny); `terraform apply -auto-approve` (deny through `guard.deny`); `cat <isolated>/...`
-//     (deny: a protected path); `git log --oneline -5` (allow).
-// @lane: service-integration-e2e
-// @dependency: built `ovenspring` executable, hook rules, configuration
 #[test]
 fn hook_executable_answers_each_cli_with_deny_or_allow_in_its_protocol() {
     let dir = tempfile::tempdir().unwrap();
