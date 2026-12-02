@@ -3,15 +3,22 @@
 // dashboard is served by the binary that answers it, so their shape is not checked again here.
 
 import type {
+  AgentsConfig,
   ApiErrors,
   CancelRequest,
   EndedSprint,
   EventsPage,
+  GeneralSection,
   GoalSaved,
+  GuardConfig,
   IssueDetail,
   LaunchDetail,
   LaunchRow,
+  Limits,
+  NoticesConfig,
   Overview,
+  ReviewConfig,
+  RoleSection,
   RunRequest,
   Settings,
   SettingsSection,
@@ -20,8 +27,23 @@ import type {
   SetupRequest,
   SetupState,
   Skills,
+  SlackSection,
+  TrackerSection,
   VersionState,
 } from './types.gen.ts'
+
+export interface SettingsBodies {
+  general: GeneralSection
+  agents: AgentsConfig
+  roles: RoleSection
+  tracker: TrackerSection
+  slack: SlackSection
+  limits: Limits
+  app: RunRequest
+  guard: GuardConfig
+  review: ReviewConfig
+  notices: NoticesConfig
+}
 
 export class ApiError extends Error {
   override readonly name = 'ApiError'
@@ -81,8 +103,10 @@ export const api = {
   logUrl: (id: string): string => `/api/v1/launches/${encodeURIComponent(id)}/log`,
   settings: (): Promise<Settings> => call('GET', '/settings'),
   /** Saves one section; a refusal carries the reasons by field or section. */
-  saveSettings: (section: SettingsSection, body: unknown): Promise<Settings> =>
-    call('PUT', `/settings/${section}`, body),
+  saveSettings: <S extends SettingsSection>(
+    section: S,
+    body: SettingsBodies[S]
+  ): Promise<Settings> => call('PUT', `/settings/${section}`, body),
   skills: (): Promise<Skills> => call('GET', '/skills'),
   /** The version running, and a newer one installed or released. */
   version: (): Promise<VersionState> => call('GET', '/version'),
