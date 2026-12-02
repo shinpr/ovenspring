@@ -335,3 +335,33 @@ export const PreparationTurns: Story = {
     await expect(path.getByRole('button', { name: 'follow' })).toBeVisible()
   },
 }
+
+/** A run's detail with nothing in it but `change`. */
+const detail = (change: Partial<LaunchRow['detail']>): LaunchRow['detail'] => ({
+  ...lead('x', 'design').detail,
+  judging: null,
+  ...change,
+})
+
+/** The lead rewrote the design on a review's findings; its line in the design phase says how it judged them. */
+export const LeadJudgedDesignFindings: Story = {
+  args: {
+    runs: [
+      ...runs,
+      lead('design-2.1', 'design', { detail: detail({ applied: 2, declined: 1 }) }),
+      lead('design-review.1', 'design-review', {
+        role: 'reviewer',
+        result: 'findings',
+        detail: detail({ found: 3 }),
+      }),
+      lead('design-1.1', 'design', { detail: detail({}) }),
+    ],
+  },
+  play: async ({ canvasElement }) => {
+    const path = within(within(canvasElement).getByRole('region', { name: 'Path' }))
+    await userEvent.click(path.getByText('3 runs'))
+    await expect(path.getByText(/judged the 3 findings/)).toHaveTextContent(
+      'Lead judged the 3 findings → 2 applied · 1 declined'
+    )
+  },
+}

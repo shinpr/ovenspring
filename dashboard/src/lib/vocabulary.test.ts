@@ -82,6 +82,65 @@ describe('runSentence', () => {
       { who: 'Executor', what: 'judged the 2 findings', result: '1 applied · 1 declined' },
     ],
     [
+      "a lead's judgment of the findings on a document it wrote",
+      run({
+        role: 'lead',
+        step: 'design',
+        phase: 'design',
+        detail: { ...none, applied: 2, declined: 1 },
+      }),
+      { who: 'Lead', what: 'judged the 3 findings', result: '2 applied · 1 declined' },
+    ],
+    [
+      "a lead's judgment under way on a document it wrote",
+      run({
+        role: 'lead',
+        step: 'work-plan',
+        phase: 'design',
+        result: 'running',
+        endedAt: null,
+        detail: { ...none, judging: 2 },
+      }),
+      { who: 'Lead', what: 'is judging the 2 findings' },
+    ],
+    [
+      // The counts are the item's, judged by the attempt that ran again.
+      "an attempt that stopped before the lead's judgment",
+      run({
+        role: 'lead',
+        step: 'design',
+        phase: 'design',
+        result: 'retried',
+        detail: { ...none, applied: 2, declined: 1 },
+      }),
+      { who: 'Lead', what: 'was writing the design', result: 'stopped: provider overloaded' },
+    ],
+    [
+      // Overloaded before judging; the attempt that ran again holds the findings.
+      'a review response that stopped before its judgment',
+      run({
+        role: 'executor',
+        step: 'review-response',
+        result: 'retried',
+        detail: { ...none, judging: 3 },
+      }),
+      {
+        who: 'Executor',
+        what: 'was judging the findings',
+        result: 'stopped: provider overloaded',
+      },
+    ],
+    [
+      'a review response that failed',
+      run({ role: 'executor', step: 'review-response', result: 'failed' }),
+      { who: 'Executor', what: 'was judging the findings', result: 'failed' },
+    ],
+    [
+      'a document written with no findings to judge',
+      run({ role: 'lead', step: 'design', phase: 'design' }),
+      { who: 'Lead', what: 'wrote the design' },
+    ],
+    [
       'an implement with its task',
       run({
         role: 'executor',
@@ -126,7 +185,7 @@ describe('runSentence', () => {
     [
       'a run that failed on an overload and ran again',
       run({ result: 'retried' }),
-      { who: 'Reviewer', what: 'reviewed the code', result: 'stopped: provider overloaded' },
+      { who: 'Reviewer', what: 'was reviewing the code', result: 'stopped: provider overloaded' },
     ],
     [
       'a preparation turn under way, before the step it prepares',
