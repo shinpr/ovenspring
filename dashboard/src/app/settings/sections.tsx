@@ -112,6 +112,7 @@ function TrackerRow({ settings, save }: SectionProps) {
   const [team, setTeam] = useState(saved.team ?? '')
   const [key, setKey] = useState('')
   const [filter, setFilter] = useState(saved.filter ?? '')
+  const [depth, setDepth] = useState(String(saved.depth))
   return (
     <SettingRow
       name="Issue tracker"
@@ -135,8 +136,13 @@ function TrackerRow({ settings, save }: SectionProps) {
             <div className={styles['line']}>GitHub Issues of this repository</div>
           )}
           <div className={styles['line']}>
+            {saved.depth === 1
+              ? 'Top issues only; their sub-issues are left alone'
+              : `Sub-issues taken down to level ${saved.depth}`}
+          </div>
+          <div className={styles['line']}>
             {saved.filter == null ? (
-              'Every open issue reaches the agents'
+              'No filter command'
             ) : (
               <>
                 Issues filtered by <code>{saved.filter}</code>
@@ -151,16 +157,21 @@ function TrackerRow({ settings, save }: SectionProps) {
         setTeam(saved.team ?? '')
         setKey('')
         setFilter(saved.filter ?? '')
+        setDepth(String(saved.depth))
       }}
-      onSave={() =>
-        save('tracker', {
-          kind,
-          team: kind === 'linear' ? team : null,
-          filter,
-          apiKey: key === '' ? null : key,
-        })
-      }
-      fields={['tracker.team', 'api_key']}
+      onSave={async () => {
+        const levels = count(depth, false)
+        return levels === 'invalid' || levels === null
+          ? { 'tracker.depth': WHOLE_NUMBER }
+          : save('tracker', {
+              kind,
+              team: kind === 'linear' ? team : null,
+              filter,
+              depth: levels,
+              apiKey: key === '' ? null : key,
+            })
+      }}
+      fields={['tracker.team', 'api_key', 'tracker.depth']}
     >
       {(reasons) => (
         <>
@@ -213,6 +224,21 @@ function TrackerRow({ settings, save }: SectionProps) {
                 className={monoControlClass}
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
+              />
+            )}
+          </Field>
+          <Field
+            label="Sub-issue depth"
+            hint="1 takes each top issue as one piece of work. A larger number takes the sub-issues your team split it into, down to that level; anything split deeper is taken at that level. 1 or more."
+            error={reasons['tracker.depth']}
+          >
+            {(control) => (
+              <input
+                {...control}
+                className={`${controlClass} ${styles['number']}`}
+                inputMode="numeric"
+                value={depth}
+                onChange={(e) => setDepth(e.target.value)}
               />
             )}
           </Field>
@@ -746,13 +772,17 @@ function Denied({ settings, save }: SectionProps) {
   )
 }
 
+/** The largest number the server's whole-number settings hold (they are 32-bit unsigned). */
+const MAX_COUNT = 4294967295
+const WHOLE_NUMBER = `Enter a whole number from 1 to ${MAX_COUNT}.`
+
 function count(text: string, optional: boolean): number | null | 'invalid' {
   const entered = text.trim()
   if (entered === '' && optional) {
     return null
   }
   const n = Number(entered)
-  return entered !== '' && Number.isInteger(n) && n >= 0 ? n : 'invalid'
+  return entered !== '' && Number.isInteger(n) && n >= 0 && n <= MAX_COUNT ? n : 'invalid'
 }
 
 export function Safety(props: SectionProps) {

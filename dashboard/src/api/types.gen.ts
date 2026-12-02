@@ -814,7 +814,11 @@ export type TrackerConfig = { kind: TrackerKind,
 /**
  * Linear team key; unused for GitHub Issues, which reads the repository's own issues.
  */
-team?: string | null, filter?: string | null, };
+team?: string | null, filter?: string | null, 
+/**
+ * How deep intake follows a tree of sub-issues, counting an issue with no parent as 1.
+ */
+depth: number, };
 
 export type TrackerKind = "linear" | "github";
 
@@ -826,6 +830,10 @@ export type TrackerSection = { kind: TrackerKind, team: string | null,
  * The filter command; empty for no filter.
  */
 filter: string | null, 
+/**
+ * How many levels of sub-issues intake goes down; 1 takes each top issue as one piece of work.
+ */
+depth: number, 
 /**
  * Empty to keep the key already held.
  */

@@ -1,6 +1,6 @@
 //! The tracker read, filter judgment and publication of issue snapshots.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead as _, Read, Write as _};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -146,6 +146,51 @@ fn encoded_input(issue: &TrackerIssue) -> Result<(Vec<u8>, [u8; 32]), DaemonErro
     Ok((bytes, hash))
 }
 
+/// The issues of one tracker read that intake takes in from their trees, in read order: an issue
+/// with no unread ancestor that sits at `depth` (an issue with no parent is at 1), or above it with
+/// no sub-issue. An issue has a sub-issue when the tracker says so or when a read issue names it as
+/// its parent. Nothing under a parent the read does not hold is taken in, and a parent chain that
+/// loops (which no tracker allows) is taken as such a parent rather than followed forever.
+fn taken_in(issues: Vec<TrackerIssue>, depth: u32) -> Vec<TrackerIssue> {
+    let read: HashMap<&str, &TrackerIssue> = issues
+        .iter()
+        .map(|issue| (issue.key.as_str(), issue))
+        .collect();
+    let parents: HashSet<&str> = issues
+        .iter()
+        .filter_map(|issue| issue.parent.as_deref())
+        .collect();
+    let level = |issue: &TrackerIssue| -> Option<u64> {
+        let mut level = 1;
+        let mut ancestors = 0;
+        let mut at = issue;
+        while let Some(parent) = at.parent.as_deref() {
+            if ancestors == issues.len() {
+                return None;
+            }
+            at = read.get(parent)?;
+            ancestors += 1;
+            level += 1;
+        }
+        Some(level)
+    };
+    let kept: Vec<bool> = issues
+        .iter()
+        .map(|issue| match level(issue) {
+            Some(level) => {
+                let leaf = !issue.has_sub_issues && !parents.contains(issue.key.as_str());
+                level == u64::from(depth) || (level < u64::from(depth) && leaf)
+            }
+            None => false,
+        })
+        .collect();
+    issues
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(issue, kept)| kept.then_some(issue))
+        .collect()
+}
+
 fn spawn_filter(command: &str, repo: &Path) -> std::io::Result<Child> {
     Command::new("sh")
         .arg("-c")
@@ -279,7 +324,10 @@ impl Daemon {
         };
         let kind = tracker.kind;
         match tracker.client.open_issues() {
-            Ok(mut issues) => {
+            Ok(issues) => {
+                // The tree rule reads the whole list: an issue a person holds still places the
+                // issues under it.
+                let mut issues = taken_in(issues, self.config.tracker.depth);
                 // An issue a person holds is theirs: not a candidate. One the factory already
                 // works on keeps its snapshot (`forget_closed_sources`), so its work goes on.
                 issues.retain(|issue| !issue.held);
@@ -602,6 +650,118 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tree_issue(key: &str, parent: Option<&str>, has_sub_issues: bool) -> TrackerIssue {
+        TrackerIssue {
+            key: key.into(),
+            parent: parent.map(str::to_owned),
+            has_sub_issues,
+            ..TrackerIssue::default()
+        }
+    }
+
+    fn taken_keys(issues: &[TrackerIssue], depth: u32) -> Vec<String> {
+        taken_in(issues.to_vec(), depth)
+            .into_iter()
+            .map(|issue| issue.key)
+            .collect()
+    }
+
+    #[test]
+    fn taken_in_keeps_the_issues_with_no_sub_issues_above_the_depth_and_drops_their_parents() {
+        let tree = [
+            tree_issue("ACME-1", None, true),
+            tree_issue("ACME-2", Some("ACME-1"), false),
+            tree_issue("ACME-3", Some("ACME-1"), true),
+            tree_issue("ACME-4", Some("ACME-3"), false),
+        ];
+        assert_eq!(taken_keys(&tree, 3), ["ACME-2", "ACME-4"]);
+    }
+
+    #[test]
+    fn taken_in_keeps_the_issue_at_the_depth_and_drops_the_issues_below_it() {
+        let tree = [
+            tree_issue("ACME-1", None, true),
+            tree_issue("ACME-2", Some("ACME-1"), true),
+            tree_issue("ACME-3", Some("ACME-2"), false),
+        ];
+        assert_eq!(taken_keys(&tree, 1), ["ACME-1"]);
+        assert_eq!(taken_keys(&tree, 2), ["ACME-2"]);
+    }
+
+    #[test]
+    fn taken_in_drops_a_top_issue_whose_sub_issues_are_all_unread() {
+        let tree = [tree_issue("ACME-1", None, true)];
+        assert_eq!(taken_keys(&tree, 2), Vec::<String>::new());
+    }
+
+    #[test]
+    fn taken_in_counts_a_read_child_naming_its_parent_as_a_sub_issue() {
+        let tree = [
+            tree_issue("ACME-1", None, false),
+            tree_issue("ACME-2", Some("ACME-1"), false),
+        ];
+        assert_eq!(taken_keys(&tree, 2), ["ACME-2"]);
+    }
+
+    #[test]
+    fn taken_in_drops_every_issue_under_an_unread_parent_at_every_depth() {
+        let tree = [
+            tree_issue("ACME-1", Some("ACME-9"), true),
+            tree_issue("ACME-2", Some("ACME-1"), false),
+            tree_issue("ACME-3", Some(""), false),
+            tree_issue(
+                "ACME-4",
+                Some("https://api.test/repos/acme/other/issues/7"),
+                false,
+            ),
+        ];
+        for depth in [1, 2, 5] {
+            assert_eq!(
+                taken_keys(&tree, depth),
+                Vec::<String>::new(),
+                "depth {depth}"
+            );
+        }
+    }
+
+    #[test]
+    fn taken_in_counts_a_held_parent_as_read() {
+        let tree = [
+            TrackerIssue {
+                held: true,
+                ..tree_issue("ACME-1", None, true)
+            },
+            tree_issue("ACME-2", Some("ACME-1"), false),
+        ];
+        assert_eq!(taken_keys(&tree, 1), ["ACME-1"]);
+        assert_eq!(taken_keys(&tree, 2), ["ACME-2"]);
+    }
+
+    #[test]
+    fn taken_in_returns_a_read_with_no_trees_unchanged() {
+        let read = [
+            TrackerIssue {
+                title: "Title of ACME-2".into(),
+                depends_on: vec!["ACME-1".into()],
+                ..tree_issue("ACME-2", None, false)
+            },
+            tree_issue("ACME-1", None, false),
+        ];
+        assert_eq!(taken_in(read.to_vec(), 1), read);
+        assert_eq!(taken_in(read.to_vec(), 3), read);
+    }
+
+    #[test]
+    fn taken_in_drops_the_issues_on_a_parent_cycle() {
+        let tree = [
+            tree_issue("ACME-1", Some("ACME-2"), true),
+            tree_issue("ACME-2", Some("ACME-1"), true),
+            tree_issue("ACME-3", Some("ACME-2"), false),
+            tree_issue("ACME-4", None, false),
+        ];
+        assert_eq!(taken_keys(&tree, 2), ["ACME-4"]);
+    }
 
     fn child(script: &str, repo: &Path) -> Child {
         spawn_filter(script, repo).unwrap()

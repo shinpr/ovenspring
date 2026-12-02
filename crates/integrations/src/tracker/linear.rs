@@ -1,5 +1,6 @@
 //! Linear as the tracker, over its GraphQL API: the configured team's issues in unstarted or
-//! started states, with their assignee and the issues that block them.
+//! started states, with their assignee, the issues that block them, and their place in an issue
+//! tree.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -10,8 +11,10 @@ use crate::http::{HttpError, Method, Request, Transport, check};
 
 pub const API: &str = "https://api.linear.app/graphql";
 
+// 25 issues per page keeps the whole query, nested connections at Linear's default 50, under
+// Linear's published single-query complexity limit of 10,000 points.
 const OPEN_ISSUES: &str = r#"query OpenIssues($team: String!, $after: String) {
-  issues(first: 50, after: $after, filter: {team: {key: {eq: $team}}, state: {type: {in: ["unstarted", "started"]}}}) {
+  issues(first: 25, after: $after, filter: {team: {key: {eq: $team}}, state: {type: {in: ["unstarted", "started"]}}}) {
     nodes {
       identifier title description url
       creator { name }
@@ -20,6 +23,9 @@ const OPEN_ISSUES: &str = r#"query OpenIssues($team: String!, $after: String) {
       labels { nodes { name } }
       comments { nodes { body user { name } } }
       inverseRelations { nodes { type issue { identifier state { type } } } }
+      parent { identifier }
+      subIssueSortOrder
+      children(first: 1, includeArchived: true) { nodes { identifier } }
     }
     pageInfo { hasNextPage endCursor }
   }
@@ -63,6 +69,11 @@ struct Named {
 }
 
 #[derive(Deserialize)]
+struct Identified {
+    identifier: String,
+}
+
+#[derive(Deserialize)]
 struct StateType {
     #[serde(rename = "type")]
     kind: String,
@@ -102,6 +113,24 @@ struct RawIssue {
     labels: Nodes<Named>,
     comments: Nodes<RawComment>,
     inverse_relations: Nodes<Relation>,
+    /// Null for a top-level issue and for a parent the key cannot access.
+    #[serde(default)]
+    parent: Option<Identified>,
+    /// Null only for a top-level issue, so with a null `parent` it tells the two apart.
+    #[serde(default)]
+    sub_issue_sort_order: Option<f64>,
+    children: Nodes<Identified>,
+}
+
+impl RawIssue {
+    /// The parent's key; empty, which no read key equals, for a parent the key cannot access.
+    fn parent(&self) -> Option<String> {
+        match (&self.parent, self.sub_issue_sort_order) {
+            (Some(parent), _) => Some(parent.identifier.clone()),
+            (None, Some(_)) => Some(String::new()),
+            (None, None) => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -272,6 +301,8 @@ impl<T: Transport> Tracker for Linear<T> {
                 "issues",
             )?;
             for i in page.nodes {
+                let parent = i.parent();
+                let has_sub_issues = !i.children.nodes.is_empty();
                 let held = match i.assignee {
                     None => false,
                     Some(assignee) => {
@@ -312,6 +343,8 @@ impl<T: Transport> Tracker for Linear<T> {
                         })
                         .map(|r| r.issue.identifier)
                         .collect(),
+                    parent,
+                    has_sub_issues,
                 });
             }
             match page.page_info {
