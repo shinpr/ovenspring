@@ -1,18 +1,6 @@
-// @lane: fixture-e2e
-// Area: setup's three steps over the production bundle, routed by the step the server reports.
-//
-// The token cookie is proven by the dashboard's integration tests, so each test starts on a
-// signed-in page.
 import { expect, test } from '@playwright/test'
 import { serve } from './support.ts'
 
-// AC: "While setup is not finished, the dashboard shall open on its first step not done: Connect
-//     while there is no configuration, Run the product while `[app]` is not settled, Set the goal
-//     while there is no goal" — docs/design/owner-interface-design.md § Acceptance Criteria >
-//     Dashboard (PRD AC-002, AC-065, AC-066).
-// Behavior: a first start opens setup from any address -> Connect with Codex chosen -> Run the
-//     product keeps the started commands -> the goal starts the factory -> Now, with the goal band.
-// @dependency: dashboard app (Shell routing, setup steps, API client), fixture API
 test('a first start goes through Connect, Run the product and Set the goal to Now', async ({
   page,
 }) => {

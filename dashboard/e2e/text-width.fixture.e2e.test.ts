@@ -1,5 +1,3 @@
-// @lane: fixture-e2e
-// Area: where the dashboard's text wraps on a wide screen.
 import { expect, type Locator, test } from '@playwright/test'
 import { inReview } from '../src/fixtures/issue.ts'
 import { working } from '../src/fixtures/overview.ts'
@@ -15,11 +13,6 @@ async function lines(text: Locator): Promise<number> {
   })
 }
 
-// AC: GH-6: "When the owner views the dashboard on a wide screen, text wraps too early in places
-//     such as the goal and "What it is" on an issue's page."
-// Behavior: a wide screen, and a goal and an outcome that each fit on one line of the page's
-//     column -> the owner opens the issue -> each is on one line.
-// @dependency: dashboard app (Shell, GoalBand, IssueView), fixture API
 test('on a wide screen, the goal and "What it is" wrap only at the page\'s width', async ({
   page,
 }) => {

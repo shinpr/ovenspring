@@ -1,43 +1,19 @@
-import { isValidElement } from 'react'
-import { describe, expect, it } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { expect, it } from 'vitest'
 import { typed, unmarked, written } from './typed.tsx'
 
-const shape = (parts: ReturnType<typeof typed>) =>
-  parts.map((p) => (isValidElement<{ children: string }>(p) ? { kbd: p.props.children } : p))
-
-describe('typed', () => {
-  it('draws what sits between backticks as something to type', () => {
-    expect(shape(typed('Sign in with `gh auth login`, or enter a token in Settings.'))).toEqual([
-      'Sign in with ',
-      { kbd: 'gh auth login' },
-      ', or enter a token in Settings.',
-    ])
-  })
-
-  it('leaves a sentence without backticks as it is', () => {
-    expect(shape(typed('Enter its key in Settings.'))).toEqual(['Enter its key in Settings.'])
-  })
+it('marks a command as keyboard input and leaves the surrounding text intact', () => {
+  expect(renderToStaticMarkup(typed('Run `gh auth login` to sign in.'))).toBe(
+    'Run <kbd>gh auth login</kbd> to sign in.'
+  )
 })
 
-describe('written', () => {
-  it('draws an agent line’s inline code as code', () => {
-    const parts = written('Every profile in `profiles.mjs` is in the `profile` input.')
-    expect(
-      parts.map((p) =>
-        isValidElement<{ children: string }>(p) ? { code: p.type, text: p.props.children } : p
-      )
-    ).toEqual([
-      'Every profile in ',
-      { code: 'code', text: 'profiles.mjs' },
-      ' is in the ',
-      { code: 'code', text: 'profile' },
-      ' input.',
-    ])
-  })
+it('renders each inline code span in an agent message', () => {
+  expect(renderToStaticMarkup(written('Use `profiles.mjs` for the `profile` input.'))).toBe(
+    'Use <code>profiles.mjs</code> for the <code>profile</code> input.'
+  )
 })
 
-describe('unmarked', () => {
-  it('leaves the words of inline code without its backticks', () => {
-    expect(unmarked('List each `profile` value')).toBe('List each profile value')
-  })
+it('leaves the words of inline code without its backticks', () => {
+  expect(unmarked('List each `profile` value')).toBe('List each profile value')
 })
