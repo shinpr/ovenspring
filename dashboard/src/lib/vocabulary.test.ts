@@ -104,6 +104,18 @@ describe('runSentence', () => {
       { who: 'Lead', what: 'is judging the 2 findings' },
     ],
     [
+      // The counts are the item's, judged by the attempt that ran again.
+      "an attempt that stopped before the lead's judgment",
+      run({
+        role: 'lead',
+        step: 'design',
+        phase: 'design',
+        result: 'retried',
+        detail: { ...none, applied: 2, declined: 1 },
+      }),
+      { who: 'Lead', what: 'wrote the design', result: 'stopped: provider overloaded' },
+    ],
+    [
       'a document written with no findings to judge',
       run({ role: 'lead', step: 'design', phase: 'design' }),
       { who: 'Lead', what: 'wrote the design' },

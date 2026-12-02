@@ -857,12 +857,13 @@ fn result_of(l: &Launch, all: &[Launch], item: Option<&Item>) -> RunResult {
 }
 
 /// The findings handed to the step under way: a check's, the round's reviews', or the pull
-/// request's new comments.
+/// request's new comments. None when none were handed: an author sent back after a check that
+/// could not report is writing its document, not judging.
 fn judging(record: &IssueRecord) -> Option<usize> {
-    record
-        .flow
-        .correcting()
-        .then(|| crate::handoff::handed(record).len())
+    if !record.flow.correcting() {
+        return None;
+    }
+    Some(crate::handoff::handed(record).len()).filter(|n| *n > 0)
 }
 
 /// The findings a check left open: what it raised and, on a re-review, the applied findings it
@@ -1265,6 +1266,12 @@ mod tests {
             &[("comments", 3), ("code-review/1", 1)],
         );
         assert_eq!(judging(&comments), Some(3));
+
+        // A design sync that could not report sends the design back to its author with nothing
+        // to judge.
+        let mut unreported = with_findings(None, &[]);
+        unreported.flow.check = Some(Check::DesignSync);
+        assert_eq!(judging(&unreported), None);
     }
 
     // Behavior: a judgment the factory rejected (its item failed) settles no comment; the

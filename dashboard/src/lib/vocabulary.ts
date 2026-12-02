@@ -317,16 +317,24 @@ type Detail = LaunchRow['detail']
 /**
  * What a run that answered review findings did or is doing: "judged the 3 findings". Its detail
  * carries the findings whichever step answered them: the executor's review response, or the lead
- * rewriting a document it wrote.
+ * rewriting a document it wrote. The counts are its item's, shared by every attempt at it, so
+ * only the attempt that finished judged them.
  */
-function judged(d: Detail, running: boolean): string | undefined {
-  if (running) {
-    return d.judging === null ? undefined : `is judging the ${plural(d.judging, 'finding')}`
+function judged(run: LaunchRow): string | undefined {
+  const d = run.detail
+  switch (run.result) {
+    case 'running':
+      return d.judging === null ? undefined : `is judging the ${plural(d.judging, 'finding')}`
+    case 'done':
+      return d.applied === null || d.declined === null
+        ? undefined
+        : `judged the ${plural(d.applied + d.declined, 'finding')}`
+    case 'pass':
+    case 'findings':
+    case 'failed':
+    case 'retried':
+      return undefined
   }
-  if (d.applied === null || d.declined === null) {
-    return undefined
-  }
-  return `judged the ${plural(d.applied + d.declined, 'finding')}`
 }
 
 /** How a judgment of review findings came out: "2 applied · 1 declined". */
@@ -400,7 +408,7 @@ function did(run: LaunchRow, running: boolean): string {
     return prepared(run, run.preparation, running)
   }
   const base =
-    judged(run.detail, running) ??
+    judged(run) ??
     NAMED[run.step]?.(run.detail, running) ??
     (running ? `is ${STEP_DOING[run.step]}` : STEP_DID[run.step])
   return run.detail.round === null ? base : `${base} again (round ${run.detail.round})`
