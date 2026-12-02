@@ -82,6 +82,33 @@ describe('runSentence', () => {
       { who: 'Executor', what: 'judged the 2 findings', result: '1 applied · 1 declined' },
     ],
     [
+      "a lead's judgment of the findings on a document it wrote",
+      run({
+        role: 'lead',
+        step: 'design',
+        phase: 'design',
+        detail: { ...none, applied: 2, declined: 1 },
+      }),
+      { who: 'Lead', what: 'judged the 3 findings', result: '2 applied · 1 declined' },
+    ],
+    [
+      "a lead's judgment under way on a document it wrote",
+      run({
+        role: 'lead',
+        step: 'work-plan',
+        phase: 'design',
+        result: 'running',
+        endedAt: null,
+        detail: { ...none, judging: 2 },
+      }),
+      { who: 'Lead', what: 'is judging the 2 findings' },
+    ],
+    [
+      'a document written with no findings to judge',
+      run({ role: 'lead', step: 'design', phase: 'design' }),
+      { who: 'Lead', what: 'wrote the design' },
+    ],
+    [
       'an implement with its task',
       run({
         role: 'executor',
