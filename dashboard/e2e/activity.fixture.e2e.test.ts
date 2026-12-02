@@ -5,7 +5,7 @@
 // signed-in page.
 import { expect, test } from '@playwright/test'
 import type { LaunchRow } from '../src/api/types.gen.ts'
-import { inReview, runs } from '../src/fixtures/issue.ts'
+import { inReview, NO_DETAIL, runs } from '../src/fixtures/issue.ts'
 import { working } from '../src/fixtures/overview.ts'
 import { serve } from './support.ts'
 
@@ -52,6 +52,7 @@ test('a step that prepared reads once on its issue and twice in Activity', async
     phase: 'design',
     cli: 'claude',
     result: 'done',
+    detail: NO_DETAIL,
     ...change,
   })
   await serve(page, {
