@@ -53,7 +53,7 @@ Verify candidate problems against supporting and contradicting evidence, consoli
 
 When `prior_feedback` is present, reconcile exactly those received items against the current implementation and governing evidence:
 
-1. Mark an applied finding `resolved` when the evidence distinguishes the corrected behavior from the failure described in the finding and the corrected boundary remains valid. Otherwise, mark it `maintained` and state what the evidence leaves open.
+1. Mark an applied finding `resolved` when the evidence shows that the correction delivers the behavior required by the original finding. Otherwise mark it `maintained` and identify the specific gap in the correction or its evidence.
 2. Mark a declined item `withdrawn` when current evidence no longer supports it; otherwise mark it `maintained` with current evidence.
 3. Emit exactly one `prior_feedback_reconciliation` entry for every received ID.
 4. Derive the verdict only from these reconciliation entries and write the correction re-review output.
