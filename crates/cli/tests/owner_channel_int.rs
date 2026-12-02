@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: the owner channel wired into the daemon: the real `Slack` channel against an in-memory stub
+//! The owner channel wired into the daemon: the real `Slack` channel against an in-memory stub
 //! of the Web API, fed the Socket Mode envelopes Slack sends.
 
 #![cfg_attr(
@@ -176,23 +175,6 @@ fn assert_nothing_counted(env: &Env, gh: &FakeGitHub, why: &str) {
     assert_eq!(merges(gh), [] as [String; 0], "{why}");
 }
 
-// AC: docs/design/owner-interface-design.md § Acceptance Criteria > Channel: "When the core requests
-//     an owner decision, the system shall post its message (UI Spec M-01 to M-07) and record a
-//     pending decision with the message's link (AC-029)"; "When an owner presses
-//     Approve, the system shall record the approval with the Slack user, the time, the message link
-//     and, for a merge, the commit sha shown, and update the message to show who approved (AC-032)";
-//     "If someone who is not an owner presses a button, then the system shall record
-//     nothing and tell that person privately why (AC-032)".
-//     Integration Verification Point: "A merge decision: posted, a press by someone who is not an
-//     owner refused, an owner's press recorded with sha, superseded by a new push, re-requested."
-//     docs/design/factory-core-design.md § Merge gate: "An owner approval is tied to the sha shown in
-//     its request; a later push requests it again."
-// Behavior: ACME-125 is held (schema path) with head sha A -> merge request M-05 posted -> U0999999999
-//     presses Approve -> a PR comment is applied and pushed (head sha B) -> the first message is
-//     marked superseded and a new request for B is posted -> U0123456789 presses Approve on the old
-//     message -> U0123456789 presses Approve on the new message -> merge with sha B.
-// @lane: integration
-// @dependency: Slack channel, decisions and approvals store, daemon, gate, fake agent, FakeGitHub
 #[test]
 fn merge_approval_counts_only_from_an_owner_for_the_sha_shown_and_is_rerequested_after_a_push() {
     let env = Env::new();
@@ -338,27 +320,6 @@ fn assert_events_read_the_proposal_once(env: &Env, d: &Daemon, dash: &Dashboard,
     );
 }
 
-// AC: docs/design/owner-interface-design.md § Decisions and approvals: "A decision is written
-//     `unsent`, with its content, before anything is posted. ... Posting fails -> it stays `unsent`
-//     and is retried on every loop until delivered. ... An action or reply resolves a decision by the
-//     id the message carries, so the owner answers once and the answer counts once."
-//     Integration Verification Point: "Restart while a post fails: the decision stays `unsent`, is
-//     delivered after restart, and the owner's one answer resolves it."
-//     PRD AC-029: "Every decision that belongs to the owner reaches them as a Slack message they can
-//     answer in place".
-// Behavior: a sprint proposal decision is requested while the stub fails `chat.postMessage` -> the
-//     daemon instance is dropped -> the stub accepts posts again and a new instance starts on the same
-//     state directory -> the proposal is posted once -> U0123456789 presses Approve once.
-//     Events (docs/design/events-and-error-notices-design.md § Acceptance Criteria > Events page;
-//     PRD AC-076, AC-047): "When Slack accepts a sprint proposal through the decision delivery
-//     path, the system shall show which sprint it concerned, how many issues it proposed and its
-//     purpose. While the decision is unsent, the system shall show no successful proposal post for
-//     it." The plan proposes three issues and its purpose holds a credential the daemon holds:
-//     GET /api/v1/events on the real server lists no posted `decision` line while Unsent, then
-//     exactly one, still one after more passes, with the sprint as its subject, the count and the
-//     purpose masked in the saved decision, the log and the response.
-// @lane: integration
-// @dependency: Slack channel, decisions and approvals store, daemon, dashboard server
 #[test]
 fn unsent_decision_is_delivered_after_restart_and_resolved_by_one_answer() {
     let env = Env::new();
@@ -457,19 +418,6 @@ fn unsent_decision_is_delivered_after_restart_and_resolved_by_one_answer() {
     );
 }
 
-// AC: docs/design/owner-interface-design.md § Acceptance Criteria > Channel: "When an owner mentions
-//     the bot with `!pause` or `!resume` right after the mention, the system shall pause or resume
-//     and confirm in the command's thread (AC-034)"; "A message that does not mention the bot shall
-//     never be taken as a command (AC-034)"; "Messages and presses from users not in `slack.owners`
-//     shall be ignored (AC-012)".
-// Behavior: recorded `app_mention` envelopes (each with its `message` twin) with each command arrive
-//     from U0123456789 (an owner) and from U0999999999 (not one), and a plain `!pause` without a
-//     mention -> the Slack channel turns them into facts or drops them -> the daemon pauses or
-//     resumes.
-// Cases (reported distinctly): owner `@bot !pause`; owner `@bot !resume` after it; owner `!pause`
-//     without a mention; `@bot !pause` from U0999999999.
-// @lane: integration
-// @dependency: Slack channel, daemon, store
 #[test]
 fn commands_from_owners_through_a_mention_take_effect_and_nothing_else_does() {
     let env = Env::new();
@@ -547,12 +495,6 @@ fn commands_from_owners_through_a_mention_take_effect_and_nothing_else_does() {
     assert_eq!(stub.calls("chat.postEphemeral"), [] as [Value; 0]);
 }
 
-// AC: the owner finds the dashboard from Slack: the port is the one its daemon serves on, which the
-//     owner cannot see from Slack (owner, 2026-11-24).
-// Behavior: an owner mentions the bot with `!dashboard` -> the reply in its thread gives the
-//     dashboard's address.
-// @lane: integration
-// @dependency: Slack channel, daemon
 #[test]
 fn an_owner_asking_for_the_dashboard_gets_its_address() {
     let env = Env::new();
@@ -588,13 +530,6 @@ fn an_owner_asking_for_the_dashboard_gets_its_address() {
     );
 }
 
-// AC: "A restart reconstructs everything from the directory" (AC-039): what Slack received while
-//     the factory was stopped is read from the last record on, so a command already answered is
-//     not answered again.
-// Behavior: an owner's `!dashboard` is answered -> it is recorded, so the next start's catch-up
-//     begins after it.
-// @lane: integration
-// @dependency: Slack channel, daemon
 #[test]
 fn an_answered_command_is_recorded_so_a_restart_does_not_answer_it_again() {
     let env = Env::new();
@@ -625,16 +560,6 @@ fn an_answered_command_is_recorded_so_a_restart_does_not_answer_it_again() {
     );
 }
 
-// AC: docs/design/owner-interface-design.md § Acceptance Criteria > Channel: "When Preview is
-//     pressed on a merge request, the system shall start the issue's app and reply in the thread
-//     with its local address (AC-031)".
-//     PRD AC-031: "A merge request in Slack lets the owner start the issue's preview and receive its
-//     local address in the thread, and approve or hold."
-// Behavior: ACME-125 waits on a posted merge request; `[app] start` runs a test script that serves
-//     the `[app] ready` URL on `$PORT` -> U0123456789 presses Preview -> the daemon starts the app in
-//     ACME-125's worktree -> a thread reply gives the local address.
-// @lane: integration
-// @dependency: Slack channel, daemon, worktree app control, store
 #[test]
 fn preview_press_starts_the_issue_app_and_replies_with_its_local_address() {
     let env = Env::new();
@@ -698,12 +623,6 @@ fn answers(url: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-// AC: UI Spec M-05: "Hold keeps it for the sprint review"; PRD AC-031: "a merge request also lets
-//     the owner approve or hold."
-// Behavior: ACME-125 waits on a posted merge request -> U0123456789 presses Hold -> the issue ends
-//     the sprint held, its pull request unmerged, and the message shows who held it.
-// @lane: integration
-// @dependency: Slack channel, daemon, flow, store
 #[test]
 fn hold_keeps_the_merge_for_the_sprint_review() {
     let env = Env::new();
@@ -738,14 +657,6 @@ fn closed_on_tracker(env: &Env) -> Vec<Value> {
         .collect()
 }
 
-// AC: UI Spec Vocabulary "Events", closed on the tracker: "Canceled on <Tracker>." names the
-//     tracker the event records. The daemon reloads its configuration at the start of a pass and
-//     rebuilds its tracker client only before the next one.
-// Behavior: ACME-125's merge is held -> the configuration switches the tracker to GitHub Issues
-//     and the owner cancels ACME-125 -> the pass that reloads the configuration takes the cancel
-//     through the client still connected to Linear.
-// @lane: integration
-// @dependency: dashboard cancel request, daemon (`reload_config`, `take_cancels`), RecordingTracker
 #[test]
 fn a_cancel_taken_as_the_tracker_setting_changes_names_the_tracker_that_closed_it() {
     let env = Env::new();
@@ -781,14 +692,6 @@ fn tracker_said(tracker: &RecordingTracker, key: &str) -> Vec<String> {
         .collect()
 }
 
-// AC: PRD AC-067: "The owner can cancel an issue that has not ended, from its page on the dashboard
-//     or from any Slack message it waits on them with; the factory stops its work, closes its pull
-//     request and keeps its branch, and the tracker records it canceled with the owner's words."
-// Behavior: ACME-125's merge is held for the owner -> the owner cancels it on the dashboard with a
-//     reason -> the issue is dropped, its pull request closed and its branch kept, the merge request
-//     settled, nothing merged, and the tracker told the owner's words.
-// @lane: integration
-// @dependency: dashboard cancel request, daemon, flow, FakeGitHub, Slack channel, RecordingTracker
 #[test]
 fn a_cancel_from_the_dashboard_ends_a_held_issue_and_settles_its_merge_request() {
     let env = Env::new();
@@ -836,14 +739,6 @@ fn a_cancel_from_the_dashboard_ends_a_held_issue_and_settles_its_merge_request()
     );
 }
 
-// AC: PRD AC-067 (as above), from Slack.
-// Behavior: ACME-125's executor escalates a writer's comment on its pull request and the lead asks
-//     the owner about it, and ACME-126 waits on ACME-125 -> the owner presses Cancel issue on the
-//     question -> ACME-125 is
-//     dropped with its pull request closed, the tracker records it canceled, the question says who
-//     canceled it, and ACME-126's lead learns it lost its dependency.
-// @lane: integration
-// @dependency: Slack channel, daemon, flow, FakeGitHub, RecordingTracker, fake agent
 #[test]
 fn cancel_on_a_question_the_issue_waits_on_ends_it_and_its_dependent_learns_of_it() {
     let env = Env::new();
@@ -922,15 +817,6 @@ fn cancel_on_a_question_the_issue_waits_on_ends_it_and_its_dependent_learns_of_i
     );
 }
 
-// AC: docs/design/owner-interface-design.md § Acceptance Criteria > Channel: "When an owner mentions
-//     the bot outside a decision thread with anything but a command, the system shall start or
-//     continue a `conversation` with the lead in that thread (AC-033)".
-//     PRD AC-033: "...the lead is the only agent that speaks to the owner."
-// Behavior: a recorded `app_mention` from U0123456789 "why is ACME-124 waiting?" outside any decision
-//     thread -> a `conversation` item for the lead -> its `{reply}` output is posted in that thread ->
-//     a follow-up message in the same thread continues the conversation.
-// @lane: integration
-// @dependency: Slack channel, daemon, flow, launcher, store, fake agent
 #[test]
 fn mention_starts_a_lead_conversation_answered_in_the_same_thread() {
     let env = Env::new();
@@ -1027,14 +913,6 @@ fn mention_starts_a_lead_conversation_answered_in_the_same_thread() {
     );
 }
 
-// AC: docs/design/owner-interface-design.md § Acceptance Criteria > Channel: "When an owner replies
-//     in a decision's thread, the system shall pass the reply to the waiting step as the answer
-//     (AC-029, AC-017)"; UI Spec M-03: "Approve, or reply".
-// Behavior: ACME-125's design declares a schema change -> the design approval M-03 is posted ->
-//     U0123456789 replies in its thread instead of approving -> the lead's `design` runs again with
-//     the reply as a source.
-// @lane: integration
-// @dependency: Slack channel, daemon, flow, store, fake agent
 #[test]
 fn a_reply_to_a_design_approval_goes_back_to_the_lead_as_the_answer() {
     let env = Env::new();
@@ -1131,12 +1009,6 @@ fn a_reply_to_a_design_approval_goes_back_to_the_lead_as_the_answer() {
     assert!(std::fs::read_to_string(answer).unwrap().contains(reply));
 }
 
-// AC: "When the merge setting is `factory`, the system shall merge only the head commit whose
-//     required checks passed ... and every owner approval for that commit is recorded" (AC-026,
-//     AC-028); new comments are judged before the gate (AC-022).
-// Behavior: a merge request waits; a write-access reviewer comments and the issue goes back to
-//     judging the comments -> the owner presses Approve merge on the earlier message -> nothing
-//     merges while the comments are judged.
 #[test]
 fn approving_a_merge_while_new_comments_are_judged_merges_nothing() {
     let env = Env::new();
@@ -1160,10 +1032,6 @@ fn approving_a_merge_while_new_comments_are_judged_merges_nothing() {
     assert_eq!(stage(&d, "ACME-125"), Stage::running(Step::ReviewResponse));
 }
 
-// AC: "Held categories are the union of what the design declared and what path rules in
-//     `held.<category>.paths` match in the diff from base" — factory-core design § Merge gate.
-// Behavior: the change adds a migration whose name is not ASCII -> the gate matches it to the held
-//     path as stored, not as git quotes it for display -> the merge waits for the owner.
 #[test]
 fn a_held_path_with_a_name_git_would_quote_is_still_held() {
     let env = Env::new();
@@ -1177,14 +1045,6 @@ fn a_held_path_with_a_name_git_would_quote_is_still_held() {
     assert_eq!(merges(&gh), [] as [String; 0]);
 }
 
-// AC: "Each part of the daemon's pass (... the owner's answers ...) handles each issue and the
-//     sprint on its own: an error is recorded ... and the pass goes on with the others" —
-//     docs/design/factory-core-design.md § Exceptions, recovery and resilience.
-// Behavior: the owner's reply to ACME-1's question and their `!pause` arrive together -> taking in
-//     the reply fails (its answer cannot be written) -> the pause still takes effect, instead of
-//     the rest of the batch Slack already handed over being dropped.
-// @lane: integration
-// @dependency: daemon, owner channel, RecordingChannel
 #[test]
 fn one_owner_event_that_fails_does_not_drop_the_others_taken_in_with_it() {
     use ovenspring_integrations::channel::ChannelEvent;
@@ -1372,14 +1232,6 @@ fn owner_source(env: &Env, issue: &str, thread: &str, ts: &str) -> std::path::Pa
     ))
 }
 
-// AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When the owner asks about a
-//     Preparation message, the lead answers in its thread. The original assignment can finish and
-//     its result can advance."
-// Behavior: ACME-130's requirements post a preparation notice and their work turn runs -> the
-//     owner asks under the notice -> the work turn finishes while the lead judges the question, and
-//     its result waits -> the lead explains in the thread -> the same result is taken, once.
-// @lane: integration
-// @dependency: Slack channel, daemon, flow, store, fake agent
 #[test]
 fn a_question_under_a_preparation_notice_is_answered_there_and_the_step_under_way_finishes_once() {
     let env = Env::new();
@@ -1436,15 +1288,6 @@ fn a_question_under_a_preparation_notice_is_answered_there_and_the_step_under_wa
     );
 }
 
-// AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When the factory receives a
-//     correction in that thread before accepting the assignment's result, subsequent work receives
-//     the owner's correction and uses the corrected result."
-// Behavior: ACME-130's requirements post a preparation notice and their work turn runs -> the
-//     owner corrects the premise under the notice -> the work turn finishes with the obsolete result
-//     while the lead judges -> the lead gives the correction to that work turn -> it is replaced by
-//     a work turn with the owner's words, and only the replacement's result is taken.
-// @lane: integration
-// @dependency: Slack channel, daemon, flow, store, fake agent
 #[test]
 fn a_correction_under_a_preparation_notice_replaces_the_step_and_only_the_replacement_is_taken() {
     let env = Env::new();
@@ -1612,19 +1455,6 @@ fn begun_again_after_a_told_run(
     (d, stub, slack, a_thread, run_a)
 }
 
-// AC: docs/design/issue-record-lifetime-design.md "When the owner replies without a mention under a
-//     factory message about a key, and that message was posted before the key's working record
-//     began, the turn shall see the run that message was posted for, which has ended"; owner-replies
-//     Candidate-001: the root supplies the subject, and an ended subject has no eligible assignment.
-// Behavior: ACME-130's first run posts its preparation notice (A) -> the owner cancels it and its
-//     release moves the record to history -> ACME-130 is begun again in a later sprint, posts its
-//     own preparation notice (B) and its implementation is filed -> a plain reply under A -> the
-//     turn's targets show ACME-130 as Dropped with no assignments, and their record reference reads
-//     run A (its begun_at, Dropped); the lead's correction of B's implementation is reported as ended, and B's items and filed steps are unchanged -> a plain
-//     reply under B lists B's implementation among ACME-130's assignments, with the working record
-//     as its record (control).
-// @lane: integration
-// @dependency: Slack channel, daemon, conversation, corrections, history, fake agent
 #[test]
 fn a_reply_under_an_earlier_runs_notice_sees_that_run_ended_and_reaches_nothing_of_the_current_run()
 {
@@ -1721,16 +1551,6 @@ fn a_reply_under_an_earlier_runs_notice_sees_that_run_ended_and_reaches_nothing_
     );
 }
 
-// AC: docs/design/issue-record-lifetime-design.md Selected Design §9: a thread about an earlier run
-//     reaches only that run; the later run of the key is reached through its own messages or a
-//     mention.
-// Behavior: ACME-130's first run posts its preparation notice (A) and is canceled and released ->
-//     ACME-130 is begun again and its requirements ask the owner a question -> a plain reply under A
-//     whose lead turn answers that question -> the turn's targets list no question of ACME-130, the
-//     thread is told nothing was done, and the question stays pending with no answer -> a mention
-//     outside that thread lists it among the decisions (control).
-// @lane: integration
-// @dependency: Slack channel, decisions store, daemon, conversation, corrections, history, fake agent
 #[test]
 fn a_reply_under_an_earlier_runs_notice_cannot_answer_the_current_runs_question() {
     let env = Env::new();
@@ -1813,16 +1633,6 @@ fn a_reply_under_an_earlier_runs_notice_cannot_answer_the_current_runs_question(
     );
 }
 
-// AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When the owner requests a change
-//     at a merge wait, the selected work receives the correction, superseded approvals cannot
-//     merge the change, and the thread identifies the action taken."; "If ... delivery fails, then
-//     ... A response reporting an action agrees with the daemon's recorded outcome."
-// Behavior: ACME-125, a small issue, waits on its merge request -> the owner asks for a change in
-//     its thread -> the lead sends the issue back to its implementation while Slack refuses posts ->
-//     the request is superseded and an Approve press on it merges nothing -> once Slack accepts
-//     posts again, the report of what happened arrives in the thread once.
-// @lane: integration
-// @dependency: Slack channel, decisions store, daemon, flow, gate, fake agent, FakeGitHub
 #[test]
 fn a_change_asked_under_a_merge_request_sends_a_small_issue_back_and_its_report_follows_once_slack_answers()
  {
@@ -1955,15 +1765,6 @@ fn decision(d: &Daemon, id: &str) -> DecisionRecord {
         .unwrap()
 }
 
-// AC: docs/design/owner-replies-design.md § Acceptance Criteria: "When an owner replies to an open
-//     decision that takes text, the waiting issue or sprint step receives the reply once."; "If ...
-//     a second owner writes ..., then a judgment can act only on the message and work it covers."
-// Behavior: ACME-132 asks the owner a question -> the owner mentions the bot with its answer, and
-//     writes again while the lead judges it -> the lead answers the question with the first
-//     message -> the question's answer is that message alone, by its author, and the second message
-//     gets its own turn after the factory's report.
-// @lane: integration
-// @dependency: Slack channel, decisions store, daemon, flow, fake agent
 #[test]
 fn a_message_written_while_the_lead_judges_another_waits_its_turn_and_only_the_judged_one_answers()
 {
@@ -2037,15 +1838,6 @@ fn a_message_written_while_the_lead_judges_another_waits_its_turn_and_only_the_j
     assert!(handled.contains(second), "{next}");
 }
 
-// AC: docs/design/owner-replies-design.md § Applying the judgment: "A closed decision cannot
-//     redirect an answer to a different question."; § Acceptance Criteria: "A response reporting an
-//     action agrees with the daemon's recorded outcome."
-// Behavior: ACME-132 asks the owner a question -> the owner mentions the bot with an answer -> while
-//     the lead judges it, the owner answers the question in its own thread -> the lead chooses to
-//     answer the question -> the question keeps the answer given in its thread, and the thread of
-//     the mention says it was settled before.
-// @lane: integration
-// @dependency: Slack channel, decisions store, daemon, flow, fake agent
 #[test]
 fn an_answer_chosen_for_a_question_settled_meanwhile_changes_nothing_and_says_so() {
     let env = Env::new();
@@ -2104,18 +1896,6 @@ fn an_answer_chosen_for_a_question_settled_meanwhile_changes_nothing_and_says_so
     );
 }
 
-// AC: docs/design/issue-record-lifetime-design.md § Acceptance Criteria: "When the owner replies
-//     without a mention under a factory message about a key, and that message was posted before the
-//     key's working record began ... No correction from that turn shall reach the current run"; § 9:
-//     "a message posted for one run acts only on that run".
-// Behavior: the owner corrects ACME-130's requirements under its preparation notice -> the lead
-//     gives the correction to the work turn -> the words cannot be written, so the chosen action
-//     stays kept -> another run of ACME-130 replaces the one the turn was shown (its working record
-//     begins anew, as a cancel, a reopen and a new sprint leave it) -> the words can be written again
-//     -> the thread is told ACME-130 has ended, no item is filed or replaced, and the new run holds
-//     none of the owner's words.
-// @lane: integration
-// @dependency: Slack channel, daemon, store, fake agent
 #[test]
 fn a_kept_correction_does_not_reach_a_later_run_of_its_issue() {
     a_kept_correction_finds_its_run_ended(|later| {
@@ -2124,15 +1904,6 @@ fn a_kept_correction_does_not_reach_a_later_run_of_its_issue() {
     });
 }
 
-// AC: docs/design/owner-replies-design.md § The lead's turn: an issue that has ended is reported
-//     as ended; docs/design/issue-record-lifetime-design.md § 9: the kept action acts only on the
-//     run it was shown.
-// Behavior: as above, but the run the turn was shown ends as merged and its release has not yet
-//     removed its working record (same `begun_at`) when the words can be written again -> the
-//     thread is told ACME-130 has ended, no item is filed or replaced, and the ended run gains none
-//     of the owner's words.
-// @lane: integration
-// @dependency: Slack channel, daemon, store, fake agent
 #[test]
 fn a_kept_correction_does_not_reach_its_run_once_it_ended_before_its_release() {
     a_kept_correction_finds_its_run_ended(|ended| {
@@ -2141,15 +1912,6 @@ fn a_kept_correction_does_not_reach_its_run_once_it_ended_before_its_release() {
     });
 }
 
-// AC: docs/design/issue-record-lifetime-design.md § 9: "a message posted for one run acts only on
-//     that run"; security review S004: a general mention judged again after its run ends.
-// Behavior: the owner mentions the factory outside any thread to correct ACME-130's requirements
-//     -> while the lead's turn runs, another run of ACME-130 replaces the one the turn was shown ->
-//     the lead's choice no longer matches, so the message is judged again -> that turn is not shown
-//     the later run, so the lead's same choice changes nothing: no item is filed or replaced and
-//     the later run holds none of the owner's words.
-// @lane: integration
-// @dependency: Slack channel, daemon, store, fake agent
 #[test]
 fn a_mention_judged_again_after_its_run_ended_does_not_reach_the_later_run() {
     let env = Env::new();
@@ -2284,15 +2046,6 @@ fn a_kept_correction_finds_its_run_ended(change: impl FnOnce(&mut IssueRecord)) 
     );
 }
 
-// AC: docs/design/owner-replies-design.md § Test Boundaries, Restart: "Interrupt an action between
-//     source persistence, applying its effect and delivering its receipt. After restart observe one
-//     effective answer or replacement and a recoverable receipt."
-// Behavior: the owner corrects ACME-130's requirements under its preparation notice -> the lead
-//     gives the correction to the work turn -> the words cannot be written, so the chosen action
-//     stops after it was kept -> the factory restarts while Slack refuses posts -> the work turn is
-//     replaced once -> the factory restarts again with Slack answering -> the report arrives once.
-// @lane: integration
-// @dependency: Slack channel, daemon, flow, store, fake agent
 #[test]
 fn an_action_stopped_after_it_was_chosen_is_carried_out_once_after_a_restart() {
     let env = Env::new();
@@ -2388,14 +2141,6 @@ fn an_action_stopped_after_it_was_chosen_is_carried_out_once_after_a_restart() {
     );
 }
 
-// AC: docs/design/owner-replies-design.md § Persistence and failure: "The issue transition or
-//     decision answer records that identity in the same write as its effect."; § Test Boundaries,
-//     Restart: "After restart observe one effective answer ... and a recoverable receipt."
-// Behavior: ACME-132 asks the owner a question -> the owner answers it in a mention -> the waiting
-//     step takes the answer, and recording the question answered fails -> the factory restarts ->
-//     the question is recorded answered with no second answer to the step, and the report arrives.
-// @lane: integration
-// @dependency: Slack channel, decisions store, daemon, flow, fake agent
 #[test]
 fn an_answer_stopped_before_its_question_was_recorded_answered_is_finished_once_after_a_restart() {
     let env = Env::new();
@@ -2477,14 +2222,6 @@ fn an_answer_stopped_before_its_question_was_recorded_answered_is_finished_once_
     );
 }
 
-// AC: docs/design/owner-replies-design.md § Test Boundaries, Slack adapter contract: "A different
-//     repository using the same bot and an operational notice cannot supply that origin."; § Receiving
-//     a reply: "Other roots, including error and pause notices ... A plain reply alone has no work
-//     effect."
-// Behavior: the same bot posts another factory's preparation notice and an error notice -> the
-//     owner replies under each without a mention -> no conversation starts.
-// @lane: integration
-// @dependency: Slack channel, daemon, store
 #[test]
 fn replies_under_another_factorys_notice_or_an_error_notice_start_no_conversation() {
     use ovenspring_integrations::channel::{Channel, Notice, NoticeKind, Origin, Subject};

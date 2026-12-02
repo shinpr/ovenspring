@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: merge execution by the daemon (gate decision -> serialized merge or owner notice).
+//! Merge execution by the daemon (gate decision -> serialized merge or owner notice).
 
 #![cfg_attr(
     test,
@@ -59,18 +58,6 @@ fn pushed_shas(env: &Env, key: &str) -> Vec<String> {
         .collect()
 }
 
-// AC: docs/prd/merge-gate-prd.md AC-082, as docs/design/base-bring-in-design.md § Acceptance
-//     Criteria words it: "When the merge gate finds that GitHub reports the pull request ... out of
-//     date (`mergeStateStatus = BEHIND`), the system shall return the issue to push, and that push
-//     shall bring in the branch the pull request targets on GitHub". § Selected Design > Gate: "A
-//     pending check while GitHub reports `BEHIND` also returns at row 1, so CI does not keep
-//     running on a head GitHub will not merge."
-// Behavior: the up-to-date rule is on; ACME-124 changes `AGENTS.md` and waits in the gate for the
-//     owner -> ACME-123 begins and merges, and as its merge call arrives the checks on ACME-124's
-//     head turn pending (a rerun) -> the gate reads `Behind` with those checks still pending ->
-//     ACME-124 is pushed again with `develop` brought in.
-// @lane: integration
-// @dependency: daemon, gate, flow, owner channel, fake agent, FakeGitHub (up-to-date mode, pending heads)
 #[test]
 fn an_out_of_date_pull_request_returns_to_push_while_its_checks_are_still_running() {
     let env = Env::new();
@@ -131,18 +118,6 @@ fn an_out_of_date_pull_request_returns_to_push_while_its_checks_are_still_runnin
     assert!(!filed_steps(&env, "ACME-124").contains(&"merge-base".to_owned()));
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Issue: "When the merge setting is
-//     `owner` and the gate's conditions other than owner approvals hold, the system shall notify the
-//     owner that the pull request is ready and mark the issue merged once GitHub reports it merged
-//     (AC-027)".
-//     PRD AC-011: "`owner` (the factory stops when the pull request is ready to merge and the owner
-//     merges)". PRD AC-027: "the factory never merges; it tells the owner in Slack that the pull
-//     request is ready, and it continues the issue as merged once the owner merges it."
-// Behavior: `merge.by = "owner"`; ACME-123 passes the gate and ACME-124 depends on it -> the daemon
-//     posts one ready-to-merge notice and waits -> FakeGitHub reports the pull request merged by the
-//     owner -> ACME-123 becomes `merged` and ACME-124 leaves `queued`.
-// @lane: integration
-// @dependency: daemon merge execution, gate, flow, store, FakeGitHub, RecordingChannel
 #[test]
 fn owner_merge_setting_never_merges_and_marks_merged_when_github_reports_it() {
     let env = Env::new();
@@ -214,13 +189,6 @@ fn owner_merge_setting_never_merges_and_marks_merged_when_github_reports_it() {
     assert!(merges(&gh).is_empty(), "the factory never merges");
 }
 
-// AC: PRD AC-024: "When the branch rules require approving reviews, then the factory waits for
-//     them"; AC-027: the owner is told the pull request is ready.
-// Behavior: `merge.by = "owner"`; GitHub requires one approval the factory's token cannot read
-//     from the branch rules -> no ready notice while the approval is missing -> a reviewer approves
-//     -> one ready notice.
-// @lane: integration
-// @dependency: daemon gate, FakeGitHub review decision, RecordingChannel
 #[test]
 fn a_required_approval_the_branch_rules_do_not_show_holds_the_ready_notice_until_given() {
     let env = Env::new();
@@ -270,12 +238,6 @@ fn a_required_approval_the_branch_rules_do_not_show_holds_the_ready_notice_until
     assert_eq!(ready(&channel), 1);
 }
 
-// AC: "When a pull request changes `.ovenspring/` or the repository's agent instructions file
-//     (`AGENTS.md`, `CLAUDE.md`), the system shall hold it for the owner whatever its design
-//     declared" — factory-core design § Acceptance Criteria > Issue; PRD AC-014.
-// Behavior: ACME-123's implementation edits `AGENTS.md` and its design declares nothing -> checks
-//     pass -> the gate holds it and asks the owner, naming the factory's configuration, instead of
-//     merging.
 #[test]
 fn a_change_to_the_agent_instructions_waits_for_the_owner_whatever_the_design_declared() {
     let env = Env::new();
@@ -318,11 +280,6 @@ fn a_change_to_the_agent_instructions_waits_for_the_owner_whatever_the_design_de
     assert_eq!(merges(&gh), [] as [String; 0]);
 }
 
-// AC: PRD AC-014: a pull request that changes the working agreements is held for the owner, in the
-//     folder the configuration names.
-// Behavior: `agreements.path = "docs/factory/agreements"`; ACME-123's implementation edits a file
-//     there and its design declares nothing -> checks pass -> the gate holds it, naming the
-//     factory's configuration, instead of merging.
 #[test]
 fn a_change_to_the_agreements_folder_the_owner_set_waits_for_the_owner() {
     let env = Env::new();
@@ -368,13 +325,6 @@ fn a_change_to_the_agreements_folder_the_owner_set_waits_for_the_owner() {
     assert_eq!(merges(&gh), [] as [String; 0]);
 }
 
-// AC: PRD AC-027: the owner is told the pull request is ready; AC-026: only once the checks the
-//     base requires have passed.
-// Behavior: `merge.by = "owner"`; classic protection requires `e2e`, which the factory's token
-//     cannot read, and `e2e` has not reported yet while `test` passed -> the issue waits with GitHub
-//     blocking it and no ready notice -> `e2e` reports success -> one ready notice.
-// @lane: integration
-// @dependency: daemon gate, FakeGitHub standing, RecordingChannel
 #[test]
 fn a_required_check_the_branch_rules_do_not_show_holds_the_ready_notice_until_it_passes() {
     let env = Env::new();
@@ -483,15 +433,6 @@ fn notices_of(channel: &RecordingChannel, kind: NoticeKind) -> Vec<String> {
         .collect()
 }
 
-// AC: PRD AC-069: "The owner names kinds of change a person reviews, each described in their own
-//     words; the design and the code review judge which a change falls under. When the factory
-//     merges, such a change waits for the owner's approval of its commit; when people merge, the
-//     ready-to-merge message names each kind with its words. Neither asks to approve the design."
-// Behavior: `[person_reviews] payments` and a design declaring `payments`, the factory merging ->
-//     the design and code review prompts list the kind -> no design approval is asked -> the gate
-//     holds the merge for the owner, naming payments -> nothing merges.
-// @lane: integration
-// @dependency: daemon, flow, gate, prompt assembly, fake agent, FakeGitHub, RecordingChannel
 #[test]
 fn a_change_a_person_reviews_waits_for_the_owner_before_the_factory_merges_it() {
     let env = Env::new();
@@ -536,11 +477,6 @@ fn a_change_a_person_reviews_waits_for_the_owner_before_the_factory_merges_it() 
     }
 }
 
-// AC: PRD AC-069 (as above), when people merge.
-// Behavior: the same issue with `merge.by = "owner"` -> one ready-to-merge notice that names
-//     payments with the owner's words.
-// @lane: integration
-// @dependency: daemon, flow, gate, fake agent, FakeGitHub, RecordingChannel
 #[test]
 fn when_people_merge_the_ready_message_names_what_a_person_reviews() {
     let env = Env::new();

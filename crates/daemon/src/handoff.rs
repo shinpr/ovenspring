@@ -182,8 +182,7 @@ fn belongs_to(record: &IssueRecord, d: &FindingDisposition, key: &str) -> bool {
     Review::try_from(key.to_owned()).map_or(true, |review| issuer(record, d) == Some(review))
 }
 
-/// Only an earlier version's judgment names no review. Code reviews of one round number their
-/// findings alike, so an id several reviews raised is traced to none.
+/// Legacy judgments omit the review. An ID shared by several reviews is ambiguous.
 fn issuer(record: &IssueRecord, d: &FindingDisposition) -> Option<Review> {
     if d.review.is_some() {
         return d.review;
@@ -199,9 +198,8 @@ fn issuer(record: &IssueRecord, d: &FindingDisposition) -> Option<Review> {
     raised.all(|r| r == first).then_some(first)
 }
 
-/// The output key of the handed finding each disposition answers, or why the judgment does not
-/// answer each handed finding exactly once. A round's answer must name a handed finding's review:
-/// one naming none rechecks every review. Elsewhere an extra answer goes unused.
+/// Returns source keys in disposition order. Round findings require a review and ID;
+/// outside a round, extra dispositions have no source.
 pub(crate) fn answered(
     record: &IssueRecord,
     dispositions: &[FindingDisposition],
@@ -1014,8 +1012,6 @@ mod tests {
         );
     }
 
-    // Behavior: a planned issue's review findings go to `review-response`, filed without a task ->
-    //     its sources are its task files and, once approved, every PRD its PRD output reports.
     #[test]
     fn a_planned_issues_correction_is_given_every_approved_prd() {
         let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
@@ -1053,10 +1049,6 @@ mod tests {
         );
     }
 
-    // Behavior: an earlier task's trees are recorded; the next executor's change is still open,
-    //     or ended with its start or end unrecorded -> its test review is given no trees, not the
-    //     earlier task's. A record without a change (launched by an earlier version) falls back to
-    //     the last two trees.
     #[test]
     fn only_a_change_ended_with_both_trees_gives_trees_and_a_record_without_one_falls_back() {
         let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
@@ -1086,9 +1078,6 @@ mod tests {
         );
     }
 
-    // AC: GH-41 (replacement-work-plan design AC-5): a round's first code review reviews the
-    //     change as built, even when its output key holds an earlier round's findings and their
-    //     dispositions; a recheck of that round still receives them.
     #[test]
     fn a_rounds_first_code_review_is_initial_and_its_recheck_gets_the_dispositions() {
         let dir = tempfile::tempdir().unwrap();

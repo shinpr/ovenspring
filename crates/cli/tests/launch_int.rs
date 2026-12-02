@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: agent launching (configuration -> launcher -> agent child process -> `ovenspring item set`
+//! Agent launching (configuration -> launcher -> agent child process -> `ovenspring item set`
 //! -> store).
 
 #![cfg_attr(
@@ -34,18 +33,6 @@ use support::recording::RecordingTracker;
 use support::scripts::requiring_test;
 use support::{Env, Running, git, wait_until};
 
-// AC: "Each launch shall run on the role's configured CLI, model and effort with the same rules,
-//     role and step files (AC-007, AC-051)"; "Each launch shall run in its role's permission mode,
-//     `auto` unless the owner set `bypass` (AC-058)" — docs/design/factory-core-design.md
-//     § Acceptance Criteria > Issue, Launching and guard.
-//     PRD AC-054 (part): "people's own sessions in the same repository are unaffected."
-// Behavior: an `implement` item for ACME-123 is on the board with `roles.executor.cli` set to the
-//     case's CLI -> the daemon launches that CLI (fake agent) in the issue worktree with the prompt
-//     on stdin -> the fake agent commits, writes its output and runs `ovenspring item set <item>
-//     status=done` -> the item is `done` with a valid output and the launch is logged.
-// Cases (reported distinctly): claude, codex, opencode.
-// @lane: integration
-// @dependency: daemon, launcher, backend adapters, prompt assembly, store, built `ovenspring` executable, fake agent
 #[test]
 fn implement_item_runs_on_each_configured_cli_and_reaches_done_through_item_set() {
     let mut prompts = Vec::new();
@@ -58,12 +45,6 @@ fn implement_item_runs_on_each_configured_cli_and_reaches_done_through_item_set(
     );
 }
 
-// AC: PRD AC-044, AC-045: the owner sees each launch's cost, and an issue's.
-// Behavior: an `implement` item runs on Codex with no model set -> Codex records the model it ran
-//     in its session and reports tokens with cached input inside its input -> the launch is
-//     recorded with that model and its cost at that model's price.
-// @lane: integration
-// @dependency: daemon, launcher, backend adapters, price table, store, fake agent
 #[test]
 fn a_codex_run_is_priced_by_the_model_its_session_records() {
     let env = Env::new();
@@ -281,20 +262,6 @@ fn check_repository_untouched(env: &Env, cli: &str) {
     assert!(!status.contains("ovenspring-"), "{cli}: {status}");
 }
 
-// AC: "When the owner saves a role's settings, the system shall write `.ovenspring/config.toml` and
-//     the next launch of that role shall use them (AC-007 to AC-009)" —
-//     docs/design/owner-interface-design.md § Acceptance Criteria > Dashboard.
-//     "Each launch's prompt shall end with the role's additional instructions when set (AC-009)";
-//     "Each launch shall have the factory's skills and the role's selected repository skills
-//     available as skills through its CLI, and no other repository skill (AC-008)" —
-//     docs/design/factory-core-design.md § Launching and guard.
-// Behavior: while the daemon runs, `PUT /api/v1/settings/roles` saves the lead as cli `codex`,
-//     model `model-b`, effort `high`, skills `["payments-domain"]`, append `Prefer small pull
-//     requests.`, and `PUT /api/v1/settings/agents` sets permissions `bypass` ->
-//     `.ovenspring/config.toml` is rewritten -> the next lead item launches on the `codex` shim with
-//     those values.
-// @lane: integration
-// @dependency: dashboard server, configuration, daemon, launcher, prompt assembly, store, fake agent
 #[test]
 fn saved_role_settings_apply_from_that_roles_next_launch() {
     let env = env_with_skills(&["payments-domain", "migrations"]);

@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: the sprint loop (proposal, approval, scheduling, review, agreements, next sprint) and the
+//! The sprint loop (proposal, approval, scheduling, review, agreements, next sprint) and the
 //! product goal's reach into launches.
 
 #![cfg_attr(
@@ -353,39 +352,6 @@ fn assert_dependencies_and_the_held_merge(env: &Env, d: &Daemon, gh: &FakeGitHub
     );
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Sprint: "When no sprint is running,
-//     a product goal is set and the factory is not paused, the system shall file a `sprint-plan` item
-//     for the lead with the goal and a snapshot of every open issue (AC-015)"; "When a `sprint-plan`
-//     item is done with a valid proposal, the system shall post the proposal through the channel and
-//     wait for the owner (AC-015)"; "When the owner approves a sprint proposal, the system shall
-//     start the sprint and file `requirements` for every proposed issue whose dependencies are met,
-//     up to the configured number of issues at once (AC-016)"; "If the owner replies to a proposal
-//     without approving, then the system shall file a `sprint-plan` item that names the reply
-//     (AC-017)"; "When every issue of the sprint is merged, held or dropped, the system shall file
-//     `facts` for the analyzer, then `sprint-review` for the lead, then `agreements-check` for the
-//     reviewer when agreements change, and post the review (AC-041)"; "When the owner approves a
-//     sprint review that changes working agreements, the system shall push them as a pull request
-//     that follows the merge setting (merged by the factory under `factory`, by the owner under
-//     `owner`), and shall file no item of the next sprint until GitHub reports that pull request
-//     merged (AC-027, AC-042)"; "Every launch's prompt shall contain the product goal and, during a
-//     sprint, the sprint's purpose (AC-057)".
-//     PRD AC-016: "...its independent issues run in parallel, each on its own branch and worktree."
-//     PRD AC-028: "...in the `factory` setting the merge waits for the owner's approval in Slack."
-//     Integration Verification Point: "A whole sprint with the fake agent, fake GitHub, fake tracker
-//     and fake channel: proposal, approval, two issues with a dependency, one review round, CI
-//     failure and fix, a held merge approved, review, agreements merged."
-// Consolidation: the review round and the CI failure and fix run on the same daemon composition in
-//     issue_flow_int.rs (one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha); here the
-//     issues take the shortest passing path so this test owns the sprint-level wiring.
-// Behavior: RecordingTracker lists ACME-123, ACME-124 (blocked by ACME-123), ACME-125 (its change adds
-//     `db/migrations/0002_add_index.sql`) and ACME-126 -> sprint-plan, proposal posted -> the owner
-//     replies "Leave ACME-126 for the next sprint" -> revised proposal -> approval -> ACME-123 and
-//     ACME-125 run in parallel, ACME-124 after ACME-123 merges, ACME-125 held and approved for its
-//     sha -> facts, sprint-review, agreements-check -> review posted and approved -> the agreements
-//     pull request merges -> the next sprint is proposed and approved on its own -> its first items
-//     are filed.
-// @lane: integration
-// @dependency: daemon, flow (issue and sprint), gate, launcher, worktrees, store, fake agent, RecordingTracker, FakeGitHub, Slack channel
 fn assert_the_facts_read_the_owners_settings(env: &Env) {
     // The facts step reads the owner's settings, which the base's worktree need not hold.
     let settings = env.state().join("sources/config.toml");
@@ -430,13 +396,6 @@ fn assert_the_next_plan_reads_the_last_review(env: &Env, d: &Daemon, next: &str)
     );
 }
 
-// AC: "When Slack accepts a sprint proposal through the decision delivery path, the system shall
-//     show which sprint it concerned, how many issues it proposed and its purpose."
-//     (docs/design/events-and-error-notices-design.md § Acceptance Criteria > Events page; PRD
-//     AC-076)
-/// Each proposal Slack accepted on its first post is one posted `decision` line in the real
-/// server's Events, in order: the first sprint's four-issue plan, its three-issue replan after the
-/// owner's reply, and the next sprint's one-issue plan, each with the plan's purpose.
 fn assert_events_read_each_proposal_once(env: &Env, d: &Daemon, next: &str) {
     let page = Dashboard::start(env).get("/api/v1/events?from=0").json();
     let proposals: Vec<&Value> = page["lines"]
@@ -626,18 +585,6 @@ fn whole_sprint_runs_from_proposal_to_the_start_of_the_next_sprint() {
     );
 }
 
-// AC: "When a `requirements` output decides `close`, the system shall comment the evidence on the
-//     tracker issue, close it, and mark the issue dropped in the sprint (AC-018)" —
-//     docs/design/factory-core-design.md § Acceptance Criteria > Issue; § Issue states: "queued -> a
-//     dependency held or dropped -> exception (the lead proceeds, replans, or drops this issue)".
-//     Integration Verification Point: "A dependency dropped while its dependent is queued files
-//     `exception` for the dependent".
-// Behavior: a running sprint with ACME-123 and ACME-124 (blocked by ACME-123); ACME-123's
-//     `requirements` output decides `close` with evidence "Already delivered by src/checkout/retry.rs"
-//     -> the daemon comments the evidence and closes ACME-123 in RecordingTracker and marks it dropped ->
-//     ACME-124 gets an `exception` item for the lead instead of staying queued.
-// @lane: integration
-// @dependency: daemon, flow, store, fake agent, RecordingTracker
 #[test]
 fn dependency_closed_as_already_delivered_files_exception_for_its_queued_dependent() {
     let env = Env::new();
@@ -684,13 +631,6 @@ fn dependency_closed_as_already_delivered_files_exception_for_its_queued_depende
     );
 }
 
-// AC: docs/design/factory-core-design.md § Issue states: "Issues at once never exceed
-//     limits.issues_at_once"; "queued -> a dependency held or dropped -> exception".
-// Behavior: one issue at once; ACME-123 runs and closes as already delivered while ACME-124
-//     (blocked by ACME-123) and the independent ACME-125 wait -> the pass that frees the slot moves
-//     ACME-124 to exception, which holds the slot -> ACME-125 stays queued while that exception runs.
-// @lane: integration
-// @dependency: daemon, schedule, flow, store, fake agent
 #[test]
 fn a_dependent_sent_to_the_lead_holds_the_one_slot_and_no_other_issue_starts_beside_it() {
     let env = Env::new();
@@ -733,18 +673,6 @@ fn a_dependent_sent_to_the_lead_holds_the_one_slot_and_no_other_issue_starts_bes
     );
 }
 
-// AC: docs/design/owner-interface-design.md § Data Contracts > Goal: "goal.md replaced; events.jsonl
-//     gains {event: goal-set, at, old, new}"; "Guarantees: next sprint-plan and every later launch
-//     read the new text". docs/design/factory-core-design.md § Sprint: "Every launch's prompt shall
-//     contain the product goal and, during a sprint, the sprint's purpose (AC-057)".
-//     PRD AC-056: "...the next sprint proposal uses the goal as it stands, and the running sprint
-//     continues."
-// Behavior: a sprint with purpose "Returning customers check out without retyping their address"
-//     runs; ACME-123's `requirements` launch is in progress -> the owner saves "Make checkout fast on
-//     mobile" as the goal (the dashboard's route) -> the goal is replaced -> the running launch and
-//     sprint continue, and later launches carry the new goal.
-// @lane: integration
-// @dependency: daemon, goal store, prompt assembly, launcher, fake agent
 #[test]
 fn goal_rewritten_mid_sprint_reaches_later_launches_without_stopping_the_sprint() {
     let env = Env::new();
@@ -820,21 +748,6 @@ fn goal_rewritten_mid_sprint_reaches_later_launches_without_stopping_the_sprint(
     assert!(analysis.contains(new_goal) && analysis.contains(PURPOSE));
 }
 
-// AC: "When the owner approves a sprint review that changes working agreements, the system shall
-//     push them as a pull request that follows the merge setting (merged by the factory under
-//     `factory`, by the owner under `owner`), and shall file no item of the next sprint until GitHub
-//     reports that pull request merged (AC-027, AC-042)" — docs/design/factory-core-design.md
-//     § Acceptance Criteria > Sprint.
-//     UI Spec M-07: "under `owner`, the thread links it for the owner to merge".
-// Behavior: `merge.by = "owner"`; the sprint is `awaiting-review-approval` with an agreements patch
-//     -> the approver approves the review -> the agreements pull request is opened and linked in the
-//     thread -> FakeGitHub later reports it merged by the owner -> the next sprint's first items are
-//     filed. The sprint's agreements checkout and local branch stay while the pull request is open
-//     and are gone once the sprint ends (docs/design/issue-cleanup-design.md § Acceptance Criteria:
-//     "When a sprint ends after its agreements pull request merged, the system shall leave no
-//     `worktrees/agreements-<id>` and no `refs/heads/ovenspring/agreements-<id>`").
-// @lane: integration
-// @dependency: daemon, sprint flow, store, FakeGitHub, RecordingChannel
 #[test]
 fn owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agreements_pr_merged() {
     let env = Env::new();
@@ -920,15 +833,6 @@ fn owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agre
     );
 }
 
-// AC: "When the owner approves a sprint review that changes working agreements, the system shall
-//     push them as a pull request that follows the merge setting" (AC-027, AC-042); UI Spec M-07:
-//     the thread links it under either setting.
-// Behavior: `merge.by = "factory"`; the owner closes a review that changes the agreements -> the
-//     pull request opens -> the review's thread says what the owner does: approve it on GitHub
-//     when the base branch requires an approving review, nothing otherwise.
-// Cases (reported distinctly): one approving review required; none required.
-// @lane: integration
-// @dependency: daemon, sprint flow, FakeGitHub, RecordingChannel
 #[test]
 fn the_agreements_reply_asks_the_owner_to_approve_only_when_github_requires_it() {
     for (approvals_required, expected) in [
@@ -994,10 +898,6 @@ fn the_agreements_reply_asks_the_owner_to_approve_only_when_github_requires_it()
     }
 }
 
-// Behavior: the approved review leaves `common.md` with nothing (empty content) -> the agreements
-//     pull request deletes the file rather than committing it empty.
-// @lane: integration
-// @dependency: daemon, sprint flow, FakeGitHub
 #[test]
 fn an_agreements_file_the_review_leaves_empty_is_deleted() {
     let env = Env::new();
@@ -1035,12 +935,6 @@ fn an_agreements_file_the_review_leaves_empty_is_deleted() {
     );
 }
 
-// AC: docs/design/issue-cleanup-design.md § Acceptance Criteria > Sprint ending: "When a sprint
-//     ends without an agreements pull request, the system shall end it with no `cleanup-error`."
-// Behavior: the approved review has no agreements and no knowledge -> the sprint ends with no
-//     agreements checkout to remove, and its ending reports no cleanup failure.
-// @lane: integration
-// @dependency: daemon, sprint flow, FakeGitHub
 #[test]
 fn a_sprint_ending_without_an_agreements_pull_request_reports_no_cleanup_error() {
     let env = Env::new();
@@ -1075,15 +969,6 @@ fn a_sprint_ending_without_an_agreements_pull_request_reports_no_cleanup_error()
     );
 }
 
-// AC: PRD AC-070: "The sprint review keeps the factory's knowledge ... its changes reach the base
-//     branch through the same pull request as the working agreements, in the folder the owner set,
-//     and the next sprint starts once it merges."
-// Behavior: `agreements.path = "docs/factory/agreements"` and `knowledge.path = "docs/knowledge"`,
-//     with the lead's agreement merged in the first -> the lead's launches read it; the closed review
-//     changes the shared agreement and adds one knowledge file -> the review's pull request adds
-//     those two files in those folders and nothing else.
-// @lane: integration
-// @dependency: daemon, sprint flow, FakeGitHub
 #[test]
 fn agreements_and_knowledge_are_read_and_written_in_the_folders_the_owner_set() {
     let env = Env::new();
@@ -1142,12 +1027,6 @@ fn agreements_and_knowledge_are_read_and_written_in_the_folders_the_owner_set() 
     );
 }
 
-// AC: "While a prerequisite is missing (... the tracker or Slack connection), ... the factory shall
-//     start no work that needs it (AC-060)" — docs/design/owner-interface-design.md.
-// Behavior: a goal is set but no tracker is connected -> the daemon runs -> no sprint is proposed,
-//     since a proposal is made from the open issues the tracker holds.
-// @lane: integration
-// @dependency: daemon, sprint flow
 #[test]
 fn no_sprint_is_proposed_while_no_tracker_is_connected() {
     let env = Env::new();
@@ -1172,12 +1051,6 @@ fn no_sprint_is_proposed_while_no_tracker_is_connected() {
     assert!(env.records().is_empty(), "no launch");
 }
 
-// AC: "While a prerequisite is missing (the GitHub, tracker or Slack connection), ... the factory
-//     shall start no work that needs it (AC-060)" — docs/design/owner-interface-design.md.
-// Behavior: a goal and an open issue, but no GitHub connection -> the daemon runs -> no sprint is
-//     proposed and nothing is launched, since every issue ends in a push.
-// @lane: integration
-// @dependency: daemon, sprint flow
 #[test]
 fn no_sprint_is_proposed_while_github_is_not_connected() {
     let env = Env::new();
@@ -1203,13 +1076,6 @@ fn no_sprint_is_proposed_while_github_is_not_connected() {
     assert!(env.records().is_empty(), "no launch");
 }
 
-// AC: PRD AC-015: "A proposal with no issue starts no sprint; the owner is told what is missing, and
-//     the lead proposes again once an open issue appears."
-// Behavior: no open issue serves the goal, so the lead's proposal holds none -> the owner receives
-//     the lead's message as a notice, with nothing to approve, and the overview links to it -> an
-//     issue opens on the tracker -> `sprint-plan` is filed again.
-// @lane: integration
-// @dependency: daemon, sprint flow, store, fake agent, RecordingTracker, RecordingChannel
 #[test]
 fn a_proposal_with_no_issue_tells_the_owner_what_is_missing_and_proposes_again_when_one_opens() {
     let env = Env::new();
@@ -1262,16 +1128,6 @@ fn a_proposal_with_no_issue_tells_the_owner_what_is_missing_and_proposes_again_w
     );
 }
 
-// AC: issue intake PRD AC-080, AC-081: an issue a person is assigned to is held by them and is not
-//     a candidate; a person who assigns themselves to an issue the factory works on leaves its
-//     work going on.
-// Behavior: the tracker lists ACME-130, held by a person, and ACME-131, free -> only ACME-131
-//     reaches the lead's sources and the sprint -> while its requirements run, a person assigns
-//     themselves to ACME-131 -> the requirements finish and the issue moves on to its next step,
-//     its snapshot stays and nothing ends its work on the tracker; ACME-130 is freed -> it enters
-//     intake like any other open issue.
-// @lane: integration
-// @dependency: daemon, sprint flow, store, fake agent, RecordingTracker, RecordingChannel
 #[test]
 fn an_issue_a_person_holds_is_left_to_them_and_the_factorys_own_work_goes_on() {
     let env = Env::new();
@@ -1327,12 +1183,6 @@ fn an_issue_a_person_holds_is_left_to_them_and_the_factorys_own_work_goes_on() {
     );
 }
 
-// AC: PRD AC-015: the lead proposes "from the product goal and every open issue".
-// Behavior: ACME-131 is in the sprint and ACME-132 is open outside it -> the tracker stops
-//     reporting both -> ACME-132's snapshot is gone, so no reader takes its old state as current;
-//     ACME-131's stays while the factory still works on it.
-// @lane: integration
-// @dependency: daemon, store, fake agent, RecordingTracker, RecordingChannel
 #[test]
 fn an_issue_the_tracker_no_longer_reports_open_leaves_the_sources_unless_the_factory_holds_it() {
     let env = Env::new();
@@ -1363,13 +1213,6 @@ fn an_issue_the_tracker_no_longer_reports_open_leaves_the_sources_unless_the_fac
     assert!(sources.join("ACME-131.md").exists());
 }
 
-// AC: "When the owner approves a sprint proposal in Slack, then the sprint starts and its
-//     independent issues run in parallel" (AC-016).
-// Behavior: the sprint was saved running and the factory stopped before putting its plan's issues
-//     on the board -> one tick -> both issues are in the sprint, and the sprint is not reviewed
-//     while they have not ended.
-// @lane: integration
-// @dependency: daemon, sprint flow, RecordingTracker
 #[test]
 fn a_running_sprint_puts_the_plans_issues_on_the_board_that_are_not_there() {
     let env = Env::new();
@@ -1408,11 +1251,6 @@ fn a_running_sprint_puts_the_plans_issues_on_the_board_that_are_not_there() {
     assert_eq!(d.sprint().unwrap().unwrap().stage, SprintStage::Running);
 }
 
-// Behavior: a done `sprint-plan` item whose output file is missing -> one tick -> the reason is
-//     logged as `unreadable-output` and the lead takes the stopped step -> the lead retries -> the
-//     sprint returns to proposing and its step is filed again.
-// @lane: integration
-// @dependency: daemon, board, sprint flow, RecordingChannel
 #[test]
 fn unreadable_sprint_output_is_logged_and_the_lead_runs_the_step_again() {
     use ovenspring_core::item::Status;
@@ -1459,9 +1297,6 @@ fn unreadable_sprint_output_is_logged_and_the_lead_runs_the_step_again() {
     );
 }
 
-// Behavior: opening the agreements pull request fails once (GitHub unreachable) -> the failure is
-//     logged and the sprint keeps applying agreements -> the next poll opens it -> it merges and
-//     the next sprint starts.
 #[test]
 fn an_agreements_pull_request_that_failed_to_open_is_opened_on_a_later_poll() {
     let env = Env::new();
@@ -1568,20 +1403,6 @@ fn agreements_failing_their_check() -> (
     (env, d, gh, fixture, channel, fixed)
 }
 
-// AC: docs/design/factory-core-design.md § Acceptance Criteria > Observation, exceptions and
-//     recovery: "If the agreements pull request's checks fail, then the system shall file
-//     `exception` for the lead on the sprint (AC-062)"; "When an owner approves M-09 ... or when an
-//     owner presses Resolved, it shall clear the stop, read the current state and run the stopped
-//     operation again (AC-064)". § Commits: "Every commit the factory creates, including ... the
-//     agreements commit, is authored and committed as the configured GitHub token's account";
-//     every factory Git command that talks to `origin` "authenticates with the same token".
-// Behavior: the review is approved and the agreements pull request is opened, its commit made as
-//     the token's account and pushed with the token to an `origin` that refuses any other
-//     credential -> its required check fails in a way no agent can fix -> the sprint stops and the
-//     lead's `exception` proposes a recovery (M-09) -> the owner fixes the check and presses
-//     Resolved -> the factory merges the agreements and the next sprint starts.
-// @lane: integration
-// @dependency: daemon, sprint flow, gate, owner channel, fake agent, FakeGitHub, GitHttp fixture
 #[test]
 fn a_failed_check_on_the_agreements_reaches_the_lead_and_the_next_sprint_starts_once_resolved() {
     let (env, mut d, gh, fixture, channel, fixed) = agreements_failing_their_check();
@@ -1658,14 +1479,6 @@ fn a_failed_check_on_the_agreements_reaches_the_lead_and_the_next_sprint_starts_
     );
 }
 
-// AC: "When an owner approves M-09, the system shall run the copied procedure" (AC-064) —
-//     docs/design/factory-core-design.md § Acceptance Criteria > Observation, exceptions and
-//     recovery.
-// Behavior: the lead proposes a recovery for the stopped sprint -> `origin` cannot be fetched when
-//     the owner approves it -> the procedure still runs, in the base worktree as it is, instead of
-//     the approval being recorded and the procedure never started.
-// @lane: integration
-// @dependency: daemon, sprint flow, owner channel, recovery
 #[test]
 fn an_approved_sprint_recovery_runs_even_when_origin_cannot_be_fetched() {
     let (env, mut d, _gh, _fixture, channel, _fixed) = agreements_failing_their_check();
@@ -1705,16 +1518,6 @@ fn recovery_sprint(env: &Env) -> String {
         .unwrap()
 }
 
-// AC: "While `[app]` has neither `start` nor `nothing_to_run`, the daemon files one `run-commands`
-//     item for the lead in the base branch's worktree ... For commands, the daemon starts the
-//     product once in that worktree ... and records `{started: {port, seconds}}` or `{failed:
-//     {output}}`. Nothing is written to `[app]` by the daemon ... No sprint begins while `[app]` is
-//     unsettled." — docs/design/factory-core-design.md § Worktrees and apps (PRD AC-066).
-// Behavior: `[app]` unsettled, a goal and an open issue -> the lead answers with commands -> the
-//     factory starts the product once and records that it answered -> no sprint was proposed and
-//     `[app]` is unchanged.
-// @lane: integration
-// @dependency: daemon, launcher, fake agents, the product started from the base worktree
 #[test]
 fn how_the_product_runs_is_found_and_started_once_before_any_sprint() {
     let env = Env::new();
@@ -1770,11 +1573,6 @@ fn how_the_product_runs_is_found_and_started_once_before_any_sprint() {
     );
 }
 
-// Behavior: the daemon stopped while it was starting the product with the lead's commands (an
-//     answer is recorded, its start is not) -> a new daemon starts it once and records how it
-//     ended.
-// @lane: integration
-// @dependency: daemon, the product started from the base worktree
 #[test]
 fn a_start_check_the_daemon_stopped_during_runs_again_on_the_next_start() {
     let env = Env::new();

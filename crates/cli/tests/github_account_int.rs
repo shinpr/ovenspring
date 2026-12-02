@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: the GitHub account the factory's own Git commands act as: commit identity, the token a
+//! The GitHub account the factory's own Git commands act as: commit identity, the token a
 //! push and its reads authenticate with, and the `origin` they may reach.
 //!
 //! GitHub's Git endpoint is `support::git_http`, which demands the test token. Owner Git settings

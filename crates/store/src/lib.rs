@@ -211,12 +211,9 @@ impl Store {
         self.root.join("worktrees").join(name)
     }
 
-    /// The PRD at `path` (relative to the issue's worktree), open for reading, refused unless it is
-    /// an existing file under the worktree's `docs/prd/` once links are followed. The prefix is the
-    /// canonical worktree joined with the literal `docs/prd`, so a `docs/prd` that is itself a link
-    /// out of the worktree refuses every file through it. An agent can change the worktree at any
-    /// moment, so the resolved path, which holds no link, is opened following none: the open file
-    /// is the one that was checked to be there.
+    /// Open a PRD beneath the worktree's literal docs/prd directory. After resolving
+    /// links, open without following any: an agent can swap a path component between
+    /// validation and open.
     pub fn open_prd(&self, issue: &str, path: &str) -> Result<File, StoreError> {
         let refused = || {
             StoreError::Refused(format!(
@@ -581,9 +578,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), StoreError> {
 mod tests {
     use super::open_without_links;
 
-    // Security review S001: a file or folder can be swapped for a link after its path was resolved.
-    // Behavior: the resolved path's file, or a folder on the way to it, is now a link to outside
-    //     -> nothing is opened; the same path with neither swapped -> its file is.
+    // A file or folder can be swapped for a link after its path was resolved.
     #[cfg(unix)]
     #[test]
     fn a_link_put_on_a_resolved_path_is_not_followed() {

@@ -232,8 +232,6 @@ fn linear_errors_are_reported_and_its_rate_limit_is_transient() {
     assert!(err.contains("Team not found"), "{err}");
 }
 
-// Behavior: Linear answers an unknown team key with no team -> the team check names the key, so a
-//     mistyped key is not taken for an empty backlog.
 #[test]
 fn linear_names_a_team_key_it_does_not_know() {
     let t = Recorded::new().on_body(

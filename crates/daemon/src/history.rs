@@ -280,11 +280,8 @@ struct Raised {
     line: FindingLine,
 }
 
-/// Findings with their dispositions: each review's findings as its source reports them, settled
-/// by the judgment the daemon recorded as answering them. A comment on the pull request becomes a
-/// finding when the executor first answers it; a later judgment of what a check maintained of it
-/// leaves that answer, which its reply gave. Only an output the factory accepted counts: a failed
-/// or blocked item's findings and judgments were never acted on.
+/// Only accepted outputs contribute to history. PR comments retain their first answer,
+/// which is the one posted in the reply thread.
 fn findings(
     items: &[(String, Item)],
     comments: &[Value],
@@ -377,8 +374,8 @@ fn findings(
     out.into_iter().map(|r| r.line).collect()
 }
 
-/// For a judgment an earlier version saved without what it answered. Only `judge`'s checks could
-/// have raised it, and each receiver's checks share one count of rounds.
+/// Older records lack source paths. Resolve an unnamed finding only when its ID is
+/// unique in the receiving agent's latest matching round.
 fn unrecorded_line(out: &[Raised], id: &str, named: Option<Review>, judge: Step) -> Option<usize> {
     let handed = |r: &Raised| {
         r.id == id
@@ -1350,8 +1347,6 @@ mod tests {
         assert_eq!(judging(&unreported), None);
     }
 
-    // Behavior: a judgment the factory rejected (its item failed) settles no comment; the
-    //     accepted retry's judgment is the one the issue page shows.
     #[test]
     fn a_comment_reads_as_the_accepted_judgment_not_a_rejected_attempt() {
         use ovenspring_core::item::Front;
@@ -1434,8 +1429,6 @@ mod tests {
         (name, Item { front, body })
     }
 
-    /// A PRD review's F001 is left unanswered; code reviews 1 and 2 raise F001, review 2 also
-    /// F002; after the round's judgment a design review raises F002 and its author declines it.
     fn checks_sharing_ids(dir: &Path, round_answers: &Value) -> Vec<(String, Item)> {
         let code_review = |unit: usize, findings: Value| {
             finished(

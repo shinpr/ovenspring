@@ -981,8 +981,6 @@ fn owner_reply(ts: &str, thread: &str) -> Raw {
     }
 }
 
-// Behavior: a preparation notice about ACME-130 is posted with its origin -> a channel started
-//     afresh reads a reply under it -> the reply carries the notice's text, kind and origin.
 #[test]
 fn a_notice_open_to_discussion_carries_its_origin_which_a_reply_reads_back_after_a_restart() {
     let preparation = Notice {
@@ -1054,9 +1052,6 @@ fn a_notice_open_to_discussion_carries_its_origin_which_a_reply_reads_back_after
     );
 }
 
-// Behavior: replies under this bot's error notice, under another bot's message that carries a
-//     factory origin, and under a person's message -> only the bot's own message is a factory root,
-//     and the error notice has no origin to discuss.
 #[test]
 fn only_this_bots_own_message_is_a_factory_root_and_an_operational_notice_has_no_origin() {
     let origin_payload = json!({"event_type": "ovenspring_notice", "event_payload": {
@@ -1286,9 +1281,6 @@ fn setup_check_confirms_both_tokens_the_channel_and_the_owner() {
     );
 }
 
-// Behavior: the factory was not running from ts 100 -> on connecting, the channel's history and the
-//     threads with replies after it are read -> the owner's reply in an old decision's thread and a
-//     new message reach the daemon in order; the factory's own messages and anything older do not.
 #[test]
 fn what_arrived_while_no_connection_was_open_is_read_when_one_opens() {
     let history = json!({"ok": true, "messages": [
@@ -1398,8 +1390,6 @@ fn calls(t: &Recorded) -> Vec<String> {
         .collect()
 }
 
-// Behavior: two files -> each is uploaded to its own address, then one share lists both files'
-//     IDs with their titles in the thread.
 #[test]
 fn every_attached_file_is_uploaded_then_all_are_shared_in_one_call() {
     let t = two_uploads();

@@ -1,13 +1,6 @@
-//! Probes P1 and P2 (factory-core-design, Early Verification Point) against the real agent CLIs.
-//! They spend tokens, so they are ignored by default:
-//!   cargo test -p ovenspring-agents --test probe_cli -- --ignored --nocapture --test-threads 1
-//! Set OVENSPRING_PROBE_CLIS to a comma list (claude,codex,opencode) and OVENSPRING_PROBE_MODES
-//! (auto,bypass).
-//!
-//! P2 for skills: the work directory holds a repository skill the role selects and two it does
-//! not, and the factory's skills are written in as a launch writes them. The launch must show the
-//! factory's and the selected skill and neither unselected one, and `git status` must list none of
-//! the factory's skills.
+//! Manual checks against installed agent CLIs. Each launch spends tokens.
+//! Run with `cargo test -p ovenspring-agents --test probe_cli -- --ignored --nocapture --test-threads 1`.
+//! Select CLIs with OVENSPRING_PROBE_CLIS and permission modes with OVENSPRING_PROBE_MODES.
 
 #![cfg_attr(
     test,
@@ -138,7 +131,6 @@ fn repository_skills(work: &Path) {
     );
 }
 
-/// P2 for skills, judged from everything the launch printed.
 fn assert_skills(cli: Cli, permissions: Permissions, work: &Path, stdout: &str) {
     let status = git(work, &["status", "--porcelain", "--untracked-files=all"]);
     assert!(

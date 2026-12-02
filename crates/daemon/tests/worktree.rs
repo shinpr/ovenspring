@@ -65,9 +65,6 @@ fn repo(dir: &Path) -> std::path::PathBuf {
     repo
 }
 
-// Behavior: the state directory that held the worktrees is moved aside (or deleted) while git
-//     still has them registered -> the next launch creates them again at the same paths.
-// @lane: integration
 #[test]
 fn worktrees_of_a_state_directory_moved_aside_are_created_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -103,10 +100,6 @@ fn registered(repo: &Path) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-// Behavior: a state directory whose path holds a newline; two issues' checkouts are moved off
-//     their paths while git still registers both -> only the named checkout's registration goes
-//     (the other stale one stays), and its branch can then be deleted.
-// @lane: integration
 #[test]
 fn a_moved_checkout_is_unregistered_alone_under_a_state_path_with_a_newline() {
     let dir = tempfile::tempdir().unwrap();
@@ -128,8 +121,6 @@ fn a_moved_checkout_is_unregistered_alone_under_a_state_path_with_a_newline() {
     git(&repo, &["branch", "-D", "ovenspring/GH-1"]);
 }
 
-// Behavior: a name git does not register (a plain directory, or nothing) -> nothing changes.
-// @lane: integration
 #[test]
 fn unregistering_a_checkout_git_does_not_know_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,9 +157,6 @@ fn commit_in(dir: &Path, message: &str) {
     );
 }
 
-// Behavior: a branch judged at one tip gets a commit before its deletion -> it is kept, at the new
-//     commit, and the deletion is an error; judged at the tip it still has -> it is deleted.
-// @lane: integration
 #[test]
 fn a_branch_is_deleted_only_while_it_points_at_the_tip_it_was_judged_at() {
     let dir = tempfile::tempdir().unwrap();
@@ -189,9 +177,6 @@ fn a_branch_is_deleted_only_while_it_points_at_the_tip_it_was_judged_at() {
     assert_eq!(branch_tip(&repo, "GH-4"), None);
 }
 
-// Behavior: the branch is checked out in a worktree still registered -> it is kept, and the
-//     deletion is an error.
-// @lane: integration
 #[test]
 fn a_branch_another_worktree_has_checked_out_is_kept() {
     let dir = tempfile::tempdir().unwrap();

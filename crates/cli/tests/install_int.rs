@@ -1,5 +1,4 @@
-//! @lane: integration
-//! Area: installing and updating with `install.sh` against a release, served by a local HTTP server
+//! Installing and updating with `install.sh` against a release, served by a local HTTP server
 //! the way GitHub Releases serves one.
 
 #![cfg_attr(
@@ -126,20 +125,6 @@ fn installed_version(home: &Path) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-// AC: docs/design/distribution-design.md § Acceptance Criteria: "When the owner runs the install
-//     script on macOS or Linux, the system shall place one executable on the PATH and nothing
-//     else; running it again shall replace the executable with the latest release (AC-001,
-//     AC-004)"; § Non-Functional Requirements, Integrity: "the install script verifies a downloaded
-//     archive against the release's published checksum before it replaces the installed
-//     executable"; § Error Handling: "Release download fails or checksum mismatch ... Keep the
-//     current executable".
-//     Integration Verification Point: "The install script with a corrupted archive keeps the
-//     installed executable."
-// Behavior: release 0.1.0 published -> install.sh installs it -> release 0.2.0 published ->
-//     install.sh replaces it -> the archive is corrupted after its checksum was published ->
-//     install.sh refuses it.
-// @lane: integration
-// @dependency: install.sh, curl, tar, the system checksum tool
 #[test]
 fn install_places_one_verified_executable_and_a_corrupted_archive_changes_nothing() {
     let root = tempfile::tempdir().unwrap();

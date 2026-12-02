@@ -980,12 +980,8 @@ impl Daemon {
         self.apply(key, Fact::OwnerHeld)
     }
 
-    /// Starts the issue's app from its worktree and replies in the pressed message's thread with
-    /// its address. The start runs on its own thread so the factory keeps working while
-    /// the app sets up; previews start one at a time, so a second press finds the first app.
-    /// An ended issue's checkout is released, so there is nothing to start. The worker checks
-    /// the stage again once it holds the lock the release also takes, so a press accepted before
-    /// the ending starts nothing after it.
+    /// Preview starts share a lock with checkout cleanup. Recheck the issue under that lock
+    /// because it may have ended while the owner's request was waiting.
     fn preview(&self, key: &str, user: &str, at: MessageRef) -> Result<(), DaemonError> {
         if !self.is_owner(user) {
             return self.refuse_press(user, key);

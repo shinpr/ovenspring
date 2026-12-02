@@ -3274,8 +3274,6 @@ mod tests {
         assert_eq!(names(&actions), ["implement"]);
     }
 
-    // AC: GH-41 (replacement-work-plan design AC-1, AC-2): a new task list starts at its first
-    //     task, whatever the previous list left to redo, and an empty one goes to quality.
     #[test]
     fn a_new_task_list_starts_at_its_first_task_or_goes_to_quality_when_empty() {
         for (tasks, first) in [
@@ -3342,9 +3340,6 @@ mod tests {
         assert_eq!((s.tasks, s.task), (planned_tasks(1), 0));
     }
 
-    // AC: GH-41 (replacement-work-plan design AC-10, round side): a round's Design Doc correction
-    //     whose design sync the lead sends back with `redesign` returns to the round's rechecks
-    //     after the design commit, not to a new plan.
     #[test]
     fn a_rounds_design_sync_redesigned_by_the_lead_returns_to_the_rechecks_without_a_new_plan() {
         let state = IssueState {
@@ -3697,9 +3692,6 @@ mod tests {
         );
     }
 
-    // AC: GH-52 (correction-under-way design AC4): the round's corrected Design Doc passes its
-    //     design review and design sync before the round's rechecks, also when the lead sends a
-    //     blocked design review back to the author.
     #[test]
     fn a_round_design_review_blocked_on_its_first_run_reviews_the_redesign_before_the_rechecks() {
         let state = IssueState {
@@ -4623,8 +4615,6 @@ mod tests {
         );
     }
 
-    // Behavior: the design's author fails on its check's findings during a round's correction, with
-    //     a refused commit -> the lead rescopes the issue -> none of them is carried on.
     #[test]
     fn a_rescope_carries_on_no_correction_under_way() {
         let s = IssueState {
@@ -4656,8 +4646,6 @@ mod tests {
         assert_eq!((n.round, n.review_round), (Round::default(), 0));
     }
 
-    // Behavior: a review round is correcting findings and a refused commit is being corrected ->
-    //     the owner's words revise the plan -> the planner starts over, with neither carried on.
     #[test]
     fn an_owner_revision_starts_the_chosen_author_over_without_the_correction_under_way() {
         let mut s = at(Stage::Reviewing);
@@ -4682,8 +4670,6 @@ mod tests {
         );
     }
 
-    // Behavior: a small issue waits for the owner's merge -> the owner's words revise its
-    //     implementation -> the implementation runs again with no task file.
     #[test]
     fn an_owner_revision_of_a_small_issue_at_the_merge_wait_runs_its_implementation_again() {
         let mut s = at(Stage::ReadyForOwner);
@@ -4701,10 +4687,6 @@ mod tests {
         assert_eq!(n.stage, running("implement"));
     }
 
-    // Behavior: an issue not started, held, ended, or with the lead or the owner for another cause
-    //     -> the owner's words revise its design -> nothing moves; a medium issue waiting for CI
-    //     -> the owner's words name its implementation, or a step that writes no document -> nothing
-    //     moves.
     #[test]
     fn an_owner_revision_moves_nothing_without_revisable_work_or_its_author() {
         let cause = || Cause::Step {
@@ -5078,9 +5060,6 @@ mod tests {
             .collect()
     }
 
-    // AC: GH-58 Early Verification Point, AC3 (route), AC6: a correction that applies a change a
-    //     person requested is checked once; the judgment of what the check maintained goes to the
-    //     quality run and the push, with no second check and no test review.
     #[test]
     fn an_applied_change_request_is_checked_once_and_its_gap_correction_goes_to_the_push() {
         let s = drive(
@@ -5109,8 +5088,6 @@ mod tests {
         );
     }
 
-    // AC: GH-58 AC3 (route): a gap correction that applies what remains goes to the quality run,
-    //     not to a second check.
     #[test]
     fn a_gap_correction_that_applies_what_remains_goes_to_quality_without_a_second_check() {
         drive(
@@ -5135,8 +5112,6 @@ mod tests {
         );
     }
 
-    // AC: GH-58 AC2: a check that resolves every applied finding goes on to the quality run and
-    //     the push.
     #[test]
     fn a_change_request_check_that_resolves_every_finding_goes_to_quality_and_the_push() {
         drive(
@@ -5165,8 +5140,6 @@ mod tests {
         );
     }
 
-    // Behavior: a kind of change a person reviews that the change-request check names joins what
-    //     the design declared, so the merge of the corrected commit waits for the owner.
     #[test]
     fn a_kind_a_person_reviews_the_change_request_check_names_joins_what_the_design_declared() {
         let mut start = at(Stage::WaitingReview);
@@ -5197,8 +5170,6 @@ mod tests {
         );
     }
 
-    // AC: GH-58 AC4 (route): a check that is blocked or cannot finish goes to the lead, and its
-    //     retry runs the same check again instead of the review round's rechecks.
     #[test]
     fn a_failed_change_request_check_goes_to_the_lead_and_its_retry_runs_the_check_again() {
         let filed = drive(
@@ -5240,8 +5211,6 @@ mod tests {
         }
     }
 
-    // AC: GH-58 AC5, AC8: only an applied change-request finding files the check; a batch that
-    //     applies only ordinary comments goes to quality, and one that applies nothing is answered.
     #[test]
     fn a_batch_that_applies_no_change_request_keeps_the_comment_route() {
         let mixed = || comments_arrived(&["review-301"]);
@@ -5291,9 +5260,6 @@ mod tests {
         );
     }
 
-    // AC: GH-58 AC8: a mixed batch's judgment leads to the check or to the quality run by what is
-    //     applied, and its Next line promises neither; during the check it names the quality run
-    //     and the push, in the Merge phase.
     #[test]
     fn the_next_line_of_a_mixed_batch_holds_whichever_comment_is_applied() {
         use crate::phase::{Following, Phase, Upcoming};
@@ -5334,8 +5300,6 @@ mod tests {
         );
     }
 
-    // AC: GH-58 AC10: an issue saved mid-correction of comments by the previous version, which
-    //     wrote no check, finishes on today's route; a record without a check omits the field.
     #[test]
     fn a_comment_correction_saved_by_the_previous_version_goes_to_quality_without_a_check() {
         let saved = json!({
@@ -5536,7 +5500,6 @@ mod tests {
         next(&s, fact, escalation_at(3)).0
     }
 
-    // AC: GH-88 (PRD AC-085): nothing the lead returns moves a held send-back.
     #[test]
     fn every_lead_action_becomes_the_question_while_the_owners_answer_is_awaited() {
         let s = IssueState {
@@ -5566,9 +5529,6 @@ mod tests {
         }
     }
 
-    // AC: GH-88 (PRD AC-086): the answer restarts every count, and the retry that follows it runs
-    //     the held step with what was sent back, without being counted: the next two send-backs
-    //     of the same work run, and the third is held.
     #[test]
     fn the_retry_after_the_answer_runs_the_held_step_uncounted_and_the_third_later_return_is_held()
     {
@@ -5611,8 +5571,6 @@ mod tests {
         }
     }
 
-    // AC: GH-88 (PRD AC-084, AC-085): each kind of result that sends work back adds one to its
-    //     work's count, and at 3 the third is held with only the lead filed.
     #[test]
     fn the_result_that_reaches_escalation_is_held_and_every_earlier_one_runs_its_step() {
         for (before, fact, held, work, ended) in results_that_send_work_back() {
@@ -5641,7 +5599,6 @@ mod tests {
         }
     }
 
-    // AC: GH-88 (PRD AC-084): corrections people ask for are not counted.
     #[test]
     fn a_batch_of_peoples_comments_only_is_neither_counted_nor_held() {
         let (s, actions) = next(
@@ -5653,9 +5610,6 @@ mod tests {
         assert_eq!(s.send_backs, SendBacks::default());
     }
 
-    // AC: GH-88 (PRD AC-084, AC-085): the lead's retry counts for the work of the step it runs
-    //     again, replan for the plan and redesign for the design; the one that reaches the number
-    //     is not applied.
     #[test]
     fn the_leads_send_back_counts_for_its_work_and_the_one_that_reaches_escalation_is_not_applied()
     {
@@ -5719,7 +5673,6 @@ mod tests {
         );
     }
 
-    // AC: GH-88 (PRD AC-084): running a stopped daemon operation again sends no work back.
     #[test]
     fn a_retry_of_a_stopped_operation_is_neither_counted_nor_held() {
         let s = at(Stage::Exception {
@@ -5735,7 +5688,6 @@ mod tests {
         );
     }
 
-    // AC: GH-88 (PRD AC-084): corrections the owner asks for are not counted.
     #[test]
     fn a_rescope_is_neither_counted_nor_held() {
         let s = at(Stage::Exception {
@@ -5751,8 +5703,6 @@ mod tests {
         );
     }
 
-    // AC: GH-88 (PRD AC-086): after the answer about a held lead action, the lead chooses again
-    //     from the same cause, and its redesign is carried out without being counted.
     #[test]
     fn a_redesign_after_the_answer_to_a_held_lead_action_is_carried_out_without_being_counted() {
         let failed = IssueState {
@@ -5782,8 +5732,6 @@ mod tests {
         );
     }
 
-    // AC: GH-88 (PRD AC-084, AC-086): only the answer to an escalation restarts the counts; what
-    //     the lead does on any answer follows the owner's words and is not counted.
     #[test]
     fn an_answer_to_the_leads_own_question_keeps_the_counts_and_its_next_action_is_not_counted() {
         let counts = send_backs(&[(Document::Design, 2)], &[(0, 1)], 1);
@@ -5806,8 +5754,6 @@ mod tests {
         assert_eq!((s.send_backs, s.owners_word), (counts, OwnersWord::None));
     }
 
-    // AC: GH-88 (PRD AC-084): no replan or redesign restarts a count; a new task list restarts
-    //     only the tasks'.
     #[test]
     fn a_replan_and_a_redesign_keep_the_counts_and_a_new_task_list_clears_only_the_tasks() {
         let s = IssueState {
@@ -5841,8 +5787,6 @@ mod tests {
         }
     }
 
-    // AC: GH-88 (PRD AC-087): the CI fix limit keeps its own count and its way to the lead; when
-    //     Escalation is reached too, the owner is asked.
     #[test]
     fn a_ci_failure_past_its_limit_goes_to_the_lead_and_is_escalated_only_when_it_reaches_both() {
         let limits = |escalation| Limits {
@@ -5886,7 +5830,6 @@ mod tests {
         assert_eq!((s.fix_ci_round, s.send_backs), (1, SendBacks::default()));
     }
 
-    // AC: GH-88 (PRD AC-039): the counts and the wait are saved with the issue.
     #[test]
     fn the_counts_the_hold_and_the_answer_are_written_and_read_back() {
         let words = [

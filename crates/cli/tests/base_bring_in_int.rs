@@ -1,35 +1,4 @@
-//! @lane: integration
-//! Area: when the base is brought into an issue or agreements branch, and which base (GH-83, AC-082).
-//!
-//! Governing sources: `docs/prd/merge-gate-prd.md` AC-082 and AC-026;
-//! `docs/design/base-bring-in-design.md` § Acceptance Criteria, § Test Boundaries > Integration
-//! Verification Points.
-//!
-//! Shared proof contract for every test here:
-//! - Production composition: `support::daemon(..)` with `support::services(..)`, driven by
-//!   `run_until` / `tick` (gate, flow, `Daemon::push`, `Daemon::merge`, restart reconciliation in
-//!   `Stage::Pushing`, the agreements gate in `poll_agreements_pr`).
-//! - Real: git, the bare `env.origin` repository, worktrees, the store and issue records. Pushed
-//!   heads and merge calls are asserted against the real origin (`git merge-base --is-ancestor`,
-//!   `FakeGitHub::calls()` `merge <pr> <sha>`).
-//! - Substitutes: `FakeGitHub` for GitHub, fake agent scripts for agents. `FakeGitHub` gains (design
-//!   § Integration Verification Points): an up-to-date mode, off by default, in which `standing`
-//!   reports `MergeState::Behind` for a head that does not contain its pull request's target head
-//!   and `merge` refuses such a head; a way to change a pull request's target branch; and
-//!   `open_pull_for_branch`, which answers only an open pull request. A test may still force
-//!   `standing` to `Blocked` or `Behind` for one head.
-//!
-//! Kept elsewhere as existing proof (unchanged expectations):
-//! - `outside_change_int.rs` `a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges`:
-//!   the opening push brings in the configured base, and a conflict there files `merge-base`.
-//! - `outside_change_int.rs` `a_persons_commit_pushed_while_the_issue_waits_is_judged_by_the_gate_and_merged`
-//!   and `a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree`: a person's commit is
-//!   carried (AC-063).
-//!
-//! Proved below the integration lane (owned by the plan's unit and contract tasks, not here):
-//! `github_contract.rs` (`"BEHIND"` -> `MergeState::Behind`; branch lookup sends `state=open`),
-//! `gate.rs` decision rows (including `Behind` with checks pending -> `Return::Push`), `flow.rs`
-//! `base_due` transitions and the saved default.
+//! The daemon pushes to a bare origin so tests can check the ancestry of the head offered for merge.
 
 #![cfg_attr(
     test,
@@ -217,21 +186,6 @@ fn seed_pushing(env: &Env, pr: Option<u64>) {
     store.write_record("issues/ACME-123.json", &record).unwrap();
 }
 
-// 1. Riskiest premise; run first (design § Early Verification Point).
-// AC: AC-082 "When another pull request merges and GitHub still reports a waiting pull request
-//     mergeable and allowed, the system shall merge that pull request's existing head without
-//     pushing it again, so CI and review are not asked again and an owner approval given on that
-//     head is used."
-// Behavior: up-to-date mode off; ACME-123 and ACME-124 reach the gate on one `develop` head
-//     (checks held pending until both are in `Ci`, as the superseded test does); ACME-123's checks
-//     stay pending while ACME-124, which changes a held category, reaches the owner -> the owner
-//     approves ACME-124's head while GitHub blocks it for another reason -> ACME-123 merges,
-//     moving `develop` -> GitHub stops blocking -> ACME-124 merges with the head it pushed, on the
-//     approval given before `develop` moved.
-// Assert: exactly one `pushed` event for ACME-124; exactly one owner merge-approval decision for
-//     ACME-124; its merge call is `merge <pr> <the sha of its only push>`; that sha does not
-//     contain ACME-123's merge commit; `merge-base` was never filed for ACME-124.
-// @dependency: daemon, gate, flow, store, owner channel (RecordingChannel), fake agent, FakeGitHub (mode off)
 #[test]
 fn a_waiting_pull_request_github_still_allows_merges_its_existing_head_after_another_merges() {
     let env = Env::new();
@@ -334,21 +288,6 @@ fn a_waiting_pull_request_github_still_allows_merges_its_existing_head_after_ano
     assert!(!filed_steps(&env, "ACME-124").contains(&"merge-base".to_owned()));
 }
 
-// 2.
-// AC: AC-082 "If GitHub refuses the merge call, then the system shall not merge, and the gate
-//     shall decide again from GitHub's next report"; "When the merge gate finds that GitHub
-//     reports the pull request ... out of date (`mergeStateStatus = BEHIND`), the system shall
-//     return the issue to push, and that push shall bring in the branch the pull request targets";
-//     AC-026 (only the exact checked commit merges).
-// Behavior: up-to-date mode on; ACME-123 passes the gate -> a commit lands on `develop` after the
-//     gate's look and before the merge call -> the merge call is refused (`merge-refused` event) ->
-//     GitHub's next reports are forced `Blocked`: the issue waits and nothing is pushed -> the
-//     next poll reads `Behind` -> the push brings in `origin/develop` -> CI -> merge.
-// Assert: two merge calls, the first refused and the second of a head that contains the hotfix
-//     commit; a `merge-refused` event precedes the second `pushed` event; `develop` holds
-//     ACME-123's merge.
-// @dependency: daemon, gate, flow, fake agent, FakeGitHub (mode on, a hook that pushes to the base
-//     before the merge call)
 #[test]
 fn a_merge_github_refuses_for_an_out_of_date_head_returns_the_issue_to_bring_in_the_base() {
     let env = Env::new();
@@ -421,18 +360,6 @@ fn a_merge_github_refuses_for_an_out_of_date_head_returns_the_issue_to_bring_in_
     );
 }
 
-// 3.
-// AC: AC-082 "When the merge gate finds that GitHub reports the pull request conflicting with its
-//     target (`mergeable = false`) ..., the system shall return the issue to push ...; if bringing
-//     it in conflicts, then it shall file `merge-base` naming that branch and the issue branch."
-// Behavior: ACME-123's pull request is open and waiting -> a person pushes to `develop` a commit
-//     that edits the same lines as ACME-123 -> FakeGitHub reports `mergeable = false` -> the gate
-//     returns the issue to push -> the push conflicts -> `merge-base` runs (fake agent merges both
-//     refs it is asked for) -> push -> CI -> merge.
-// Assert: `merge-base` filed exactly once; its request text names `origin/ovenspring/ACME-123`
-//     and `origin/develop`; the merged head contains the person's `develop` commit.
-// @dependency: daemon, gate, flow, issues (MergeBase request), fake agent, FakeGitHub (mergeable
-//     computed by merge-tree, as today)
 #[test]
 fn a_conflict_github_reports_after_the_pull_request_opened_brings_the_base_in_through_merge_base() {
     let env = Env::new();
@@ -482,23 +409,6 @@ fn a_conflict_github_reports_after_the_pull_request_opened_brings_the_base_in_th
     assert!(contains(&env, all[0].rsplit(' ').next().unwrap(), &person));
 }
 
-// 4.
-// AC: AC-082 "When the factory pushes an issue branch whose pull request is open and the gate has
-//     not asked for the base (after a CI fix, a review or comment correction, a conflict
-//     resolution, or a refused push), the system shall bring only the branch's head on `origin`
-//     ...; if that conflicts, then it shall file `merge-base` naming only `origin/<branch>`."
-//     Consolidation: this conflicting case also proves the non-conflicting rule (no base on a
-//     correction push, a person's commit carried); the head-only fast path is also exercised by
-//     tests 1 and 5.
-// Behavior: ACME-123 waits for review -> a comment goes to the executor (`review-response` held
-//     with `wait`, as `a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree` does) ->
-//     meanwhile a non-conflicting commit lands on `develop` and a person pushes to the issue branch
-//     a commit that edits the same lines as the correction -> the push conflicts -> `merge-base`
-//     is filed -> the fake agent resolves it -> push.
-// Assert: the `merge-base` request names `origin/ovenspring/ACME-123` and does not name
-//     `origin/develop`; the next pushed head contains the person's commit and does not contain the
-//     `develop` commit.
-// @dependency: daemon, launcher, flow, issues (MergeBase request), fake agent, FakeGitHub
 #[test]
 fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_only_the_branch() {
     let env = Env::new();
@@ -577,17 +487,6 @@ fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_o
     assert!(!contains(&env, head, &base));
 }
 
-// 5a.
-// AC: AC-082 "When the factory pushes an issue branch after an earlier push opened its pull
-//     request but stopped before the issue record saved the pull request's number ..., the system
-//     shall find that open pull request and bring in only the branch's head on `origin`."
-// Behavior: seeded state (as `resilience_int.rs` seeds records): the issue branch is on origin, an
-//     open pull request for it exists (`FakeGitHub::add_pull`), the issue record is in
-//     `Stage::Pushing` with `flow.pr = None`, and `develop` has a commit the branch lacks -> the
-//     daemon starts and restart reconciliation pushes.
-// Assert: no `open_pull` call; the record's `flow.pr` is the seeded pull request's number; the
-//     pushed head does not contain the `develop` commit.
-// @dependency: daemon (restart reconciliation in `Stage::Pushing`), store, FakeGitHub
 #[test]
 fn a_push_that_finds_its_pull_request_already_open_records_it_and_brings_in_no_base() {
     let env = Env::new();
@@ -605,17 +504,6 @@ fn a_push_that_finds_its_pull_request_already_open_records_it_and_brings_in_no_b
     assert!(!contains(&env, &pushed(&env, "ACME-123")[0], &base));
 }
 
-// 5b.
-// AC: same as 5a, "(including the replacement after `PullClosed`)"; design I003.
-// Behavior: ACME-123's pull request is closed -> the lead retries -> the push opens a replacement
-//     -> the replacement is closed, the first one is reopened and `develop` gets a commit the
-//     branch lacks -> the lead retries -> the push finds the reopened pull request while the
-//     record names the closed replacement. A restart in `pushing` after the lead's retry is 5a's
-//     seeded state: the retry drops the closed number in the same save (`flow.rs` unit test
-//     `a_closed_pull_request_goes_to_the_lead_once_and_retry_opens_another`).
-// Assert: no further `open_pull` call; `flow.pr` becomes the reopened pull request's number; the
-//     pushed head does not contain the `develop` commit.
-// @dependency: daemon (lead's retry of `PullClosed` -> `Daemon::push`), store, FakeGitHub
 #[test]
 fn a_push_whose_recorded_pull_request_is_closed_finds_the_open_one_for_the_branch() {
     let env = Env::new();
@@ -653,16 +541,6 @@ fn a_push_whose_recorded_pull_request_is_closed_finds_the_open_one_for_the_branc
     assert!(!contains(&env, &pushed(&env, "ACME-123")[2], &base));
 }
 
-// 6.
-// AC: AC-082 "When GitHub reports the merge blocked (`mergeStateStatus = BLOCKED`), the system
-//     shall not bring the base in, whether or not the head contains it; the issue waits as blocked
-//     on GitHub"; design I001 (the wait ends when GitHub reports `BEHIND`).
-// Behavior: up-to-date mode off; ACME-123 passes checks and reviews; `develop` has a commit its
-//     head lacks; `standing` is forced to `Blocked` -> several ticks -> `standing` is forced to
-//     `Behind` for the same head -> the issue returns to push.
-// Assert: while `Blocked`: the issue waits blocked on GitHub, no `pushed` event and no merge call
-//     follow. After `Behind`: the next pushed head contains the `develop` commit.
-// @dependency: daemon, gate, flow, fake agent, FakeGitHub (forced standing)
 #[test]
 fn a_blocked_pull_request_waits_without_the_base_until_github_reports_it_out_of_date() {
     let env = Env::new();
@@ -709,16 +587,6 @@ fn a_blocked_pull_request_waits_without_the_base_until_github_reports_it_out_of_
     assert!(contains(&env, &pushed(&env, "ACME-123")[1], &base));
 }
 
-// 7.
-// AC: AC-082 "When the pull request's target on GitHub is not the configured base and GitHub
-//     reports a conflict or `BEHIND`, the system shall bring in the target GitHub names and not
-//     the configured base."
-// Behavior: up-to-date mode on; ACME-123's pull request is open; its target on FakeGitHub is
-//     changed to `release`; `release` gets a commit and `develop` gets a different newer commit ->
-//     the gate reads `Behind` against `release` -> push.
-// Assert: the pushed head contains the `release` commit and does not contain the newer `develop`
-//     commit.
-// @dependency: daemon, gate, flow, fake agent, FakeGitHub (mode on, retargeting)
 #[test]
 fn a_pull_request_retargeted_on_github_brings_in_the_branch_github_names() {
     let env = Env::new();
@@ -753,14 +621,6 @@ fn a_pull_request_retargeted_on_github_brings_in_the_branch_github_names() {
     assert!(!contains(&env, head, &develop));
 }
 
-// AC: AC-082 "When the factory opens the working agreements' pull request, the system shall bring
-//     the configured base into its branch before pushing".
-// Behavior: the agreements worktree was made from `develop` before `develop` got a commit; the
-//     sprint applies the review's agreement with no pull request, and the branch is not on origin
-//     -> the daemon opens the agreements pull request.
-// Assert: one `open_pull` call; the agreements branch on origin contains the `develop` commit its
-//     worktree lacked.
-// @dependency: daemon (sprint flow, `open_agreements_pr`, `push_agreements`), store, FakeGitHub
 #[test]
 fn an_agreements_opening_brings_in_the_configured_base() {
     let env = Env::new();
@@ -786,14 +646,6 @@ fn an_agreements_opening_brings_in_the_configured_base() {
     assert!(contains(&env, &head, &base));
 }
 
-// AC: AC-082 retargeting with AC-014 and AC-028: what the owner approves before the factory merges
-//     is judged on what merging into the target GitHub names changes.
-// Behavior: `develop` has an agent-instructions commit that `release` lacks; ACME-123 starts from
-//     `develop` with an ordinary change and its pull request targets `develop`; while its checks
-//     are pending, its target on FakeGitHub is changed to `release` -> checks pass -> the gate.
-// Assert: the issue is held for the owner with an approval request naming the factory's
-//     configuration, and no merge call is made.
-// @dependency: daemon, gate, owner approval, FakeGitHub (retargeting)
 #[test]
 fn a_pull_request_retargeted_on_github_is_held_for_what_merging_into_that_target_changes() {
     let env = Env::new();
@@ -833,18 +685,6 @@ fn a_pull_request_retargeted_on_github_is_held_for_what_merging_into_that_target
     );
 }
 
-// 8.
-// AC: AC-082 "... when a retry finds the agreements branch's pull request already open, it shall
-//     bring in only the branch's head on `origin`"; design I003 (agreements).
-// Behavior: seeded state: an earlier opening committed the review's agreement on the agreements
-//     branch, pushed it and opened its pull request, then stopped before the sprint record saved
-//     it: `ApplyingAgreements` with the review and `agreements_pr: None`; a person then pushes a
-//     commit to the agreements branch, which its worktree lacks, and `develop` gets a commit the
-//     branch lacks -> the daemon retries the opening.
-// Assert: no `open_pull` call; the sprint's `agreements_pr` is the open pull request's number; the
-//     agreements worktree's head is the head on origin (the retry brought the person's commit in
-//     and pushed), which contains the person's commit and does not contain the `develop` commit.
-// @dependency: daemon (sprint flow, `open_agreements_pr`), store, FakeGitHub
 #[test]
 fn an_agreements_retry_that_finds_its_pull_request_open_brings_in_no_base() {
     let env = Env::new();
@@ -873,16 +713,6 @@ fn an_agreements_retry_that_finds_its_pull_request_open_brings_in_no_base() {
     assert!(!contains(&env, &head, &base));
 }
 
-// 9.
-// AC: AC-082 "... when the merge gate returns that [agreements] pull request to push, it shall
-//     bring in the target GitHub names for it."
-// Behavior: up-to-date mode on; seeded `ApplyingAgreements` with `agreements_pr` set to the open
-//     agreements pull request; its target on FakeGitHub is changed to `release`; `release` gets a
-//     commit and `develop` a different newer one -> the agreements gate reads `Behind` against
-//     `release` -> the agreements branch is pushed with `release` brought in -> it merges.
-// Assert: one merge call for the agreements pull request, of a head that contains the `release`
-//     commit and not the `develop` commit.
-// @dependency: daemon (sprint flow, `poll_agreements_pr`, `push_agreements`), gate, store, FakeGitHub (mode on, retargeting)
 #[test]
 fn an_agreements_pull_request_github_reports_out_of_date_brings_in_its_target_and_merges() {
     let env = Env::new();
