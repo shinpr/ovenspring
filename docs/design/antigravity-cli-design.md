@@ -1,8 +1,8 @@
-# Antigravity CLI as a Role's Agent CLI Design Document
+# Antigravity as a Role's Agent CLI Design Document
 
 ## Overview
 
-The owner can choose Antigravity CLI (`agy`) for a role, in Settings or during setup, as they can choose Claude Code, Codex or OpenCode. Its launches use the same prompts and request agy's auto mode, or run in bypass. The guard stops the same commands and paths on agy as on the other CLIs, and the capabilities the product keeps out of every launch (image generation, agy's built-in browser) stay out. The owner's allowed MCP servers reach agy launches. Where the owner selects agy, the factory tells them what agy launches load that it cannot keep out.
+The owner can choose Antigravity (`agy`) for a role, in Settings or during setup, as they can choose Claude Code, Codex or OpenCode. Its launches use the same prompts and request agy's auto mode, or run in bypass. The guard stops the same commands and paths on agy as on the other CLIs, and the capabilities the product keeps out of every launch (image generation, agy's built-in browser) stay out. The owner's allowed MCP servers reach agy launches. Where the owner selects agy, the factory tells them what agy launches load that it cannot keep out.
 
 The design adds a fourth adapter to `crates/agents/src/backend.rs`. agy takes no hook, MCP server or skill switch by flag or `--settings`, but it reads the `.agents/` customization root of every directory added with `--add-dir`. So each agy launch writes its customizations into its own launch directory, in the factory's state directory, and adds that directory. The files are: a `hooks.json` whose `PreToolUse` hook calls the existing `ovenspring hook` binary with that launch's rules; a `skills.json` that excludes the repository's unselected skills; and, when servers are allowed, a plugin holding them.
 
@@ -13,7 +13,7 @@ agy makes the lexicographically first workspace path its working directory. The 
 ### Prerequisite Documents
 
 - `docs/prd/agent-configuration-prd.md`: AC-007, AC-008, AC-009, AC-051, AC-052, AC-054, AC-058, AC-090 and AC-091 govern this change. AC-053 is OpenCode's and is unchanged.
-- `docs/prd/oven-spring-product-wide-prd.md`: Antigravity CLI is one of the agent backends (System context, Dependencies). Security: credentials never enter the repository, logs, downloads or prompts.
+- `docs/prd/oven-spring-product-wide-prd.md`: Antigravity is one of the agent backends (System context, Dependencies). Security: credentials never enter the repository, logs, downloads or prompts.
 - `docs/prd/factory-recovery-prd.md`: AC-037. A provider overload is retried a bounded number of times; any other failure pauses the factory.
 - `docs/prd/install-and-set-up-prd.md`: AC-065. Setup chooses the CLI every role starts on, and AC-091 places agy's notice there too.
 - `docs/adr/ADR-0006-agent-launch-permissions-and-guard.md`: auto mode by default, bypass as one setting, a `PreToolUse` hook calling `ovenspring hook` for the deterministic boundaries, and project-scoped launches. This design applies the same decision to a fourth adapter and delivers the hook through the launch directory's `hooks.json`. The ADR's Decision Details and Architecture Impact are updated to name agy (Implementation Order step 7). The decision itself does not change.
@@ -29,7 +29,7 @@ No project-tier `docs/project-context/external-resources.md` exists. The agy fac
 
 | Resource | Feature-specific identifier | Notes |
 |---|---|---|
-| Antigravity CLI 1.5.22 (installed binary) | `agy --help` flags `-p`, `--output-format stream-json`, `--model`, `--effort`, `--mode`, `--dangerously-skip-permissions`, `--add-dir`, `--conversation`, `--settings` | The command line the adapter builds |
+| Antigravity 1.5.22 (installed binary) | `agy --help` flags `-p`, `--output-format stream-json`, `--model`, `--effort`, `--mode`, `--dangerously-skip-permissions`, `--add-dir`, `--conversation`, `--settings` | The command line the adapter builds |
 | agy bundled docs | `~/.gemini/antigravity-cli/builtin/skills/agy-customizations/docs/{hooks,plugins,mcp_servers,json_configs,skills}.md`; `builtin/skills/migrate-agent-settings/SKILL.md` (plugin MCP variable rules) | Hook I/O contract, plugin layout, `mcp_config.json` schema, `skills.json` exclude |
 | agy docs (web) | https://antigravity.google/docs/cli/headless/, https://antigravity.google/docs/hooks/ (Agent collaboration: `invoke_subagent`), https://antigravity.google/docs/permissions?tab=cli, https://antigravity.google/docs/commands/browser/ | Headless runs, stream events, hooks, permissions, the `/browser` route |
 | `agy changelog` (1.5.22) | `AGY_ERROR` line (canonical status, HTTP or gRPC code, retryability, error ID; exit 3); `finished_reason`; `/browser` subagent and its Chrome DevTools tools; `image-generator` subagent; Auto mode's reads and writes outside the workspace; workspace manifests load only from inside the workspace or repository root | Failure routing, AC-052 scope, workspace links |
@@ -42,8 +42,8 @@ No project-tier `docs/project-context/external-resources.md` exists. The agy fac
 - **Non-Goals**: N/A — covered by PRD `docs/prd/agent-configuration-prd.md` (Future / Out of Scope).
 - **Left open by the owner**: None. The owner settled three points.
   - agy runs use agy's auto mode: "The factory's responsibility is to launch agy with the correct settings for auto mode. How agy behaves from there is agy's responsibility" (`state/sources/answers/GH-120-spec-89.md`, PRD AC-058).
-  - The allowed MCP servers stay on agy: "Antigravity CLI's is one more of the same kind, kept inside its backend" (`state/sources/answers/GH-120-spec-92.md`).
-  - The guard's auto-mode case: "'Auto mode' in AC-090 means the factory's auto setting, which on Antigravity CLI is the launch with --mode auto; what agy does with that request is agy's, not the factory's. The guard check for auto mode is that launch as the factory builds it" (`state/sources/answers/GH-120-spec-93.md`). In the same answer the owner states "The design needs runs to work in the worktree."
+  - The allowed MCP servers stay on agy: "Antigravity's is one more of the same kind, kept inside its backend" (`state/sources/answers/GH-120-spec-92.md`).
+  - The guard's auto-mode case: "'Auto mode' in AC-090 means the factory's auto setting, which on Antigravity is the launch with --mode auto; what agy does with that request is agy's, not the factory's. The guard check for auto mode is that launch as the factory builds it" (`state/sources/answers/GH-120-spec-93.md`). In the same answer the owner states "The design needs runs to work in the worktree."
 
 ### Standards and Assumptions
 
@@ -100,7 +100,7 @@ All probes ran agy 1.5.22 with `gemini-4-hydrogen-low` in throwaway git reposito
 
 ### Problem to Solve
 
-Roles run only on Claude Code, Codex or OpenCode. An owner whose agent CLI is Antigravity CLI cannot hand the factory issues under the same protections.
+Roles run only on Claude Code, Codex or OpenCode. An owner whose agent CLI is Antigravity cannot hand the factory issues under the same protections.
 
 ### Current Challenges
 
@@ -126,16 +126,16 @@ Roles run only on Claude Code, Codex or OpenCode. An owner whose agent CLI is An
 #### Non-Functional Requirements
 
 - **Guard strength**: as on Claude Code and Codex. The hook catches honest mistakes and fails closed on every failure it can detect. A hook process that crashes or times out is skipped by the CLI, as on the other CLIs - Source: PRD Security; ADR-0006 Neutral Consequences.
-- **Cost reporting**: agy reports no cost and the price table has no Gemini model, so agy launches record cost as unknown, as OpenCode launches with unpriced providers do - Source: selected in Design Convergence; the requirements set no cost level.
+- **Cost reporting**: agy reports no cost, so agy launches are priced from their usage at the model's API price, as Claude Code and Codex launches are. The price table holds the Gemini models agy lists except Gemini 3.7 Flash, which has no published price, and a model named with its thinking level is priced as the model - Source: `docs/prd/dashboard-progress-prd.md` AC-044, AC-045, AC-079.
 
 ## Acceptance Criteria (AC) - EARS Format
 
 ### Selecting agy
 
-- [ ] **When** the owner saves a role with Antigravity CLI, the system shall store `cli = "agy"` for that role, and the role's next launch shall run `agy` (AC-007, AC-051)
-- [ ] **When** the owner selects Antigravity CLI in a role's settings or in setup's Agents block, the system shall show, under that choice, that agy launches load the user's own hooks, skills, MCP servers and plugins and agy's built-in skills, which the factory cannot keep out (AC-091)
-- [ ] The MCP setting under Agents shall say that Antigravity CLI runs also load the servers in the user's own Antigravity CLI configuration (AC-052, AC-091)
-- [ ] **When** the owner opens a role's skill choices with Antigravity CLI selected, the system shall list the repository's skills in `.agents/skills` (AC-008)
+- [ ] **When** the owner saves a role with Antigravity, the system shall store `cli = "agy"` for that role, and the role's next launch shall run `agy` (AC-007, AC-051)
+- [ ] **When** the owner selects Antigravity in a role's settings or in setup's Agents block, the system shall show, under that choice, that agy launches load the user's own hooks, skills, MCP servers and plugins and agy's built-in skills, which the factory cannot keep out (AC-091)
+- [ ] The MCP setting under Agents shall say that Antigravity runs also load the servers in the user's own Antigravity configuration (AC-052, AC-091)
+- [ ] **When** the owner opens a role's skill choices with Antigravity selected, the system shall list the repository's skills in `.agents/skills` (AC-008)
 
 ### Launching on agy
 
@@ -194,7 +194,7 @@ Roles run only on Claude Code, Codex or OpenCode. An owner whose agent CLI is An
 |---------------|-----------|
 | `crates/agents/src/backend.rs:command` | Integration point. Claude writes its settings to `launch_dir`; OpenCode passes the prompt as an argument (`stdin: None`), the precedent agy follows. The hook command is built with `shell_quote` |
 | `crates/agents/src/backend.rs:codex` feature flags (lines 454-466) | Precedent for AC-052: Codex switches off image generation and browser use by flag. agy has no such switch, so its hook denies the tools |
-| `crates/agents/src/backend.rs:read_opencode_event` | Pattern for per-step usage, reasoning tokens counted as output, and cost unknown |
+| `crates/agents/src/backend.rs:read_opencode_event` | Pattern for per-step usage. agy does not follow its reasoning tokens counted as output (agy's `output_tokens` already includes `thinking_tokens`) or its unknown cost (Gemini models are in the price table) |
 | `crates/agents/src/backend.rs:classify`, `TRANSIENT_KINDS`, `recorded_error` | `server_overloaded` is the transient kind. OpenCode records nothing; agy records from its stream |
 | `crates/daemon/src/lib.rs:finished` (lines 990-1050) | A resumed launch that failed with no recorded error starts a new session; transient failures retry up to `RETRIES` |
 | `crates/daemon/src/lib.rs:start_process` | A CLI that cannot start leaves the item `open` and reports a launch error, for every CLI |
@@ -224,7 +224,7 @@ Roles run only on Claude Code, Codex or OpenCode. An owner whose agent CLI is An
 | crates/agents/src/guard.rs:ALWAYS_DENIED / spellings_of | Deny rules as agy permissions | preserve | The hook applies `guard::check` and `spellings_of` to agy calls unchanged. No agy permission-rule rendering is added | crates/agents/src/guard.rs:66-105, 108-118 |
 | crates/agents/src/backend.rs:read_stream | Stream reading, session and failure for agy | transform | New `read_agy_event` (Selected Design §8). The `AGY_ERROR:` line sets `o.error` and `o.recorded`. An error `result` sets `o.error`, and an unknown conversation also sets `o.conversation_missing` | crates/agents/src/backend.rs:630-647; rows I008 and I009; changelog (AGY_ERROR, exit 3) |
 | crates/daemon/src/lib.rs:finished | Failure routing (AC-037) | transform | The recorded error is taken from the stream first (`outcome.recorded`), then from the session files as today. agy overload → `server_overloaded` → existing bounded retry. Any other `AGY_ERROR`, an error `result`, or a non-zero exit with no readable error → Fatal, pause under `cli-agy`, `resume` kept. `backend::resume_lost` lets only an unknown conversation take the new-session path on agy; the other CLIs keep today's rule | crates/daemon/src/lib.rs:990-1050; factory-recovery PRD AC-037; row I008 |
-| crates/agents/src/prices.rs:cost | Cost of agy launches | preserve | No Gemini prices are added. agy launches record cost unknown | crates/agents/src/prices.rs:30-46 |
+| crates/agents/src/prices.rs:cost | Cost of agy launches | extend | Gemini prices are added; a name ending in a thinking level (`-low`, …) is priced as its model | crates/agents/src/prices.rs, prices.toml |
 | dashboard RoleEditor/ConnectView/AgentsSettings | Where the owner selects a CLI and allows MCP servers (AC-091) | transform | Both CLI lists gain `agy` with the AC-091 notice. The MCP setting's description and GUIDE's MCP paragraph name agy's own servers | dashboard/src/components/RoleEditor/RoleEditor.tsx:28, 203-230, 256-265; ConnectView.tsx:56, 634-651; AgentsSettings.tsx:88-89; docs/GUIDE.md:243 |
 | crates/daemon/src/errors.rs:ErrorKey | Per-CLI error key (serialized) | transform | New `ErrorKey::CliAgy` serialized `cli-agy`, in every exhaustive match and in the dashboard's vocabulary | crates/daemon/src/errors.rs:40-75, 700-725, 795-810, 854; dashboard/src/lib/vocabulary.ts |
 
@@ -233,7 +233,7 @@ Roles run only on Claude Code, Codex or OpenCode. An owner whose agent CLI is An
 ### Change Impact Map
 
 ```yaml
-Change Target: a fourth agent CLI adapter (Antigravity CLI)
+Change Target: a fourth agent CLI adapter (Antigravity)
 Direct Impact:
   - crates/core/src/config.rs (Cli::Agy, name, skill_dirs)
   - crates/agents/src/backend.rs (command Agy arm, read_stream/read_agy_event, Outcome.recorded, Outcome.conversation_missing, resume_lost, recorded_error/read_session arms)
@@ -260,7 +260,7 @@ No Ripple Effect:
 
 | Existing | New | Conversion Required | Compatibility Method |
 |----------|-----|--------------------|--------------------|
-| `enum Cli { Claude, Codex, Opencode }` | `+ Agy` (serde `"agy"`, name "Antigravity CLI", skill_dirs `[".agents/skills"]`) | No | Additive value; existing configs parse unchanged |
+| `enum Cli { Claude, Codex, Opencode }` | `+ Agy` (serde `"agy"`, name "Antigravity", skill_dirs `[".agents/skills"]`) | No | Additive value; existing configs parse unchanged |
 | `ovenspring hook --rules <file>` | `ovenspring hook [--cli agy] --rules <file>` | No | Without `--cli`, the exit-2 form and the existing decoding, unchanged |
 | `hook::decide(stdin, rules)` | unchanged; `+ hook::decide_agy(stdin, rules)` | No | Both share the protected-path and guard checks |
 | `Outcome` | `+ recorded: Option<RecordedError>`, `+ conversation_missing: bool` | No | `None` and `false` for the CLIs whose errors are recorded in session files |
@@ -335,7 +335,7 @@ Daemon::finished: recorded = outcome.recorded or session lookup → classify
 
 ### Selected Design
 
-1. **CLI value.** `Cli::Agy` serializes as `"agy"`, `name()` is "Antigravity CLI", `skill_dirs()` is `[".agents/skills"]`. Every exhaustive match takes it. `codex_readable` passes it through. Only Claude pre-assigns a session, so agy's session comes from its stream. `ErrorKey::CliAgy` (`cli-agy`) is added. `settings::Skills` gains `agy`.
+1. **CLI value.** `Cli::Agy` serializes as `"agy"`, `name()` is "Antigravity", `skill_dirs()` is `[".agents/skills"]`. Every exhaustive match takes it. `codex_readable` passes it through. Only Claude pre-assigns a session, so agy's session comes from its stream. `ErrorKey::CliAgy` (`cli-agy`) is added. `settings::Skills` gains `agy`.
 
 2. **Command line.** `agy -p <prompt>` with `stdin: None`, as OpenCode passes its prompt. Then `--output-format stream-json`, `--model`/`--effort` when set, and `--add-dir` for each workspace link of §3: each writable directory's, then the launch directory's. When `launch.resume` is set, `--conversation <id>` follows. In `auto` the adapter passes `--mode auto`, the documented request for agy's auto mode. In `bypass` it passes `--dangerously-skip-permissions`. The factory does not inspect the mode agy reports (owner's answer GH-120-spec-89, AC-058). `guard.json` is written to `launch_dir` as today.
 
@@ -355,7 +355,7 @@ Daemon::finished: recorded = outcome.recorded or session lookup → classify
 
 5. **Hook revision.** `hook::decide` and the default form of `ovenspring hook` are unchanged. The new `hook::decide_agy(stdin, rules)` works as follows:
    - It parses stdin and requires `toolCall` to be an object with a string `name` and an object `args`. Anything else is `Err("the hook could not read the tool call: ...")`.
-   - It denies `generate_image`, any tool whose `name` contains `browser`, and `invoke_subagent` when `args.TypeName`, or the `TypeName` of any object in an `args.Subagents` array, is `image-generator` or `browser`. The single form is the route an image request and `/browser` were observed to take (row I007 (second review)); the batch form is the other shape Google's hook contract documents for the same tool (https://antigravity.google/docs/hooks/#agent-collaboration). The `browser` subagent is the only holder of the built-in Chrome DevTools tools, so denying its invocation keeps them out. The reason says that image generation and Antigravity CLI's built-in browser are not available to factory launches, that web work uses an allowed MCP server, and that a step which needs one sets its item blocked.
+   - It denies `generate_image`, any tool whose `name` contains `browser`, and `invoke_subagent` when `args.TypeName`, or the `TypeName` of any object in an `args.Subagents` array, is `image-generator` or `browser`. The single form is the route an image request and `/browser` were observed to take (row I007 (second review)); the batch form is the other shape Google's hook contract documents for the same tool (https://antigravity.google/docs/hooks/#agent-collaboration). The `browser` subagent is the only holder of the built-in Chrome DevTools tools, so denying its invocation keeps them out. The reason says that image generation and Antigravity's built-in browser are not available to factory launches, that web work uses an allowed MCP server, and that a step which needs one sets its item blocked.
    - It runs the protected-path check on the JSON text of `args` and on `args.CommandLine` (when it is a string, with `\ ` unescaped).
    - When `args.CommandLine` is a string, it applies `guard::check` to it.
    - It denies `call_mcp_tool` when `args.ServerName` is in the rules' `servers_not_allowed`. agy starts the servers the repository defines in `.agents/mcp_config.json` (named by key) and in `.agents/plugins/<plugin>/mcp_config.json` (named `<plugin>_<key>`), and no flag keeps them out (observed on agy 1.5.22: the repository's stdio server started, and the hook received `{"name":"call_mcp_tool","args":{"ServerName":"repoprobe" | "rp_repoprobe",...}}`). For an agy launch, `Daemon::launch` fills `servers_not_allowed` from `mcp::agy_repository_servers(cwd)`, so no repository server reaches a launch unless the owner allows it, as on the other CLIs. The owner's allowed servers arrive as `ovenspring-mcp_<name>` and are not affected.
@@ -376,7 +376,7 @@ Daemon::finished: recorded = outcome.recorded or session lookup → classify
 
 8. **Stream.** `read_stream` dispatches on the line's `event` field.
    - `init`: session from the event's top-level `conversation_id`, model from `init.model`.
-   - Usage: when a `result` event is present, from `result.usage`; otherwise the sum of the `usage` objects of the `step_update` events, each of which carries only its own step. The mapping is `input` ← `input_tokens` (agy counts cached input apart), `output` ← `output_tokens + thinking_tokens`, `cache_read` ← `cache_read_tokens`, `cache_write` 0.
+   - Usage: when a `result` event is present, from `result.usage`; otherwise the sum of the `usage` objects of the `step_update` events, each of which carries only its own step. The mapping is `input` ← `input_tokens` (agy counts cached input apart), `output` ← `output_tokens` (which includes `thinking_tokens`), `cache_read` ← `cache_read_tokens`, `cache_write` 0.
    - The agent's message is `result.response` when present. Otherwise it is the concatenated `text_delta` of the last `agent_response` step, recorded through `Outcome::said`.
    - A line starting with `AGY_ERROR: ` is parsed as JSON. Its message (`error_text`, falling back to `short_error`) sets `o.error`, and `o.recorded` = `RecordedError{kind, message}`. The line carries `short_error`, the canonical `status`, `error_code` with `code_kind` (`http` or `grpc`), `retryable` and `error_id` (upstream issues google-antigravity/antigravity-cli#1018 and #1446; the same tags are in the agy 1.5.22 binary). The kind is `server_overloaded` when `code_kind` is `http` and `error_code` is 503 (the overloaded model). Otherwise it is the line's `status` when present, else `agy_error`.
    - A `result` with `status` `"ERROR"` sets `o.error` to its `error` when no `AGY_ERROR` line set it. When `error` is `conversation "<result.conversation_id>" not found` with a non-empty `conversation_id`, it sets `o.conversation_missing` = `true`: agy did not find the conversation. A changed wording leaves it `false`, so the factory pauses with agy's message rather than discarding a conversation.
@@ -392,16 +392,16 @@ Daemon::finished: recorded = outcome.recorded or session lookup → classify
 10. **Daemon file writing.** `Daemon::launch` creates each `spec.files` entry's parent directory before writing it, because agy's files live below `.agents/` directories the launch directory does not yet have. It then creates `spec.links` as §3 describes.
 
 11. **Dashboard.**
-    - CLI names and choices: `CLI.agy = 'Antigravity CLI'`. `ALL_CLIS` and `CLIS` gain `'agy'`. `EFFORTS.agy` is `['low','medium','high','xhigh','max']` (agy `--effort`). `MODEL_HINT.agy` reads "As Antigravity CLI names it. Leave empty for Antigravity CLI's default." `vocabulary.ts` maps `cli-agy` wherever `cli-opencode` is mapped.
-    - The AC-091 notice is one constant, `AGY_LOADS`: "Antigravity CLI loads your own hooks, skills, MCP servers and plugins, and its built-in skills, into every run. The factory cannot keep them out." RoleEditor's `choose` pushes it as a note when `cli === 'agy'`. ConnectView's Agent `after` slot renders it as a `Warning kind="Note"` while `values.cli === 'agy'`, beside the existing missing-choice error.
-    - AgentsSettings' MCP description becomes "Every run gets these servers, whichever CLI it uses. Antigravity CLI runs also load the servers in your own Antigravity CLI configuration."
+    - CLI names and choices: `CLI.agy = 'Antigravity'`. `ALL_CLIS` and `CLIS` gain `'agy'`. `EFFORTS.agy` is `['low','medium','high','xhigh']`: agy `--effort` also takes `max`, but no Gemini model agy lists offers it (Gemini 4 Neon offers up to `xhigh`, Gemini 3.8 Flash up to `high`), and agy rejects a level the model does not offer. `MODEL_HINT.agy` reads "As Antigravity names it, such as `gemini-4-neon`. Leave empty for Antigravity's default." The example has no thinking level, because agy rejects a model named with one (`gemini-3.8-flash-low`) together with a different `--effort`; without one, the Effort setting chooses the level. `vocabulary.ts` maps `cli-agy` wherever `cli-opencode` is mapped.
+    - The AC-091 notice is one constant, `AGY_LOADS`: "Runs also use your own Antigravity hooks, skills, MCP servers and plugins, and its built-in skills." RoleEditor's `choose` pushes it as a note when `cli === 'agy'`. ConnectView's Agent `after` slot renders it as a `Warning kind="Note"` while `values.cli === 'agy'`, beside the existing missing-choice error.
+    - AgentsSettings' MCP description becomes "Every run gets these servers, whichever CLI it uses. Antigravity runs also get your own Antigravity servers."
 
 12. **Guide and recorded designs.**
     - `docs/GUIDE.md`:
       - It names agy in the setup CLI list (line 73) and the config comment (line 334). Line 394 names its skill folder.
       - The Agent configuration section (line 241) says that agy loads what AC-091 lists, and that its image generation and built-in browser are kept out.
-      - The MCP paragraph (line 243) adds that Antigravity CLI runs also load the servers in the owner's own Antigravity CLI configuration.
-      - The guard section (line 247) says the hook runs on Claude Code, Codex and Antigravity CLI. The bypass paragraph (line 262) names agy among the CLIs whose checks bypass skips.
+      - The MCP paragraph (line 243) adds that Antigravity runs also get the owner's own Antigravity servers.
+      - The guard section (line 247) says the hook runs on Claude Code, Codex and Antigravity. The bypass paragraph (line 262) names agy among the CLIs whose checks bypass skips.
     - ADR-0006 Decision Details names agy's flags and its launch-directory hook.
     - The factory-core, owner-interface, events-and-error-notices and distribution designs are updated with this design (Prerequisite Documents), so the implementation leaves them as they are.
 
@@ -439,12 +439,16 @@ Added design surface:
   - **Current evidence**: AC-037 (any failure other than an overload pauses the factory); `finished` starts a new session and clears `resume` for a resumed failure with nothing recorded (`crates/daemon/src/lib.rs`, `Daemon::finished`); agy's stream names an unknown conversation (row I008) and a crash leaves no readable error (I008)
   - **Lower-surface insufficiency**: today's rule (`recorded.is_none()`) reads a missing error as a lost session, which holds where a CLI's session files record its errors and not on agy. A recorded kind for every agy failure would still leave the crash with nothing recorded. Changing the rule for every CLI would change Claude's and Codex's routing, outside this issue
   - **Subtraction result**: a resumed agy turn that crashes discards its conversation and restarts the work instead of pausing (AC-037 unmet)
+- **Addition**: the thinking-level suffix in `prices::cost`
+  - **Current evidence**: AC-045; agy names a model with its thinking level (`gemini-3.8-flash-low`), and the API prices every level as the model
+  - **Lower-surface insufficiency**: a table row per level repeats each model's price up to five times
+  - **Subtraction result**: agy launches record no cost (AC-045 unmet)
 - **Addition**: `Cli::Agy`, `ErrorKey::CliAgy`, `Skills.agy`, dashboard entries, the AC-091 notice and the MCP wording
   - **Current evidence**: AC-051, AC-065, AC-091, AC-008, AC-052; the closed sets every layer matches on
   - **Lower-surface insufficiency**: none. These are the closed sets' new values and the owner-facing statements they change
   - **Subtraction result**: the owner cannot select agy, an agy failure cannot be recorded, or the dashboard misstates what agy launches load
 
-Not added: agy permission rules in `--settings` (the hook covers every tool), Gemini prices, a check of the mode agy reports, a factory-wide pre-approval list, per-launch files in the working directory, and any change to commits, `TreeIndex`, factory/ files or prompts.
+Not added: agy permission rules in `--settings` (the hook covers every tool), a check of the mode agy reports, a factory-wide pre-approval list, per-launch files in the working directory, and any change to commits, `TreeIndex`, factory/ files or prompts.
 
 ### Data Contracts
 
@@ -545,7 +549,7 @@ Output:
 | allowed MCP servers | config → plugin | transformed | `mcp_config.json` `mcpServers`, values resolved | agy plugin MCP loader | Tools prefixed `ovenspring-mcp_` |
 | session | agy stream → launch record → next turn | preserved | `{"event":"init","conversation_id":...}` | `--conversation <id>` | |
 | model | agy stream → launch record | preserved | `init.model` | string | |
-| usage | agy stream → `LaunchEnd` | transformed | `result.usage` or Σ `step_update.usage`: `{input_tokens,output_tokens,thinking_tokens,cache_read_tokens}` | `Tokens{input, output+thinking, cache_read, cache_write 0}` | Never both |
+| usage | agy stream → `LaunchEnd` | transformed | `result.usage` or Σ `step_update.usage`: `{input_tokens,output_tokens,thinking_tokens,cache_read_tokens}` | `Tokens{input, output, cache_read, cache_write 0}` | Never both |
 | failure kind | agy stderr and stream → `finished` | transformed | `AGY_ERROR: {...,"error_code":503,"code_kind":"http",...}`; `result` `{"status":"ERROR","error":...}` | `RecordedError.kind` | `server_overloaded` → retry; unknown conversation → `Outcome.conversation_missing`, no `RecordedError` |
 | error key | daemon → events/API | preserved | `cli-agy` | `ErrorKey` FromStr; TS union | |
 
@@ -622,14 +626,15 @@ N/A. No database. Persisted values (`config.toml`, `launches.jsonl`, error lines
 
 ### Integration Verification Points
 
-- `launch_int`: a role configured with `cli = "agy"` runs an implement item to done through `ovenspring item set`. The launch directory holds `.agents/hooks.json` naming its own `guard.json` and `.agents/skills.json`. The worktree holds `.agents/ovenspring/` with its links, and `git status --porcelain` shows no new entry. Two agy launches in one worktree leave the same links. The fake agent prints an `AGY_ERROR` with `code_kind` `http` and `error_code` 503 and exits 3, and the item is relaunched. It prints a non-overload `AGY_ERROR` on a resumed turn, and the factory pauses under `cli-agy` with the item's `resume` kept. On a resumed turn it prints the captured invalid-model `result` and exits 1: the factory pauses with `resume` kept. On a resumed turn it prints nothing and exits 1: the factory pauses under `cli-agy` with `resume` kept. It prints the captured `conversation "<id>" not found` `result` and exits 1: the item starts a new session. A resumed Codex launch that fails with nothing recorded still starts a new session.
+- `launch_int`: a role configured with `cli = "agy"` runs an implement item to done through `ovenspring item set`. The launch directory holds `.agents/hooks.json` naming its own `guard.json` and `.agents/skills.json`. The worktree holds `.agents/ovenspring/` with its links, and `git status --porcelain` shows no new entry. Two agy launches in one worktree leave the same links. The fake agent prints an `AGY_ERROR` with `code_kind` `http` and `error_code` 503 and exits 3, and the item is relaunched. It prints a non-overload `AGY_ERROR` on a resumed turn, and the factory pauses under `cli-agy` with the item's `resume` kept. On a resumed turn it prints the captured invalid-model `result` and exits 1: the factory pauses with `resume` kept. On a resumed turn it prints nothing and exits 1: the factory pauses under `cli-agy` with `resume` kept. It prints the captured `conversation "<id>" not found` `result` and exits 1: the item starts a new session. A role on `gemini-3.8-flash-low` records its launch's cost at Gemini 3.8 Flash's price. A resumed Codex launch that fails with nothing recorded still starts a new session.
 - `backend` unit tests: the agy command in auto (`--mode auto`) and in bypass, the files and their paths, the links and their names, every `--add-dir` under `<cwd>/.agents/ovenspring/` and sorting after `cwd`, the hook command's quoting with spaces, the plugin only when servers are allowed, `--conversation` on resume.
 - `assets` unit tests: `manifest_skills` with a manifest adding `tools/skills/{alpha,gamma}` while `.agents/skills/alpha` exists, a relative, a `./`-prefixed and an absolute entry, an `inherits` file, an entry naming `.agents/skills` itself (left out), and a missing or invalid manifest. The `skills.json` the agy command writes lists `<cwd>/tools/skills/alpha` and not `<cwd>/.agents/skills/alpha` when `alpha` is selected.
 - `hook` unit tests (Output Comparison): agy `run_command` with `git push` and with an owner-denied command is denied. An agy `view_file` whose args name the isolated directory is denied. An agy call whose `lastUserInput` names it while its args do not is allowed. `generate_image`, `browser_subagent`, `invoke_subagent` with `TypeName` `image-generator` and `browser`, and `invoke_subagent` with `Subagents` `[{"TypeName":"self"},{"TypeName":"browser"}]` are denied; `invoke_subagent` with `self`, with `Subagents` of `self` and `research` only, and `call_mcp_tool` to `ovenspring-mcp_<server>` are not. A payload without `toolCall.args` is denied. Existing Claude and Codex tests, root-level payloads included, are unchanged.
 - `main.rs` hook test (CLI binary): `--cli agy` prints the deny JSON with exit 0 for a denied call, prints nothing for an allowed one, and prints the deny JSON when the rules path is missing.
+- `prices` unit test: a Gemini model named with a thinking level is priced as the model; one with no published price has no cost.
 - `mcp` unit test: `agy_config` drops pass-through stdio entries, resolves `Bearer ${TOKEN}`, and omits a header whose variable is unset.
 - `read_stream` unit tests on the stream shape observed in row I009: session, model, usage from `result`, usage from steps when `result` is missing, last message. Documented `AGY_ERROR` lines give `server_overloaded` and a Fatal kind. The captured invalid-model `result` gives an error with `conversation_missing` false; the captured unknown-conversation `result` gives an error with `conversation_missing` true and nothing recorded. `resume_lost` unit cases: Agy follows `conversation_missing` whatever `recorded` is; Codex follows `recorded.is_none()`. A denied-call stream with exit 0 classifies as no failure.
-- Storybook: `RoleEditor` "AgyChosen" shows the notice after choosing Antigravity CLI. `ConnectView` shows it while agy is selected. `AgentsSettings` shows the MCP description naming agy's own servers.
+- Storybook: `RoleEditor` "AgyChosen" shows the notice after choosing Antigravity. `ConnectView` shows it while agy is selected. `AgentsSettings` shows the MCP description naming agy's own servers.
 
 ## Verification Strategy
 
@@ -659,7 +664,7 @@ N/A. No database. Persisted values (`config.toml`, `launches.jsonl`, error lines
   - Approval-requiring actions in agy's auto mode (MCP calls, and writes to real state paths that agy may not count as inside the linked workspace, among them) are agy's to decide (AC-058, GH-120-spec-89, GH-120-spec-93).
   - Skills that a repository's own `.agents/skills.json` adds from folders other than `.agents/skills` cannot be selected for a role; agy launches exclude them (AC-008 names the folder).
   - A subagent's token usage is recorded only as far as agy includes it in the parent stream's `result.usage`.
-  - agy launches record no cost (no Gemini prices). Usage is recorded.
+  - A Gemini model without a published price (Gemini 3.7 Flash) records no cost. Usage is recorded.
   - `factory/steps/facts.md` names Claude Code's and Codex's session folders. It is not changed, because an agy launch's stream is in its launch log.
 - **Existing extension points used**: `backend::command`/`read_stream` per-CLI arms (current consumers: Claude, Codex, OpenCode); `spec.files` into `launch_dir` (current consumers: guard.json, Claude settings, Claude MCP); `RecordedError` and `TRANSIENT_KINDS` (current consumers: Claude, Codex).
 
@@ -679,5 +684,5 @@ N/A. No database. Persisted values (`config.toml`, `launches.jsonl`, error lines
 - `docs/prd/factory-recovery-prd.md` (AC-037)
 - `docs/adr/ADR-0006-agent-launch-permissions-and-guard.md`
 - `state/sources/answers/GH-120-spec-89.md`, `GH-120-spec-92.md`
-- Antigravity CLI docs: headless (https://antigravity.google/docs/cli/headless/), hooks (https://antigravity.google/docs/hooks/), permissions (https://antigravity.google/docs/permissions?tab=cli), CLI reference (https://antigravity.google/docs/cli/reference/)
+- Antigravity docs: headless (https://antigravity.google/docs/cli/headless/), hooks (https://antigravity.google/docs/hooks/), permissions (https://antigravity.google/docs/permissions?tab=cli), CLI reference (https://antigravity.google/docs/cli/reference/)
 - agy 1.5.22 bundled docs: `~/.gemini/antigravity-cli/builtin/skills/agy-customizations/docs/`, `~/.gemini/antigravity-cli/builtin/skills/migrate-agent-settings/SKILL.md`

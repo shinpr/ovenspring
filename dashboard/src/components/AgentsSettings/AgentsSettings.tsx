@@ -86,7 +86,7 @@ export function AgentsSettings({ agents, available, onSave, open }: Props) {
       </SettingRow>
       <SettingRow
         name="MCP servers agents may use"
-        what="Every run gets these servers, whichever CLI it uses. Antigravity CLI runs also load the servers in your own Antigravity CLI configuration."
+        what="Every run gets these servers, whichever CLI it uses. Antigravity runs also get your own Antigravity servers."
         summary={
           (agents.mcp ?? []).length === 0 ? (
             <span className={styles['muted']}>None</span>

@@ -507,6 +507,7 @@ Summary: role name, what the role does, then Agent, Model, Effort, Skills from t
 | Claude Code | Text, "Leave empty for Claude Code's default" | Select: Claude Code's default, low, medium, high, xhigh, max (`claude --effort`) |
 | Codex | Text, "Leave empty for Codex's default" | Select: the model's default, low, medium, high, xhigh, max (the levels every Codex model offers) |
 | OpenCode | Text, `provider/model` | Text: the provider's variant (such as high, max, minimal) |
+| Antigravity | Text, "As Antigravity names it, such as gemini-4-neon. Leave empty for Antigravity's default" | Select: Antigravity's default, low, medium, high, xhigh (`agy --effort`, up to the highest level its Gemini models offer) |
 
 | State | Trigger | Display | Evidence |
 |-------|---------|---------|----------|

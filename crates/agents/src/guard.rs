@@ -17,7 +17,7 @@ pub struct GuardRules {
     /// Paths no tool call may name: the isolated directory and the credentials file.
     pub protected: Vec<PathBuf>,
     /// MCP servers the launch's CLI starts on its own that the owner did not allow, as the CLI
-    /// names them in a tool call: on Antigravity CLI, those the repository defines.
+    /// names them in a tool call: on Antigravity, those the repository defines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers_not_allowed: Vec<String>,
 }

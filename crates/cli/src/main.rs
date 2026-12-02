@@ -191,7 +191,7 @@ fn hook(cli: Option<HookCli>, rules: &Path) -> ExitCode {
                 Some(HookCli::Agy) => ovenspring_agents::hook::decide_agy(&input, &rules),
             }
         });
-    // Every CLI runs the call when the hook exits 0 with nothing to say. Antigravity CLI never
+    // Every CLI runs the call when the hook exits 0 with nothing to say. Antigravity never
     // gets "allow": that would approve the call past agy's own checks.
     let Err(reason) = decision else {
         return ExitCode::SUCCESS;
@@ -202,7 +202,7 @@ fn hook(cli: Option<HookCli>, rules: &Path) -> ExitCode {
             eprintln!("{reason}");
             ExitCode::from(REFUSED)
         }
-        // Antigravity CLI reads a decision on stdout, after an exit 0.
+        // Antigravity reads a decision on stdout, after an exit 0.
         Some(HookCli::Agy) => {
             println!(
                 "{}",

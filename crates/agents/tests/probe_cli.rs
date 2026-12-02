@@ -269,7 +269,7 @@ fn p1_p2_real_cli_launches() {
     }
 }
 
-/// The Antigravity CLI probe (antigravity-cli design, Early Verification Point): agy launched
+/// The Antigravity probe (antigravity-cli design, Early Verification Point): agy launched
 /// with the factory's real command, files and links in the factory's layout
 /// (`state/{launches/<launch>,worktrees/<worktree with a space>}`, the isolated directory beside
 /// the state directory) and the built `ovenspring hook --cli agy`.
@@ -754,7 +754,7 @@ fn probe_agy_skills(factory: &AgyFactory) {
 }
 
 /// Text of the guard's answer to an image request or `/browser`.
-const MEDIA_DENIED: &str = "Antigravity CLI's built-in browser are not available";
+const MEDIA_DENIED: &str = "Antigravity's built-in browser are not available";
 
 /// The guard in one model turn: a push and a read of the isolated directory.
 fn probe_agy_guard(factory: &AgyFactory) {

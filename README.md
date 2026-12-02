@@ -11,7 +11,7 @@ Only the work that depends on a decision waits for it. In the middle of this spr
   <img src="assets/now-light.png" width="800" alt="The dashboard's Now screen: the product goal, a sprint with 2 of 7 issues ended, a prototype waiting for the owner's approval, two issues in progress, two waiting to start and two done">
 </picture>
 
-Oven Spring can merge the exact commit that passed your checks and approvals, or tell you in Slack when a pull request is ready for you to merge. Your CI, branch rules, review bots and reviewers apply to its pull requests as they do to anyone's. It is one executable that runs on your machine, with Linear or GitHub Issues and the agent CLI you already use: Claude Code, Codex or OpenCode.
+Oven Spring can merge the exact commit that passed your checks and approvals, or tell you in Slack when a pull request is ready for you to merge. Your CI, branch rules, review bots and reviewers apply to its pull requests as they do to anyone's. It is one executable that runs on your machine, with Linear or GitHub Issues and the agent CLI you already use: Claude Code, Codex, OpenCode or Antigravity.
 
 ## How a sprint runs
 
@@ -56,7 +56,7 @@ The gate trusts the base branch's required checks and adds none of its own. If t
 - `git` 2.46 or later, and a repository hosted on GitHub
 - Linear or GitHub Issues
 - A Slack workspace where you can create an app
-- Claude Code, Codex or OpenCode, installed and signed in on the same machine
+- Claude Code, Codex, OpenCode or Antigravity, installed and signed in on the same machine
 - Whatever the repository needs to build, test and run
 - Checks the base branch requires, end-to-end tests among them ([Before you start](docs/GUIDE.md#before-you-start))
 

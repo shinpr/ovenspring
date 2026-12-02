@@ -213,7 +213,7 @@ impl Cli {
             Cli::Claude => "Claude Code",
             Cli::Codex => "Codex",
             Cli::Opencode => "OpenCode",
-            Cli::Agy => "Antigravity CLI",
+            Cli::Agy => "Antigravity",
         }
     }
 
@@ -227,7 +227,7 @@ impl Cli {
     }
 
     /// Whether the repository in `repo` keeps its skill `name` of [`Cli::skill_dirs`] from every
-    /// session of this CLI. Antigravity CLI does so when the repository's `.agents/skills.json`
+    /// session of this CLI. Antigravity does so when the repository's `.agents/skills.json`
     /// has a top-level `exclude` naming the skill's directory name, its path from `repo`, or its
     /// absolute path; nothing a launch adds brings it back. The other CLIs load what is there.
     pub fn omits_skill(self, repo: &Path, name: &str) -> bool {
@@ -261,7 +261,7 @@ fn agy_manifest_excludes(repo: &Path, name: &str) -> bool {
 }
 
 /// `path` with `.` and `..` components removed without consulting the file system, as
-/// Antigravity CLI resolves the paths in its manifests.
+/// Antigravity resolves the paths in its manifests.
 pub fn lexical(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -980,7 +980,7 @@ owners = ["U0123456789"]
                 "OpenCode",
                 &[".agents/skills", ".claude/skills"],
             ),
-            (Cli::Agy, "agy", "Antigravity CLI", &[".agents/skills"]),
+            (Cli::Agy, "agy", "Antigravity", &[".agents/skills"]),
         ] {
             let text = MINIMAL.replace(
                 "[roles.lead]\ncli = \"codex\"",

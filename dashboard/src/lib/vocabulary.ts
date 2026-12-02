@@ -184,12 +184,12 @@ export const CLI: Record<Cli, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
-  agy: 'Antigravity CLI',
+  agy: 'Antigravity',
 }
 
-/** What an Antigravity CLI run loads beyond the factory's choices, shown wherever agy is chosen. */
+/** What an Antigravity run loads beyond the factory's choices, shown wherever agy is chosen. */
 export const AGY_LOADS =
-  'Antigravity CLI loads your own hooks, skills, MCP servers and plugins, and its built-in skills, into every run. The factory cannot keep them out.'
+  'Runs also use your own Antigravity hooks, skills, MCP servers and plugins, and its built-in skills.'
 
 export const SCALE: Record<Scale, string> = {
   small: 'Small',

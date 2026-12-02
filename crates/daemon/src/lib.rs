@@ -798,9 +798,7 @@ impl Daemon {
             // out; the hook refuses their calls.
             servers_not_allowed: match cli {
                 Cli::Agy => ovenspring_agents::mcp::agy_repository_servers(cwd).map_err(|why| {
-                    DaemonError::Launch(format!(
-                        "the factory cannot tell which MCP servers this repository defines for Antigravity CLI, so it cannot keep them out of a launch: {why}"
-                    ))
+                    DaemonError::Launch(format!("reading Antigravity's MCP configuration: {why}"))
                 })?,
                 Cli::Claude | Cli::Codex | Cli::Opencode => vec![],
             },

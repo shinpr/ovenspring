@@ -195,7 +195,7 @@ pub fn command(launch: &Launch, codex_user: &CodexUserConfig) -> CommandSpec {
     }
 }
 
-/// Where Antigravity CLI customizations and workspace links live: `.agents/ovenspring/` in the
+/// Where Antigravity customizations and workspace links live: `.agents/ovenspring/` in the
 /// working directory, which agy does not read as a customization root.
 const AGY_LINKS: &str = ".agents/ovenspring";
 
@@ -824,10 +824,8 @@ pub fn read_stream(cli: Cli, output: &str) -> Outcome {
         }
     }
     match cli {
-        // Codex counts cached input inside its input; the others count it apart.
-        Cli::Codex => o.usage.input = o.usage.input.saturating_sub(o.usage.cache_read),
         Cli::Agy => agy_steps.finish(&mut o),
-        Cli::Claude | Cli::Opencode => {}
+        Cli::Claude | Cli::Codex | Cli::Opencode => {}
     }
     o
 }
@@ -891,11 +889,6 @@ fn read_codex_event(v: &Value, o: &mut Outcome) {
         .and_then(Value::as_str)
     {
         o.session = Some(s.to_string());
-    }
-    if let Some(usage) = v.get("usage") {
-        o.usage.input += u(usage, "input_tokens");
-        o.usage.output += u(usage, "output_tokens");
-        o.usage.cache_read += u(usage, "cached_input_tokens");
     }
     if kind == "error" || kind == "turn.failed" {
         o.error = Some(error_text(v));
@@ -969,10 +962,11 @@ impl AgySteps {
     }
 }
 
+/// agy's `output_tokens` already includes `thinking_tokens`.
 fn agy_tokens(usage: &Value) -> Tokens {
     Tokens {
         input: u(usage, "input_tokens"),
-        output: u(usage, "output_tokens") + u(usage, "thinking_tokens"),
+        output: u(usage, "output_tokens"),
         cache_read: u(usage, "cache_read_tokens"),
         cache_write: 0,
     }
@@ -1195,8 +1189,8 @@ pub fn read_session(cli: Cli, session: &str, outcome: &mut Outcome, at: &Session
                     .find_map(|r| r.pointer("/payload/model").and_then(Value::as_str))
                     .map(str::to_owned);
             }
-            // Each token count holds the session's total so far, cache writes included, which the
-            // stream leaves out. Its input includes what was read from or written to the cache.
+            // Each token count holds the session's total so far. Its input includes what was read
+            // from or written to the cache.
             if let Some(total) = records
                 .iter()
                 .rev()
@@ -2181,13 +2175,13 @@ mod tests {
         assert_eq!(finished.message.as_deref(), Some("Task 1 done."));
     }
 
-    /// A run of agy 1.5.22 as captured: `init`, the user's step, an answer streamed over two
-    /// updates of one step, and the `result`.
+    /// A run in agy 1.5.22's shape: `init`, the user's step, an answer streamed over two updates
+    /// of one step, and the `result`.
     const AGY_RUN: &str = r#"{"event":"init","conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","init":{"model":"gemini-4-hydrogen-low","cwd":"/w","tools":["run_command"],"permission_mode":"request-review"}}
 {"event":"step_update","step_update":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","step_index":0,"state":"DONE","step_type":"user_input"}}
 {"event":"step_update","step_update":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Task 1 "}}
-{"event":"step_update","step_update":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"done.","usage":{"input_tokens":10407,"output_tokens":2,"thinking_tokens":5,"cache_read_tokens":300,"total_tokens":10409}}}
-{"event":"result","result":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","status":"SUCCESS","response":"Task 1 done.","num_turns":1,"usage":{"input_tokens":20000,"output_tokens":40,"thinking_tokens":60,"cache_read_tokens":900,"total_tokens":20040}}}"#;
+{"event":"step_update","step_update":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"done.","usage":{"input_tokens":10407,"output_tokens":9,"thinking_tokens":5,"cache_read_tokens":300,"total_tokens":10416}}}
+{"event":"result","result":{"conversation_id":"b51034ae-b927-4223-b6d8-5880d784e462","status":"SUCCESS","response":"Task 1 done.","num_turns":1,"usage":{"input_tokens":20000,"output_tokens":100,"thinking_tokens":60,"cache_read_tokens":900,"total_tokens":20100}}}"#;
 
     #[test]
     fn an_agy_run_gives_its_conversation_model_usage_and_answer() {
@@ -2206,7 +2200,7 @@ mod tests {
                 cache_read: 900,
                 cache_write: 0
             },
-            "the result's total, thinking counted as output"
+            "the result's total, whose output already holds its thinking"
         );
         assert_eq!(o.cost_usd, None);
         assert_eq!(o.message.as_deref(), Some("Task 1 done."));
@@ -2229,7 +2223,7 @@ mod tests {
             o.usage,
             Tokens {
                 input: 10507,
-                output: 18,
+                output: 19,
                 cache_read: 307,
                 cache_write: 0
             }
