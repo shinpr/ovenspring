@@ -811,17 +811,13 @@ fn item_named(store: &Store, name: &str) -> Option<Item> {
     store.find_item(name).and_then(|p| store.read_item(&p).ok())
 }
 
-fn result_of(l: &Launch, all: &[Launch], item: Option<&Item>) -> RunResult {
+fn result_of(l: &Launch, retried: bool, item: Option<&Item>) -> RunResult {
     if l.ended_at.is_none() {
         return RunResult::Running;
     }
-    let retried = all
-        .iter()
-        .any(|o| o.item == l.item && o.attempt > l.attempt);
     // The daemon acts on a preparation's item alone, whatever its CLI reported at the end: done
     // when it took the item, failed when it sent the step down its failure path.
     if l.prepare
-        && !retried
         && let Some(i) = item
     {
         return if crate::issues::prepared(i).is_some() {
@@ -838,7 +834,7 @@ fn result_of(l: &Launch, all: &[Launch], item: Option<&Item>) -> RunResult {
         };
     }
     // An agent that exited without finishing its item failed it, though its CLI reported none.
-    if !retried && item.is_some_and(|i| i.front.status == Status::Failed) {
+    if item.is_some_and(|i| i.front.status == Status::Failed) {
         return RunResult::Failed;
     }
     // A check's launch shows what it found, read from its output.
@@ -1006,7 +1002,12 @@ struct IssueContext<'a> {
     working: bool,
 }
 
-fn detail(item: Option<&Item>, record: Option<&IssueRecord>, view: TaskView) -> RunDetail {
+fn detail(
+    item: Option<&Item>,
+    record: Option<&IssueRecord>,
+    view: TaskView,
+    current_result: Option<RunResult>,
+) -> RunDetail {
     let Some(item) = item else {
         return RunDetail::default();
     };
@@ -1014,6 +1015,35 @@ fn detail(item: Option<&Item>, record: Option<&IssueRecord>, view: TaskView) -> 
         round: item.front.round.filter(|r| *r > 1),
         ..RunDetail::default()
     };
+    let receiving = item.front.step == Step::ReviewResponse
+        || (item.front.step.document().is_some() && record.is_some_and(|r| r.flow.correcting()));
+    if current_result == Some(RunResult::Running)
+        && receiving
+        && matches!(item.front.status, Status::Open | Status::Doing)
+    {
+        d.judging = record.and_then(judging);
+    }
+    let tasks = record.map_or(&[][..], |r| r.flow.tasks.as_slice());
+    if item.front.step == Step::Implement && view.after {
+        d.task = tasks
+            .iter()
+            .enumerate()
+            .find(|(_, t)| item.body.contains(&t.path))
+            .map(|(i, t)| TaskRef {
+                number: i + 1,
+                of: tasks.len(),
+                name: view.named.then(|| heading_of(&t.path)).flatten(),
+            });
+    }
+    if !matches!(
+        current_result,
+        Some(RunResult::Done | RunResult::Pass | RunResult::Findings)
+    ) {
+        return d;
+    }
+    if item.front.step == Step::Decompose && view.installed && !tasks.is_empty() {
+        d.tasks = Some(tasks.len());
+    }
     match output_of(item) {
         Some(StepOutput::DocumentReview(r)) => {
             d.found = Some(left_open(r.issues.len(), &r.prior_feedback_reconciliation));
@@ -1058,26 +1088,6 @@ fn detail(item: Option<&Item>, record: Option<&IssueRecord>, view: TaskView) -> 
         }
         _ => {}
     }
-    let receiving = item.front.step == Step::ReviewResponse
-        || (item.front.step.document().is_some() && record.is_some_and(|r| r.flow.correcting()));
-    if receiving && matches!(item.front.status, Status::Open | Status::Doing) {
-        d.judging = record.and_then(judging);
-    }
-    let tasks = record.map_or(&[][..], |r| r.flow.tasks.as_slice());
-    if item.front.step == Step::Decompose && view.installed && !tasks.is_empty() {
-        d.tasks = Some(tasks.len());
-    }
-    if item.front.step == Step::Implement && view.after {
-        d.task = tasks
-            .iter()
-            .enumerate()
-            .find(|(_, t)| item.body.contains(&t.path))
-            .map(|(i, t)| TaskRef {
-                number: i + 1,
-                of: tasks.len(),
-                name: view.named.then(|| heading_of(&t.path)).flatten(),
-            });
-    }
     d
 }
 
@@ -1100,7 +1110,12 @@ fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> La
     // Only the working run's task files hold what its installation wrote; a run that ended or
     // moved on vouches for none of them, whatever is left at their paths.
     view.named &= issue.working;
-    let result = result_of(l, all, item.as_ref());
+    let retried = all
+        .iter()
+        .any(|o| o.item == l.item && o.attempt > l.attempt);
+    // An item's current output and status can only describe its latest launch.
+    let current_item = item.as_ref().filter(|_| !retried);
+    let result = result_of(l, retried, current_item);
     LaunchRow {
         id: id_of(l),
         started_at: l.started_at.clone(),
@@ -1112,8 +1127,13 @@ fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> La
         cli: l.cli,
         result,
         cost_usd: l.cost_usd,
-        preparation: preparation(l, result, item.as_ref()),
-        detail: detail(item.as_ref(), issue.record, view),
+        preparation: preparation(l, result, current_item),
+        detail: detail(
+            item.as_ref(),
+            issue.record,
+            view,
+            (!retried).then_some(result),
+        ),
     }
 }
 
@@ -1472,8 +1492,18 @@ mod tests {
         output: &str,
         ends: &[End],
     ) -> Vec<(RunResult, Option<Preparation>)> {
-        use crate::records::{LaunchEnd, LaunchStart, Usage};
-        use ovenspring_core::config::Permissions;
+        requirements_rows(prepare, status, output, ends)
+            .into_iter()
+            .map(|r| (r.result, r.preparation))
+            .collect()
+    }
+
+    fn requirements_rows(
+        prepare: bool,
+        status: Status,
+        output: &str,
+        ends: &[End],
+    ) -> Vec<LaunchRow> {
         use ovenspring_core::item::Front;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("state")).unwrap();
@@ -1497,15 +1527,23 @@ mod tests {
             body: String::new(),
         };
         store.file_item("req-ACME-1", &item).unwrap();
+        record_attempts(&store, "req-ACME-1", &item, ends);
+        launch_rows(&store, None, Some("ACME-1")).unwrap()
+    }
+
+    fn record_attempts(store: &Store, name: &str, item: &Item, ends: &[End]) {
+        use crate::records::{LaunchEnd, LaunchStart, Usage};
+        use ovenspring_core::config::Permissions;
+        let step = item.front.step;
         for (attempt, end) in (1..).zip(ends) {
             records::append_launch(
-                &store,
+                store,
                 &LaunchLine::Start(LaunchStart {
                     at: format!("2026-11-27T09:0{attempt}:00Z"),
-                    role: Role::Lead,
-                    item: "req-ACME-1".to_owned(),
-                    step: Step::Requirements,
-                    phase: Some(Phase::Requirements),
+                    role: step.role(),
+                    item: name.to_owned(),
+                    step,
+                    phase: None,
                     issue: Some("ACME-1".to_owned()),
                     sprint: None,
                     cli: Cli::Claude,
@@ -1514,8 +1552,8 @@ mod tests {
                     permissions: Permissions::Auto,
                     attempt,
                     pid: 1,
-                    log: format!("launches/req-ACME-1.{attempt}.log"),
-                    prepare,
+                    log: format!("launches/{name}.{attempt}.log"),
+                    prepare: item.front.prepare,
                 }),
             )
             .unwrap();
@@ -1525,10 +1563,10 @@ mod tests {
                 End::CliFailed => Some("fatal: the session recorded an error".to_owned()),
             };
             records::append_launch(
-                &store,
+                store,
                 &LaunchLine::End(LaunchEnd {
                     at: format!("2026-11-27T09:0{attempt}:30Z"),
-                    item: "req-ACME-1".to_owned(),
+                    item: name.to_owned(),
                     ended: true,
                     code: Some(i32::from(failure.is_some())),
                     attempt,
@@ -1547,12 +1585,48 @@ mod tests {
             )
             .unwrap();
         }
+    }
 
-        launch_rows(&store, None, Some("ACME-1"))
-            .unwrap()
-            .into_iter()
-            .map(|r| (r.result, r.preparation))
-            .collect()
+    #[test]
+    fn only_the_latest_completed_requirements_attempt_reports_its_decision() {
+        let output = r#"{"decision":"close","evidence":"Already implemented","structuralScale":"small","convergence":{"outcome":"o"}}"#;
+        for first in [End::CliFailed, End::Clean] {
+            let rows = requirements_rows(false, Status::Done, output, &[first, End::Clean]);
+            let [latest, earlier] = rows.as_slice() else {
+                panic!("expected two launches")
+            };
+            assert_eq!(latest.detail.scale, Some(Scale::Small));
+            assert!(latest.detail.closed);
+            assert_eq!(earlier.detail.scale, None);
+            assert!(!earlier.detail.closed);
+        }
+    }
+
+    #[test]
+    fn only_the_completed_decompose_attempt_reports_the_installed_count() {
+        let plan = Plan::new();
+        let name = "decompose-ACME-1";
+        let item = Plan::item(
+            Step::Decompose,
+            String::new(),
+            true,
+            &plan.store.output_path(name),
+        );
+        plan.store.file_item(name, &item).unwrap();
+        record_attempts(&plan.store, name, &item, &[End::CliFailed, End::Clean]);
+        plan.planned("2026-11-27T09:02:40Z");
+        let rows = launch_rows(&plan.store, None, Some("ACME-1")).unwrap();
+        let [latest, earlier] = rows.as_slice() else {
+            panic!("expected two launches")
+        };
+        assert_eq!(
+            (latest.result, latest.detail.tasks),
+            (RunResult::Done, Some(2))
+        );
+        assert_eq!(
+            (earlier.result, earlier.detail.tasks),
+            (RunResult::Retried, None)
+        );
     }
 
     #[test]
@@ -1630,7 +1704,13 @@ mod tests {
             },
             body: String::new(),
         };
-        detail(Some(&item), None, TaskView::UNRECORDED).found
+        detail(
+            Some(&item),
+            None,
+            TaskView::UNRECORDED,
+            Some(RunResult::Findings),
+        )
+        .found
     }
 
     #[test]

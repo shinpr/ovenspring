@@ -317,24 +317,15 @@ type Detail = LaunchRow['detail']
 /**
  * What a run that answered review findings did or is doing: "judged the 3 findings". Its detail
  * carries the findings whichever step answered them: the executor's review response, or the lead
- * rewriting a document it wrote. The counts are its item's, shared by every attempt at it, so
- * only the attempt that finished judged them.
+ * rewriting a document it wrote.
  */
-function judged(run: LaunchRow): string | undefined {
-  const d = run.detail
-  switch (run.result) {
-    case 'running':
-      return d.judging === null ? undefined : `is judging the ${plural(d.judging, 'finding')}`
-    case 'done':
-      return d.applied === null || d.declined === null
-        ? undefined
-        : `judged the ${plural(d.applied + d.declined, 'finding')}`
-    case 'pass':
-    case 'findings':
-    case 'failed':
-    case 'retried':
-      return undefined
+function judged(d: Detail): string | undefined {
+  if (d.judging !== null) {
+    return `is judging the ${plural(d.judging, 'finding')}`
   }
+  return d.applied === null || d.declined === null
+    ? undefined
+    : `judged the ${plural(d.applied + d.declined, 'finding')}`
 }
 
 /** How a judgment of review findings came out: "2 applied · 1 declined". */
@@ -350,21 +341,19 @@ function judgment(d: Detail): string | undefined {
 }
 
 /** What a run did or is doing, by step, where its output names more than its step does. */
-const NAMED: Partial<Record<Step, (d: Detail, running: boolean) => string | undefined>> = {
-  implement: (d, running) => {
+const NAMED: Partial<Record<Step, (run: LaunchRow) => string | undefined>> = {
+  implement: (run) => {
+    const d = run.detail
     if (d.task === null) {
       return undefined
     }
     const { number, of, name } = d.task
     const task = `task ${number} of ${of}${name === null ? '' : `: ${name}`}`
-    return running ? `is implementing ${task}` : `implemented ${task}`
+    return stepWords(run, `implementing ${task}`, `implemented ${task}`)
   },
-  decompose: (d, running) =>
-    d.tasks === null || running ? undefined : `split the plan into ${plural(d.tasks, 'task')}`,
-  requirements: (d, running) => {
-    if (running) {
-      return undefined
-    }
+  decompose: ({ detail: d }) =>
+    d.tasks === null ? undefined : `split the plan into ${plural(d.tasks, 'task')}`,
+  requirements: ({ detail: d }) => {
     if (d.closed) {
       return 'read the issue and found it needs no change'
     }
@@ -406,17 +395,21 @@ function prepared(run: LaunchRow, preparation: Preparation, running: boolean): s
  * What the run's step did, is doing, or was doing when the attempt stopped: an attempt that
  * failed or ran again did not finish its step, so it does not say it did.
  */
-function stepWords(run: LaunchRow): string {
+function stepWords(
+  run: LaunchRow,
+  doing = STEP_DOING[run.step],
+  completed = STEP_DID[run.step]
+): string {
   switch (run.result) {
     case 'running':
-      return `is ${STEP_DOING[run.step]}`
+      return `is ${doing}`
     case 'failed':
     case 'retried':
-      return `was ${STEP_DOING[run.step]}`
+      return `was ${doing}`
     case 'done':
     case 'pass':
     case 'findings':
-      return STEP_DID[run.step]
+      return completed
   }
 }
 
@@ -425,7 +418,7 @@ function did(run: LaunchRow, running: boolean): string {
   if (run.preparation !== null) {
     return prepared(run, run.preparation, running)
   }
-  const base = judged(run) ?? NAMED[run.step]?.(run.detail, running) ?? stepWords(run)
+  const base = judged(run.detail) ?? NAMED[run.step]?.(run) ?? stepWords(run)
   return run.detail.round === null ? base : `${base} again (round ${run.detail.round})`
 }
 

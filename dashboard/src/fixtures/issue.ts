@@ -102,7 +102,7 @@ const run = (
   ...change,
 })
 
-const NO_DETAIL: LaunchRow['detail'] = {
+export const NO_DETAIL: LaunchRow['detail'] = {
   round: null,
   found: null,
   applied: null,
