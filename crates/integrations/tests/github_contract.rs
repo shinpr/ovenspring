@@ -356,13 +356,17 @@ fn rewrites_a_pull_requests_body_and_closes_one_without_merging_it() {
 fn reads_reviews_with_the_commit_they_were_given_on() {
     let t = Recorded::new().on((Method::Get, &format!("{REPO}/pulls/7/reviews?per_page=100")), 200, &json!([
             {"id": 10, "user": user("dana", "User"), "state": "APPROVED", "commit_id": "abc", "body": ""},
-            {"id": 11, "user": user("lee", "User"), "state": "CHANGES_REQUESTED", "commit_id": "def", "body": "See inline"}
+            {"id": 11, "user": user("lee", "User"), "state": "CHANGES_REQUESTED", "commit_id": "def", "body": "See inline"},
+            {"id": 12, "user": user("review-helper[bot]", "Bot"), "state": "COMMENTED", "commit_id": "def", "body": "Looks fine"}
         ]));
     let reviews = client(&t).reviews(7).unwrap();
     assert_eq!(reviews[0].state, ReviewState::Approved);
     assert_eq!(reviews[0].commit_id.as_deref(), Some("abc"));
     assert_eq!(reviews[1].state, ReviewState::ChangesRequested);
     assert_eq!(reviews[1].author, "lee");
+    assert!(!reviews[1].author_is_bot);
+    assert_eq!(reviews[2].state, ReviewState::Commented);
+    assert!(reviews[2].author_is_bot);
 }
 
 fn comment_routes() -> Recorded {
