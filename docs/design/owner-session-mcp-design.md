@@ -100,7 +100,7 @@ When the factory waits on an owner who is working in their own coding agent sess
 
 - **Status freshness**: Claude Code reruns the command every `refreshInterval` seconds (the guide's registration uses 10). Codex reads every second. Each run reads the store on the spot. Source: AC-094; ADR-0008 Options Considered (lowest freshness that delivers AC-094).
 - **Codex resource latency**: answered from the store within Codex's one-second deadline, even while a tool call waits on a form or on the daemon. Source: `statusline_reader.rs` deadline; ADR-0008 Decision.
-- **Response latency**: a response takes effect on the daemon's next tick that reaches the session step. A `respond` call waits until its response has taken effect and returns the result, a preview's address included. Oven Spring sets no time limit on the call; how long a CLI waits for a tool call is the owner's CLI setting (Codex: `tool_timeout_sec` on the server's entry). Nothing is built for a call the CLI ends before its result arrives. Source: AC-095; owner's answer `sources/answers/GH-108-design-102.md`.
+- **Response latency**: a response takes effect on the daemon's next tick that reaches the session step. A `respond` call waits until its response has taken effect and returns the result, a preview's address included. Oven Spring sets no time limit on the call; how long a CLI waits for a tool call is the owner's CLI setting (Codex: `tool_timeout_sec` on the server's entry). Nothing is built for a call the CLI ends before its result arrives, or for a call that gets no result. Source: AC-095; owner's answers `sources/answers/GH-108-design-102.md` and `sources/answers/GH-108-design-103.md`.
 
 ## Acceptance Criteria (AC) - EARS Format
 
@@ -331,8 +331,8 @@ The end-to-end path:
 
 1. **Gate.** Both subcommands resolve the repository with `repository_root()` from their working directory, once at start. On every request (each status run, each tool call, each resource read) they check `daemon_cmd::lock_held(repo)` and `Config::load(repo)?.owner_session.mcp`. If the daemon is not running, the config is unreadable, or the setting is off, they show nothing: an empty line or `null`. The tools refuse with the reason. `ovenspring mcp` refuses to start when `OVENSPRING_LAUNCH` is set.
 2. **Reading.** `session::requests` reads `records::decisions`, `records::issues`, `records::ready_notices` and the sprint purpose, and calls `overview::waits` (the same call `overview` makes). It returns each wait with its decision id when it has one. For a ready-to-merge wait, it returns `owner::ready_text(record, &config)`, the text the Slack notice gives. `status_line(n)` makes the line. `read_request` reads the open `DecisionRecord`, `owner::documents(store, d)` (the former `document_of`, made a store-level function with the same file rules), and `session::offers(d, config.app.start.is_some())`.
-3. **Responding.** A `respond` call checks the response is in `offers`. For `approve`, it requires form-mode elicitation support, sends the form, and awaits its answer. It goes on only on `accept` with `approve: true` (Data Contracts, elicitation). It writes a request file with `session::submit` and waits for the result file, with no time limit, then returns its text (Data Contracts, Request and result files). A stopped daemon makes the call wait until the daemon runs again: it then applies a request still in `requests/`, or answers one it had taken with the stopped result (step 4). Nothing is built for a call the CLI ends first: a request already written is applied, and its result file stays unread (Design Boundaries).
-4. **Applying.** `Daemon::take_session_responses` runs right after `take_channel_events`. For each request name, sorted, it moves the file to `session/taken/<name>.json` and reads it there. Moving it out of `requests/` before applying means a failure never applies a request twice. The taken file is deleted once its result file is written, by the tick for every response and by the preview thread for a preview. A taken file can outlive its daemon: the daemon stopped, normally or not, while a preview thread was still in `[app].setup` or the start, or between that thread's result write and its delete (`daemon_cmd.rs` `run` ends after `stop_launches` and joins no preview thread), or the process ended inside the tick. `Daemon::recover`, which every daemon start runs before its first tick, settles each such file by its result: when `session/results/<name>.json` already exists, it only deletes the taken file, so a result already produced, a preview's address included, reaches the call unchanged; otherwise it writes the result `{settled: false, text: "Oven Spring stopped before this response finished. Check `waiting` before you respond again."}` and then deletes the taken file. Results are written atomically, so an existing result file is a whole one. So the still-open `respond` call returns once the daemon runs again, and no taken request is left without a result. When the call had already read and deleted its result before the restart, the stopped result recover writes stays unread, as a result whose call the CLI ended does (Design Boundaries). Then the step reads `[owner_session] mcp` from `.ovenspring/config.toml` at that moment, not from the tick's configuration. Settings saves the file by rename, so the read sees either the old or the new file whole. The step also checks the open decision and the offered response, dispatches with `By::Mcp`, and writes the result file. A request applied before an Off save took effect is ordered before that save. One read after the save is refused:
+3. **Responding.** A `respond` call checks the response is in `offers`. For `approve`, it requires form-mode elicitation support, sends the form, and awaits its answer. It goes on only on `accept` with `approve: true` (Data Contracts, elicitation). It writes a request file with `session::submit` and waits for the result file, with no time limit, then returns its text (Data Contracts, Request and result files). A stopped daemon makes the call wait until the daemon runs again and applies the request still in `requests/`. Nothing is built for a call the CLI ends first, or for a call that gets no result: a request already written is applied, its result file stays unread, and a call whose result is never written waits until the CLI ends it (Design Boundaries).
+4. **Applying.** `Daemon::take_session_responses` runs right after `take_channel_events`. For each request name, sorted, it reads the file and deletes it before applying it, as `take_cancel_requests` does, so a failure or a restart never applies a request twice. The tick writes the result of every response, and the preview thread writes a preview's. When the daemon ends before a result is written (it stopped while a preview thread was still in `[app].setup` or the start, since `daemon_cmd.rs` `run` joins no preview thread, or the process ended inside the tick), no result is written and the call waits until the CLI ends it; nothing is built for it (owner's answer, `sources/answers/GH-108-design-103.md`). Then the step reads `[owner_session] mcp` from `.ovenspring/config.toml` at that moment, not from the tick's configuration. Settings saves the file by rename, so the read sees either the old or the new file whole. The step also checks the open decision and the offered response, dispatches with `By::Mcp`, and writes the result file. A request applied before an Off save took effect is ordered before that save. One read after the save is refused:
    - `approve`, `hold`, `resolved`, `cancel` → `press(id, Button, &By::Mcp)` (the body of today's `on_action` after the owner check);
    - `answer` → `answer_by_reply(d, reply_reaches(&d)?, &TextAnswer { text, by: &By::Mcp, message: None })`;
    - `preview` → `start_preview(key, &By::Mcp, PreviewTo::Session { name, decision })`. Its thread takes the preview lock and re-reads the decision. If the decision is still Pending or Unsent and the issue's working record has not ended, it calls `App::start(READY_WAIT)` as Slack's preview does and writes the address or the reason it did not start. Otherwise it starts nothing and writes `<key> has no work left to preview.` An open decision belongs to the working record's run, because every ending supersedes the key's open decisions (`issues.rs` `apply_with`, `release_owed`, `stops.rs` `resume_issue`), so the start reaches only the run the request was made for (`docs/design/issue-record-lifetime-design.md`, Selected Design §9). The `respond` call waits for this result, however long `[app].setup` and the start take (`app.rs` `launch`, `setup`).
@@ -350,10 +350,10 @@ Added design surfaces:
   - Current evidence: ADR-0008 Decision; AC-093, AC-094; AC-001 (one binary).
   - Lower-surface insufficiency: Claude Code's status line can only run a command, and MCP cannot feed it. Codex needs an MCP server.
   - Subtraction result: AC-094 and AC-095 are unmet.
-- **Addition 3: session inbox `<isolated>/session/requests/`, `<isolated>/session/taken/` and `<isolated>/session/results/`, the tick step `take_session_responses`, and its step in `Daemon::recover`.**
+- **Addition 3: session inbox `<isolated>/session/requests/` and `<isolated>/session/results/`, and the tick step `take_session_responses`.**
   - Current evidence: AC-096 (same effects), ADR-0007 (only the daemon writes to Slack), the existing cancel inbox pattern.
   - Lower-surface insufficiency: the cancel inbox carries no result back, and a preview's address (AC-095) and refusals must reach the caller. A composite `Channel` would push a pull-based local source into the Slack-bound trait (`MessageRef`-carrying events, `post_*` operations with nothing to post). A dashboard HTTP endpoint is invalidated by `host.rs` (any local process, a launch included, could approve).
-  - Subtraction result without the results directory: AC-095's preview address cannot be returned. Without the requests directory, AC-096 breaks, or ADR-0007 breaks if the MCP process wrote Slack itself. Without the taken directory and its recover step, a preview whose daemon stops during `[app].setup` or the start leaves its `respond` call waiting with no result ever written, against the owner's answer that the call returns its result (`sources/answers/GH-108-design-102.md`; finding I010). Deleting the request only after its result instead would let a restarted daemon apply an approval or answer a second time.
+  - Subtraction result without the results directory: AC-095's preview address cannot be returned. Without the requests directory, AC-096 breaks, or ADR-0007 breaks if the MCP process wrote Slack itself. Deleting the request only after its result, instead of before applying it, would let a restarted daemon apply an approval or answer a second time. A taken directory and a restart step that writes a result for a response the daemon ended before finishing (finding I010) are removed: nothing is built for a `respond` call that gets no result (owner's answer, `sources/answers/GH-108-design-103.md`).
 - **Addition 4: the MCP server built on the `rmcp` SDK (3.11.0), a new dependency of `crates/cli`.**
   - Current evidence: ADR-0008 Architecture Impact 2 assigns the choice here. The server needs these protocol parts:
     - version negotiation;
@@ -380,6 +380,7 @@ Added design surfaces:
 Not added:
 - a push channel (both CLIs poll);
 - a time limit, withdrawal or late-result store for `respond`: the call waits for its result, and nothing is built for a call the CLI ends first (owner's answer, `sources/answers/GH-108-design-102.md`);
+- a result for a response whose daemon ended before writing it: nothing is built for a `respond` call that gets no result (owner's answer, `sources/answers/GH-108-design-103.md`);
 - a process-ancestry check for agy: agy passes its environment to the servers it starts, user-level ones included (Assumed Behaviors, probe for I001);
 - Codex-specific UI (one JSON string node);
 - a guard rule;
@@ -428,17 +429,9 @@ Body:
   decision: string                      # an id read from records::decisions, never a path
   response: "approve"|"hold"|"resolved"|"cancel"|"preview"|"answer"
   text: string                          # present only for "answer"; trimmed, non-empty
-Consumer: Daemon::take_session_responses — isolated_names("session/requests"), sorted; moves each to session/taken/<name>.json (rename, same directory tree) before reading and applying it;
+Consumer: Daemon::take_session_responses — isolated_names("session/requests"), sorted; reads each and deletes it before applying it (as take_cancel_requests);
   an unparseable file is logged as {"event":"session-request-invalid","name":…} and answered with a result {settled: false, text: "Oven Spring could not read this response; nothing was done."}
-Ownership: only the daemon moves or deletes a request file.
-
-Contract: <isolated>/session/taken/<name>.json, the request as written, moved there by the daemon
-Lifetime: deleted right after its result file is written (by the tick, or by the preview thread for a preview).
-Consumer: Daemon::recover at daemon start — isolated_names("session/taken"); for each:
-  results/<name>.json exists → deletes the taken file only (the result was written before the daemon ended; finding I010)
-  results/<name>.json absent → writes the result
-    {settled: false, text: "Oven Spring stopped before this response finished. Check `waiting` before you respond again."}, then deletes the taken file
-  A running daemon's own taken files belong to its preview threads; only recover, before the first tick, settles leftovers.
+Ownership: only the daemon deletes a request file.
 
 Contract: <isolated>/session/results/<name>.json, written by the daemon (or its preview thread) with write_atomic (crates/store/src/lib.rs), so the file exists only whole
 Body:
@@ -446,6 +439,7 @@ Body:
   text: string      # what the tool returns, e.g. "Approved.", "“GH-12: …” was already settled; nothing changed.",
                     # "Answering through MCP is off in Settings; nothing was done.", "GH-12's preview: http://localhost:4100"
 Consumer: the MCP process that wrote the request polls every 200 ms, with no time limit, until the file exists; returns text (isError = !settled); deletes the file.
+  When the daemon ends after taking a request and before writing its result, no result is written and the call waits until the CLI ends it.
 ```
 
 #### MCP server (`ovenspring mcp`)
@@ -532,9 +526,7 @@ Settings: SettingsSection::OwnerSession ("owner-session"), body { mcp: bool }, n
 
 ```yaml
 State Definition:
-  - Request file: absent → written (MCP) → taken (daemon moves to taken/) → result written, taken file deleted → result read (MCP deletes)
-  - Taken file left by an ended daemon, no result file → stopped result written, taken file deleted (next daemon's recover)
-  - Taken file left by an ended daemon, result file present → taken file deleted, result kept (next daemon's recover)
+  - Request file: absent → written (MCP) → read and deleted (daemon) → result written → result read (MCP deletes)
   - Approval form: sent → answered (accept + approve:true → request written | anything else → nothing)
   - Decision: unchanged state machine (Unsent | Pending → Answered | Superseded)
 State Transitions:
@@ -545,10 +537,8 @@ System Invariants:
   - No session response changes a record while [owner_session] mcp is false: the daemon reads it from config.toml as it applies each request.
   - An approval through MCP exists only after an accept carrying approve == true.
   - A session preview starts an app only while its merge decision is open, and so only for the run that decision belongs to.
-  - A request file the daemon takes always gets a result file: from the tick, from its preview thread, or, when the daemon ended first, from the next daemon's recover.
   - Only the daemon writes decisions, approvals, issues and Slack.
-  - A request file is applied at most once (moved out of `requests/` before it is applied; recover never applies a taken file).
-  - Recover never replaces a result file: a result written before the daemon ended reaches its call as written.
+  - A request file is applied at most once (deleted from `requests/` before it is applied).
 ```
 
 ### UI Error State Design (when feature includes frontend)
@@ -567,7 +557,6 @@ The row follows `ErrorNoticesRow`: name "Coding agent session"; applies "Applies
 | Business logic | Settled id, response not offered, empty text | MCP pre-check and daemon re-check | Refusal result, no change | Tool says why |
 | Elicitation | Decline/cancel/unchecked/no form-mode capability | Form result | Nothing written | "Nothing was approved." |
 | Waiting | The daemon is stopped or its tick is slow | MCP poll | The call keeps waiting; the request applies when the daemon takes it | The tool returns when the response has taken effect, unless the CLI's own tool-call wait ends it first |
-| Waiting | The daemon stops after taking the request and before writing its result (a preview in `[app].setup` or the start, or a process that ends inside the tick) | `Daemon::recover` finds the taken file and no result file | Stopped result written, taken file deleted; the request is not applied again | Once the daemon runs again, the tool returns "Oven Spring stopped before this response finished. Check `waiting` before you respond again." |
 | Infrastructure | Request file unparseable | Daemon take step | Delete, log `session-request-invalid`, write a refusal result | "Oven Spring could not read this response; nothing was done." |
 | Infrastructure | Handler failure (store error) | `settle_part` as other tick parts | Result "did not take effect: <error>"; the failure goes through the tick's existing reporting | Tool shows the error |
 | External | `mark_resolved` fails | As today | Logged `channel-error`, not retried | Slack message keeps buttons; decision answered |
@@ -585,7 +574,7 @@ The row follows `ErrorNoticesRow`: name "Coding agent session"; applies "Applies
 1. **Config toggle + `session::requests` / `status_line` + `ovenspring status-line` + the `rmcp` server with `waiting`, `read_request`, the status resource, and the MCP side of `respond` (validation against `offers`, the form gate, the approval form, `session::submit`, the result wait)**
    - Technical Reason: the earliest proof of AC-092/093/094, the Codex envelope, and the form round trip up to the request file (Early Verification Point).
    - Prerequisites / Dependent Elements: `OwnerWait.decision`, `owner::documents`, `owner::ready_text`, `channel::buttons`, `lock_held` visible in the crate.
-2. **`By` + handler revisions + `take_session_responses` (move to taken, gate from config.toml, dispatch, result for every taken request, taken file deleted after its result) + the stopped result in `Daemon::recover` + the session preview's open-decision check at dispatch and under the lock**
+2. **`By` + handler revisions + `take_session_responses` (read and delete each request, gate from config.toml, dispatch, write its result) + the session preview's open-decision check at dispatch and under the lock**
    - Technical Reason: AC-096 effects through the existing handlers.
    - Prerequisites: 1.
 3. **Approval through `press` with `By::Mcp` + approval record + export + gate merge**
@@ -635,8 +624,6 @@ No migration is needed. Existing decision and approval files keep `"user"` and l
 - In-process daemon + request files: each other response's effect on records and the `SlackStub` note (Output Comparison).
   - A preview whose merge decision is superseded before the worker takes the lock starts no app, and the result says there is nothing to preview.
   - An unparseable request file gets a refusal result, so its call returns.
-  - A file left in `session/taken/` when a daemon is constructed gets the stopped result from `recover`, the file is gone, and no record changed (finding I010).
-  - A file left in `session/taken/` beside its result `{settled: true, text: "GH-12's preview: http://localhost:4100"}` when a daemon is constructed: after `recover` the taken file is gone and the result file is byte-identical (finding I010).
   - With the setting saved Off on disk after the daemon loaded its configuration and before the tick reached the session step, the request is refused.
 - `mcp::available`/`resolve` for both registration forms; the existing launch-args test still shows no Oven Spring server.
 
@@ -667,7 +654,8 @@ No migration is needed. Existing decision and approval files keep `"user"` and l
   - A text reply on a merge request starts a conversation with the lead in Slack (AC-033). It is not a response through MCP, because AC-095 lists the merge request's responses as approval, hold and preview.
   - The ready-to-merge notice's Preview button stays in Slack. AC-095 gives a ready pull request reading and merging on GitHub only.
   - One repository per registration, with nothing that combines several repositories (PRD Out of Scope).
-  - A result file stays in `session/results/` when the CLI ended the call, or the MCP process ended, before it read the result, and so does the stopped result `recover` writes for a call that had already read its result before the daemon ended between a preview's result and its taken-file delete. Each is a few bytes, read by nobody, and changes no behavior. A response written before the call ended still applies (owner's answer, `sources/answers/GH-108-design-102.md`: nothing is built for such a call).
+  - A result file stays in `session/results/` when the CLI ended the call, or the MCP process ended, before it read the result. It is a few bytes, read by nobody, and changes no behavior. A response written before the call ended still applies (owner's answer, `sources/answers/GH-108-design-102.md`: nothing is built for such a call).
+  - When the daemon ends after taking a request and before writing its result (a preview in `[app].setup` or the start, or a process that ends inside the tick), the `respond` call gets no result and waits until the CLI ends it. The owner sees the response's state through `waiting`. Nothing is built for such a call (owner's answer, `sources/answers/GH-108-design-103.md`).
   - How long a CLI waits for a `respond` call is the owner's CLI setting. The guide names Codex's `tool_timeout_sec` on the server's entry; a long `[app].setup` before a preview may need it raised.
   - Hold, resolved, cancel and answer take no form. ADR-0009 requires one for approvals only.
   - A question, recovery or stop answered through MCP while Unsent has no Slack message, so the pull request body does not link it: `pulls.rs` `pull_body` links only decisions with a recorded `message.permalink` (`docs/design/factory-core-design.md`, Issue flow). Its answer stays in the decision record, `answers/<id>.md`, and the download.
