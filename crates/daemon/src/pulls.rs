@@ -14,7 +14,7 @@ use ovenspring_integrations::github::{
     BranchRules, Check, CheckState, Comment, CommentKind, GitHub, MergeOutcome, MergeState,
     NewPull, Permission, Pull, PullState, Review, ReviewDecision, ReviewState,
 };
-use ovenspring_integrations::http::Unanswered;
+use ovenspring_integrations::http::{HttpError, Unanswered};
 use serde_json::json;
 
 use crate::errors::{ErrorKey, Failure, Via, out_of_reach, unanswered_cause};
@@ -269,20 +269,8 @@ impl Daemon {
                 body: &body,
             })?,
         };
-        let again = if record.pushed_sha.is_some() {
-            self.reviewers_to_ask_again(key, gh, pull.number)?
-        } else {
-            BTreeSet::new()
-        };
-        if !again.is_empty() {
-            let logins: Vec<String> = again.into_iter().collect();
-            if let Err(e) = gh.request_reviewers(pull.number, &logins) {
-                self.github_error(key, &e)?;
-            } else {
-                self.event(
-                    &json!({"event": "review-requested", "issue": key, "reviewers": logins}),
-                )?;
-            }
+        if record.pushed_sha.is_some() {
+            self.ask_again(key, gh, pull.number)?;
         }
         self.update_issue(key, |r| {
             r.flow.pr = Some(pull.number);
@@ -296,51 +284,74 @@ impl Daemon {
         Ok(Some(Fact::Pushed))
     }
 
-    /// Whom to ask to review again after a push. What GitHub cannot answer now is logged and
-    /// left out: those reviewers are asked on the next push.
+    /// Asks reviewers to review again after a push. When GitHub cannot be reached for a read or a
+    /// request, the push fails and is tried again on the next pass, so no one is left unasked
+    /// while a required approval waits on them. What GitHub refuses is logged and left out. Each
+    /// reviewer is asked on their own, since GitHub refuses a whole request naming anyone it
+    /// cannot ask, such as a former collaborator.
+    fn ask_again(&self, key: &str, gh: &dyn GitHub, number: u64) -> Result<(), DaemonError> {
+        let mut asked = Vec::new();
+        for login in self.reviewers_to_ask_again(key, gh, number)? {
+            let request = gh.request_reviewers(number, std::slice::from_ref(&login));
+            if self.answered(key, request)?.is_some() {
+                asked.push(login);
+            }
+        }
+        if !asked.is_empty() {
+            self.event(&json!({"event": "review-requested", "issue": key, "reviewers": asked}))?;
+        }
+        Ok(())
+    }
+
     fn reviewers_to_ask_again(
         &self,
         key: &str,
         gh: &dyn GitHub,
         number: u64,
     ) -> Result<BTreeSet<String>, DaemonError> {
-        let standing = match gh.reviews(number) {
-            Ok(reviews) => review_standing(&reviews),
-            Err(e) => {
-                self.github_error(key, &e)?;
-                return Ok(BTreeSet::new());
-            }
+        let Some(reviews) = self.answered(key, gh.reviews(number))? else {
+            return Ok(BTreeSet::new());
         };
+        let standing = review_standing(&reviews);
         let mut again = standing.ask_again;
         if standing.commented_only.is_empty() {
             return Ok(again);
         }
         // A change request also holds back the approval the rules require; once it turns into an
         // approval, the approvals still missing come from those asked now.
-        let approval_missing = match gh.standing(number) {
-            Ok(s) => matches!(
+        let approval_missing = self.answered(key, gh.standing(number))?.is_some_and(|s| {
+            matches!(
                 s.review,
                 ReviewDecision::Required | ReviewDecision::ChangesRequested
-            ),
-            Err(e) => {
-                self.github_error(key, &e)?;
-                false
-            }
-        };
+            )
+        });
         if !approval_missing {
             return Ok(again);
         }
         // Only someone with write access can give the approval the rules count.
         for login in standing.commented_only {
-            match gh.permission(&login) {
-                Ok(p) if p >= Permission::Write => {
-                    again.insert(login);
-                }
-                Ok(_) => {}
-                Err(e) => self.github_error(key, &e)?,
+            if self
+                .answered(key, gh.permission(&login))?
+                .is_some_and(|p| p >= Permission::Write)
+            {
+                again.insert(login);
             }
         }
         Ok(again)
+    }
+
+    /// GitHub's answer; `None` when it refused, which is logged. A failure to reach it is an
+    /// error, which the caller's pass tries again.
+    fn answered<T>(
+        &self,
+        key: &str,
+        result: Result<T, HttpError>,
+    ) -> Result<Option<T>, DaemonError> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if out_of_reach(&e).is_some() => Err(e.into()),
+            Err(e) => self.github_error(key, &e).map(|()| None),
+        }
     }
 
     /// The names of the checks that failed on `sha`, once every check finished and one failed.
@@ -407,11 +418,7 @@ impl Daemon {
         .is_ok())
     }
 
-    pub(crate) fn github_error(
-        &self,
-        key: &str,
-        e: &ovenspring_integrations::http::HttpError,
-    ) -> Result<(), DaemonError> {
+    pub(crate) fn github_error(&self, key: &str, e: &HttpError) -> Result<(), DaemonError> {
         self.event(&json!({"event": "github-error", "issue": key, "error": e.to_string()}))
     }
 
@@ -659,7 +666,7 @@ impl Daemon {
                 if error.status().is_some()
                     || matches!(
                         error,
-                        ovenspring_integrations::http::HttpError::Transient {
+                        HttpError::Transient {
                             why: Unanswered::RateLimited,
                             ..
                         }

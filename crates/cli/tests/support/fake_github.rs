@@ -42,7 +42,6 @@ pub struct ChangeRequest<'a> {
 pub struct PlannedReview {
     pub branch: String,
     pub author: String,
-    pub bot: bool,
     pub state: ReviewState,
 }
 
@@ -54,8 +53,8 @@ struct State {
     reviews: BTreeMap<u64, Vec<Review>>,
     /// The commit each merge created on the base, by pull request.
     merge_commits: BTreeMap<u64, String>,
-    /// Each review request, as `request_reviewers` logs it, with the pull request's head on
-    /// `origin` when it arrived.
+    /// Each review request GitHub accepted, as `request_reviewers` logs it, with the pull
+    /// request's head on `origin` when it arrived.
     review_requests: Vec<(String, String)>,
     next_id: u64,
 }
@@ -94,6 +93,8 @@ pub struct FakeGitHub {
     state: Mutex<State>,
     /// Makes the next `open_pull` fail as if GitHub were unreachable.
     pub fail_next_open: std::sync::atomic::AtomicBool,
+    /// Makes the next `request_reviewers` answer HTTP 502.
+    pub fail_next_review_request: std::sync::atomic::AtomicBool,
     /// While set, every call fails as if GitHub could not be reached.
     pub unreachable: std::sync::atomic::AtomicBool,
     /// While set, reading a pull request answers HTTP 502, while other calls still answer.
@@ -149,6 +150,7 @@ impl FakeGitHub {
             pending_heads: Mutex::new(BTreeSet::new()),
             after_merge_read: Mutex::new(None),
             fail_next_open: std::sync::atomic::AtomicBool::new(false),
+            fail_next_review_request: std::sync::atomic::AtomicBool::new(false),
             unreachable: std::sync::atomic::AtomicBool::new(false),
             failing_pull_reads: std::sync::atomic::AtomicBool::new(false),
             refuse_replies: std::sync::atomic::AtomicBool::new(false),
@@ -204,8 +206,8 @@ impl FakeGitHub {
         self.calls.lock().unwrap().clone()
     }
 
-    /// Each review request, as `request_reviewers <pull request> <logins>`, with the pull
-    /// request's head on `origin` when it arrived.
+    /// Each review request GitHub accepted, as `request_reviewers <pull request> <logins>`, with
+    /// the pull request's head on `origin` when it arrived.
     pub fn review_requests(&self) -> Vec<(String, String)> {
         self.state.lock().unwrap().review_requests.clone()
     }
@@ -431,28 +433,20 @@ impl FakeGitHub {
         review
     }
 
-    /// Adds a person's review as `author` on the pull request's current head.
+    /// Adds a review as `author` on the pull request's current head.
     pub fn review(&self, number: u64, author: &str, state: ReviewState) {
-        self.add_review(
-            number,
-            Review {
-                id: 0,
-                author: author.into(),
-                author_is_bot: false,
-                state,
-                commit_id: None,
-                body: String::new(),
-            },
-        );
-    }
-
-    /// Adds `review` on the pull request's current head, with the next id.
-    fn add_review(&self, number: u64, mut review: Review) {
-        review.commit_id = self.pull_of(number).map(|p| p.head_sha).ok();
+        let head = self.pull_of(number).map(|p| p.head_sha).ok();
         let mut st = self.state.lock().unwrap();
-        review.id = st.next_id;
+        let id = st.next_id;
         st.next_id += 1;
-        st.reviews.entry(number).or_default().push(review);
+        st.reviews.entry(number).or_default().push(Review {
+            id,
+            author: author.into(),
+            author_is_bot: false,
+            state,
+            commit_id: head,
+            body: String::new(),
+        });
     }
 }
 
@@ -575,17 +569,7 @@ impl GitHub for FakeGitHub {
             number
         };
         for r in self.reviews_on_open.iter().filter(|r| r.branch == new.head) {
-            self.add_review(
-                number,
-                Review {
-                    id: 0,
-                    author: r.author.clone(),
-                    author_is_bot: r.bot,
-                    state: r.state,
-                    commit_id: None,
-                    body: String::new(),
-                },
-            );
+            self.review(number, &r.author, r.state);
         }
         self.pull_of(number)
     }
@@ -721,6 +705,31 @@ impl GitHub for FakeGitHub {
         let call = format!("request_reviewers {number} {}", logins.join(","));
         let head = self.pull_of(number).map(|p| p.head_sha).unwrap_or_default();
         self.call(call.clone());
+        if self
+            .fail_next_review_request
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(HttpError::Transient {
+                why: Unanswered::ServerError,
+                status: Some(502),
+                message: format!("POST pulls/{number}/requested_reviewers: HTTP 502"),
+            });
+        }
+        // GitHub refuses the whole request when it names someone without access to the repository.
+        if logins.iter().any(|l| {
+            self.permissions
+                .get(l)
+                .is_none_or(|p| *p == Permission::None)
+        }) {
+            return Err(HttpError::Status {
+                method: "POST",
+                url: format!(
+                    "https://api.github.test/repos/acme/storefront/pulls/{number}/requested_reviewers"
+                ),
+                status: 422,
+                message: "Reviews may only be requested from collaborators.".into(),
+            });
+        }
         self.state
             .lock()
             .unwrap()
