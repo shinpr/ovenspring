@@ -32,6 +32,16 @@ pub fn serve(dir: &str) -> String {
     )
 }
 
+/// A shell line that waits until `file` exists and, like [`serve`], exits once this test process
+/// is gone, so a test start command can hold its app back without outliving the test.
+pub fn wait_for(file: &std::path::Path) -> String {
+    format!(
+        "while [ ! -e '{}' ]; do kill -0 {} 2>/dev/null || exit 0; sleep 0.1; done;",
+        file.display(),
+        std::process::id()
+    )
+}
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;

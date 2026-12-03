@@ -1203,13 +1203,12 @@ fn a_declined_approval_form_leaves_the_decision_waiting() {
 }
 
 /// The fixture app: it serves only once `gate` exists, its command line carries `marker`, and
-/// its `[app] setup` is `setup` when given. It waits for the gate past `READY_WAIT` and the test's
-/// wait for the call's result together, so an app no one ended is still running when a test looks
-/// for it.
+/// its `[app] setup` is `setup` when given. Until the gate opens it waits as long as the test
+/// process runs, so an app no one ended is still running when a test looks for it.
 fn gated_app(marker: &str, gate: &Path, setup: Option<&str>) -> String {
     let start = format!(
         "{} {} {marker}",
-        wait_for_file(gate, 2 * READY_WAIT.as_secs()),
+        support::wait_for(gate),
         support::serve("\"$OVENSPRING_DATA_DIR\"")
     );
     let setup = setup.map_or_else(String::new, |setup| {
@@ -1218,16 +1217,6 @@ fn gated_app(marker: &str, gate: &Path, setup: Option<&str>) -> String {
     format!(
         "\n[app]\nstart = {}\nready = \"http://127.0.0.1:$PORT/\"\n{setup}",
         serde_json::to_string(&start).unwrap()
-    )
-}
-
-/// A shell line that waits until `file` exists, at most `secs` seconds, and fails when it never
-/// does.
-fn wait_for_file(file: &Path, secs: u64) -> String {
-    let file = file.display();
-    let tries = secs * 10;
-    format!(
-        "i=0; while [ ! -e '{file}' ] && [ $i -lt {tries} ]; do sleep 0.1; i=$((i+1)); done; [ -e '{file}' ] &&"
     )
 }
 
@@ -1371,7 +1360,7 @@ fn a_preview_in_its_setup_when_an_environment_drops_starts_no_app() {
     let setup = format!(
         ": > '{}'; {} :",
         started.display(),
-        wait_for_file(&released, 60)
+        support::wait_for(&released)
     );
     let (mut d, _gh, _stub) = held_merge(&env, &gated_app(&marker, &gate, Some(&setup)));
     let _daemon = hold_daemon_lock(&env.state());

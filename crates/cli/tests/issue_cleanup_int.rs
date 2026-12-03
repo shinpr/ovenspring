@@ -685,9 +685,8 @@ fn a_slow_deletion_does_not_hold_the_pass_and_another_issues_item_is_taken_up() 
 fn gated_app(env: &Env) -> (String, PathBuf) {
     let ready = env.home.join("app-may-start");
     let start = format!(
-        r#"while [ ! -e "{}" ]; do kill -0 {} 2>/dev/null || exit 0; sleep 0.1; done; touch "$OVENSPRING_DATA_DIR/started"; {}"#,
-        ready.display(),
-        std::process::id(),
+        r#"{} touch "$OVENSPRING_DATA_DIR/started"; {}"#,
+        support::wait_for(&ready),
         support::serve("\"$OVENSPRING_DATA_DIR\"")
     );
     let app = format!(
