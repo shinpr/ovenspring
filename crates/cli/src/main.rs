@@ -179,26 +179,26 @@ fn item_set(item: &Path, assignments: &[String]) -> Result<ExitCode> {
 /// Any failure here denies the call: an agent CLI runs the tool when its hook fails in any other
 /// way than its deny answer, so a hook that cannot decide must not let the call through.
 fn hook(cli: Option<HookCli>, rules: &Path) -> ExitCode {
-    let decision = std::fs::read_to_string(rules)
-        .map_err(|e| {
-            format!(
-                "the factory's guard rules at {} could not be read: {e}",
-                rules.display()
-            )
+    // The tool call is read first, so the CLI writing it never finds the hook already gone.
+    let mut input = String::new();
+    let decision = std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|e| format!("the hook could not read the tool call: {e}"))
+        .and_then(|_| {
+            std::fs::read_to_string(rules).map_err(|e| {
+                format!(
+                    "the factory's guard rules at {} could not be read: {e}",
+                    rules.display()
+                )
+            })
         })
         .and_then(|text| {
             serde_json::from_str::<GuardRules>(&text)
                 .map_err(|e| format!("the factory's guard rules are invalid: {e}"))
         })
-        .and_then(|rules| {
-            let mut input = String::new();
-            std::io::stdin()
-                .read_to_string(&mut input)
-                .map_err(|e| format!("the hook could not read the tool call: {e}"))?;
-            match cli {
-                None => ovenspring_agents::hook::decide(&input, &rules),
-                Some(HookCli::Agy) => ovenspring_agents::hook::decide_agy(&input, &rules),
-            }
+        .and_then(|rules| match cli {
+            None => ovenspring_agents::hook::decide(&input, &rules),
+            Some(HookCli::Agy) => ovenspring_agents::hook::decide_agy(&input, &rules),
         });
     // Every CLI runs the call when the hook exits 0 with nothing to say. Antigravity never
     // gets "allow": that would approve the call past agy's own checks.
