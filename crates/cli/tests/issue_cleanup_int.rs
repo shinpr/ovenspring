@@ -104,6 +104,16 @@ fn app_folder(env: &Env, key: &str) -> PathBuf {
     env.state().join("apps").join(key)
 }
 
+/// The PID in `key`'s `app.pid`, once the daemon has written it in full: the file exists
+/// before its PID does.
+fn app_pid(env: &Env, key: &str) -> Option<u32> {
+    std::fs::read_to_string(app_folder(env, key).join("app.pid"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// An app folder as a stopped app leaves it.
 fn leave_app_folder(env: &Env, key: &str) {
     std::fs::create_dir_all(app_folder(env, key).join("data")).unwrap();
@@ -737,16 +747,11 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     assert!(env.state().join("sources/issues/ACME-123.md").exists());
     let pressed = press_preview(&f, "ACME-123");
     f.d.tick().unwrap();
-    let pid_file = app_folder(&env, "ACME-123").join("app.pid");
     assert!(
-        wait_until(30, || pid_file.exists()),
+        wait_until(30, || app_pid(&env, "ACME-123").is_some()),
         "the preview start is under way"
     );
-    let pid: u32 = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = app_pid(&env, "ACME-123").unwrap();
 
     approve_and_merge(&mut f, "ACME-123");
 
@@ -784,9 +789,8 @@ fn a_preview_start_still_waiting_when_its_test_is_interrupted_ends_without_start
         until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
         press_preview(&f, "ACME-123");
         f.d.tick().unwrap();
-        let pid_file = app_folder(&env, "ACME-123").join("app.pid");
         assert!(
-            wait_until(30, || pid_file.exists()),
+            wait_until(30, || app_pid(&env, "ACME-123").is_some()),
             "the preview start is under way"
         );
         std::fs::write(env.dir.path().join("start-waiting"), "").unwrap();
@@ -800,11 +804,7 @@ fn a_preview_start_still_waiting_when_its_test_is_interrupted_ends_without_start
         &[(ROOT, env.dir.path())],
         &env.dir.path().join("start-waiting"),
     );
-    let pid: u32 = std::fs::read_to_string(app_folder(&env, "ACME-123").join("app.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = app_pid(&env, "ACME-123").unwrap();
     assert!(ovenspring_daemon::app::alive(pid), "the start waits");
 
     run.interrupt();

@@ -184,10 +184,7 @@ impl App<'_> {
             .stderr(log)
             .process_group(0)
             .spawn()?;
-        // Renamed into place so a reader that finds `app.pid` always finds the PID in it.
-        let written = self.dir().join("app.pid.new");
-        fs::write(&written, format!("{}\n", spawned.id()))?;
-        fs::rename(written, self.pid_path())?;
+        fs::write(self.pid_path(), format!("{}\n", spawned.id()))?;
         Ok(port)
     }
 
