@@ -1170,16 +1170,30 @@ impl Daemon {
         by: &By,
         to: PreviewTo,
     ) -> Result<(), DaemonError> {
-        if to.run_ended(&self.store, key)? {
+        let refused = if to.run_ended(&self.store, key)? {
+            let why = format!("{key} {NOTHING_TO_PREVIEW}");
             let text = match &to {
-                PreviewTo::Thread(_) => cannot_start(key, &format!("{key} {NOTHING_TO_PREVIEW}")),
+                PreviewTo::Thread(_) => cannot_start(key, &why),
                 PreviewTo::Session { .. } => to.nothing_to_preview(key),
             };
-            return self.preview_refused(key, &to, &text);
-        }
-        if self.config.app.start.is_none() {
-            let text = cannot_start(key, "`app.start` is not set in .ovenspring/config.toml");
-            return self.preview_refused(key, &to, &text);
+            Some((why, text))
+        } else if self.config.app.start.is_none() {
+            let why = "`app.start` is not set in .ovenspring/config.toml".to_owned();
+            let text = cannot_start(key, &why);
+            Some((why, text))
+        } else {
+            None
+        };
+        if let Some((why, text)) = refused {
+            let outcome = SessionResult {
+                settled: false,
+                text,
+            };
+            if let Err(e) = to.tell(&self.store, self.services.channel.as_ref(), &outcome) {
+                self.event(&json!({"event": "channel-error", "error": e}))?;
+            }
+            // The dashboard's line wraps the reason, so the event carries the reason alone.
+            return self.event(&json!({"event": "preview-refused", "issue": key, "why": why}));
         }
         let worktree = self.worktree_of(key);
         let config = self.config.app.clone();
@@ -1238,17 +1252,6 @@ impl Daemon {
         format!(
             "A prototype of the new screen is ready to open.\nThe implementation follows how it looks, except where the UI Spec says otherwise.\nApprove it, or reply with what to change.\n\n{place}"
         )
-    }
-
-    fn preview_refused(&self, key: &str, to: &PreviewTo, text: &str) -> Result<(), DaemonError> {
-        let outcome = SessionResult {
-            settled: false,
-            text: text.to_owned(),
-        };
-        if let Err(e) = to.tell(&self.store, self.services.channel.as_ref(), &outcome) {
-            self.event(&json!({"event": "channel-error", "error": e}))?;
-        }
-        self.event(&json!({"event": "preview-refused", "issue": key, "why": text}))
     }
 
     /// A reply in the thread of decision `id`'s message. A reply to an open question or request

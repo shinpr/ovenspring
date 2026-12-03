@@ -89,7 +89,7 @@ const ON: &str = "\n[owner_session]\nmcp = true\n";
 const STATUS_URI: &str = "ui://ovenspring/status";
 /// How long a test waits for any one message from the server before it fails.
 const WAIT: Duration = Duration::from_secs(10);
-const OFF_SETTING: &str = "[owner_session] mcp";
+const OFF_SETTING: &str = "Coding agent session";
 const NOTHING_APPROVED: &str = "Nothing was approved.";
 const NO_FORM: &str = "This CLI cannot show the approval form; approve in Slack.";
 

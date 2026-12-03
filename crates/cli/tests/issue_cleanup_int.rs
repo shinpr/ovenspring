@@ -1639,6 +1639,16 @@ fn a_preview_pressed_for_an_ended_issue_replies_that_it_has_ended_and_starts_not
                 .to_owned()
         ]
     );
+    let refused: Vec<_> = env
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "preview-refused")
+        .map(|e| e["why"].clone())
+        .collect();
+    assert_eq!(
+        refused,
+        vec![json!("ACME-123 has ended, so there is nothing to preview")]
+    );
     assert!(!app_folder(&env, "ACME-123").exists());
 }
 

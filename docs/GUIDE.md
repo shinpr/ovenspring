@@ -173,16 +173,14 @@ Use the bot's name as your workspace shows it: the name on the factory's message
 
 ### Answering from your coding agent session
 
-You can also see and answer what waits on you from your own Claude Code or Codex session. Turn on **Coding agent session** in Settings, under Connections; it is off until you do. Then register two commands in each CLI you use, in your own CLI configuration. Oven Spring never writes CLI configuration.
+You can also see and answer what waits on you from your own Claude Code or Codex session. Turn on **Coding agent session** in Settings, under Connections, then register two commands in your CLI's own configuration.
 
-- `ovenspring status-line` prints `Oven Spring: 2 requests wait for you` in the session's status line, or nothing when nothing waits.
-- `ovenspring mcp` is an MCP server with three tools: `waiting` lists what waits on you, `read_request` shows one request in full with its attached documents, and `respond` answers it, approves it, holds it, marks it resolved, cancels its issue or starts its preview. An approval opens a form in your CLI, and only a checked **Approve** counts.
+- `ovenspring status-line` shows `Oven Spring: 2 requests wait for you` in the status line.
+- `ovenspring mcp` is an MCP server that lists what waits on you, shows a request in full with its documents, and responds to it as its Slack message does. An approval opens a form, and only a checked **Approve** counts.
 
-Each registration serves the one repository its directory is in, so each one names your repository's directory (`/path/to/your/repository` below; keep the quotes around it, so a path with spaces works). Each CLI shows one status line, so it follows one repository: the directory in Claude Code's status-line command, or the server Codex's `status_line_provider` names. To follow another repository, change that directory or that server, and the MCP registration that answers for it. They read the factory that `ovenspring start` runs for that repository, and never start or stop it: while it is not running, the status line is empty and the tools say so.
+Each registration answers for the repository its command runs in. While Oven Spring is not running there, the status line is empty and the tools say so; neither starts it.
 
-A `respond` call waits until its response has taken effect, and then returns what happened, a preview's address included. Oven Spring sets no time limit on that wait; how long your CLI waits for a tool call is its own setting. A preview that runs a long `[app].setup` first may need it raised.
-
-**Claude Code**: in `~/.claude/settings.json`, the status line runs the command from your repository:
+**Claude Code**, in `~/.claude/settings.json`. Claude Code takes one status-line command, so if you already have one, run both from a script of your own.
 
 ```json
 {
@@ -194,13 +192,11 @@ A `respond` call waits until its response has taken effect, and then returns wha
 }
 ```
 
-Claude Code allows one status-line command; if you already have one, combine the two in a script of your own. Claude Code starts MCP servers in the session's directory and ignores a `cwd` entry, so the server moves to your repository itself:
-
 ```sh
 claude mcp add --scope user ovenspring -- sh -c "cd '/path/to/your/repository' && exec ovenspring mcp"
 ```
 
-**Codex**: in `~/.codex/config.toml`. The status line comes from the MCP server, through Codex's experimental status-line provider, which its feature flag turns on:
+**Codex**, in `~/.codex/config.toml`. The status line uses Codex's experimental status-line provider.
 
 ```toml
 [features]
@@ -210,15 +206,13 @@ tui_extensions_statusline = true
 command = "ovenspring"
 args = ["mcp"]
 cwd = "/path/to/your/repository"
-tool_timeout_sec = 3600            # how long Codex waits for a respond call
+tool_timeout_sec = 3600            # a preview's respond call waits until its app answers
 
 [tui]
-status_line_provider = { server = "ovenspring", tool = "waiting" }
+status_line_provider = { server = "ovenspring", tool = "waiting" }   # server: the [mcp_servers] name
 ```
 
-`server` is the name of the `[mcp_servers.<name>]` entry, and `tool` is `waiting`.
-
-The factory's own agent runs never get this server, so only your session answers through it. An answer or approval given there has the same effect as one in Slack, and its Slack message is closed the same way.
+A response given there has the same effect as one in Slack and closes its Slack message. Factory runs never receive this server.
 
 ### The dashboard
 

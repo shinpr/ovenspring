@@ -433,7 +433,7 @@ function OwnerSessionRow({ settings, save }: SectionProps) {
     <SettingRow
       name="Coding agent session"
       applies="Applies at once."
-      what="Read, answer and approve the factory's requests in your own Claude Code or Codex session, through Oven Spring's MCP server. An approval given there counts, whoever answers its form."
+      what="Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours."
       summary={<b>{saved ? 'On' : 'Off'}</b>}
       onOpen={() => setMcp(saved)}
       onSave={() => save('owner-session', { mcp })}
@@ -446,7 +446,7 @@ function OwnerSessionRow({ settings, save }: SectionProps) {
             {
               value: 'on',
               label: <b>On</b>,
-              hint: 'A Claude Code or Codex session set up as the guide shows lists what waits for you, and you answer and approve it there.',
+              hint: 'Set up your CLI as the guide shows.',
             },
             {
               value: 'off',

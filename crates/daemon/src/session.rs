@@ -18,8 +18,7 @@ const REQUESTS: &str = "session/requests";
 const RESULTS: &str = "session/results";
 
 /// What a response refused because the owner turned answering through MCP off says.
-pub const OFF: &str =
-    "Answering through MCP is off in Settings ([owner_session] mcp); nothing was done.";
+pub const OFF: &str = "Coding agent session is off in Settings; nothing was done.";
 /// What an answer without text says.
 pub const NO_TEXT: &str = "An answer needs its text; nothing was done.";
 /// What a request file the daemon could not read is answered with.
@@ -286,7 +285,7 @@ impl Daemon {
             let result = match self.apply_session_request(&name, &request) {
                 Ok(result) => result,
                 Err(e) => {
-                    let result = refused(format!("The response did not take effect: {e}"));
+                    let result = refused(format!("The response could not be completed: {e}"));
                     first_error.get_or_insert(e);
                     Some(result)
                 }

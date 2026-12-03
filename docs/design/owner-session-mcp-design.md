@@ -437,7 +437,7 @@ Contract: <isolated>/session/results/<name>.json, written by the daemon (or its 
 Body:
   settled: bool     # true when the response took effect (preview: the app started)
   text: string      # what the tool returns, e.g. "Approved.", "“GH-12: …” was already settled; nothing changed.",
-                    # "Answering through MCP is off in Settings; nothing was done.", "GH-12's preview: http://localhost:4100"
+                    # "Coding agent session is off in Settings; nothing was done.", "GH-12's preview: http://localhost:4100"
 Consumer: the MCP process that wrote the request polls every 200 ms, with no time limit, until the file exists; returns text (isError = !settled); deletes the file.
   When the daemon ends after taking a request and before writing its result, no result is written and the call waits until the CLI ends it.
 ```
@@ -547,7 +547,7 @@ System Invariants:
 |-------------------|---------|-------|-------|---------|
 | S-05 Connections, `OwnerSessionRow` | As other rows | n/a | The save refusal shown by `SettingRow`, as other rows | n/a |
 
-The row follows `ErrorNoticesRow`: name "Coding agent session"; applies "Applies at once."; what "Read, answer and approve the factory's requests in your own Claude Code or Codex session, through Oven Spring's MCP server. An approval given there counts, whoever answers its form."; summary **On** / **Off**; RadioGroup on/off, Off selected until the owner turns it on. A Storybook story is added beside `ErrorNotices`.
+The row follows `ErrorNoticesRow`: name "Coding agent session"; applies "Applies at once."; what "Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours."; summary **On** / **Off**; RadioGroup on/off, Off selected until the owner turns it on. A Storybook story is added beside `ErrorNotices`.
 
 ### Error Handling
 
@@ -558,7 +558,7 @@ The row follows `ErrorNoticesRow`: name "Coding agent session"; applies "Applies
 | Elicitation | Decline/cancel/unchecked/no form-mode capability | Form result | Nothing written | "Nothing was approved." |
 | Waiting | The daemon is stopped or its tick is slow | MCP poll | The call keeps waiting; the request applies when the daemon takes it | The tool returns when the response has taken effect, unless the CLI's own tool-call wait ends it first |
 | Infrastructure | Request file unparseable | Daemon take step | Delete, log `session-request-invalid`, write a refusal result | "Oven Spring could not read this response; nothing was done." |
-| Infrastructure | Handler failure (store error) | `settle_part` as other tick parts | Result "did not take effect: <error>"; the failure goes through the tick's existing reporting | Tool shows the error |
+| Infrastructure | Handler failure (store error) | `settle_part` as other tick parts | Result "The response could not be completed: <error>"; the failure goes through the tick's existing reporting | Tool shows the error |
 | External | `mark_resolved` fails | As today | Logged `channel-error`, not retried | Slack message keeps buttons; decision answered |
 | Protocol | Malformed JSON-RPC message | rmcp transport | Handled by the SDK | CLI shows the error |
 

@@ -804,12 +804,12 @@ function sprintFact(fields: Fields): string | undefined {
   switch (fact) {
     case 'Approved':
       return stage['stage'] === 'awaiting-review-approval'
-        ? 'You closed the sprint in Slack.'
-        : 'You approved the sprint proposal in Slack. The sprint started.'
+        ? 'You closed the sprint.'
+        : 'You approved the sprint proposal. The sprint started.'
     case 'PlanDone':
       return 'The lead wrote the sprint proposal.'
     case 'Replied':
-      return 'You replied to the sprint in Slack.'
+      return 'You replied to the sprint.'
     case 'IssuesSettled':
       return 'Every issue of the sprint has ended.'
     case 'FactsDone':

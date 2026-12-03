@@ -448,9 +448,9 @@ Turning notices off or on is recorded as an event: "Settings changed: Error noti
 
 ### Component: OwnerSessionRow
 
-A SettingRow in Connections, after Error notices and before Who the factory answers. Label "Coding agent session", what-line "Read, answer and approve the factory's requests in your own Claude Code or Codex session, through Oven Spring's MCP server. An approval given there counts, whoever answers its form." Change opens a RadioGroup with its legend "Coding agent session" visible:
+A SettingRow in Connections, after Error notices and before Who the factory answers. Label "Coding agent session", what-line "Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours." Change opens a RadioGroup with its legend "Coding agent session" visible:
 
-- **On**: "A Claude Code or Codex session set up as the guide shows lists what waits for you, and you answer and approve it there."
+- **On**: "Set up your CLI as the guide shows."
 - **Off** (default): "You answer requests in Slack only."
 
 The buttons are Save and Cancel, with "Applies at once." Saving writes only `[owner_session]` and checks no connection. Registering the commands in each CLI is the owner's, by `docs/GUIDE.md` (Answering from your coding agent session).
