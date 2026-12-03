@@ -403,7 +403,8 @@ mod tests {
         let config = AppConfig {
             setup: None,
             start: Some(format!(
-                r#"echo up > "$OVENSPRING_DATA_DIR/up"; exec python3 "{SERVE}" "$PORT" "$OVENSPRING_DATA_DIR""#
+                r#"echo up > "$OVENSPRING_DATA_DIR/up"; exec python3 "{SERVE}" "$PORT" "$OVENSPRING_DATA_DIR" {}"#,
+                std::process::id()
             )),
             ready: Some("http://127.0.0.1:$PORT/up".into()),
             nothing_to_run: false,

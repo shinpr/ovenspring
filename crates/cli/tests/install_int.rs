@@ -52,6 +52,7 @@ impl Release {
                 .arg(support::SERVE)
                 .arg("0")
                 .arg(&dir)
+                .arg(std::process::id().to_string())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .spawn()

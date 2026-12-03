@@ -381,9 +381,8 @@ pub fn documents(store: &Store, d: &DecisionRecord) -> Result<Vec<(String, Strin
         DecisionKind::Design => record
             .design_path()
             .map(|path| {
-                let file = store.worktree(key).join(&path);
-                let open = File::open(&file).map_err(StoreError::io(&file))?;
-                Ok::<_, StoreError>((path, open))
+                let file = store.open_document(key, &path)?;
+                Ok::<_, StoreError>((path, file))
             })
             .transpose()?
             .into_iter()

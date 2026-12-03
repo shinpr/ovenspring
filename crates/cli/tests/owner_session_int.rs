@@ -518,6 +518,33 @@ fn without_a_running_daemon_both_show_nothing_tools_refuse_and_nothing_is_starte
     assert_eq!(request_files(&env), [] as [Value; 0]);
 }
 
+/// The daemon lock taken the way a status-line or tool probe takes it while it checks.
+fn probe_lock(state: &Path) -> File {
+    std::fs::create_dir_all(state).unwrap();
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join("daemon.lock"))
+        .unwrap();
+    lock.try_lock_shared().unwrap();
+    lock
+}
+
+/// Test 3, a reader probing at the same instant as another. AC-093 (design AC "One repository,
+/// never started" first bullet); status lines poll every second, so their probes overlap.
+#[test]
+fn a_reader_probing_while_another_probes_still_sees_no_daemon() {
+    let env = Env::new();
+    env.configure(ON);
+    pending_design(&store(&env.state()), "d1", "ACME-1");
+    let _other_probe = probe_lock(&env.state());
+
+    let line = status_line(&env, &env.repo);
+
+    assert_eq!(line, "\n");
+}
+
 /// Test 4. AC-093 (design AC second bullet: repository from `git rev-parse --show-toplevel`).
 #[test]
 fn a_server_started_in_one_repository_shows_only_that_repositorys_waits() {
@@ -908,11 +935,11 @@ fn the_approval_form_asks_for_one_required_boolean_and_only_an_affirmative_answe
     }
 }
 
-/// Test 7, any other answer to the form. AC-097 (design AC "Approval" second bullet).
+/// Test 7, any other answer to the form. AC-097 (design AC "Approval" second bullet). A
+/// declined form is proved end to end by `a_declined_approval_form_leaves_the_decision_waiting`.
 #[test]
-fn an_approval_form_declined_cancelled_or_left_unchecked_writes_no_request() {
+fn an_approval_form_cancelled_or_left_unchecked_writes_no_request() {
     for answer in [
-        json!({"action": "decline"}),
         json!({"action": "cancel"}),
         json!({"action": "accept", "content": {"approve": false}}),
         json!({"action": "accept", "content": {}}),

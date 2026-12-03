@@ -17,12 +17,19 @@ pub mod recording;
 pub mod scripts;
 pub mod slack_stub;
 
-/// The tests' HTTP server: `python3 serve <port> <directory>`.
+/// The tests' HTTP server: `python3 serve <port> <directory> <pid>`, which exits once `<pid>` is
+/// gone.
 pub const SERVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/serve");
 
-/// The command that serves `dir`, a shell word such as `"$OVENSPRING_DATA_DIR"`, on `$PORT`.
+/// The command that serves `dir`, a shell word such as `"$OVENSPRING_DATA_DIR"`, on `$PORT`, until
+/// this test process is gone. The product runs an app in a process group of its own, which a
+/// Ctrl-C of the test run does not reach, so a test start command that does not come from here
+/// must end with this process the same way.
 pub fn serve(dir: &str) -> String {
-    format!("exec python3 \"{SERVE}\" \"$PORT\" {dir}")
+    format!(
+        "exec python3 \"{SERVE}\" \"$PORT\" {dir} {}",
+        std::process::id()
+    )
 }
 
 use std::path::{Path, PathBuf};
@@ -365,6 +372,75 @@ pub fn wait_until(secs: u64, mut check: impl FnMut() -> bool) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     false
+}
+
+/// One test of this test binary run again in a process of its own, for a test that observes what
+/// an interrupted test run leaves behind. The run stays in this process's group, so a Ctrl-C of
+/// the outer run ends it too, and it never outlives the value: dropped before its interrupt, it is
+/// killed.
+pub struct Rerun {
+    child: std::process::Child,
+    log: PathBuf,
+}
+
+impl Rerun {
+    /// Runs `test` with `envs` set, its output in a log beside `marker`, and returns once the run
+    /// creates `marker`. Fails, with the run's output, when the run ends first or 120 s pass.
+    pub fn start(test: &str, envs: &[(&str, &Path)], marker: &Path) -> Rerun {
+        let log = marker.with_extension("log");
+        let out = std::fs::File::create(&log).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture", "--test-threads=1"])
+            .envs(envs.iter().copied())
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap();
+        let mut run = Rerun { child, log };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !marker.exists() {
+            if run.child.try_wait().unwrap().is_some() || std::time::Instant::now() > deadline {
+                run.stop();
+                panic!("the run of {test} did not come up:\n{}", run.output());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        run
+    }
+
+    /// Ends the run with SIGINT, as a terminal's Ctrl-C does, and fails unless that signal ended
+    /// it: a run that ended on its own proves nothing about an interrupt.
+    pub fn interrupt(mut self) {
+        let sent = Command::new("kill")
+            .args(["-INT", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success(), "SIGINT not sent:\n{}", self.output());
+        let status = self.child.wait().unwrap();
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&status),
+            Some(2),
+            "the run was not ended by SIGINT ({status}):\n{}",
+            self.output()
+        );
+    }
+
+    fn stop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn output(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+impl Drop for Rerun {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 /// The daemon built in this process the way `ovenspring daemon` builds it, with the given
