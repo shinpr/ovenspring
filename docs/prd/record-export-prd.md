@@ -31,7 +31,7 @@ All requirements below are `desired-future`.
 ### MVP Requirements
 
 - [ ] **Record export and credential masking**
-  - AC-046: The owner can download a sprint's or an issue's records in one form that an agent can read and that serves as an audit trail: launches, state changes, approvals with the approving Slack user, commits and merges.
+  - AC-046: The owner can download a sprint's or an issue's records in one form that an agent can read and that serves as an audit trail: launches, state changes, approvals with the approving Slack user, or with the mark that they were given through MCP, commits and merges.
   - AC-047: Every downloaded format masks the credentials the factory holds and values in common token formats.
 
 ## Appendix

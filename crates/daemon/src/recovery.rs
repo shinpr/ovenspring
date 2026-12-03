@@ -16,9 +16,12 @@ use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::DecisionKind;
 use serde_json::json;
 
-use crate::owner::{Answer, AnswerKind, DecisionRecord};
+use crate::owner::{Answer, AnswerKind, By, DecisionRecord};
 use crate::{Daemon, DaemonError, app};
 use ovenspring_store::StoreError;
+
+/// What a resolved recovery or stop's note says was done.
+pub(crate) const RESOLVED: &str = "Resolved";
 
 /// A procedure under way, kept in `<isolated>/running-recoveries/<decision>.json` until its result
 /// is taken in: one still there when the factory starts was running when it stopped. While it is
@@ -365,18 +368,18 @@ impl Daemon {
         &mut self,
         d: DecisionRecord,
         key: Option<&str>,
-        user: &str,
+        by: &By,
     ) -> Result<(), DaemonError> {
         self.resolve(
             d,
             Answer {
                 kind: AnswerKind::Resolved,
                 text: None,
-                user: user.into(),
+                by: by.clone(),
                 at: jiff::Timestamp::now().to_string(),
                 message: None,
             },
-            &format!("Resolved by <@{user}>."),
+            &format!("{RESOLVED} {}.", by.said()),
         )?;
         match key {
             Some(key) => self.resume_issue(key),

@@ -685,9 +685,8 @@ fn a_slow_deletion_does_not_hold_the_pass_and_another_issues_item_is_taken_up() 
 fn gated_app(env: &Env) -> (String, PathBuf) {
     let ready = env.home.join("app-may-start");
     let start = format!(
-        r#"while [ ! -e "{}" ]; do kill -0 {} 2>/dev/null || exit 0; sleep 0.1; done; touch "$OVENSPRING_DATA_DIR/started"; {}"#,
-        ready.display(),
-        std::process::id(),
+        r#"{} touch "$OVENSPRING_DATA_DIR/started"; {}"#,
+        support::wait_for(&ready),
         support::serve("\"$OVENSPRING_DATA_DIR\"")
     );
     let app = format!(
@@ -1639,6 +1638,16 @@ fn a_preview_pressed_for_an_ended_issue_replies_that_it_has_ended_and_starts_not
             "ACME-123's preview cannot start: ACME-123 has ended, so there is nothing to preview."
                 .to_owned()
         ]
+    );
+    let refused: Vec<_> = env
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "preview-refused")
+        .map(|e| e["why"].clone())
+        .collect();
+    assert_eq!(
+        refused,
+        vec![json!("ACME-123 has ended, so there is nothing to preview")]
     );
     assert!(!app_folder(&env, "ACME-123").exists());
 }

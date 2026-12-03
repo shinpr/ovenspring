@@ -160,7 +160,7 @@ Roles run only on Claude Code, Codex or OpenCode. An owner whose agent CLI is An
 ### Isolation on agy
 
 - [ ] An agy launch shall load the factory's skills and the role's selected repository skills, and no other repository skill: none unselected from `.agents/skills`, and none that the repository's own `.agents/skills.json` adds from another folder, even when it shares a selected skill's directory name. This holds whatever other launches run in the same worktree, and the repository's files are unchanged (AC-008, factory-core design Skills)
-- [ ] An agy launch shall receive the MCP servers the owner allows, a stdio server with its configured environment and an HTTP server with its configured headers (AC-052)
+- [ ] An agy launch shall receive the MCP servers the owner allows, a stdio server with its configured environment and an HTTP server with its configured headers (AC-052), except Oven Spring's own server, which the shared launch MCP selection leaves out (`docs/design/factory-core-design.md`, Agent CLIs); if the owner's own Antigravity configuration holds it, the server refuses to start inside the launch (`docs/design/owner-session-mcp-design.md`, Launch isolation)
 - [ ] An agy launch shall write nothing into the worktree beyond the factory's skills and the git-ignored `.agents/ovenspring/` links, nothing that enters a commit or change snapshot, and nothing into the user's agy configuration (AC-054)
 
 ## Existing Codebase Analysis

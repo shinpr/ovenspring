@@ -69,6 +69,7 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | AC-072, AC-076 | The issue filter's drops (key, URL, reason) and failures (key, what failed) readable there | S-08, EventLine, EventFilters "The issue filter's drops and failures" | `#/events` lines ACME-150, ACME-151, ACME-153 | Adopted; the drop's link is named after the recorded URL's tracker; a key with no factory record is not linked to S-02; a filter failure on another issue gets its own line instead of folding into the first |
 | AC-077 | One notice when an error starts and one when it clears, however often it repeats | M-13, M-14; S-08 ErrorsNow and the folded start line | `#/slack`; `#/events` Errors now | Adopted; notices go to Slack only, each message is posted once and one Slack did not accept is not posted again (Slack Messages, Delivery), M-14 is a reply in its start's thread and the start then gets a ✅ reaction, an error that pauses the factory is told by M-08 alone, M-14 drops the prototype's "judged now" sentence, and Errors now on S-08 shows what is going on |
 | AC-078 | Error notices on or off in Settings, on by default; off stops only the notices | S-05 Connections, ErrorNoticesRow; S-08 notices-off state | `#/settings/connections` `row-notices`; situation "Error notices turned off" | Adopted |
+| AC-092 | Answering from the owner's coding agent session on or off in Settings, off by default; saving writes only `[owner_session]` | S-05 Connections, OwnerSessionRow | Storybook `SettingsView` story `OwnerSession` | Adopted; no prototype, the row follows ErrorNoticesRow |
 | AC-076 | Settings changes shown as events | S-08, EventLine | `#/events` "Settings changed: …" | Adopted |
 | AC-069 | The owner's kinds, each with its name and words, and what happens to such a change under each merge setting | S-05 Merging, PersonReviewsRow closed | person-reviews prototype `personReviews()`; Show "Two kinds saved", "No kinds saved"; Who merges | Adopted |
 | GH-18, entering a kind | The owner adds a kind without entering its name and description as one colon-separated line | S-05 Merging, PersonReviewsRow form | person-reviews prototype `kindGroup()`; Show "Adding the first kind", "Changing the saved kinds" | Adopted; the group is a native one named by its title, with the same rendering |
@@ -198,7 +199,7 @@ App
       +-- Activity (S-04): ActivityFilters, Group "Under way", Group "Earlier" > HourGroup > RunLine
       +-- Events (S-08): Contact, page title and intro, ErrorsNow > ErrorItem, Group "What the factory did" > EventFilters, DayGroup > EventLine, "Show older events"
       +-- RunPanel (D-01)
-      +-- Settings (S-05): SettingsNav, Group per section > SettingRow / RoleBlock (RoleEditor); Connections > ErrorNoticesRow; Merging > PersonReviewsRow
+      +-- Settings (S-05): SettingsNav, Group per section > SettingRow / RoleBlock (RoleEditor); Connections > ErrorNoticesRow, OwnerSessionRow; Merging > PersonReviewsRow
       +-- Prototype (S-06), Goal (S-07)
 ```
 
@@ -444,6 +445,24 @@ These two texts are the owner's own words (`sources/answers/GH-9-prototype-14.md
 | Save refused | The server refused | The reason under the radios; the choice kept | Save again | SettingRow |
 
 Turning notices off or on is recorded as an event: "Settings changed: Error notices are now off." / "… now on."
+
+### Component: OwnerSessionRow
+
+A SettingRow in Connections, after Error notices and before Who the factory answers. Label "Coding agent session", what-line "Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours." Change opens a RadioGroup with its legend "Coding agent session" visible:
+
+- **On**: "Set up your CLI as the guide shows."
+- **Off** (default): "You answer requests in Slack only."
+
+The buttons are Save and Cancel, with "Applies at once." Saving writes only `[owner_session]` and checks no connection. Registering the commands in each CLI is the owner's, by `docs/GUIDE.md` (Answering from your coding agent session).
+
+| State | Trigger | Display | Interaction / Recovery | Evidence |
+|-------|---------|---------|------------------------|----------|
+| Off | The setting is off or was never set | "**Off**" | Change | AC-092 |
+| On | The setting is on | "**On**" | Change | AC-092 |
+| Editing | Change | The RadioGroup with the current value checked; focus on the checked radio | Save stores it and closes the form; Cancel closes it unchanged | AC-092; SettingRow |
+| Save refused | The server refused | The reason under the radios; the choice kept | Save again | SettingRow |
+
+Turning it on or off is recorded as an event: "Settings changed: Coding agent session is now on." / "… now off."
 
 ### Component: PersonReviewsRow
 

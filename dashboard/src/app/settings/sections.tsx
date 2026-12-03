@@ -426,6 +426,45 @@ function ErrorNoticesRow({ settings, save }: SectionProps) {
   )
 }
 
+function OwnerSessionRow({ settings, save }: SectionProps) {
+  const saved = settings.config.owner_session.mcp
+  const [mcp, setMcp] = useState(saved)
+  return (
+    <SettingRow
+      name="Coding agent session"
+      applies="Applies at once."
+      what="Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours."
+      summary={<b>{saved ? 'On' : 'Off'}</b>}
+      onOpen={() => setMcp(saved)}
+      onSave={() => save('owner-session', { mcp })}
+    >
+      {() => (
+        <RadioGroup
+          legend="Coding agent session"
+          value={mcp ? 'on' : 'off'}
+          options={[
+            {
+              value: 'on',
+              label: <b>On</b>,
+              hint: 'Set up your CLI as the guide shows.',
+            },
+            {
+              value: 'off',
+              label: (
+                <>
+                  <b>Off</b> (default)
+                </>
+              ),
+              hint: 'You answer requests in Slack only.',
+            },
+          ]}
+          onChange={(value) => setMcp(value === 'on')}
+        />
+      )}
+    </SettingRow>
+  )
+}
+
 export function Connections(props: SectionProps) {
   return (
     <>
@@ -433,6 +472,7 @@ export function Connections(props: SectionProps) {
       <TrackerRow {...props} />
       <SlackRow {...props} />
       <ErrorNoticesRow {...props} />
+      <OwnerSessionRow {...props} />
       <OwnersRow {...props} />
     </>
   )

@@ -46,6 +46,8 @@ pub struct Config {
     pub knowledge: KnowledgeConfig,
     #[serde(default)]
     pub notices: NoticesConfig,
+    #[serde(default)]
+    pub owner_session: OwnerSessionConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -380,6 +382,16 @@ impl Default for NoticesConfig {
             errors: default_error_notices(),
         }
     }
+}
+
+/// The owner's own coding agent session, through `ovenspring mcp` and `ovenspring status-line`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSessionConfig {
+    /// Requests are read, answered and approved through Oven Spring's MCP server. Off until the
+    /// owner turns it on: turning it on is what makes an approval given there count.
+    #[serde(default)]
+    pub mcp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]

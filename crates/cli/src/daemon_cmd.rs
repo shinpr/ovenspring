@@ -43,14 +43,38 @@ fn running_pid(repo: &Path) -> Option<u32> {
 }
 
 /// Whether a daemon holds this repository's lock. A daemon that is ending removes its pid file
-/// before it lets the lock go, so only the lock says it has ended.
-fn lock_held(repo: &Path) -> bool {
+/// before it lets the lock go, so only the lock says it has ended. The probe takes the lock
+/// shared, so probes running together, as status lines polling every second do, never take one
+/// another for a daemon.
+pub(crate) fn lock_held(repo: &Path) -> bool {
     File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(lock_file(repo))
-        .is_ok_and(|lock| lock.try_lock().is_err())
+        .is_ok_and(|lock| lock.try_lock_shared().is_err())
+}
+
+/// How long a starting daemon keeps trying for its lock. A probe ([`lock_held`]) holds it only
+/// for the instant it takes to check it, so the lock still taken after this belongs to a daemon.
+/// Assumed value: far above a probe's hold, short enough that a second start reports at once.
+const LOCK_PATIENCE: Duration = Duration::from_secs(1);
+
+/// Takes the daemon lock at `path`, or fails when another daemon holds it.
+fn take_lock(path: &Path) -> Result<Option<File>> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    let deadline = std::time::Instant::now() + LOCK_PATIENCE;
+    while lock.try_lock().is_err() {
+        if std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(Some(lock))
 }
 
 /// Where a daemon records how to open its dashboard: `{pid, url}`, in the isolated directory. It
@@ -192,14 +216,9 @@ pub fn stop(repo: &Path) -> Result<String> {
 pub fn run(repo: &Path) -> Result<()> {
     let state = state_dir_for(repo);
     let store = Store::open(&state)?;
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_file(repo))?;
-    if lock.try_lock().is_err() {
+    let Some(lock) = take_lock(&lock_file(repo))? else {
         bail!("Oven Spring already runs in {}", repo.display());
-    }
+    };
     fs::write(pid_file(repo), format!("{}\n", std::process::id()))?;
     let credentials = credentials_path(repo);
     let (home, codex_home) = homes()?;
@@ -542,6 +561,49 @@ fn channel_for(connection: &SlackConnection, last_activity: Option<i64>) -> Arc<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn held(path: &Path, shared: bool) -> File {
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .unwrap();
+        if shared {
+            lock.try_lock_shared().unwrap();
+        } else {
+            lock.try_lock().unwrap();
+        }
+        lock
+    }
+
+    #[test]
+    fn a_daemon_starting_during_a_readers_probe_takes_the_lock_once_the_probe_lets_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.lock");
+        let probe = held(&path, true);
+        let probe_held = Duration::from_millis(300);
+        let releasing = std::thread::spawn(move || {
+            std::thread::sleep(probe_held);
+            drop(probe);
+        });
+
+        let taken = take_lock(&path).unwrap();
+
+        assert!(taken.is_some(), "the daemon took the lock");
+        releasing.join().unwrap();
+    }
+
+    #[test]
+    fn a_daemon_starting_while_another_daemon_runs_gives_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.lock");
+        let _running = held(&path, false);
+
+        let taken = take_lock(&path).unwrap();
+
+        assert!(taken.is_none(), "the lock stays with the running daemon");
+    }
 
     fn config() -> Config {
         Config::parse(

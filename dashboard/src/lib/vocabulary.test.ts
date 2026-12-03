@@ -278,6 +278,11 @@ describe('eventSentence', () => {
       'Settings changed: Error notices are now off.',
     ],
     [
+      'the coding agent session turned on, by its Settings label',
+      line('config-reloaded', { changes: [{ setting: 'owner_session.mcp', value: true }] }),
+      'Settings changed: Coding agent session is now on.',
+    ],
+    [
       'a number setting, by its Settings label',
       line('config-reloaded', { changes: [{ setting: 'limits.issues_at_once', value: 3 }] }),
       'Settings changed: Issues at once is now 3.',

@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use ovenspring_core::flow::Stage;
 use ovenspring_daemon::issues::IssueRecord;
-use ovenspring_daemon::owner::{AnswerKind, ApprovalRecord, DecisionRecord, DecisionStatus};
+use ovenspring_daemon::owner::{AnswerKind, ApprovalRecord, By, DecisionRecord, DecisionStatus};
 use ovenspring_daemon::{Daemon, Services};
 use ovenspring_integrations::channel::DecisionKind;
 use ovenspring_integrations::channel::slack::Slack;
@@ -236,8 +236,8 @@ fn merge_approval_counts_only_from_an_owner_for_the_sha_shown_and_is_rerequested
     let recorded = approvals(&env);
     assert_eq!(recorded.len(), 1);
     assert_eq!(
-        (recorded[0].user.as_str(), recorded[0].sha.as_deref()),
-        (OWNER, Some(sha_b.as_str()))
+        (&recorded[0].by, recorded[0].sha.as_deref()),
+        (&By::Slack(OWNER.into()), Some(sha_b.as_str()))
     );
     assert_ne!(recorded[0].at, "");
     assert_eq!(recorded[0].permalink, second.message.unwrap().permalink);
@@ -638,8 +638,8 @@ fn hold_keeps_the_merge_for_the_sprint_review() {
     let answered = merge_requests(&d).remove(0);
     let answer = answered.answer.unwrap();
     assert_eq!(
-        (answer.kind, answer.user.as_str()),
-        (AnswerKind::Hold, OWNER)
+        (answer.kind, answer.by),
+        (AnswerKind::Hold, By::Slack(OWNER.into()))
     );
     assert!(updated(
         &stub,
@@ -1802,10 +1802,10 @@ fn a_message_written_while_the_lead_judges_another_waits_its_turn_and_only_the_j
     assert_eq!(
         (
             answered.text.as_deref(),
-            answered.user.as_str(),
+            &answered.by,
             answered.message.as_deref()
         ),
-        (Some(answer), OWNER, Some(thread))
+        (Some(answer), &By::Slack(OWNER.into()), Some(thread))
     );
     let source = std::fs::read_to_string(
         env.state()

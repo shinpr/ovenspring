@@ -20,6 +20,7 @@ use ovenspring_store::{SetRequest, Store, StoreError};
 
 mod app_cmd;
 mod daemon_cmd;
+mod session_cmd;
 mod setup_checks;
 
 #[derive(Parser)]
@@ -52,6 +53,12 @@ enum Command_ {
     /// Run the factory in the foreground (what `start` runs).
     #[command(hide = true)]
     Daemon,
+    /// Oven Spring's MCP server for your own Claude Code or Codex session, serving the repository
+    /// of the directory it runs in. Register it in your CLI; it never starts Oven Spring.
+    Mcp,
+    /// One line for your CLI's status line: what Oven Spring waits on you for in the repository of
+    /// the directory it runs in, or an empty line.
+    StatusLine,
     /// The PreToolUse hook of a factory launch (run by the agent CLI).
     Hook {
         /// The CLI whose hook protocol to speak; Claude Code's and Codex's when absent.
@@ -118,6 +125,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             println!("{}", daemon_cmd::stop(&repository_root()?)?);
             Ok(ExitCode::SUCCESS)
         }
+        Command_::Mcp => session_cmd::mcp(),
+        Command_::StatusLine => Ok(session_cmd::status_line()),
         Command_::Daemon => {
             daemon_cmd::run(&repository_root()?)?;
             Ok(ExitCode::SUCCESS)

@@ -270,6 +270,29 @@ fn preview_button(issue: &str) -> Value {
     button("Preview", PREVIEW, issue, false)
 }
 
+/// What a decision's button says on its message.
+fn label(kind: DecisionKind, b: Button) -> &'static str {
+    match b {
+        Button::Approve => match kind {
+            DecisionKind::Merge => "Approve merge",
+            // Close, not Approve: the owner has read the result and has nothing more to say, and
+            // closing lets the review's agreement and knowledge changes merge.
+            DecisionKind::Review => "Close sprint",
+            DecisionKind::Sprint
+            | DecisionKind::Spec
+            | DecisionKind::Design
+            | DecisionKind::Prototype
+            | DecisionKind::Prd
+            | DecisionKind::Recovery
+            | DecisionKind::Stopped => "Approve",
+        },
+        Button::Hold => "Hold",
+        Button::Resolved => "Resolved",
+        // What an issue waits on the owner for, they may answer by ending the issue instead.
+        Button::Cancel => "Cancel issue",
+    }
+}
+
 /// The blocks of a decision's message: the title, the content's first piece, and the
 /// buttons its kind takes. A question is answered by replying in its thread.
 pub fn decision_blocks(d: &DecisionRequest) -> Value {
@@ -277,44 +300,15 @@ pub fn decision_blocks(d: &DecisionRequest) -> Value {
         json!({"type": "section", "text": {"type": "mrkdwn", "text": format!("*{}*", d.title)}}),
     ];
     blocks.extend(pieces(&d.text).first().map(|t| markdown(t)));
-    let issue = d.issue.as_deref().unwrap_or_default();
-    // What an issue waits on the owner for, they may answer by ending the issue instead.
-    let cancel = || decision_button("Cancel issue", Button::Cancel, d, false);
-    let buttons = match d.kind {
-        DecisionKind::Spec => d.issue.is_some().then(cancel).into_iter().collect(),
-        DecisionKind::Merge => {
-            let mut buttons = vec![
-                decision_button("Approve merge", Button::Approve, d, true),
-                decision_button("Hold", Button::Hold, d, false),
-            ];
-            if d.preview {
-                buttons.push(preview_button(issue));
-            }
-            buttons
-        }
-        DecisionKind::Sprint
-        | DecisionKind::Prototype
-        | DecisionKind::Design
-        | DecisionKind::Prd => {
-            vec![decision_button("Approve", Button::Approve, d, true)]
-        }
-        // Close, not Approve: the owner has read the result and has nothing more to say, and closing
-        // lets the review's agreement and knowledge changes merge.
-        DecisionKind::Review => vec![decision_button("Close sprint", Button::Approve, d, true)],
-        DecisionKind::Recovery => {
-            let mut buttons = vec![
-                decision_button("Approve", Button::Approve, d, true),
-                decision_button("Resolved", Button::Resolved, d, false),
-            ];
-            buttons.extend(d.issue.is_some().then(cancel));
-            buttons
-        }
-        DecisionKind::Stopped => {
-            let mut buttons = vec![decision_button("Resolved", Button::Resolved, d, true)];
-            buttons.extend(d.issue.is_some().then(cancel));
-            buttons
-        }
-    };
+    let mut buttons: Vec<Value> = super::buttons(d.kind, d.issue.is_some())
+        .into_iter()
+        .enumerate()
+        // The first button is the expected answer, unless it only ends the issue.
+        .map(|(i, b)| decision_button(label(d.kind, b), b, d, i == 0 && b != Button::Cancel))
+        .collect();
+    if d.kind == DecisionKind::Merge && d.preview {
+        buttons.push(preview_button(d.issue.as_deref().unwrap_or_default()));
+    }
     let reply = match d.kind {
         DecisionKind::Spec => "Reply in this thread to answer.",
         // A merge request is answered with its buttons only.

@@ -171,9 +171,52 @@ The lead is the only agent that speaks to you. Commands work the same way, as a 
 
 Use the bot's name as your workspace shows it: the name on the factory's messages in the channel.
 
+### Answering from your coding agent session
+
+You can also see and answer what waits on you from your own Claude Code or Codex session. Turn on **Coding agent session** in Settings, under Connections, then register two commands in your CLI's own configuration.
+
+- `ovenspring status-line` shows `Oven Spring: 2 requests wait for you` in the status line.
+- `ovenspring mcp` is an MCP server that lists what waits on you, shows a request in full with its documents, and responds to it as its Slack message does. An approval opens a form, and only a checked **Approve** counts.
+
+Each registration answers for the repository its command runs in. While Oven Spring is not running there, the status line is empty and the tools say so; neither starts it.
+
+**Claude Code**, in `~/.claude/settings.json`. Claude Code takes one status-line command, so if you already have one, run both from a script of your own.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "cd '/path/to/your/repository' && ovenspring status-line",
+    "refreshInterval": 10
+  }
+}
+```
+
+```sh
+claude mcp add --scope user ovenspring -- sh -c "cd '/path/to/your/repository' && exec ovenspring mcp"
+```
+
+**Codex**, in `~/.codex/config.toml`. The status line uses Codex's experimental status-line provider.
+
+```toml
+[features]
+tui_extensions_statusline = true
+
+[mcp_servers.ovenspring]
+command = "ovenspring"
+args = ["mcp"]
+cwd = "/path/to/your/repository"
+tool_timeout_sec = 3600            # a preview's respond call waits until its app answers
+
+[tui]
+status_line_provider = { server = "ovenspring", tool = "waiting" }   # server: the [mcp_servers] name
+```
+
+A response given there has the same effect as one in Slack and closes its Slack message. Factory runs never receive this server.
+
 ### The dashboard
 
-The dashboard shows state, settings and records. Approvals and answers happen in Slack, and where one waits, the dashboard links to its message. On the dashboard itself you rewrite the goal, change settings and cancel issues.
+The dashboard shows state, settings and records. Approvals and answers happen in Slack or [your coding agent session](#answering-from-your-coding-agent-session), and where one waits, the dashboard links to its message. On the dashboard itself you rewrite the goal, change settings and cancel issues.
 
 - **Now**: whether the factory is working or paused and why, what waits on you, how far the sprint has come, and what each issue is doing.
 - **Issue**: the issue's outcome and non-goals, where it is in Requirements, Design, Build, Review and Merge, every review finding with how it was answered, its runs and their cost, and **Cancel issue…**.
@@ -378,6 +421,9 @@ path = ".ovenspring/agreements"
 
 [knowledge]
 path = ".ovenspring/knowledge"
+
+[owner_session]
+mcp = false                        # true to answer from your coding agent session
 ```
 
 ### Choosing agents for each role

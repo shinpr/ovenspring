@@ -33,13 +33,13 @@ All requirements below are `desired-future`.
 - [ ] **Install and enable**
   - AC-001: Given a supported machine, when the owner installs Oven Spring, then one executable is all that is installed, and running it needs no other runtime than the agent CLIs, `git` and the tools the target repository itself needs.
   - AC-002: When the owner starts Oven Spring in a repository for the first time, then the dashboard opens on its setup; the repository gains only the factory's configuration and the files the owner chooses to commit. The factory's skills exist only in the worktrees the factory creates and never enter a commit.
-  - AC-059: Once started, the owner works with the factory only through Slack and the dashboard; the terminal is used only to install, start and stop it.
+  - AC-059: Once started, the owner works with the factory only through Slack and the dashboard, and, once they turn it on, through Oven Spring's MCP server and status line in their own Claude Code or Codex session (AC-092 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements)); the terminal is used only to install, start and stop it.
   - AC-060: During setup, and whenever a prerequisite is missing (the GitHub, tracker or Slack connection), the dashboard shows what is missing and how to fix it. Agent CLIs are set up by the owner, who uses them already; one that cannot run stops the factory with the CLI's own error, as any launch failure does (AC-034).
   - AC-065: During setup the owner chooses the agent CLI every role starts on; none is chosen beforehand.
   - AC-066: Setup settles how the product runs before the factory starts: the lead finds the commands in the repository and the factory starts the product once with them; the owner keeps them, changes them (checked the same way), or records that there is nothing to run. With nothing to run, agents check with tests only and a merge request offers no preview.
 
 - [ ] **Tracker, Slack, and credentials**
-  - AC-012: The owner can set the tracker (Linear or GitHub Issues) and its credentials, the Slack credentials and channel, and the Slack users who are owners: the factory responds only to them and counts only their approvals.
+  - AC-012: The owner can set the tracker (Linear or GitHub Issues) and its credentials, the Slack credentials and channel, and the Slack users who are owners: in Slack the factory responds only to them and counts only their approvals. Approvals through MCP count as AC-032 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements) describes (source: the owner's answer on GH-108).
   - AC-013: Credentials are stored outside the repository, and settings stored in the repository contain no credential.
 
 - [ ] **Update the executable**

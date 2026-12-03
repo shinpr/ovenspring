@@ -89,21 +89,44 @@ pub fn resolve(names: &[String], sources: &Sources<'_>) -> Result<Vec<McpServer>
     names
         .iter()
         .map(|name| {
-            defined
+            let def = defined
                 .iter()
                 .find_map(|d| d.servers.get(name).map(|v| def_of(v, d.codex)))
                 .flatten()
-                .map(|def| McpServer {
-                    name: name.clone(),
-                    def,
-                })
                 .ok_or_else(|| {
                     format!(
                         "MCP server {name:?} is allowed but not defined with a command or URL in .mcp.json, ~/.claude.json or Codex config.toml"
                     )
-                })
+                })?;
+            if runs_ovenspring_mcp(&def) {
+                return Err(format!(
+                    "MCP server {name:?} runs `ovenspring mcp`, Oven Spring's own server for your session, which no factory launch may receive; remove it from the allowed servers"
+                ));
+            }
+            Ok(McpServer {
+                name: name.clone(),
+                def,
+            })
         })
         .collect()
+}
+
+/// Whether a definition starts Oven Spring's own MCP server: a stdio command whose words, with
+/// its args, contain one whose file name is `ovenspring` followed by `mcp`. This recognizes the
+/// registrations the guide gives, `sh -c "cd <repo> && exec ovenspring mcp"` and
+/// `ovenspring` with args `["mcp"]`; other spellings are not looked for.
+fn runs_ovenspring_mcp(def: &McpDef) -> bool {
+    let McpDef::Stdio { command, args, .. } = def else {
+        return false;
+    };
+    let words: Vec<&str> = std::iter::once(command)
+        .chain(args)
+        .flat_map(|part| part.split_whitespace())
+        .collect();
+    words.windows(2).any(|pair| {
+        matches!(pair, [program, "mcp"]
+            if Path::new(program).file_name() == Some(std::ffi::OsStr::new("ovenspring")))
+    })
 }
 
 /// An MCP server the owner can allow, where it is defined, and which of the factory's own
@@ -115,12 +138,17 @@ pub struct Available {
     pub reaches: Vec<&'static str>,
 }
 
-/// Every server the sources define, each once, from the first source that defines it.
+/// Every server the sources define, each once, from the first source that defines it, except
+/// Oven Spring's own, which no launch may receive.
 pub fn available(sources: &Sources<'_>) -> Vec<Available> {
     let mut out: Vec<Available> = Vec::new();
+    // A name is judged by its first definition, as `resolve` takes it.
+    let mut seen = std::collections::BTreeSet::new();
     for d in defined(sources) {
         for (name, def) in &d.servers {
-            if out.iter().any(|a| &a.name == name) {
+            if !seen.insert(name.clone())
+                || def_of(def, d.codex).is_some_and(|def| runs_ovenspring_mcp(&def))
+            {
                 continue;
             }
             let said = format!("{name} {def}").to_lowercase();
@@ -525,6 +553,49 @@ mod tests {
 
         let err = resolve(&["missing".to_string()], &sources).unwrap_err();
         assert!(err.contains("\"missing\""), "{err}");
+    }
+
+    #[test]
+    fn oven_spring_s_own_server_is_neither_offered_nor_given_to_a_launch_in_either_registration_form()
+     {
+        let repo = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let codex = tempfile::tempdir().unwrap();
+        // The guide's Claude Code form; the same name defined further down must not resurface.
+        std::fs::write(
+            home.path().join(".claude.json"),
+            r#"{"mcpServers":{"oven":{"command":"sh","args":["-c","cd /work/acme && exec ovenspring mcp"]},"playwright":{"command":"npx","args":["@playwright/mcp"]}}}"#,
+        )
+        .unwrap();
+        // The guide's Codex form, and the binary by its full path.
+        std::fs::write(
+            codex.path().join("config.toml"),
+            "[mcp_servers.oven]\ncommand = \"tickets-mcp\"\n\
+             [mcp_servers.factory]\ncommand = \"ovenspring\"\nargs = [\"mcp\"]\ncwd = \"/work/acme\"\n\
+             [mcp_servers.pinned]\ncommand = \"/usr/local/bin/ovenspring\"\nargs = [\"mcp\"]\n\
+             [mcp_servers.status]\ncommand = \"ovenspring\"\nargs = [\"status-line\"]\n",
+        )
+        .unwrap();
+        let sources = Sources {
+            repo: repo.path(),
+            home: home.path(),
+            codex_home: codex.path(),
+        };
+
+        let offered: Vec<String> = available(&sources).into_iter().map(|a| a.name).collect();
+        let refusals =
+            ["oven", "factory", "pinned"].map(|name| resolve(&[name.to_owned()], &sources));
+        let allowed = resolve(&["playwright".to_owned(), "status".to_owned()], &sources);
+
+        assert_eq!(offered, ["playwright", "status"]);
+        for (name, refusal) in ["oven", "factory", "pinned"].iter().zip(&refusals) {
+            let err = refusal.as_ref().unwrap_err();
+            assert!(
+                err.contains(&format!("{name:?}")) && err.contains("ovenspring mcp"),
+                "{err}"
+            );
+        }
+        assert_eq!(allowed.unwrap().len(), 2);
     }
 
     #[test]

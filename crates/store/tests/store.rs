@@ -300,6 +300,26 @@ fn a_prd_reached_through_a_docs_prd_linked_out_of_the_worktree_is_refused() {
     assert!(m.contains("docs/prd/ACME-142-prd.md"), "{m}");
 }
 
+#[test]
+fn a_document_in_the_worktree_is_opened() {
+    let (_dir, store) = store_with_prd();
+    let file = store
+        .open_document("ACME-142", "docs/prd/ACME-142-prd.md")
+        .unwrap();
+    assert_eq!(std::io::read_to_string(file).unwrap(), "# PRD\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_document_linked_to_a_file_outside_the_worktree_is_refused() {
+    let (dir, store) = store_with_prd();
+    let design = store.worktree("ACME-142").join("docs/design");
+    std::fs::create_dir_all(&design).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("x.md"), design.join("linked.md")).unwrap();
+    let m = refused_path(store.open_document("ACME-142", "docs/design/linked.md"));
+    assert!(m.contains("docs/design/linked.md"), "{m}");
+}
+
 fn refused_path(r: Result<std::fs::File, StoreError>) -> String {
     match r {
         Err(StoreError::Refused(m)) => m,

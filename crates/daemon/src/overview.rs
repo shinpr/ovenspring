@@ -453,6 +453,8 @@ fn review_part(stage: Option<&SprintStage>) -> Option<ReviewPart> {
 pub(crate) struct OwnerWait {
     pub(crate) shown: Waiting,
     pub(crate) message: Option<MessageRef>,
+    /// The decision that asks; none for a pull request ready for the owner to merge on GitHub.
+    pub(crate) decision: Option<String>,
 }
 
 /// The pending decisions, with each issue ready for the owner to merge on GitHub, which has no
@@ -472,12 +474,13 @@ pub(crate) fn waits(
             .find(|r| r.key() == key)
             .map(|r| r.title.clone())
     };
-    let wait = |shown: Waiting, message: Option<MessageRef>| OwnerWait {
+    let wait = |shown: Waiting, message: Option<MessageRef>, decision: Option<String>| OwnerWait {
         shown: Waiting {
             delivered: message.is_some(),
             ..shown
         },
         message,
+        decision,
     };
     let mut out: Vec<OwnerWait> = pending
         .iter()
@@ -498,7 +501,7 @@ pub(crate) fn waits(
                 link: message.as_ref().and_then(|m| m.permalink.clone()),
                 delivered: false,
             };
-            wait(shown, message)
+            wait(shown, message, Some(d.id.clone()))
         })
         .chain(
             issues
@@ -517,7 +520,7 @@ pub(crate) fn waits(
                         .get(r.key())
                         .filter(|n| r.ready_since.as_ref() == Some(&n.since))
                         .map(|n| n.message.clone());
-                    wait(shown, message)
+                    wait(shown, message, None)
                 }),
         )
         .collect();

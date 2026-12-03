@@ -211,20 +211,37 @@ impl Store {
         self.root.join("worktrees").join(name)
     }
 
-    /// Open a PRD beneath the worktree's literal docs/prd directory. After resolving
-    /// links, open without following any: an agent can swap a path component between
-    /// validation and open.
+    /// Open a PRD beneath the worktree's literal docs/prd directory.
     pub fn open_prd(&self, issue: &str, path: &str) -> Result<File, StoreError> {
+        self.open_under(issue, path, Path::new("docs/prd"))
+    }
+
+    /// Open a document anywhere in the worktree, such as the Design Doc an approval asks about.
+    pub fn open_document(&self, issue: &str, path: &str) -> Result<File, StoreError> {
+        self.open_under(issue, path, Path::new(""))
+    }
+
+    /// Open the regular file `path` names beneath `folder` of the issue's worktree, as the
+    /// owner is shown it: a link leading out of `folder` is refused, so an agent's worktree
+    /// cannot hand the owner another of their files. After resolving links, open without
+    /// following any: an agent can swap a path component between validation and open.
+    fn open_under(&self, issue: &str, path: &str, folder: &Path) -> Result<File, StoreError> {
         let refused = || {
+            let under = folder.join("");
             StoreError::Refused(format!(
-                "{path} is not an existing file under docs/prd/ in the worktree of {issue}"
+                "{path} is not an existing file under {}the worktree of {issue}",
+                if under.as_os_str().is_empty() {
+                    String::new()
+                } else {
+                    format!("{} in ", under.display())
+                }
             ))
         };
         let worktree = self.worktree(issue);
         let root = fs::canonicalize(&worktree).map_err(|_| refused())?;
         let file = fs::canonicalize(worktree.join(path)).map_err(|_| refused())?;
         let inside = file.strip_prefix(&root).map_err(|_| refused())?;
-        if !inside.starts_with("docs/prd") {
+        if !inside.starts_with(folder) {
             return Err(refused());
         }
         open_without_links(&root, inside).map_err(|_| refused())

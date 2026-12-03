@@ -738,8 +738,8 @@ const FACT: Record<string, string> = {
   DependencyLost: 'An issue it depends on was held or dropped.',
   Planned: 'The plan is split into tasks.',
   Stubs: 'The quality checks found unfinished work.',
-  OwnerAnswered: 'You answered in Slack.',
-  OwnerReplied: 'You replied in Slack instead of approving.',
+  OwnerAnswered: 'You answered.',
+  OwnerReplied: 'You replied instead of approving.',
   OwnerHeld: 'You held its merge for the sprint review.',
   OwnerRevised: 'Your words in Slack sent it back to earlier work.',
   TakenUp: 'The sprint takes it up again.',
@@ -804,12 +804,12 @@ function sprintFact(fields: Fields): string | undefined {
   switch (fact) {
     case 'Approved':
       return stage['stage'] === 'awaiting-review-approval'
-        ? 'You closed the sprint in Slack.'
-        : 'You approved the sprint proposal in Slack. The sprint started.'
+        ? 'You closed the sprint.'
+        : 'You approved the sprint proposal. The sprint started.'
     case 'PlanDone':
       return 'The lead wrote the sprint proposal.'
     case 'Replied':
-      return 'You replied to the sprint in Slack.'
+      return 'You replied to the sprint.'
     case 'IssuesSettled':
       return 'Every issue of the sprint has ended.'
     case 'FactsDone':
@@ -863,6 +863,7 @@ const SETTING: Record<string, string> = {
   held: 'Always held for you',
   person_reviews: 'Changes a person reviews',
   'review.bots': 'Review bots',
+  'owner_session.mcp': 'Coding agent session',
   'guard.deny': 'Denied commands',
   app: 'Commands',
   agents: 'Agents',
@@ -954,7 +955,7 @@ const SENTENCE: Record<string, Sentence> = {
   'started-on-tracker': said('Marked started on the tracker.'),
   'issue-begun': said('Started: the lead is reading the issue.'),
   decision: (f) => decision(f),
-  'decision-answered': said('You answered in Slack.'),
+  'decision-answered': said('You answered.'),
   'decision-action': said('You answered in Slack.'),
   'decision-reply': said('You answered in Slack.'),
   'decision-superseded': said('A question in Slack no longer needs your answer.'),

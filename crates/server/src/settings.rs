@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use ovenspring_agents::{assets, mcp};
 use ovenspring_core::config::{
     AgentsConfig, Cli, Config, ConfigError, GuardConfig, Limits, MergeBy, NoticesConfig,
-    ReviewConfig, Role, TrackerKind,
+    OwnerSessionConfig, ReviewConfig, Role, TrackerKind,
 };
 use ovenspring_core::output::Approval;
 use ovenspring_store::Store;
@@ -217,6 +217,7 @@ pub enum SettingsSection {
     Guard,
     Review,
     Notices,
+    OwnerSession,
 }
 
 /// `general`: the base branch, who merges, what is held by path, and GitHub's token.
@@ -399,6 +400,9 @@ pub(crate) fn save(
         SettingsSection::Guard => config.guard.deny = lines(parse::<GuardConfig>(body)?.deny),
         SettingsSection::Review => config.review.bots = lines(parse::<ReviewConfig>(body)?.bots),
         SettingsSection::Notices => config.notices = parse::<NoticesConfig>(body)?,
+        SettingsSection::OwnerSession => {
+            config.owner_session = parse::<OwnerSessionConfig>(body)?;
+        }
     }
     if let Err(ConfigError::Invalid { key, message, .. }) = config.check(&context.repo) {
         return Err(Refusal::Invalid(BTreeMap::from([(key, message)])));
@@ -414,7 +418,8 @@ pub(crate) fn save(
         | SettingsSection::App
         | SettingsSection::Guard
         | SettingsSection::Review
-        | SettingsSection::Notices => None,
+        | SettingsSection::Notices
+        | SettingsSection::OwnerSession => None,
     };
     if let Some(pair) = pending_connection {
         let changed = (held != before).then_some((&before, &held));
@@ -521,7 +526,8 @@ fn check_connection(
         | SettingsSection::App
         | SettingsSection::Guard
         | SettingsSection::Review
-        | SettingsSection::Notices => return Ok(None),
+        | SettingsSection::Notices
+        | SettingsSection::OwnerSession => return Ok(None),
     };
     result.map_err(|why| Refusal::Invalid(BTreeMap::from([(section.name().to_owned(), why)])))
 }
@@ -540,6 +546,7 @@ impl SettingsSection {
             SettingsSection::Guard => "guard",
             SettingsSection::Review => "review",
             SettingsSection::Notices => "notices",
+            SettingsSection::OwnerSession => "owner-session",
         }
     }
 }
@@ -723,6 +730,33 @@ mod tests {
             },
             before,
             "only [notices] changes"
+        );
+    }
+
+    #[test]
+    fn owner_session_settings_save_only_the_owner_session_section() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(RefusedChecks));
+        let before = Config::read(&context.repo).unwrap();
+        assert!(!before.owner_session.mcp, "off until the owner turns it on");
+
+        let saved = save(
+            &context,
+            SettingsSection::OwnerSession,
+            serde_json::json!({"mcp": true}),
+        )
+        .unwrap_or_else(|_| panic!("the owner-session save should not depend on a connection"));
+
+        assert!(saved.config.owner_session.mcp);
+        let stored = Config::read(&context.repo).unwrap();
+        assert!(stored.owner_session.mcp);
+        assert_eq!(
+            Config {
+                owner_session: before.owner_session.clone(),
+                ..stored
+            },
+            before,
+            "only [owner_session] changes"
         );
     }
 
