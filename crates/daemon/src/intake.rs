@@ -870,15 +870,20 @@ mod tests {
     #[test]
     fn intake_judge_times_out_and_stops_the_process_group() {
         let dir = tempfile::tempdir().unwrap();
-        let child_pid_file = dir.path().join("child.pid");
-        let command = format!("sleep 30 & echo $! > {}; wait", child_pid_file.display());
-        let process = child(&command, dir.path());
+        // Read the descendant's pid before starting the timeout. Leave the pipe open for judge.
+        let mut process = child("sleep 30 & echo $!; wait", dir.path());
+        let mut child_pid = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(process.stdout.as_mut().unwrap()),
+            &mut child_pid,
+        )
+        .unwrap();
+        assert!(process_exists(child_pid.trim()));
         let pid = process.id();
         assert_eq!(
             judge(process, vec![], Duration::from_secs(2)),
             Outcome::failed("ran longer than 2 seconds")
         );
-        let child_pid = fs::read_to_string(child_pid_file).unwrap();
         assert!(!process_exists(child_pid.trim()));
         assert!(!process_exists(&pid.to_string()));
     }

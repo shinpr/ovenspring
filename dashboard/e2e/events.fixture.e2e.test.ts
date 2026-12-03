@@ -138,6 +138,26 @@ test('a line recorded while the page is open is added at the top and the shown l
   expect((await lines(page).allInnerTexts()).slice(1)).toEqual(before)
 })
 
+/** Keep older events pending until the test has observed the page that requested them. */
+async function holdOlder(page: Page, older: number | null) {
+  const url = `**/api/v1/events?from=${older}`
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(url, async (route) => {
+    await gate
+    await route.fallback()
+  })
+  return {
+    requested: page.waitForRequest(url),
+    release,
+    finished: page.waitForEvent('requestfinished', (request) =>
+      request.url().endsWith(`/api/v1/events?from=${older}`)
+    ),
+  }
+}
+
 test.describe('Show older events adds older lines below and keeps the shown ones while they load', () => {
   test('more than 50 older lines: 50 come, and focus stays on the button', async ({ page }) => {
     const fixture = copy(EVENTS.open)
@@ -149,16 +169,19 @@ test.describe('Show older events adds older lines below and keeps the shown ones
     await serve(page, {
       events: fixture,
       now: EVENTS_NOW,
-      delay: { [`/events?from=${older}`]: 2000 },
     })
     await page.goto('/events')
     await expect(lines(page)).toHaveCount(15)
 
     const button = page.getByRole('button', { name: 'Show older events' })
     await button.focus()
+    const pending = await holdOlder(page, older)
     await button.press('Enter')
+    await pending.requested
 
     await expect(lines(page)).toHaveCount(15)
+    pending.release()
+    await pending.finished
     await expect(lines(page)).toHaveCount(65, { timeout: 10_000 })
     await expect(button).toBeFocused()
   })
@@ -170,15 +193,18 @@ test.describe('Show older events adds older lines below and keeps the shown ones
     await serve(page, {
       events: EVENTS.open,
       now: EVENTS_NOW,
-      delay: { [`/events?from=${older}`]: 1000 },
     })
     await page.goto('/events')
     await expect(lines(page)).toHaveCount(15)
 
     const button = page.getByRole('button', { name: 'Show older events' })
     await button.focus()
+    const pending = await holdOlder(page, older)
     await button.press('Enter')
+    await pending.requested
 
+    pending.release()
+    await pending.finished
     await expect(lines(page)).toHaveCount(EVENTS.open.lines.length, { timeout: 10_000 })
     await expect(button).toHaveCount(0)
     await expect(lines(page).nth(15)).toBeFocused()
@@ -189,14 +215,15 @@ test.describe('Show older events adds older lines below and keeps the shown ones
     await serve(page, {
       events: EVENTS.open,
       now: EVENTS_NOW,
-      delay: { [`/events?from=${older}`]: 1000 },
     })
     await page.goto('/events')
     await expect(lines(page)).toHaveCount(15)
 
     const button = page.getByRole('button', { name: 'Show older events' })
     await button.focus()
+    const pending = await holdOlder(page, older)
     await button.press('Enter')
+    await pending.requested
     const show = page.getByRole('combobox', { name: 'Show' })
     await show.focus()
     // Its answer holds lines older than the oldest shown and no older ones.
@@ -204,8 +231,9 @@ test.describe('Show older events adds older lines below and keeps the shown ones
 
     await expect(page).toHaveURL('/events?show=errors')
     await expect(lines(page)).toHaveCount(6)
-    // Past the held-back older answer, which the new filter forgets.
-    await page.waitForTimeout(1500)
+    pending.release()
+    await pending.finished
+    await expect(lines(page)).toHaveCount(6)
     await expect(show).toBeFocused()
   })
 })

@@ -2006,12 +2006,14 @@ fn a_request_reaching_the_daemon_after_the_setting_is_saved_off_is_refused() {
 fn a_preview_whose_merge_decision_closes_before_the_preview_lock_starts_nothing() {
     let env = Env::new();
     let root = env.dir.path().canonicalize().unwrap();
-    let (started, gate) = (root.join("setup-started"), root.join("gate"));
-    // ACME-1's setup holds the preview lock until the test opens the gate, at most ten seconds.
+    let started = root.join("setup-started");
+    let hold = tempfile::NamedTempFile::new_in(&root).unwrap();
+    // ACME-1's setup holds the preview lock until the test opens the gate.
     let setup = format!(
-        ": > '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done",
+        ": > '{}'; while [ -f '{}' ]; do kill -0 {} 2>/dev/null || exit 1; sleep 0.1; done",
         started.display(),
-        gate.display()
+        hold.path().display(),
+        std::process::id()
     );
     let (mut d, _stub, _slack, asked) = waiting_on(
         &env,
@@ -2038,6 +2040,7 @@ fn a_preview_whose_merge_decision_closes_before_the_preview_lock_starts_nothing(
         )
         .unwrap()
     };
+    let gate = hold;
     let first = preview(&d, &asked[0]);
     d.tick().unwrap();
     assert!(
@@ -2052,7 +2055,7 @@ fn a_preview_whose_merge_decision_closes_before_the_preview_lock_starts_nothing(
     superseded.status = DecisionStatus::Superseded;
     record(d.store(), &superseded);
 
-    std::fs::write(&gate, "").unwrap();
+    gate.close().unwrap();
     let after_the_lock = result_of(d.store(), &second);
     let first_result = result_of(d.store(), &first);
 
