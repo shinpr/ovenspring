@@ -31,7 +31,7 @@ All requirements below are `desired-future`.
   - AC-044: From an issue, the owner can see its outcome and non-goals, its progress, its review findings and how each was answered, links to its pull request and tracker issue, and its launches and cost.
   - AC-045: The owner can list the factory's launches filtered by sprint and issue, and open each one's model, duration, cost and log.
   - AC-079: After an issue's work in the factory ends, the dashboard still shows what ended sprints and their issues did: each ended sprint's issues with their titles and outcomes, its launches and cost, the issue each event concerns, named by its title in the events page's issue filter and linked from the event to the issue's page, the sprint's and the issue's downloadable records (AC-046), and the ended issue's page (AC-044). When a reopened issue is worked again in a later sprint, each sprint still shows what it did with that issue (source: GH-81).
-  - AC-049: Owner decisions are not made in the dashboard; where a decision is pending, the dashboard links to it in Slack. Rewriting the product goal (AC-056), canceling an issue (AC-067) and changing settings are not such decisions.
+  - AC-049: Owner decisions are not made in the dashboard; they are made in Slack or in the owner's coding agent session, as the owner chose (AC-029). Where a pending decision has a Slack message, the dashboard links to it. Rewriting the product goal (AC-056), canceling an issue (AC-067) and changing settings are not such decisions.
 
 - [ ] **Dashboard themes and local access**
   - AC-048: The dashboard offers light, dark, and system themes, and every text and control meets WCAG 2.2 AA in both themes.
@@ -42,7 +42,7 @@ All requirements below are `desired-future`.
 | Capability | Disposition | Reason |
 |---|---|---|
 | Native desktop UI | out-of-scope | The dashboard stays a web UI embedded in the binary. |
-| Making owner decisions in the dashboard | out-of-scope | Decisions are made in Slack; the dashboard shows state, settings and logs. |
+| Making owner decisions in the dashboard | out-of-scope | Decisions are made in Slack or the owner's coding agent session; the dashboard shows state, settings and logs. |
 
 ## Non-Functional Requirements
 
@@ -72,7 +72,7 @@ All requirements below are `desired-future`.
 
 - [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
 - [Set and use the product goal](sprint-management-prd.md#mvp-requirements)
-- [Reply to decisions in Slack](owner-decisions-in-slack-prd.md#mvp-requirements)
+- [Reply to decisions in Slack or the coding agent session](owner-decisions-in-slack-prd.md#mvp-requirements)
 - [Read events and manage error notices](events-and-error-notices-prd.md#mvp-requirements)
 - [Download run records](record-export-prd.md#mvp-requirements)
 - Dashboard prototype — `docs/ui-spec/assets/dashboard/`
