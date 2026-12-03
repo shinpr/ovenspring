@@ -14,6 +14,7 @@
 use std::fs;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ovenspring_core::config::AppConfig;
@@ -37,6 +38,14 @@ fn server_config() -> AppConfig {
         ready: Some("http://127.0.0.1:$PORT/started".into()),
         nothing_to_run: false,
     }
+}
+
+/// Held by each test for as long as its apps run. Every test has its own state, so nothing keeps
+/// two of them from being handed the same free port, and the first app to listen on it would answer
+/// the other test's readiness probe.
+fn one_test_at_a_time() -> MutexGuard<'static, ()> {
+    static APPS: Mutex<()> = Mutex::new(());
+    APPS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Stops the app when the test ends, passed or failed, so no server outlives it.
@@ -74,6 +83,7 @@ fn worktree(state: &Path, issue: &str) -> std::path::PathBuf {
 
 #[test]
 fn two_worktrees_run_their_apps_on_different_ports_each_with_its_own_data_directory() {
+    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let trees = [
@@ -104,6 +114,7 @@ fn two_worktrees_run_their_apps_on_different_ports_each_with_its_own_data_direct
 
 #[test]
 fn starting_a_running_app_again_keeps_its_port_and_runs_setup_once() {
+    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let tree = worktree(state.path(), "ACME-1");
@@ -125,6 +136,7 @@ fn starting_a_running_app_again_keeps_its_port_and_runs_setup_once() {
 
 #[test]
 fn an_app_whose_port_another_process_took_starts_on_another_port() {
+    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let tree = worktree(state.path(), "ACME-1");
@@ -147,6 +159,7 @@ fn an_app_whose_port_another_process_took_starts_on_another_port() {
 
 #[test]
 fn a_command_run_against_an_app_gets_its_port_and_data_directory() {
+    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let tree = worktree(state.path(), "ACME-1");
@@ -180,6 +193,7 @@ fn a_command_run_against_an_app_gets_its_port_and_data_directory() {
 
 #[test]
 fn a_stopped_app_no_longer_answers_and_has_nothing_left_to_stop() {
+    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let tree = worktree(state.path(), "ACME-1");
@@ -200,6 +214,7 @@ fn a_stopped_app_no_longer_answers_and_has_nothing_left_to_stop() {
 
 #[test]
 fn an_app_that_exits_before_it_is_ready_reports_its_log() {
+    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let worktree = state.path().join("worktrees/ACME-3");
     fs::create_dir_all(&worktree).unwrap();
@@ -225,6 +240,7 @@ fn an_app_that_exits_before_it_is_ready_reports_its_log() {
 
 #[test]
 fn a_failing_setup_stops_before_the_app_starts() {
+    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let worktree = state.path().join("worktrees/ACME-4");
     fs::create_dir_all(&worktree).unwrap();
