@@ -23,10 +23,6 @@ use std::sync::Arc;
 use ovenspring_core::flow::Stage;
 use ovenspring_core::item::Status;
 use ovenspring_daemon::issues::IssueRecord;
-use ovenspring_daemon::owner::{
-    Answer, AnswerKind, ApprovalRecord, DecisionRecord, DecisionStatus,
-};
-use ovenspring_integrations::channel::DecisionKind;
 use ovenspring_server::Context;
 use ovenspring_server::setup::{GitHubConnection, SlackSetup, TrackerSetup};
 use ovenspring_store::Store;
@@ -125,6 +121,8 @@ fn the_download_masks_every_held_credential_and_token_pattern() {
             "{kind}: the planted value is masked where it was"
         );
     }
+
+    legacy_responders_kept(&lines);
 
     // The released issue's lines stay in its sprint's download.
     for kind in ["approval", "decision", "event", "item", "launch"] {
@@ -226,6 +224,34 @@ impl ovenspring_server::SetupChecks for NoChecks {
     }
 }
 
+/// Records from before answers through MCP keep their Slack responder in the download: the
+/// decision's answer its user, and the approval its user, masked where it held a planted value
+/// just as the decision's text, written with the same value, is.
+fn legacy_responders_kept(lines: &[Value]) {
+    for decision in lines.iter().filter(|l| l["type"] == "decision") {
+        let approval = lines
+            .iter()
+            .find(|l| l["type"] == "approval" && l["decision"] == decision["id"])
+            .unwrap();
+        assert_eq!(
+            (&decision["answer"]["user"], decision["answer"].get("via")),
+            (&json!("U0123456789"), None),
+            "{decision}"
+        );
+        assert!(
+            approval["user"]
+                .as_str()
+                .is_some_and(|u| u.contains("[masked]")),
+            "{approval}"
+        );
+        assert_eq!(
+            (&approval["user"], approval.get("via")),
+            (&decision["text"], None),
+            "{approval}"
+        );
+    }
+}
+
 /// Sprint S1 with ACME-123 worked on and ACME-124 merged and moved into the sprint's history, each
 /// record carrying `secret`: an event, a launch's start
 /// and end, an item with its result and output, a decision and its approval. Each line carries the
@@ -262,43 +288,37 @@ fn write_records(store: &Store, secret: &str) {
         filed.front.status = Status::Done;
         filed.body = format!("Carry out task 1.\n\n## Result\n\nDone with {secret}.\n");
         store.file_item(&item, &filed).unwrap();
-        let decision = DecisionRecord {
-            id: format!("{key}-merge-1"),
-            kind: DecisionKind::Merge,
-            issue: Some(key.into()),
-            sprint: Some("S1".into()),
-            sha: Some("abcdef1".into()),
-            categories: vec![],
-            title: "Merge?".into(),
-            text: secret.into(),
-            status: DecisionStatus::Answered,
-            message: None,
-            answer: Some(Answer {
-                kind: AnswerKind::Approve,
-                text: Some(secret.into()),
-                user: "U0123456789".into(),
-                at: at(4),
-                message: None,
-            }),
-            procedure: None,
-            asked_by: None,
-            proposal: None,
-        };
+        // Written as files from before answers through MCP were recorded hold them: the responder
+        // as a Slack `user`.
+        let decision = json!({
+            "id": format!("{key}-merge-1"),
+            "kind": "merge",
+            "issue": key,
+            "sprint": "S1",
+            "sha": "abcdef1",
+            "categories": [],
+            "title": "Merge?",
+            "text": secret,
+            "status": "answered",
+            "message": null,
+            "answer": {"kind": "approve", "text": secret, "user": "U0123456789", "at": at(4)},
+        });
+        let id = format!("{key}-merge-1");
         store
-            .write_isolated(&format!("decisions/{}.json", decision.id), &decision)
+            .write_isolated(&format!("decisions/{id}.json"), &decision)
             .unwrap();
-        let approval = ApprovalRecord {
-            decision: decision.id.clone(),
-            kind: DecisionKind::Merge,
-            issue: Some(key.into()),
-            sha: Some("abcdef1".into()),
-            categories: vec![],
-            user: secret.into(),
-            at: at(5),
-            permalink: Some("https://acme.slack.test/archives/C0123456789/p1".into()),
-        };
+        let approval = json!({
+            "decision": id,
+            "kind": "merge",
+            "issue": key,
+            "sha": "abcdef1",
+            "categories": [],
+            "user": secret,
+            "at": at(5),
+            "permalink": "https://acme.slack.test/archives/C0123456789/p1",
+        });
         store
-            .write_isolated(&format!("approvals/{}.json", decision.id), &approval)
+            .write_isolated(&format!("approvals/{id}.json"), &approval)
             .unwrap();
     }
 }

@@ -81,7 +81,7 @@ held: { [key in Approval]?: HeldCategory },
  * Kinds of change a person reviews before they merge, by the owner's name for each, described
  * in the owner's words; the design and the code review judge which a change falls under.
  */
-person_reviews: { [key in string]: string }, agents: AgentsConfig, roles: Roles, tracker: TrackerConfig, slack: SlackConfig, app: AppConfig, guard: GuardConfig, review: ReviewConfig, limits: Limits, agreements: AgreementsConfig, knowledge: KnowledgeConfig, notices: NoticesConfig, };
+person_reviews: { [key in string]: string }, agents: AgentsConfig, roles: Roles, tracker: TrackerConfig, slack: SlackConfig, app: AppConfig, guard: GuardConfig, review: ReviewConfig, limits: Limits, agreements: AgreementsConfig, knowledge: KnowledgeConfig, notices: NoticesConfig, owner_session: OwnerSessionConfig, };
 
 export type Credential = "slack-bot-token" | "slack-app-token" | "linear-api-key" | "github-token";
 
@@ -462,6 +462,16 @@ agreements: string | null,
  */
 mention: string, };
 
+/**
+ * The owner's own coding agent session, through `ovenspring mcp` and `ovenspring status-line`.
+ */
+export type OwnerSessionConfig = { 
+/**
+ * Requests are read, answered and approved through Oven Spring's MCP server. Off until the
+ * owner turns it on: turning it on is what makes an approval given there count.
+ */
+mcp: boolean, };
+
 export type Permissions = "auto" | "bypass";
 
 export type Phase = "requirements" | "design" | "build" | "review" | "merge";
@@ -654,7 +664,7 @@ githubAccount: GitHubAccount | null, };
 /**
  * The sections saved on their own.
  */
-export type SettingsSection = "general" | "agents" | "roles" | "tracker" | "slack" | "limits" | "app" | "guard" | "review" | "notices";
+export type SettingsSection = "general" | "agents" | "roles" | "tracker" | "slack" | "limits" | "app" | "guard" | "review" | "notices" | "owner-session";
 
 /**
  * One Connect block, checked on its own before anything is saved.

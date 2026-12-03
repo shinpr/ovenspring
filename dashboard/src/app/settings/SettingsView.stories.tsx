@@ -666,3 +666,20 @@ export const ErrorNotices: Story = {
     await expect(args.save).toHaveBeenCalledWith('notices', { errors: false })
   },
 }
+
+/**
+ * Connections with the Coding agent session row open: Off is saved until the owner turns it on, and
+ * saving On writes only the owner-session section.
+ */
+export const OwnerSession: Story = {
+  args: { section: 'connections' },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Coding agent session' }))
+    const group = canvas.getByRole('group', { name: 'Coding agent session' })
+    await expect(within(group).getByRole('radio', { name: 'Off (default)' })).toHaveFocus()
+    await userEvent.click(within(group).getByRole('radio', { name: 'On' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).toHaveBeenCalledWith('owner-session', { mcp: true })
+  },
+}

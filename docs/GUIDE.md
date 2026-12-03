@@ -171,9 +171,58 @@ The lead is the only agent that speaks to you. Commands work the same way, as a 
 
 Use the bot's name as your workspace shows it: the name on the factory's messages in the channel.
 
+### Answering from your coding agent session
+
+You can also see and answer what waits on you from your own Claude Code or Codex session. Turn on **Coding agent session** in Settings, under Connections; it is off until you do. Then register two commands in each CLI you use, in your own CLI configuration. Oven Spring never writes CLI configuration.
+
+- `ovenspring status-line` prints `Oven Spring: 2 requests wait for you` in the session's status line, or nothing when nothing waits.
+- `ovenspring mcp` is an MCP server with three tools: `waiting` lists what waits on you, `read_request` shows one request in full with its attached documents, and `respond` answers it, approves it, holds it, marks it resolved, cancels its issue or starts its preview. An approval opens a form in your CLI, and only a checked **Approve** counts.
+
+Each registration serves the one repository its directory is in, so each one names your repository's directory (`/path/to/your/repository` below). Register them again under another name for another repository. They read the factory that `ovenspring start` runs for that repository, and never start or stop it: while it is not running, the status line is empty and the tools say so.
+
+A `respond` call waits until its response has taken effect, and then returns what happened, a preview's address included. Oven Spring sets no time limit on that wait; how long your CLI waits for a tool call is its own setting. A preview that runs a long `[app].setup` first may need it raised.
+
+**Claude Code**: in `~/.claude/settings.json`, the status line runs the command from your repository:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "cd /path/to/your/repository && ovenspring status-line",
+    "refreshInterval": 10
+  }
+}
+```
+
+Claude Code allows one status-line command; if you already have one, combine the two in a script of your own. Claude Code starts MCP servers in the session's directory and ignores a `cwd` entry, so the server moves to your repository itself:
+
+```sh
+claude mcp add --scope user ovenspring -- sh -c "cd /path/to/your/repository && exec ovenspring mcp"
+```
+
+**Codex**: in `~/.codex/config.toml`. The status line comes from the MCP server, through Codex's experimental status-line provider, which its feature flag turns on:
+
+```toml
+[features]
+tui_extensions_statusline = true
+
+[mcp_servers.ovenspring]
+command = "ovenspring"
+args = ["mcp"]
+cwd = "/path/to/your/repository"
+tool_timeout_sec = 3600            # how long Codex waits for a respond call
+
+[tui]
+status_line_provider = { server = "ovenspring", tool = "waiting" }
+```
+
+`server` is the name of the `[mcp_servers.<name>]` entry, and `tool` is `waiting`.
+
+The factory's own agent runs never get this server, so only your session answers through it. An answer or approval given there has the same effect as one in Slack, and its Slack message is closed the same way.
+
 ### The dashboard
 
-The dashboard shows state, settings and records. Approvals and answers happen in Slack, and where one waits, the dashboard links to its message. On the dashboard itself you rewrite the goal, change settings and cancel issues.
+The dashboard shows state, settings and records. Approvals and answers happen in Slack or [your coding agent session](#answering-from-your-coding-agent-session), and where one waits, the dashboard links to its message. On the dashboard itself you rewrite the goal, change settings and cancel issues.
 
 - **Now**: whether the factory is working or paused and why, what waits on you, how far the sprint has come, and what each issue is doing.
 - **Issue**: the issue's outcome and non-goals, where it is in Requirements, Design, Build, Review and Merge, every review finding with how it was answered, its runs and their cost, and **Cancel issue…**.
@@ -378,6 +427,9 @@ path = ".ovenspring/agreements"
 
 [knowledge]
 path = ".ovenspring/knowledge"
+
+[owner_session]
+mcp = false                        # true to answer from your coding agent session
 ```
 
 ### Choosing agents for each role

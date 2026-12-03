@@ -17,6 +17,7 @@ import type {
   Limits,
   NoticesConfig,
   Overview,
+  OwnerSessionConfig,
   ReviewConfig,
   RoleSection,
   RunRequest,
@@ -43,6 +44,7 @@ export interface SettingsBodies {
   guard: GuardConfig
   review: ReviewConfig
   notices: NoticesConfig
+  'owner-session': OwnerSessionConfig
 }
 
 export class ApiError extends Error {

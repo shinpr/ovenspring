@@ -44,7 +44,7 @@ fn running_pid(repo: &Path) -> Option<u32> {
 
 /// Whether a daemon holds this repository's lock. A daemon that is ending removes its pid file
 /// before it lets the lock go, so only the lock says it has ended.
-fn lock_held(repo: &Path) -> bool {
+pub(crate) fn lock_held(repo: &Path) -> bool {
     File::options()
         .create(true)
         .truncate(false)

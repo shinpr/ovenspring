@@ -293,7 +293,7 @@ test.describe('error notices are turned off from Settings and a refused save kee
     const sent = await serve(page)
     await page.goto('/settings/connections')
     const changes = page.getByRole('button', { name: /^Change / })
-    await expect(changes).toHaveCount(5)
+    await expect(changes).toHaveCount(6)
     expect(
       await changes.evaluateAll((buttons) => buttons.map((b) => b.getAttribute('aria-label')))
     ).toEqual([
@@ -301,6 +301,7 @@ test.describe('error notices are turned off from Settings and a refused save kee
       'Change Issue tracker',
       'Change Slack',
       'Change Error notices',
+      'Change Coding agent session',
       'Change Who the factory answers',
     ])
     await expect(row(page).locator('b')).toHaveText('On')

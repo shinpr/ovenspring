@@ -247,7 +247,9 @@ impl Env {
             .env("OVENSPRING_STATE_HOME", self.state_base())
             .env("FAKE_AGENT_RECORD", &self.records)
             .env("PATH", path)
-            .env_remove("CODEX_HOME");
+            .env_remove("CODEX_HOME")
+            // A test run inside a factory launch would otherwise pass that launch on.
+            .env_remove(ovenspring_store::LAUNCH_ENV);
         cmd
     }
 
@@ -318,9 +320,12 @@ pub struct Running(pub std::process::Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = Command::new("kill")
-            .args(["-TERM", &self.0.id().to_string()])
-            .status();
+        // A child already waited on has ended, and its pid may name another process now.
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = Command::new("kill")
+                .args(["-TERM", &self.0.id().to_string()])
+                .status();
+        }
         let _ = self.0.wait();
     }
 }
@@ -575,7 +580,10 @@ pub fn run_until(
 }
 
 /// Stops what the test's agents and apps left running, even when the test panics: every process
-/// a hanging fake agent recorded, and every app started under the state directory.
+/// a hanging fake agent recorded, and every app started or still starting under the state
+/// directory. Once a drop has begun, no app starts under the root, and none started before
+/// outlives the drop of the environment that created it. One reopened on the root leaves the
+/// worktrees in place, since the environment that created it drops last and sweeps again.
 impl Drop for Env {
     fn drop(&mut self) {
         let mut pids: Vec<String> = Vec::new();
@@ -609,29 +617,97 @@ impl Drop for Env {
                 pids.push(format!("-{pid}"));
             }
         }
-        for e in std::fs::read_dir(self.state().join("apps"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if let Ok(pid) = std::fs::read_to_string(e.path().join("app.pid")) {
-                pids.push(format!("-{}", pid.trim()));
+        for pid in pids {
+            kill(&pid);
+        }
+        let held = self.preempt_apps();
+        // A preview worker that reaches its app's lock after these are released finds no worktree
+        // to set up or start the app in. Until the worktrees are gone, the locks stay held and
+        // their files linked: a removed lock file would let a late worker lock a new one.
+        if matches!(self.dir, Root::Created(_)) {
+            let worktrees = self.state().join("worktrees");
+            let _ = std::fs::remove_dir_all(&worktrees);
+            if worktrees.exists() {
+                eprintln!(
+                    "{} could not be removed; its apps stay locked until the test process ends",
+                    worktrees.display()
+                );
+                std::mem::forget(held);
+                return;
             }
         }
-        // `kill -KILL -- -1` reaches every process this user owns and `-0` the test's own group,
-        // so a record a test wrote by hand never names either.
-        for pid in pids.into_iter().filter(|p| {
-            p.trim_start_matches('-')
-                .parse::<u32>()
-                .is_ok_and(|n| n > 1)
-        }) {
-            // A process the test already stopped is gone; that is not worth reporting.
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &pid])
-                .stderr(std::process::Stdio::null())
-                .status();
+        drop(held);
+    }
+}
+
+/// How long a drop waits for an app's lock while it ends what holds it: longer than any
+/// fixture's `[app] setup` and start, which hold the lock until the app is spawned.
+const APP_PREEMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl Env {
+    /// Takes the lock of every app the state directory could start, one for each worktree and each
+    /// app already there, so no app starts under it from now on: an app that holds the lock is
+    /// killed by the group in its `app.pid`, and a start still in its setup is waited for until it
+    /// has written that file.
+    fn preempt_apps(&self) -> Vec<std::fs::File> {
+        let state = self.state();
+        let keys: std::collections::BTreeSet<std::ffi::OsString> = ["worktrees", "apps"]
+            .iter()
+            .flat_map(|dir| std::fs::read_dir(state.join(dir)).into_iter().flatten())
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| preempt_app(&state.join("apps").join(key)))
+            .collect()
+    }
+}
+
+/// The lock of the app in `dir`, taken once nothing else holds it. `App::claim` locks the same
+/// file, so a start that comes later finds it held and starts nothing.
+fn preempt_app(dir: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("app.lock"))
+        .ok()?;
+    let deadline = std::time::Instant::now() + APP_PREEMPT_WAIT;
+    loop {
+        let taken = lock.try_lock();
+        // Its group, also once the lock is taken, in case an app let go of its standard input.
+        if let Ok(pid) = std::fs::read_to_string(dir.join("app.pid")) {
+            kill(&format!("-{}", pid.trim()));
+        }
+        match taken {
+            Ok(()) => return Some(lock),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                eprintln!("{}: the app's lock was not taken: {e}", dir.display());
+                return None;
+            }
         }
     }
+}
+
+/// Kills `pid`, or the group `-<pid>`. `kill -KILL -- -1` reaches every process this user owns
+/// and `-0` the test's own group, so a record a test wrote by hand never names either.
+fn kill(pid: &str) {
+    if !pid
+        .trim_start_matches('-')
+        .parse::<u32>()
+        .is_ok_and(|n| n > 1)
+    {
+        return;
+    }
+    // A process the test already stopped is gone; that is not worth reporting.
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", pid])
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// A release host that answers every request with `tag` as the latest release.

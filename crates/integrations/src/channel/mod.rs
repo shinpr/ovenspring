@@ -144,6 +144,26 @@ impl Button {
     }
 }
 
+/// The buttons a decision of `kind` takes, in the order its message shows them: what the owner
+/// may answer it with besides a text reply. Only a decision about an issue can cancel it.
+pub fn buttons(kind: DecisionKind, about_issue: bool) -> Vec<Button> {
+    let cancel = about_issue.then_some(Button::Cancel);
+    match kind {
+        DecisionKind::Spec => cancel.into_iter().collect(),
+        DecisionKind::Merge => vec![Button::Approve, Button::Hold],
+        DecisionKind::Sprint
+        | DecisionKind::Prototype
+        | DecisionKind::Design
+        | DecisionKind::Prd
+        | DecisionKind::Review => vec![Button::Approve],
+        DecisionKind::Recovery => [Button::Approve, Button::Resolved]
+            .into_iter()
+            .chain(cancel)
+            .collect(),
+        DecisionKind::Stopped => [Button::Resolved].into_iter().chain(cancel).collect(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelEvent {
     /// A button on a decision's message, pressed by `user`.

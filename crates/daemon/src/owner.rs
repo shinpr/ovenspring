@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ovenspring_core::config::Config;
 use ovenspring_core::flow::{Approve, Fact, Stage};
 use ovenspring_core::output::{Approval, StepOutput};
 use ovenspring_core::sprint::SprintFact;
@@ -19,11 +20,16 @@ use std::sync::{Arc, PoisonError};
 use crate::app::{App, READY_WAIT};
 use crate::conversation::Said;
 use crate::issues::IssueRecord;
+use crate::session::SessionResult;
 use crate::{Daemon, DaemonError};
 use ovenspring_store::{Store, StoreError};
 
 /// What a preview of an ended issue answers after the issue's key.
 const NOTHING_TO_PREVIEW: &str = "has ended, so there is nothing to preview";
+/// What a held merge's note says was done.
+const HELD: &str = "Held for the sprint review";
+/// What a canceled issue's note says was done.
+const CANCELED: &str = "Issue canceled";
 
 /// Whether an issue has no work left to preview: its record is gone or its stage ended.
 fn ended(record: Option<&IssueRecord>) -> bool {
@@ -67,11 +73,151 @@ pub(crate) fn reply_reaches(d: &DecisionRecord) -> Option<ReplyTo> {
     Some(ReplyTo::Issue { key, fact })
 }
 
-/// An owner's text answer to a decision: the Slack message it came from, when it came from one.
+/// An owner's text answer to a decision: who gave it, and the Slack message it came from, when it
+/// came from one.
 pub(crate) struct TextAnswer<'a> {
     pub text: &'a str,
-    pub user: &'a str,
+    pub by: &'a By,
     pub message: Option<&'a str>,
+}
+
+/// Who gave an owner's response: an owner in Slack, or the owner's own coding agent session through
+/// MCP, which carries no identity. Stored flattened into the answer and the approval, a Slack
+/// response as `"user": "<id>"` as before, one through MCP as `"via": "mcp"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ByFields", into = "ByFields")]
+pub enum By {
+    /// The Slack user id of the owner who pressed or replied.
+    Slack(String),
+    Mcp,
+}
+
+impl By {
+    /// Who the message of a resolved decision says gave the response.
+    pub fn said(&self) -> String {
+        match self {
+            By::Slack(user) => format!("by <@{user}>"),
+            By::Mcp => "through MCP".to_owned(),
+        }
+    }
+}
+
+/// [`By`] as it is stored: a record with `user` is a Slack response, one with only `via` came
+/// through MCP, and one with neither is corrupt.
+#[derive(Serialize, Deserialize)]
+struct ByFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    via: Option<Via>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Via {
+    Mcp,
+}
+
+impl TryFrom<ByFields> for By {
+    type Error = String;
+
+    fn try_from(fields: ByFields) -> Result<By, String> {
+        match fields {
+            ByFields {
+                user: Some(user), ..
+            } => Ok(By::Slack(user)),
+            ByFields {
+                user: None,
+                via: Some(Via::Mcp),
+            } => Ok(By::Mcp),
+            ByFields {
+                user: None,
+                via: None,
+            } => Err("a response names neither its Slack `user` nor `via`".to_owned()),
+        }
+    }
+}
+
+impl From<By> for ByFields {
+    fn from(by: By) -> ByFields {
+        match by {
+            By::Slack(user) => ByFields {
+                user: Some(user),
+                via: None,
+            },
+            By::Mcp => ByFields {
+                user: None,
+                via: Some(Via::Mcp),
+            },
+        }
+    }
+}
+
+/// What a preview refused when it was asked for says.
+fn cannot_start(key: &str, why: &str) -> String {
+    format!("{key}'s preview cannot start: {why}.")
+}
+
+/// The note a resolved decision's message shows: what was done, and by whom.
+fn note(done: &str, by: &By) -> String {
+    format!("{done} {}.", by.said())
+}
+
+/// Where a preview's outcome goes.
+pub(crate) enum PreviewTo {
+    /// The thread of the Slack message whose Preview was pressed.
+    Thread(MessageRef),
+    /// The result file `name` of a session's request, made on the merge decision `decision`.
+    Session { name: String, decision: String },
+}
+
+impl PreviewTo {
+    /// Whether the run this preview was asked for has no work left to preview. A press names its
+    /// run by its message; a session's request by its merge decision, which stays open only while
+    /// its run goes on, since every ending supersedes the issue's open decisions.
+    fn run_ended(&self, store: &Store, key: &str) -> Result<bool, DaemonError> {
+        match self {
+            PreviewTo::Thread(pressed) => pressed_run_ended(store, key, pressed),
+            PreviewTo::Session { decision, .. } => {
+                Ok(crate::session::open_decision(store, decision)?.is_none()
+                    || ended(crate::records::issue(store, key)?.as_ref()))
+            }
+        }
+    }
+
+    /// What a preview whose run ended says.
+    fn nothing_to_preview(&self, key: &str) -> String {
+        match self {
+            PreviewTo::Thread(_) => format!("{key} {NOTHING_TO_PREVIEW}."),
+            PreviewTo::Session { .. } => format!("{key} has no work left to preview."),
+        }
+    }
+
+    /// The started preview's address. Slack links no bare localhost address, so its reply makes
+    /// it a link.
+    fn address(&self, key: &str, port: u16) -> String {
+        match self {
+            PreviewTo::Thread(_) => {
+                format!("{key}'s preview: [http://localhost:{port}](http://localhost:{port})")
+            }
+            PreviewTo::Session { .. } => format!("{key}'s preview: http://localhost:{port}"),
+        }
+    }
+
+    /// Tells the preview's outcome: whether the app answers (`settled`), and what to say.
+    fn tell(
+        &self,
+        store: &Store,
+        channel: &dyn ovenspring_integrations::channel::Channel,
+        outcome: &SessionResult,
+    ) -> Result<(), String> {
+        match self {
+            PreviewTo::Thread(at) => channel.reply(at, &outcome.text).map(drop).map_err(|e| e.0),
+            PreviewTo::Session { name, .. } => {
+                crate::session::write_result(store, name, outcome).map_err(|e| e.to_string())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +244,8 @@ pub enum AnswerKind {
 pub struct Answer {
     pub kind: AnswerKind,
     pub text: Option<String>,
-    pub user: String,
+    #[serde(flatten)]
+    pub by: By,
     pub at: String,
     /// The owner's Slack message a text answer came from: what tells that message's effect
     /// applied.
@@ -149,9 +296,10 @@ pub struct ApprovalRecord {
     pub issue: Option<String>,
     pub sha: Option<String>,
     pub categories: Vec<Approval>,
-    pub user: String,
+    #[serde(flatten)]
+    pub by: By,
     pub at: String,
-    /// The approved message.
+    /// The approved message; none for an approval through MCP of a decision Slack never showed.
     pub permalink: Option<String>,
 }
 
@@ -208,6 +356,90 @@ fn about(d: &DecisionRecord, mut event: serde_json::Value) -> serde_json::Value 
         }
     }
     event
+}
+
+/// The documents a PRD or design approval asks about, each as its file name and content in
+/// the issue's worktree, so the owner reads what they approve: every PRD the issue writes or
+/// updates, or the Design Doc. A PRD is read from the file that was confirmed under the
+/// worktree's `docs/prd/`.
+pub fn documents(store: &Store, d: &DecisionRecord) -> Result<Vec<(String, String)>, DaemonError> {
+    let Some(key) = d.issue.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let Some(record) = crate::records::issue(store, key)? else {
+        return Ok(Vec::new());
+    };
+    let files: Vec<(String, File)> = match d.kind {
+        DecisionKind::Prd => record
+            .prd_paths(Step::Prd)
+            .into_iter()
+            .map(|path| {
+                let file = store.open_prd(key, &path)?;
+                Ok((path, file))
+            })
+            .collect::<Result<_, StoreError>>()?,
+        DecisionKind::Design => record
+            .design_path()
+            .map(|path| {
+                let file = store.worktree(key).join(&path);
+                let open = File::open(&file).map_err(StoreError::io(&file))?;
+                Ok::<_, StoreError>((path, open))
+            })
+            .transpose()?
+            .into_iter()
+            .collect(),
+        DecisionKind::Sprint
+        | DecisionKind::Spec
+        | DecisionKind::Prototype
+        | DecisionKind::Merge
+        | DecisionKind::Review
+        | DecisionKind::Recovery
+        | DecisionKind::Stopped => Vec::new(),
+    };
+    files
+        .into_iter()
+        .map(|(path, file)| {
+            let content = std::io::read_to_string(file).map_err(StoreError::io(path.as_ref()))?;
+            let name = std::path::Path::new(&path)
+                .file_name()
+                .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+            Ok((name, content))
+        })
+        .collect()
+}
+
+/// What the owner is told of a pull request ready for them to merge: its title and address, and
+/// the kinds of change in it a person reviews, each with the words the owner described it in.
+pub fn ready_text(record: &IssueRecord, config: &Config) -> String {
+    // Whoever merges reviews it anyway; what the owner named says where to look closely.
+    let named: Vec<String> = record
+        .flow
+        .approvals
+        .iter()
+        .filter_map(|a| match a {
+            Approval::Named(name) => Some(match config.person_reviews.get(name) {
+                Some(words) => format!("\n- {name}: {words}"),
+                None => format!("\n- {name}"),
+            }),
+            Approval::Schema
+            | Approval::ExternalConnection
+            | Approval::Infrastructure
+            | Approval::Ci
+            | Approval::ExternalContract
+            | Approval::FactoryConfiguration => None,
+        })
+        .collect();
+    let look = if named.is_empty() {
+        String::new()
+    } else {
+        format!("\nIt includes what a person reviews:{}", named.concat())
+    };
+    format!(
+        "{}: {} is ready to merge: {}{look}",
+        record.key(),
+        record.title,
+        record.pr_url.as_deref().unwrap_or_default()
+    )
 }
 
 impl Daemon {
@@ -290,7 +522,7 @@ impl Daemon {
                 {
                     self.event(&json!({"event": "channel-error", "decision": d.id, "error": e.0}))?;
                 }
-                let attached = match self.document_of(&d) {
+                let attached = match documents(&self.store, &d) {
                     Ok(files) if files.is_empty() => Ok(()),
                     Ok(files) => self.services.channel.attach(&m, &files).map_err(|e| e.0),
                     Err(e) => Err(e.to_string()),
@@ -304,57 +536,6 @@ impl Daemon {
                 self.event(&json!({"event": "channel-error", "decision": d.id, "error": e.0}))
             }
         }
-    }
-
-    /// The documents a PRD or design approval asks about, each as its file name and content in
-    /// the issue's worktree, so the owner reads what they approve: every PRD the issue writes or
-    /// updates, or the Design Doc. A PRD is read from the file that was confirmed under the
-    /// worktree's `docs/prd/`.
-    fn document_of(&self, d: &DecisionRecord) -> Result<Vec<(String, String)>, DaemonError> {
-        let Some(key) = d.issue.as_deref() else {
-            return Ok(Vec::new());
-        };
-        let Some(record) = self.issue(key)? else {
-            return Ok(Vec::new());
-        };
-        let files: Vec<(String, File)> = match d.kind {
-            DecisionKind::Prd => record
-                .prd_paths(Step::Prd)
-                .into_iter()
-                .map(|path| {
-                    let file = self.store.open_prd(key, &path)?;
-                    Ok((path, file))
-                })
-                .collect::<Result<_, StoreError>>()?,
-            DecisionKind::Design => record
-                .design_path()
-                .map(|path| {
-                    let file = self.worktree_of(key).join(&path);
-                    let open = File::open(&file).map_err(StoreError::io(&file))?;
-                    Ok::<_, StoreError>((path, open))
-                })
-                .transpose()?
-                .into_iter()
-                .collect(),
-            DecisionKind::Sprint
-            | DecisionKind::Spec
-            | DecisionKind::Prototype
-            | DecisionKind::Merge
-            | DecisionKind::Review
-            | DecisionKind::Recovery
-            | DecisionKind::Stopped => Vec::new(),
-        };
-        files
-            .into_iter()
-            .map(|(path, file)| {
-                let content =
-                    std::io::read_to_string(file).map_err(StoreError::io(path.as_ref()))?;
-                let name = std::path::Path::new(&path)
-                    .file_name()
-                    .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-                Ok((name, content))
-            })
-            .collect()
     }
 
     /// Sends each decision not yet delivered, and posts the ready-to-merge message of each wait
@@ -616,37 +797,10 @@ impl Daemon {
         if ready.get(key).is_some_and(|n| n.since == ready_since) {
             return Ok(());
         }
-        // Whoever merges reviews it anyway; what the owner named says where to look closely.
-        let named: Vec<String> = record
-            .flow
-            .approvals
-            .iter()
-            .filter_map(|a| match a {
-                Approval::Named(name) => Some(match self.config.person_reviews.get(name) {
-                    Some(words) => format!("\n- {name}: {words}"),
-                    None => format!("\n- {name}"),
-                }),
-                Approval::Schema
-                | Approval::ExternalConnection
-                | Approval::Infrastructure
-                | Approval::Ci
-                | Approval::ExternalContract
-                | Approval::FactoryConfiguration => None,
-            })
-            .collect();
-        let look = if named.is_empty() {
-            String::new()
-        } else {
-            format!("\nIt includes what a person reviews:{}", named.concat())
-        };
         let notice = Notice {
             kind: NoticeKind::ReadyToMerge,
             issue: Some(key.into()),
-            text: format!(
-                "{key}: {} is ready to merge: {}{look}",
-                record.title,
-                record.pr_url.as_deref().unwrap_or_default()
-            ),
+            text: ready_text(&record, &self.config),
             preview: self.config.app.start.is_some(),
             thread: None,
             marker: Some(NoticeMarker {
@@ -836,43 +990,61 @@ impl Daemon {
         if !self.is_owner(user) {
             return self.refuse_press(user, id);
         }
+        self.press(id, button, &By::Slack(user.to_owned()))
+            .map(drop)
+    }
+
+    /// `button` pressed on the open decision `id` by `by`: the decision is resolved and what waits
+    /// on it goes on. Returns what was done, as its message's note says it; none when the decision
+    /// is no longer open or does not take the button.
+    pub(crate) fn press(
+        &mut self,
+        id: &str,
+        button: Button,
+        by: &By,
+    ) -> Result<Option<&'static str>, DaemonError> {
         let Some(d) = self.open_decision(id)? else {
-            return Ok(());
+            return Ok(None);
         };
         match (button, d.kind, d.issue.clone()) {
             (Button::Approve, ..) => {}
-            (Button::Hold, DecisionKind::Merge, Some(key)) => return self.hold(d, &key, user),
+            (Button::Hold, DecisionKind::Merge, Some(key)) => {
+                return self.hold(d, &key, by).map(|()| Some(HELD));
+            }
             (Button::Resolved, DecisionKind::Recovery | DecisionKind::Stopped, key) => {
-                return self.resolved(d, key.as_deref(), user);
+                return self
+                    .resolved(d, key.as_deref(), by)
+                    .map(|()| Some(crate::recovery::RESOLVED));
             }
             (
                 Button::Cancel,
                 DecisionKind::Spec | DecisionKind::Recovery | DecisionKind::Stopped,
                 Some(key),
-            ) => return self.cancel_from(d, &key, user),
+            ) => return self.cancel_from(d, &key, by).map(|()| Some(CANCELED)),
             _ => {
-                return self.event(&about(
+                self.event(&about(
                     &d,
                     json!({"event": "decision-action", "decision": id, "action": button.id()}),
-                ));
+                ))?;
+                return Ok(None);
             }
         }
         let at = jiff::Timestamp::now().to_string();
-        let said = if d.kind == DecisionKind::Review {
-            format!("Sprint closed by <@{user}>.")
+        let done = if d.kind == DecisionKind::Review {
+            "Sprint closed"
         } else {
-            format!("Approved by <@{user}>.")
+            "Approved"
         };
         let d = self.resolve(
             d,
             Answer {
                 kind: AnswerKind::Approve,
                 text: None,
-                user: user.into(),
+                by: by.clone(),
                 at: at.clone(),
                 message: None,
             },
-            &said,
+            &note(done, by),
         )?;
         self.store.write_isolated(
             &approval_path(&d.id),
@@ -882,7 +1054,7 @@ impl Daemon {
                 issue: d.issue.clone(),
                 sha: d.sha.clone(),
                 categories: d.categories.clone(),
-                user: user.into(),
+                by: by.clone(),
                 at,
                 permalink: d.message.as_ref().and_then(|m| m.permalink.clone()),
             },
@@ -903,51 +1075,53 @@ impl Daemon {
         };
         let Some(key) = d.issue.clone() else {
             // A sprint's proposal or review.
-            return match d.kind {
+            match d.kind {
                 DecisionKind::Sprint | DecisionKind::Review => {
-                    self.sprint_fact(&SprintFact::Approved)
+                    self.sprint_fact(&SprintFact::Approved)?;
                 }
                 // A blocked sprint step waits for the owner; pressing approve lets it run again.
-                DecisionKind::Spec => self.sprint_fact(&SprintFact::Replied),
-                DecisionKind::Recovery => self.run_recovery(&d, None),
+                DecisionKind::Spec => self.sprint_fact(&SprintFact::Replied)?,
+                DecisionKind::Recovery => self.run_recovery(&d, None)?,
                 DecisionKind::Design
                 | DecisionKind::Prototype
                 | DecisionKind::Prd
                 | DecisionKind::Merge
-                | DecisionKind::Stopped => Ok(()),
-            };
+                | DecisionKind::Stopped => {}
+            }
+            return Ok(Some(done));
         };
         if let Some(source) = source {
             self.update_issue(&key, |r| r.answers.push(source))?;
         }
         match d.kind {
             DecisionKind::Design | DecisionKind::Prototype | DecisionKind::Prd => {
-                self.apply(&key, Fact::OwnerAnswered)
+                self.apply(&key, Fact::OwnerAnswered)?;
             }
-            DecisionKind::Recovery => self.run_recovery(&d, Some(&key)),
+            DecisionKind::Recovery => self.run_recovery(&d, Some(&key))?,
             // The approval is recorded; the pull request poll, which takes in new comments first,
             // runs the gate on the issue's current stage.
             DecisionKind::Merge
             | DecisionKind::Spec
             | DecisionKind::Sprint
             | DecisionKind::Review
-            | DecisionKind::Stopped => Ok(()),
+            | DecisionKind::Stopped => {}
         }
+        Ok(Some(done))
     }
 
     /// Cancel issue on a message the issue waits on the owner with: the message says who
     /// canceled it, and the issue ends.
-    fn cancel_from(&mut self, d: DecisionRecord, key: &str, user: &str) -> Result<(), DaemonError> {
+    fn cancel_from(&mut self, d: DecisionRecord, key: &str, by: &By) -> Result<(), DaemonError> {
         self.resolve(
             d,
             Answer {
                 kind: AnswerKind::Cancel,
                 text: None,
-                user: user.into(),
+                by: by.clone(),
                 at: jiff::Timestamp::now().to_string(),
                 message: None,
             },
-            &format!("Issue canceled by <@{user}>."),
+            &note(CANCELED, by),
         )?;
         self.cancel_issue(key, "")
     }
@@ -965,40 +1139,58 @@ impl Daemon {
 
     /// Keeps a held merge for the sprint review: the issue ends the sprint held,
     /// its pull request open.
-    fn hold(&mut self, d: DecisionRecord, key: &str, user: &str) -> Result<(), DaemonError> {
+    fn hold(&mut self, d: DecisionRecord, key: &str, by: &By) -> Result<(), DaemonError> {
         self.resolve(
             d,
             Answer {
                 kind: AnswerKind::Hold,
                 text: None,
-                user: user.into(),
+                by: by.clone(),
                 at: jiff::Timestamp::now().to_string(),
                 message: None,
             },
-            &format!("Held for the sprint review by <@{user}>."),
+            &note(HELD, by),
         )?;
         self.apply(key, Fact::OwnerHeld)
     }
 
-    /// Preview starts share a lock with checkout cleanup. Recheck the issue under that lock
-    /// because it may have ended while the owner's request was waiting.
+    /// Preview pressed on a Slack message about `key`.
     fn preview(&self, key: &str, user: &str, at: MessageRef) -> Result<(), DaemonError> {
         if !self.is_owner(user) {
             return self.refuse_press(user, key);
         }
-        if pressed_run_ended(&self.store, key, &at)? {
-            return self.preview_refused(key, &at, &format!("{key} {NOTHING_TO_PREVIEW}"));
+        self.start_preview(key, &By::Slack(user.to_owned()), PreviewTo::Thread(at))
+    }
+
+    /// Starts `key`'s app for the owner and tells `to` its address, or why it did not start.
+    /// Preview starts share a lock with checkout cleanup. Recheck the issue under that lock
+    /// because it may have ended while the owner's request was waiting.
+    pub(crate) fn start_preview(
+        &self,
+        key: &str,
+        by: &By,
+        to: PreviewTo,
+    ) -> Result<(), DaemonError> {
+        if to.run_ended(&self.store, key)? {
+            let text = match &to {
+                PreviewTo::Thread(_) => cannot_start(key, &format!("{key} {NOTHING_TO_PREVIEW}")),
+                PreviewTo::Session { .. } => to.nothing_to_preview(key),
+            };
+            return self.preview_refused(key, &to, &text);
         }
         if self.config.app.start.is_none() {
-            return self.preview_refused(
-                key,
-                &at,
-                "`app.start` is not set in .ovenspring/config.toml",
-            );
+            let text = cannot_start(key, "`app.start` is not set in .ovenspring/config.toml");
+            return self.preview_refused(key, &to, &text);
         }
         let worktree = self.worktree_of(key);
         let config = self.config.app.clone();
-        self.event(&json!({"event": "preview", "issue": key, "user": user}))?;
+        let mut event = json!({"event": "preview", "issue": key});
+        if let (Some(fields), Ok(serde_json::Value::Object(who))) =
+            (event.as_object_mut(), serde_json::to_value(by))
+        {
+            fields.extend(who);
+        }
+        self.event(&event)?;
         let store = self.store.clone();
         let channel = Arc::clone(&self.services.channel);
         let one_at_a_time = Arc::clone(&self.previews);
@@ -1011,22 +1203,26 @@ impl Daemon {
                 worktree: &worktree,
                 config: &config,
             };
-            let text = match pressed_run_ended(&store, &key, &at) {
-                Ok(true) => format!("{key} {NOTHING_TO_PREVIEW}."),
-                Err(e) => format!("{key}'s preview did not start: {e}"),
+            let (text, started) = match to.run_ended(&store, &key) {
+                Ok(true) => (to.nothing_to_preview(&key), false),
+                Err(e) => (format!("{key}'s preview did not start: {e}"), false),
                 Ok(false) => match app.start(READY_WAIT) {
-                    // Slack links no bare localhost address, so the reply makes it a link.
-                    Ok(port) => format!(
-                        "{key}'s preview: [http://localhost:{port}](http://localhost:{port})"
-                    ),
-                    Err(e) => format!(
-                        "{key}'s preview did not start: {}. Its log: `{}`",
-                        e.to_string().lines().next().unwrap_or_default(),
-                        app.log_path().display()
+                    Ok(port) => (to.address(&key, port), true),
+                    Err(e) => (
+                        format!(
+                            "{key}'s preview did not start: {}. Its log: `{}`",
+                            e.to_string().lines().next().unwrap_or_default(),
+                            app.log_path().display()
+                        ),
+                        false,
                     ),
                 },
             };
-            if let Err(e) = channel.reply(&at, &text) {
+            let outcome = SessionResult {
+                settled: started,
+                text,
+            };
+            if let Err(e) = to.tell(&store, channel.as_ref(), &outcome) {
                 eprintln!("ovenspring: {e}");
             }
         });
@@ -1045,15 +1241,15 @@ impl Daemon {
         )
     }
 
-    fn preview_refused(&self, key: &str, at: &MessageRef, why: &str) -> Result<(), DaemonError> {
-        if let Err(e) = self
-            .services
-            .channel
-            .reply(at, &format!("{key}'s preview cannot start: {why}."))
-        {
-            self.event(&json!({"event": "channel-error", "error": e.0}))?;
+    fn preview_refused(&self, key: &str, to: &PreviewTo, text: &str) -> Result<(), DaemonError> {
+        let outcome = SessionResult {
+            settled: false,
+            text: text.to_owned(),
+        };
+        if let Err(e) = to.tell(&self.store, self.services.channel.as_ref(), &outcome) {
+            self.event(&json!({"event": "channel-error", "error": e}))?;
         }
-        self.event(&json!({"event": "preview-refused", "issue": key, "why": why}))
+        self.event(&json!({"event": "preview-refused", "issue": key, "why": text}))
     }
 
     /// A reply in the thread of decision `id`'s message. A reply to an open question or request
@@ -1076,7 +1272,7 @@ impl Daemon {
                 to,
                 &TextAnswer {
                     text: said.text,
-                    user: said.user,
+                    by: &By::Slack(said.user.to_owned()),
                     message: Some(said.ts),
                 },
             );
@@ -1120,7 +1316,7 @@ impl Daemon {
             Answer {
                 kind: AnswerKind::Reply,
                 text: Some(answer.text.into()),
-                user: answer.user.into(),
+                by: answer.by.clone(),
                 at: jiff::Timestamp::now().to_string(),
                 message: answer.message.map(str::to_owned),
             },
@@ -1286,7 +1482,7 @@ fn names(approvals: &[Approval]) -> String {
 }
 
 /// A text for the owner split where its details begin: at the first Markdown heading.
-fn split_details(text: &str) -> (&str, &str) {
+pub(crate) fn split_details(text: &str) -> (&str, &str) {
     let mut at = 0;
     // A `#` line inside a fenced block (a shell comment in a recovery procedure) is no heading.
     let mut fenced = false;
@@ -1337,7 +1533,64 @@ fn reminder_due(
 
 #[cfg(test)]
 mod tests {
-    use super::{delivered_at, reminder_due, split_details};
+    use super::{
+        Answer, AnswerKind, ApprovalRecord, By, delivered_at, reminder_due, split_details,
+    };
+    use serde_json::json;
+
+    fn approval(by: &serde_json::Value) -> serde_json::Value {
+        let mut record = json!({"decision": "d1", "kind": "merge", "issue": "GH-1", "sha": "abc1234",
+                                "categories": [], "at": "2026-12-03T00:00:00Z", "permalink": null});
+        if let (Some(fields), Some(by)) = (record.as_object_mut(), by.as_object()) {
+            fields.extend(by.clone());
+        }
+        record
+    }
+
+    #[test]
+    fn an_approval_written_with_a_slack_user_loads_and_stores_as_it_was() {
+        let stored = approval(&json!({"user": "U0123456789"}));
+
+        let loaded: ApprovalRecord = serde_json::from_value(stored.clone()).unwrap();
+
+        assert_eq!(loaded.by, By::Slack("U0123456789".into()));
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), stored);
+    }
+
+    #[test]
+    fn a_response_through_mcp_is_stored_with_via_and_no_user() {
+        let answer = Answer {
+            kind: AnswerKind::Approve,
+            text: None,
+            by: By::Mcp,
+            at: "2026-12-03T00:00:00Z".into(),
+            message: None,
+        };
+
+        let stored = serde_json::to_value(&answer).unwrap();
+
+        assert_eq!(
+            stored,
+            json!({"kind": "approve", "text": null, "via": "mcp", "at": "2026-12-03T00:00:00Z"})
+        );
+        assert_eq!(serde_json::from_value::<Answer>(stored).unwrap(), answer);
+    }
+
+    #[test]
+    fn a_record_naming_neither_a_user_nor_via_is_corrupt() {
+        for by in [json!({}), json!({"via": "slack"})] {
+            assert!(
+                serde_json::from_value::<ApprovalRecord>(approval(&by)).is_err(),
+                "{by}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_note_names_the_slack_user_or_says_through_mcp() {
+        assert_eq!(By::Slack("U1".into()).said(), "by <@U1>");
+        assert_eq!(By::Mcp.said(), "through MCP");
+    }
 
     #[test]
     fn a_slack_ts_reads_to_the_microsecond_and_anything_else_reads_as_no_time() {

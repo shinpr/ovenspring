@@ -29,6 +29,7 @@ pub mod product_run;
 pub mod pulls;
 pub mod records;
 pub(crate) mod recovery;
+pub mod session;
 pub mod sprint;
 pub(crate) mod stops;
 pub mod worktree;
@@ -619,6 +620,8 @@ impl Daemon {
         self.settle_part("finishing what the owner's messages started", r)?;
         let r = self.take_channel_events();
         self.settle_part("taking in the owner's messages", r)?;
+        let r = self.take_session_responses();
+        self.settle_part("taking in the owner's responses from their session", r)?;
         let r = self.take_cancels();
         self.settle_part("canceling the issues the owner canceled", r)?;
         let r = self.announce_pause();
