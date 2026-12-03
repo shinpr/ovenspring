@@ -889,7 +889,8 @@ impl Ctx<'_> {
         };
         if self.filing.step.is_check() {
             self.review_scope(&mut v);
-        } else if self.filing.step.document().is_some()
+        } else if (self.filing.step.document().is_some()
+            || self.filing.step == Step::ReviewResponse)
             && let Some(decision) = latest_exception(r)
         {
             v.push(("lead_decision", Some(text(decision))));
@@ -1046,6 +1047,44 @@ mod tests {
         assert_eq!(
             sources(&record),
             "plans/tasks/ACME-1-task-01.md, docs/prd/ACME-1-prd.md, docs/prd/product.md"
+        );
+    }
+
+    #[test]
+    fn a_correction_the_leads_retry_hands_back_is_given_the_leads_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        record.outputs.insert(
+            Step::Exception.to_string(),
+            "outputs/20261203-171929-exception-ACME-1.json".into(),
+        );
+        record.last_item = Some("board/20261203-171929-exception-ACME-1.md".into());
+        let filing = Filing {
+            step: Step::ReviewResponse,
+            role: Role::Executor,
+            round: None,
+            unit: None,
+            task: None,
+        };
+        let inputs = Ctx {
+            record: &record,
+            filing: &filing,
+            issue: "issues/ACME-1.md",
+            base: "main",
+            worktree: dir.path(),
+            prior_runs: &[],
+        }
+        .inputs();
+
+        let decision = inputs
+            .into_iter()
+            .find_map(|(field, entry)| match (field, entry) {
+                ("lead_decision", Entry::Text(path)) => Some(path),
+                _ => None,
+            });
+        assert_eq!(
+            decision.as_deref(),
+            Some("outputs/20261203-171929-exception-ACME-1.json")
         );
     }
 
