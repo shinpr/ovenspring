@@ -89,6 +89,15 @@ fn an_agent_runs_its_check_against_its_own_issues_app() {
         &["app", "run", "--", "sh", "-c", "exit 7"],
     );
     assert_eq!(out.status.code(), Some(7), "the command's own exit status");
+    let pid = app_pid(&env);
+    assert!(ovenspring_daemon::app::alive(pid));
+
+    drop(env);
+
+    assert!(
+        support::wait_until(10, || !ovenspring_daemon::app::alive(pid)),
+        "the app outlived its test"
+    );
 }
 
 #[test]
@@ -127,29 +136,7 @@ fn only_a_launch_of_the_issue_runs_its_app() {
 #[test]
 fn the_daemons_stop_ends_the_apps_it_started() {
     let env = Env::new();
-    env.configure(&app());
-    let store = Store::open(env.state()).unwrap();
-    let worktree =
-        ovenspring_daemon::worktree::ensure(&env.repo, &store, "ACME-1", "main").unwrap();
-    std::fs::create_dir_all(worktree.join("src")).unwrap();
-    file_item(&store, "20261121-120000-implement-ACME-1", "ACME-1");
-    let out = in_worktree(
-        &env,
-        &worktree,
-        Some("20261121-120000-implement-ACME-1"),
-        &["app", "run", "--", "true"],
-    );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let pid_file = env.state().join("apps/ACME-1/app.pid");
-    let pid: u32 = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = started_app(&env);
     assert!(ovenspring_daemon::app::alive(pid));
     let mut d = support::daemon(
         &env,
@@ -168,5 +155,68 @@ fn the_daemons_stop_ends_the_apps_it_started() {
     assert!(support::wait_until(15, || !ovenspring_daemon::app::alive(
         pid
     )));
-    assert!(!pid_file.exists());
+    assert!(!env.state().join("apps/ACME-1/app.pid").exists());
+}
+
+/// Where the interrupted run of the test below keeps its environment.
+const ROOT: &str = "APP_INT_ROOT";
+
+#[test]
+fn an_app_started_by_an_interrupted_test_ends_once_that_test_is_gone() {
+    const TEST: &str = "an_app_started_by_an_interrupted_test_ends_once_that_test_is_gone";
+    if let Ok(root) = std::env::var(ROOT) {
+        let env = Env::reopen(Path::new(&root));
+        started_app(&env);
+        std::fs::write(env.dir.path().join("app-up"), "").unwrap();
+        // The outer run interrupts this one long before the sleep ends.
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        return;
+    }
+    let env = Env::new();
+    let run = support::Rerun::start(
+        TEST,
+        &[(ROOT, env.dir.path())],
+        &env.dir.path().join("app-up"),
+    );
+    let pid = app_pid(&env);
+    assert!(ovenspring_daemon::app::alive(pid));
+
+    run.interrupt();
+
+    assert!(
+        support::wait_until(10, || !ovenspring_daemon::app::alive(pid)),
+        "the app outlived its interrupted test"
+    );
+}
+
+/// Starts ACME-1's app, the `support::serve` one, through `ovenspring app run` as an agent of the
+/// issue does, and returns its pid.
+fn started_app(env: &Env) -> u32 {
+    env.configure(&app());
+    let store = Store::open(env.state()).unwrap();
+    let worktree =
+        ovenspring_daemon::worktree::ensure(&env.repo, &store, "ACME-1", "main").unwrap();
+    std::fs::create_dir_all(worktree.join("src")).unwrap();
+    file_item(&store, "20261121-120000-implement-ACME-1", "ACME-1");
+    let out = in_worktree(
+        env,
+        &worktree,
+        Some("20261121-120000-implement-ACME-1"),
+        &["app", "run", "--", "true"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    app_pid(env)
+}
+
+/// The pid ACME-1's app was recorded with when it started.
+fn app_pid(env: &Env) -> u32 {
+    std::fs::read_to_string(env.state().join("apps/ACME-1/app.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }
