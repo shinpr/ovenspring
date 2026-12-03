@@ -2,7 +2,7 @@
 
 ## Overview
 
-The owner reaches the factory through Slack, where the owner acts (every decision that is theirs arrives and is answered there, the lead talks with them, and they pause and resume the factory), and through a local dashboard, where the owner looks and configures (setup, the goal, the factory's state, settings and logs). Each function lives in one of the two. This document designs the channel abstraction and its Slack implementation, how decisions and approvals are recorded, the dashboard's HTTP API and frontend, and the download of records.
+The owner reaches the factory through Slack, where the owner acts (every decision that is theirs arrives and is answered there, the lead talks with them, and they pause and resume the factory; once the owner turns it on, the owner can also read and answer a decision in their own coding agent session through MCP, `docs/design/owner-session-mcp-design.md`), and through a local dashboard, where the owner looks and configures (setup, the goal, the factory's state, settings and logs). Each function lives in one of the two. This document designs the channel abstraction and its Slack implementation, how decisions and approvals are recorded, the dashboard's HTTP API and frontend, and the download of records.
 
 ### Referenced UI Spec
 
@@ -210,9 +210,10 @@ browser ─▶ /api/v1/* (Host check) ─▶ state directory ─▶ JSON ─▶ 
 #### Decisions and approvals
 
 - **Responsibility**: the record of what the owner was asked and what they answered.
-- `<isolated>/decisions/<id>.json`: `{id, kind: sprint|spec|design|prototype|prd|merge|review|recovery|stopped, issue?, sprint? (the sprint the decision belongs to: for an issue decision, the issue record's sprint when it is made; a decision with no `issue` is about the sprint itself), sha?, categories, title, text, status: unsent|pending|answered|superseded, message?: {channel, ts, permalink}, answer?: {kind: approve|hold|resolved|reply|cancel, text?, user, at}, procedure?, asked_by?}`. `procedure` names the copied file under `<isolated>/recoveries/` for a `recovery`; a `stopped` decision is M-09 without a procedure, for a stop the lead could not be launched to take, and offers Resolved. A question, a recovery or a stop about an issue also offers Cancel issue, which ends the issue (AC-067). Decisions and approvals live in the isolated directory, which no launch is given (factory core design, Store).
+- `<isolated>/decisions/<id>.json`: `{id, kind: sprint|spec|design|prototype|prd|merge|review|recovery|stopped, issue?, sprint? (the sprint the decision belongs to: for an issue decision, the issue record's sprint when it is made; a decision with no `issue` is about the sprint itself), sha?, categories, title, text, status: unsent|pending|answered|superseded, message?: {channel, ts, permalink}, answer?: {kind: approve|hold|resolved|reply|cancel, text?, user | via: "mcp", at}, procedure?, asked_by?}`. The answer names its responder: `user`, the Slack user id, for an answer given in Slack; `"via": "mcp"` and no `user` for one given through MCP (`docs/design/owner-session-mcp-design.md`, Data Contracts, `By`). `procedure` names the copied file under `<isolated>/recoveries/` for a `recovery`; a `stopped` decision is M-09 without a procedure, for a stop the lead could not be launched to take, and offers Resolved. A question, a recovery or a stop about an issue also offers Cancel issue, which ends the issue (AC-067). Decisions and approvals live in the isolated directory, which no launch is given (factory core design, Store).
 - A decision is written `unsent`, with its content, before anything is posted. Each Slack message carries the decision id in its message metadata and in every button's value. Posting succeeds → `pending` with the message reference. Posting fails → it stays `unsent` and is retried on every loop until delivered. If a post reached Slack but its reference was not saved, the decision is posted again; both messages carry the same id, and an action or reply resolves a decision by that id, so the answer counts once. An issue's ready-to-merge message (M-06) is retried on every loop the same way until its reference is saved, under a marker that finds an already accepted copy in the configured channel instead of posting it again (owner-reminder-threads design).
-- `<isolated>/approvals/<id>.json`: `{decision, kind, issue?, sha?, categories, user, at, permalink}`; append-only; `events.jsonl` gains `decision-answered` with the decision id.
+- `<isolated>/approvals/<id>.json`: `{decision, kind, issue?, sha?, categories, user | via: "mcp", at, permalink?}` (the responder as in `answer`; `permalink` is the approved Slack message, absent when the approval came through MCP before the request reached Slack); append-only; `events.jsonl` gains `decision-answered` with the decision id.
+- Slack is one entry for answers and approvals. While `[owner_session] mcp` is on, the daemon also takes them from the session inbox and applies them through the same handlers, on a `pending` decision or an `unsent` one (`docs/design/owner-session-mcp-design.md`, Selected Design, steps 3 to 5).
 - A decision is `superseded` when its basis changes (a new push for a merge request); its message is updated to say so and a new request is posted.
 
 #### Slack message builders
@@ -238,7 +239,7 @@ Each UI Spec message is one builder producing Block Kit: a section with the bold
 | `POST /setup/check` | One block, by `section`: `github {token, baseBranch}`, `tracker {tracker, githubToken}`, `slack {botToken, appToken, channel, owner}`; answers `{found}` or 400 `{errors: {<section>: why}}`. Writes nothing |
 | `PUT /setup` | `{cli, tracker, slack, repo, github}`: checks the three blocks again, writes the configuration (every role on `cli`, `[app]` unsettled) and the credentials, answers the setup state; 400 with nothing written, or 409 once configured |
 | `PUT /setup/run` | `{runs: commands, setup, start, ready}` or `{runs: nothing}`: commands other than the lead's that already started are started once in the base branch's worktree first; `[app]` is written only when the product answered; 400 `{errors: {check: <what failed and the last output>}}` otherwise |
-| `GET /settings` / `PUT /settings/{section}` | `{config, problem, alwaysDenied, held, mcp, repository, githubAccount}`: the configuration in the file's own shape, read as it is (`problem` says why the factory cannot use it, so a save can correct it; only a file that does not parse is refused), the commands no agent runs whatever the owner sets, which credentials are held, each by its last four characters so the owner can tell which one it is (values are write-only), and the MCP servers found with where each is defined and which factory services it reaches. A save takes one section (`general`, `agents`, `roles`, `tracker`, `slack`, `limits`, `app`, `guard`, `review`, `notices`): the four with credentials or a role as their own request types, `app` as `PUT /setup/run` takes it, the others in the file's shape; it is checked as the configuration is checked and, for a connection or the product's commands, as setup checks them, then the file is written whole. `notices` (`{errors: boolean}`) runs no connection check, so error notices can be turned off while Slack fails (`docs/design/events-and-error-notices-design.md`, Notices section) |
+| `GET /settings` / `PUT /settings/{section}` | `{config, problem, alwaysDenied, held, mcp, repository, githubAccount}`: the configuration in the file's own shape, read as it is (`problem` says why the factory cannot use it, so a save can correct it; only a file that does not parse is refused), the commands no agent runs whatever the owner sets, which credentials are held, each by its last four characters so the owner can tell which one it is (values are write-only), and the MCP servers found with where each is defined and which factory services it reaches. A save takes one section (`general`, `agents`, `roles`, `tracker`, `slack`, `limits`, `app`, `guard`, `review`, `notices`, `owner-session`): the four with credentials or a role as their own request types, `app` as `PUT /setup/run` takes it, the others in the file's shape; it is checked as the configuration is checked and, for a connection or the product's commands, as setup checks them, then the file is written whole. `notices` (`{errors: boolean}`) runs no connection check, so error notices can be turned off while Slack fails (`docs/design/events-and-error-notices-design.md`, Notices section); `owner-session` (`{mcp: boolean}`) runs no connection check either (`docs/design/owner-session-mcp-design.md`, Data Contracts, Config) |
 | `GET /issues/{key}/prototype?sprint=<id>` | The lead's prototype page of the run shown (the optional `sprint` as on `GET /issues/{key}`) as HTML, with `Content-Security-Policy: sandbox allow-scripts` and `nosniff`, so it runs in an opaque origin; 404 when the issue has none |
 | `GET /skills` | `{claude, codex, opencode, agy}`, each `{dirs, skills}`: the repository's own skills in the folders that CLI reads (`.claude/skills` for Claude Code, `.agents/skills` for Codex and Antigravity, both for OpenCode), with descriptions |
 | `GET /export?scope=sprint:<id>|issue:<key>` | The records as one attachment |
@@ -275,7 +276,7 @@ Every call a handler refuses or fails answers `{errors}`: why, by field or secti
 
 #### Download
 
-One JSON Lines file per scope (a sprint or an issue), every record in time order: launches (start and end, with usage and cost), state changes, outward actions, decisions and their answers, approvals (user, time, link, sha), each finished item's result and output, commits and merges with their shas. JSON Lines keeps each record whole for an agent to read and in order for an audit; it is built from `events.jsonl`, `launches.jsonl`, decisions, approvals, archived items and outputs.
+One JSON Lines file per scope (a sprint or an issue), every record in time order: launches (start and end, with usage and cost), state changes, outward actions, decisions and their answers, approvals (the responder, a Slack user or `"via": "mcp"`, time, link when there is one, sha), each finished item's result and output, commits and merges with their shas. JSON Lines keeps each record whole for an agent to read and in order for an audit; it is built from `events.jsonl`, `launches.jsonl`, decisions, approvals, archived items and outputs.
 
 Masking runs on every downloaded byte: exact values of every configured credential, and patterns for common token formats (`xoxb-`, `xoxp-`, `xapp-`, `ghp_`, `github_pat_`, `gho_`, `lin_api_`, `sk-`, AWS access keys, PEM private key blocks) are replaced with `[masked]`.
 
@@ -286,11 +287,11 @@ Masking runs on every downloaded byte: exact values of every configured credenti
 ```yaml
 Contract: approvals/<id>.json
 Input:
-  Type: Slack block_action from Socket Mode
-  Preconditions: action's user is in slack.owners; decision is pending; a superseded decision counts nothing, so a merge approval holds only for the sha its decision names
-  Validation: decision id from the button value; user from the payload Slack signs over the socket
+  Type: Slack block_action from Socket Mode, or, while [owner_session] mcp is on, a session request through MCP (docs/design/owner-session-mcp-design.md, Data Contracts)
+  Preconditions: Slack: action's user is in slack.owners and the decision is pending. MCP: the setting is on when the daemon applies it, the elicitation form was accepted with approve == true, and the decision is pending or unsent. A superseded decision counts nothing, so a merge approval holds only for the sha its decision names
+  Validation: decision id from the button value or the session request; Slack: user from the payload Slack signs over the socket
 Output:
-  Type: {decision, kind, issue?, sha?, categories, user, at, permalink}
+  Type: {decision, kind, issue?, sha?, categories, user | via: "mcp", at, permalink?}
   Guarantees: written once; an event ApprovalRecorded follows
   On Error: no record; ephemeral explanation to the presser
 Invariants:
@@ -319,7 +320,8 @@ Output:
 ### State Transitions and Invariants
 
 ```yaml
-Decision: unsent → pending → answered (approve | hold | resolved | reply) | superseded
+Decision: unsent → pending → answered (approve | hold | resolved | reply | cancel) | superseded
+  unsent → answered, only through MCP while [owner_session] mcp is on (docs/design/owner-session-mcp-design.md, State Transitions)
 System Invariants:
   - At most one pending decision per issue and kind.
   - A merge approval is valid only for its sha.
@@ -441,7 +443,7 @@ N/A — new behavior.
 
 | Risk | Impact | Probability | Mitigation |
 |------|--------|-------------|------------|
-| Approval spoofing by a local process through the dashboard | Medium | Low | Approvals exist only in the channel; the dashboard has no approval endpoint |
+| Approval spoofing by a local process through the dashboard | Medium | Low | Approvals come only through the channel or, once the owner turns it on, the MCP session inbox in the isolated directory, which no launch can reach (`docs/design/owner-session-mcp-design.md`, Security Considerations); the dashboard has no approval endpoint |
 | Slack rate limits during a burst of messages | Low | Low | One message per decision; details as one file |
 
 ## References

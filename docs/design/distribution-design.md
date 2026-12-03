@@ -2,7 +2,7 @@
 
 ## Overview
 
-Oven Spring is one executable that an owner installs once per machine and starts in each repository. After `ovenspring start`, the owner sets the factory up and works with it in the dashboard and in Slack; the terminal is used only to install, start and stop it. This document designs the command line, the first start, the configuration file and credentials, updates, and the release pipeline.
+Oven Spring is one executable that an owner installs once per machine and starts in each repository. After `ovenspring start`, the owner sets the factory up and works with it in the dashboard and in Slack, and, once they register it in their own Claude Code or Codex and turn it on, in that coding agent session (`ovenspring mcp`, `ovenspring status-line`; `docs/design/owner-session-mcp-design.md`); the terminal is used only to install, start and stop it. This document designs the command line, the first start, the configuration file and credentials, updates, and the release pipeline.
 
 ## Background and Context
 
@@ -106,7 +106,7 @@ PRD R1, R2, R3 (AC-001, AC-002, AC-004, AC-007 to AC-014, AC-059, AC-060, AC-071
 
 | Fact | Disposition |
 |------|-------------|
-| The owner's commands are `start` and `stop` | Keep; the dashboard and Slack cover every other owner action (AC-059) |
+| The owner's commands are `start` and `stop` | Keep for the daemon's lifecycle; the dashboard and Slack cover every other owner action, and the owner's coding agent session, once registered and turned on, also reads and answers decisions through `ovenspring mcp` and shows waits through `ovenspring status-line` (AC-059; `docs/design/owner-session-mcp-design.md`) |
 | No version is pinned per repository | Keep; a repository runs whichever executable is installed (ADR-0003) |
 | Prompts are built from the embedded files; skills are written into each worktree | Keep; nothing is extracted to a cache (ADR-0003) |
 
@@ -158,6 +158,8 @@ dashboard setup ─▶ .ovenspring/config.toml (repository)
 |---------|-----|------|
 | `ovenspring start` | owner | Starts the repository's daemon detached from the terminal and opens its dashboard; when it runs already, opens the dashboard. Where no browser can open, prints the address. The daemon records `{pid, url}` in `<isolated>/dashboard.json` and keeps it after it stops; the next daemon serves on that port while it is free, so the owner's address stays the same |
 | `ovenspring stop` | owner | Stops the repository's daemon after its current pass, ending the agents it runs and the issues' apps; their items run again on the next start |
+| `ovenspring mcp` | the owner's Claude Code or Codex, as the owner registered it | Serves the repository of its working directory over stdio MCP to the owner's session, connecting to its running daemon and never starting or stopping it; refuses inside a launch (`docs/design/owner-session-mcp-design.md`) |
+| `ovenspring status-line` | the owner's Claude Code status line, as the owner registered it | Prints one line saying how many requests wait on the owner in that repository (`docs/design/owner-session-mcp-design.md`) |
 | `ovenspring item set` | agents | Factory core design |
 | `ovenspring app run` | agents | Factory core design |
 | `ovenspring hook` | CLIs | Factory core design |
@@ -213,10 +215,13 @@ depth = 1                          # sub-issue depth: 1 when absent (issue-tree-
 
 [slack]
 channel = "C0123456789"
-owners = ["U0123456789"]           # the factory responds only to them and counts only their approvals
+owners = ["U0123456789"]           # in Slack, the factory responds only to them and counts only their approvals
 
 [notices]                          # optional; absent means on
 errors = true                      # one Slack message when an error starts and one when it clears (events-and-error-notices design)
+
+[owner_session]                    # optional; absent means off
+mcp = false                        # answer and approve through MCP in the owner's coding agent session (owner-session-mcp design)
 
 [app]                              # how an issue's worktree runs the product; settled in setup
 setup = "pnpm install --frozen-lockfile"
@@ -308,7 +313,7 @@ The dashboard tells the owner which version the repository runs and when there i
 Contract: .ovenspring/config.toml
 Input:
   Type: TOML as above
-  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; slack ids match Slack id shape and slack.owners non-empty; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; tracker.depth a whole number at least 1, 1 when absent (`docs/design/issue-tree-intake-design.md` § Data Contracts); limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`)
+  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; slack ids match Slack id shape and slack.owners non-empty; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; tracker.depth a whole number at least 1, 1 when absent (`docs/design/issue-tree-intake-design.md` § Data Contracts); limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`); owner_session.mcp a boolean, false when `[owner_session]` or the key is absent (its behavior: `docs/design/owner-session-mcp-design.md`)
 Output:
   Type: typed Config
   On Error: the dashboard shows the key and the reason; the factory starts no work
