@@ -4,7 +4,7 @@
 
 ### One-line Summary
 
-Oven Spring is a software factory: a single binary that takes the issues a team writes in its tracker through requirements, design, implementation, review, CI and merge with coding agents, while the owner decides only what only a person can decide, through Slack.
+Oven Spring is a software factory: a single binary that takes the issues a team writes in its tracker through requirements, design, implementation, review, CI and merge with coding agents, while the owner decides only what only a person can decide, through Slack or, once they turn it on, in their own Claude Code or Codex session through Oven Spring's MCP server.
 
 ### Background
 

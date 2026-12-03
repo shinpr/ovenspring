@@ -38,8 +38,8 @@ All requirements below are `desired-future`.
 - [ ] **Recover or cancel blocked work**
   - AC-062: The factory never stops silently. When an issue or the sprint cannot go on, the lead takes it as an exception and finds the way forward; when the way out is the owner's, the owner learns what happened and what would resume it. While one issue or the sprint is stopped, every unrelated piece of work keeps going.
   - AC-063: Whatever a person does outside the factory, such as merging or closing a pull request, pushing to its branch or repairing the environment, the factory reads the current state of the repository and the pull request, and continues the normal flow from there.
-  - AC-064: When the way out needs a command outside what agents may run, the lead writes a recovery procedure and the owner approves it in Slack, asks for another, or marks the problem resolved after fixing it themselves. Only the factory runs an approved procedure, exactly as the owner saw it; agents cannot reach the procedures, the decisions or the approvals.
-  - AC-067: The owner can cancel an issue that has not ended, from its page on the dashboard or from any Slack message on which it waits for them (a question, a recovery, a stop). The factory stops the issue's work, closes its pull request and keeps its branch, records it canceled on the tracker, with the owner's words when they gave them on the dashboard, and the issues that depend on it reach the lead as any lost dependency does.
+  - AC-064: When the way out needs a command outside what agents may run, the lead writes a recovery procedure and the owner approves it in Slack or through MCP (AC-032), asks for another, or marks the problem resolved after fixing it themselves. Only the factory runs an approved procedure, exactly as the owner saw it; agents cannot reach the procedures, the decisions or the approvals, nor Oven Spring's MCP server, through which the owner answers and approves.
+  - AC-067: The owner can cancel an issue that has not ended, from its page on the dashboard, from any Slack message on which it waits for them (a question, a recovery, a stop), or from that request through MCP (AC-095). The factory stops the issue's work, closes its pull request and keeps its branch, records it canceled on the tracker, with the owner's words when they gave them on the dashboard, and the issues that depend on it reach the lead as any lost dependency does.
 
 ## Non-Functional Requirements
 
@@ -49,7 +49,7 @@ All requirements below are `desired-future`.
 
 ### Security
 
-- What the factory trusts and runs (decisions, approvals, recovery procedures) is kept where agents' launches are not given access, and the launch hook denies any agent action that names it (AC-064).
+- What the factory trusts and runs (decisions, approvals, recovery procedures) is kept where agents' launches are not given access, and the launch hook denies any agent action that names it (AC-064). No launch reaches Oven Spring's MCP server, whether as an MCP server given to it or by starting it itself (AC-064).
 
 ## Success Criteria
 
