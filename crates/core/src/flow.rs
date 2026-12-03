@@ -2140,6 +2140,21 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
         Cause::Step {
             step: Step::CodeReview,
         } if s.change_request_check_filed() => run(s, Step::CodeReview),
+        // The correction is unfinished; its recheck reuses the stopped round to stay in the limit.
+        Cause::Unsettled {
+            step: Step::TestReview,
+        } if s.attempts >= 2 => {
+            s.attempts = 1;
+            s.review_round = s.review_round.saturating_sub(1);
+            run(s, Step::ReviewResponse)
+        }
+        Cause::Unsettled {
+            step: Step::CodeReview,
+        } if s.round.kept >= 2 => {
+            s.round.kept = 1;
+            s.round.number = s.round.number.saturating_sub(1);
+            run(s, Step::ReviewResponse)
+        }
         Cause::Step {
             step: step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview),
         }
@@ -4393,7 +4408,7 @@ mod tests {
     }
 
     #[test]
-    fn a_security_finding_kept_twice_is_the_security_reviews_feedback_and_retry_rechecks_it() {
+    fn a_security_finding_kept_twice_goes_back_to_the_executor_on_retry() {
         let kept = || {
             reviewed(
                 "security-review",
@@ -4417,18 +4432,95 @@ mod tests {
                 (done("rerun-check", json!({"rerun": []})), vec![]),
                 (kept(), vec!["exception"]),
             ],
-            Limits::default(),
+            round_limit(2),
         );
         assert_unsettled(&s, "code-review", &["security-review"]);
         let s = drive(
             s,
-            vec![(
-                done("exception", json!({"action": "retry", "note": "n"})),
-                vec!["security-review"],
-            )],
-            Limits::default(),
+            vec![
+                (
+                    done("exception", json!({"action": "retry", "note": "n"})),
+                    vec!["review-response"],
+                ),
+                (corrected(), vec!["quality"]),
+                (
+                    quality("pass"),
+                    vec!["commit after quality", "security-review", "rerun-check"],
+                ),
+            ],
+            round_limit(2),
         );
         assert_eq!(s.stage, Stage::Reviewing);
+    }
+
+    fn round_limit(rounds: u32) -> Limits {
+        Limits {
+            review_rounds: Some(rounds),
+            fix_ci_rounds: None,
+            escalation: None,
+        }
+    }
+
+    fn test_reviewed(result: Value) -> Fact {
+        let Value::Object(mut output) = result else {
+            panic!("a test review's result is an object");
+        };
+        output.insert("testFiles".into(), json!(["a.int.test.ts"]));
+        output.insert("reviewBasis".into(), json!("skeleton"));
+        done("test-review", Value::Object(output))
+    }
+
+    fn test_kept() -> Fact {
+        test_reviewed(
+            json!({"status": "needs_revision", "prior_feedback_reconciliation": [
+                {"id": "T001", "prior_disposition": "apply", "status": "maintained", "evidence": "e"}
+            ]}),
+        )
+    }
+
+    #[test]
+    fn a_test_finding_kept_twice_goes_back_to_the_executor_on_retry() {
+        let s = drive(
+            at(running("decompose")),
+            vec![
+                (planned(1, 1), vec!["implement"]),
+                (implemented(true), vec!["test-review"]),
+                (
+                    test_reviewed(
+                        json!({"status": "needs_revision", "qualityIssues": [{"id": "T001"}]}),
+                    ),
+                    vec!["review-response"],
+                ),
+                (answered(&json!([apply("T001", None)])), vec!["test-review"]),
+                (test_kept(), vec!["review-response"]),
+                (answered(&json!([apply("T001", None)])), vec!["test-review"]),
+                (test_kept(), vec!["exception"]),
+                (lead("retry"), vec!["review-response"]),
+                (answered(&json!([apply("T001", None)])), vec!["test-review"]),
+            ],
+            round_limit(3),
+        );
+        assert_eq!((s.stage, s.review_round), (running("test-review"), 3));
+    }
+
+    #[test]
+    fn a_test_correction_stopped_before_its_recheck_is_reviewed_on_retry() {
+        drive(
+            at(running("decompose")),
+            vec![
+                (planned(1, 1), vec!["implement"]),
+                (implemented(true), vec!["test-review"]),
+                (
+                    test_reviewed(
+                        json!({"status": "needs_revision", "qualityIssues": [{"id": "T001"}]}),
+                    ),
+                    vec!["review-response"],
+                ),
+                (answered(&json!([apply("T001", None)])), vec!["exception"]),
+                (lead("retry"), vec!["test-review"]),
+            ],
+            round_limit(1),
+        );
     }
 
     #[test]
