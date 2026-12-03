@@ -3,6 +3,7 @@
 
 use std::fs::{self, File, TryLockError};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, symlink};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -80,11 +81,6 @@ impl App<'_> {
         Ok(port)
     }
 
-    fn new_port(&self) -> std::io::Result<u16> {
-        fs::remove_file(self.dir().join("port"))?;
-        self.port()
-    }
-
     /// `PORT` and `OVENSPRING_DATA_DIR` for the app and for commands run against it.
     pub fn env(&self) -> std::io::Result<Vec<(String, String)>> {
         let data = self.data_dir();
@@ -107,16 +103,7 @@ impl App<'_> {
     /// Whether the app still runs: it holds the lock on `app.lock`, its standard input, until its
     /// last process ends. Not read from the pid, because an agent's sandbox refuses `ps` and signals.
     fn running(&self) -> std::io::Result<bool> {
-        let lock = match File::open(self.lock_path()) {
-            Ok(lock) => lock,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e),
-        };
-        match lock.try_lock_shared() {
-            Ok(()) => Ok(false),
-            Err(TryLockError::WouldBlock) => Ok(true),
-            Err(TryLockError::Error(e)) => Err(e),
-        }
+        lock_held(&self.lock_path())
     }
 
     /// The lock a new start hands to the app, or `None` while something holds it.
@@ -143,10 +130,15 @@ impl App<'_> {
             .ok_or(AppError::NotConfigured("start"))?;
         let deadline = Instant::now() + wait;
         let port = loop {
+            let claims = PortClaims::lock()?;
             if let Some(lock) = self.claim()? {
-                break self.launch(start, lock)?;
+                let port = claims.assign(self)?;
+                drop(claims);
+                self.launch(start, lock)?;
+                break port;
             }
             let port = self.port()?;
+            drop(claims);
             if self.ready(port) {
                 return Ok(port);
             }
@@ -170,11 +162,7 @@ impl App<'_> {
         Err(self.not_ready(port, wait))
     }
 
-    fn launch(&self, start: &str, lock: File) -> Result<u16, AppError> {
-        let mut port = self.port()?;
-        while TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            port = self.new_port()?;
-        }
+    fn launch(&self, start: &str, lock: File) -> Result<(), AppError> {
         self.setup()?;
         let log = File::create(self.log_path())?;
         let spawned = self
@@ -185,7 +173,7 @@ impl App<'_> {
             .process_group(0)
             .spawn()?;
         fs::write(self.pid_path(), format!("{}\n", spawned.id()))?;
-        Ok(port)
+        Ok(())
     }
 
     fn not_ready(&self, port: u16, wait: Duration) -> AppError {
@@ -256,6 +244,72 @@ impl App<'_> {
             Some(url) => http_ok(&url.replace("$PORT", &port.to_string())),
             None => TcpStream::connect(("127.0.0.1", port)).is_ok(),
         }
+    }
+}
+
+fn lock_held(path: &Path) -> std::io::Result<bool> {
+    let lock = match File::open(path) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match lock.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// All state directories of the same user share loopback. Each port claim points at the
+/// existing app lock, held during setup and then by the app itself, even if its caller exits.
+struct PortClaims {
+    dir: PathBuf,
+    _lock: File,
+}
+
+impl PortClaims {
+    fn lock() -> std::io::Result<Self> {
+        let uid = rustix::process::geteuid().as_raw();
+        let dir = Path::new("/tmp").join(format!("ovenspring-ports-{uid}"));
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let meta = fs::symlink_metadata(&dir)?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            return Err(std::io::Error::other(
+                "port claim directory must be private",
+            ));
+        }
+        let lock = File::open(&dir)?;
+        lock.lock()?;
+        Ok(Self { dir, _lock: lock })
+    }
+
+    fn assign(&self, app: &App<'_>) -> std::io::Result<u16> {
+        let owner = app.lock_path().canonicalize()?;
+        let mut occupied = std::collections::HashSet::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let other = fs::read_link(entry.path())?;
+            // Another sandbox may own a claim whose state we cannot read.
+            if other != owner && lock_held(&other).unwrap_or(true) {
+                occupied.insert(entry.file_name());
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        let mut port = app.port()?;
+        while port == 0
+            || occupied.contains(std::ffi::OsStr::new(&port.to_string()))
+            || TcpListener::bind(("127.0.0.1", port)).is_err()
+        {
+            port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+        }
+        fs::write(app.dir().join("port"), format!("{port}\n"))?;
+        symlink(owner, self.dir.join(port.to_string()))?;
+        Ok(port)
     }
 }
 

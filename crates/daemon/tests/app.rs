@@ -14,7 +14,6 @@
 use std::fs;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ovenspring_core::config::AppConfig;
@@ -40,14 +39,6 @@ fn server_config() -> AppConfig {
     }
 }
 
-/// Held by each test for as long as its apps run. Every test has its own state, so nothing keeps
-/// two of them from being handed the same free port, and the first app to listen on it would answer
-/// the other test's readiness probe.
-fn one_test_at_a_time() -> MutexGuard<'static, ()> {
-    static APPS: Mutex<()> = Mutex::new(());
-    APPS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Stops the app when the test ends, passed or failed, so no server outlives it.
 struct Stopping<'a>(&'a App<'a>);
 
@@ -61,20 +52,6 @@ fn answers(port: u16) -> bool {
     TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
-/// Another program listening on `port`.
-fn answer_on(port: u16) -> TcpListener {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(listener) => return listener,
-            Err(e) => {
-                assert!(Instant::now() < deadline, "port {port} stayed taken: {e}");
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
-}
-
 fn worktree(state: &Path, issue: &str) -> std::path::PathBuf {
     let w = state.join("worktrees").join(issue);
     fs::create_dir_all(&w).unwrap();
@@ -83,7 +60,6 @@ fn worktree(state: &Path, issue: &str) -> std::path::PathBuf {
 
 #[test]
 fn two_worktrees_run_their_apps_on_different_ports_each_with_its_own_data_directory() {
-    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let trees = [
@@ -113,8 +89,55 @@ fn two_worktrees_run_their_apps_on_different_ports_each_with_its_own_data_direct
 }
 
 #[test]
+fn another_app_claims_a_different_port_while_the_first_is_still_in_setup() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let config = server_config();
+    let app = |state| App {
+        state,
+        issue: "ACME-1",
+        worktree: state,
+        config: &config,
+    };
+    let first_app = app(first.path());
+    let second_app = app(second.path());
+    let saved = second.path().join("apps/ACME-1");
+    fs::create_dir_all(&saved).unwrap();
+
+    let mut gated = server_config();
+    gated.setup = Some(format!(
+        "touch waiting; while [ -d gate ]; do kill -0 {} 2>/dev/null || exit 1; sleep 0.1; done",
+        std::process::id()
+    ));
+    let first_app = App {
+        config: &gated,
+        ..first_app
+    };
+    let _first = Stopping(&first_app);
+    let _second = Stopping(&second_app);
+    std::thread::scope(|scope| {
+        let gate = tempfile::Builder::new()
+            .prefix("gate")
+            .rand_bytes(0)
+            .tempdir_in(first.path())
+            .unwrap();
+        let starting = scope.spawn(|| first_app.start(WAIT));
+        let deadline = Instant::now() + WAIT;
+        while !first.path().join("waiting").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(first.path().join("waiting").exists(), "setup did not start");
+        let port = first_app.port().unwrap();
+        fs::write(saved.join("port"), port.to_string()).unwrap();
+        let next = second_app.start(WAIT);
+        drop(gate);
+        assert_eq!(starting.join().unwrap().unwrap(), port);
+        assert_ne!(next.unwrap(), port);
+    });
+}
+
+#[test]
 fn starting_a_running_app_again_keeps_its_port_and_runs_setup_once() {
-    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let tree = worktree(state.path(), "ACME-1");
@@ -136,7 +159,6 @@ fn starting_a_running_app_again_keeps_its_port_and_runs_setup_once() {
 
 #[test]
 fn an_app_whose_port_another_process_took_starts_on_another_port() {
-    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let tree = worktree(state.path(), "ACME-1");
@@ -147,9 +169,10 @@ fn an_app_whose_port_another_process_took_starts_on_another_port() {
         config: &config,
     };
     let _stop = Stopping(&app);
-    let kept = app.start(WAIT).unwrap();
-    app.stop().unwrap();
-    let _other = answer_on(kept);
+    let other = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let kept = other.local_addr().unwrap().port();
+    fs::create_dir_all(state.path().join("apps/ACME-1")).unwrap();
+    fs::write(state.path().join("apps/ACME-1/port"), kept.to_string()).unwrap();
 
     let port = app.start(WAIT).unwrap();
 
@@ -159,7 +182,6 @@ fn an_app_whose_port_another_process_took_starts_on_another_port() {
 
 #[test]
 fn a_command_run_against_an_app_gets_its_port_and_data_directory() {
-    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let tree = worktree(state.path(), "ACME-1");
@@ -193,7 +215,6 @@ fn a_command_run_against_an_app_gets_its_port_and_data_directory() {
 
 #[test]
 fn a_stopped_app_no_longer_answers_and_has_nothing_left_to_stop() {
-    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
     let tree = worktree(state.path(), "ACME-1");
@@ -214,7 +235,6 @@ fn a_stopped_app_no_longer_answers_and_has_nothing_left_to_stop() {
 
 #[test]
 fn an_app_that_exits_before_it_is_ready_reports_its_log() {
-    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let worktree = state.path().join("worktrees/ACME-3");
     fs::create_dir_all(&worktree).unwrap();
@@ -240,7 +260,6 @@ fn an_app_that_exits_before_it_is_ready_reports_its_log() {
 
 #[test]
 fn a_failing_setup_stops_before_the_app_starts() {
-    let _alone = one_test_at_a_time();
     let state = tempfile::tempdir().unwrap();
     let worktree = state.path().join("worktrees/ACME-4");
     fs::create_dir_all(&worktree).unwrap();
