@@ -670,12 +670,14 @@ fn a_slow_deletion_does_not_hold_the_pass_and_another_issues_item_is_taken_up() 
 }
 
 /// An `[app]` configuration whose app does not become ready until the returned file exists, so
-/// the test decides how long a Preview start holds the `previews` lock.
+/// the test decides how long a Preview start holds the `previews` lock. A start still waiting
+/// gives up without starting once this test process is gone, as `support::serve` does.
 fn gated_app(env: &Env) -> (String, PathBuf) {
     let ready = env.home.join("app-may-start");
     let start = format!(
-        r#"while [ ! -e "{}" ]; do sleep 0.1; done; touch "$OVENSPRING_DATA_DIR/started"; {}"#,
+        r#"while [ ! -e "{}" ]; do kill -0 {} 2>/dev/null || exit 0; sleep 0.1; done; touch "$OVENSPRING_DATA_DIR/started"; {}"#,
         ready.display(),
+        std::process::id(),
         support::serve("\"$OVENSPRING_DATA_DIR\"")
     );
     let app = format!(
@@ -766,6 +768,52 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     );
     assert_released(&env, &f.d, "ACME-123");
     assert!(!ovenspring_daemon::app::alive(pid));
+}
+
+#[test]
+fn a_preview_start_still_waiting_when_its_test_is_interrupted_ends_without_starting() {
+    const TEST: &str =
+        "a_preview_start_still_waiting_when_its_test_is_interrupted_ends_without_starting";
+    if let Ok(root) = std::env::var(ROOT) {
+        let env = Env::reopen(Path::new(&root));
+        let (app, _never_ready) = gated_app(&env);
+        let mut f = factory(&env, &app, straight("ACME-123"));
+        f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+            .unwrap();
+        env.tracker_issue("ACME-123", "Export", "Export the orders.");
+        until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+        press_preview(&f, "ACME-123");
+        f.d.tick().unwrap();
+        let pid_file = app_folder(&env, "ACME-123").join("app.pid");
+        assert!(
+            wait_until(30, || pid_file.exists()),
+            "the preview start is under way"
+        );
+        std::fs::write(env.dir.path().join("start-waiting"), "").unwrap();
+        // The outer run interrupts this one long before the sleep ends.
+        std::thread::sleep(Duration::from_secs(120));
+        return;
+    }
+    let env = Env::new();
+    let run = support::Rerun::start(
+        TEST,
+        &[(ROOT, env.dir.path())],
+        &env.dir.path().join("start-waiting"),
+    );
+    let pid: u32 = std::fs::read_to_string(app_folder(&env, "ACME-123").join("app.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(ovenspring_daemon::app::alive(pid), "the start waits");
+
+    run.interrupt();
+
+    assert!(
+        wait_until(10, || !ovenspring_daemon::app::alive(pid)),
+        "the waiting start outlived its interrupted test"
+    );
+    assert!(!app_folder(&env, "ACME-123").join("data/started").exists());
 }
 
 /// ACME-123 waits for its approval with an undeletable directory in its checkout and an app

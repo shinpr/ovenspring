@@ -184,7 +184,10 @@ impl App<'_> {
             .stderr(log)
             .process_group(0)
             .spawn()?;
-        fs::write(self.pid_path(), format!("{}\n", spawned.id()))?;
+        // Renamed into place so a reader that finds `app.pid` always finds the PID in it.
+        let written = self.dir().join("app.pid.new");
+        fs::write(&written, format!("{}\n", spawned.id()))?;
+        fs::rename(written, self.pid_path())?;
         Ok(port)
     }
 
@@ -403,7 +406,8 @@ mod tests {
         let config = AppConfig {
             setup: None,
             start: Some(format!(
-                r#"echo up > "$OVENSPRING_DATA_DIR/up"; exec python3 "{SERVE}" "$PORT" "$OVENSPRING_DATA_DIR""#
+                r#"echo up > "$OVENSPRING_DATA_DIR/up"; exec python3 "{SERVE}" "$PORT" "$OVENSPRING_DATA_DIR" {}"#,
+                std::process::id()
             )),
             ready: Some("http://127.0.0.1:$PORT/up".into()),
             nothing_to_run: false,
