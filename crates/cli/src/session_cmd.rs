@@ -42,7 +42,7 @@ fn no_form(config: &Config) -> &'static str {
     if config.chooses(Way::Slack) {
         "This CLI cannot show the approval form, so nothing was approved; approve in Slack."
     } else {
-        "This CLI cannot show the approval form, so nothing was approved; approve in Claude Code or Codex."
+        "This CLI cannot show the approval form, so nothing was approved; approve in a coding agent CLI that shows it."
     }
 }
 
@@ -442,7 +442,7 @@ ways = {ways}
             (r#"["slack", "session"]"#, slack),
             (
                 r#"["session"]"#,
-                "This CLI cannot show the approval form, so nothing was approved; approve in Claude Code or Codex.",
+                "This CLI cannot show the approval form, so nothing was approved; approve in a coding agent CLI that shows it.",
             ),
         ] {
             assert_eq!(no_form(&choosing(ways)), said, "{ways}");

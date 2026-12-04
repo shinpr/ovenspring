@@ -501,7 +501,7 @@ Checking or unchecking keeps focus on that checkbox.
 
 ### Component: WaysRow
 
-A SettingRow in Connections, after Issue tracker and before Slack. It replaces the "Coding agent session" on/off row: the session is now one of the two ways. Label "How you talk with the factory", what-line "Every decision that is yours reaches you in each way you choose." The summary has one line per chosen way: "**Slack**", and "**Your coding agent session**, in Claude Code or Codex". A configuration saved before this choice existed shows Slack chosen, and the session chosen when it was turned on (AC-092).
+A SettingRow in Connections, after Issue tracker and before Slack. It replaces the "Coding agent session" on/off row: the session is now one of the two ways. Label "How you talk with the factory", what-line "Every decision that is yours reaches you in each way you choose." The summary has one line per chosen way: "**Slack**", and "**Your coding agent session**". A configuration saved before this choice existed shows Slack chosen, and the session chosen when it was turned on (AC-092).
 
 Change opens WaysChoice with the saved ways checked and focuses its first checkbox. What shows under a checked Slack, and the buttons, depend on the draft (prototype `waysEditor()`):
 

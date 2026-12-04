@@ -108,7 +108,7 @@ test('the owner removes Slack from Settings and the Slack and Error notices rows
     page
       .getByRole('listitem')
       .filter({ has: change })
-      .getByText('Your coding agent session, in Claude Code or Codex', { exact: true })
+      .getByText('Your coding agent session', { exact: true })
   ).toBeVisible()
   await expect(page.getByRole('button', { name: 'Change Slack' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Change Error notices' })).toHaveCount(0)

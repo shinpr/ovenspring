@@ -712,7 +712,7 @@ function WaysRow({ settings, save, version, slackApp }: SectionProps) {
           )}
           {saved.includes('session') && (
             <div className={styles['line']}>
-              <b>Your coding agent session</b>, in Claude Code or Codex
+              <b>Your coding agent session</b>
             </div>
           )}
         </>

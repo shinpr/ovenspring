@@ -738,9 +738,7 @@ export const ConnectionsSessionOnly: Story = {
       'Change Issue tracker',
       'Change How you talk with the factory',
     ])
-    await expect(canvas.getByText(/^Your coding agent session/).parentElement).toHaveTextContent(
-      'Your coding agent session, in Claude Code or Codex'
-    )
+    await expect(canvas.getByText('Your coding agent session')).toBeVisible()
     await expect(canvas.getByText('Who can answer and approve for you.')).toBeVisible()
     await expect(canvas.getByText(SESSION_ANSWERS)).toBeVisible()
     await expect(canvas.queryByText(/^In Slack:/)).toBeNull()

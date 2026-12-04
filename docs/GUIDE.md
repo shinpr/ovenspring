@@ -63,7 +63,7 @@ Connect has four blocks: GitHub, Issues, How you talk with the factory, and Agen
 **How you talk with the factory.** Choose Slack, your coding agent session, or both. Your decisions reach you in each, and you can answer in either. You can change the choice later in Settings, under Connections.
 
 - **Slack**: the app, its two tokens, the channel and your member ID below are asked for only while Slack is chosen.
-- **Your coding agent session**: Claude Code or Codex. Register Oven Spring's MCP server and status line in your CLI, as [Answering from your coding agent session](#answering-from-your-coding-agent-session) shows. An approval given there counts as yours.
+- **Your coding agent session**: register Oven Spring's MCP server and status line in your CLI, as [Answering from your coding agent session](#answering-from-your-coding-agent-session) shows. An approval given there counts as yours.
 
 Oven Spring talks to Slack over Socket Mode, so it needs no public address.
 
@@ -180,7 +180,7 @@ Use the bot's name as your workspace shows it: the name on the factory's message
 
 ### Answering from your coding agent session
 
-With your coding agent session chosen under How you talk with the factory (in Connect, or in Settings under Connections), you see and answer what waits on you from your own Claude Code or Codex session. Register two commands in your CLI's own configuration.
+With your coding agent session chosen under How you talk with the factory (in Connect, or in Settings under Connections), you see and answer what waits on you from your own coding agent session. Register two commands in your CLI's own configuration.
 
 - `ovenspring status-line` shows `Oven Spring: 2 requests wait for you` in the status line.
 - `ovenspring mcp` is an MCP server that lists what waits on you, shows a request in full with its documents, and responds to it as its Slack message does. An approval opens a form, and only a checked **Approve** counts.

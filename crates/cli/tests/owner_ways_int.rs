@@ -35,12 +35,13 @@
 //   and ended by closing its stdin; every JSON-RPC read has a deadline.
 //
 // Existing proof kept, updated only where it builds the configuration (design, Verification
-// Strategy): `owner_session_int.rs` `with_answering_through_mcp_off_…` (:439) and
-// `a_request_reaching_the_daemon_after_the_setting_is_saved_off_is_refused` (:1958) are rewritten
+// Strategy): `owner_session_int.rs`
+// `with_answering_through_mcp_off_nothing_is_read_answered_or_shown_until_it_is_saved_on` and
+// `a_request_reaching_the_daemon_after_the_setting_is_saved_off_is_refused` are rewritten
 // from `[owner_session] mcp` to `[owner] ways` without the session and assert the new
 // `session::OFF` text ("Your coding agent session is not chosen in Settings, under How you talk
 // with the factory; nothing was done."); `with_answering_through_mcp_on_slack_presses_and_replies_work_as_before`
-// (:2118) proves both ways chosen with `ways = ["slack", "session"]`. Every other Slack-path
+// proves both ways chosen with `ways = ["slack", "session"]`. Every other Slack-path
 // integration test stays green with fixtures that set `owner.ways = {slack}`.
 //
 // Proof owned elsewhere (not repeated here): `Config::from_text`/`check_shape` cases (config.rs

@@ -63,7 +63,7 @@ There is no `docs/project-context/external-resources.md` in this repository. The
   - Limitation: the turn did not run (no sign-in in the temporary HOME), so the observation covers server start-up, which is where `ovenspring mcp` refuses.
 
   Design effect: the `OVENSPRING_LAUNCH` refusal keeps an agy launch away from a server the owner registered in agy themselves. agy offers no way to exclude such a server from launches (ADR-0006 Decision). No process-ancestry check is needed. Confirmed: Yes (finding I001).
-- [x] Claude Code supports MCP elicitation, and its Elicitation hook can answer for the user. Evidence: ADR-0009 Context (owner's answer on GH-108). Design effect: none beyond ADR-0009. A client that does not declare the capability gets a refusal pointing to Slack while Slack is chosen, and to Claude Code or Codex otherwise (`docs/design/talk-with-the-factory-design.md`, Session gate). Confirmed: Yes.
+- [x] Claude Code supports MCP elicitation, and its Elicitation hook can answer for the user. Evidence: ADR-0009 Context (owner's answer on GH-108). Design effect: none beyond ADR-0009. A client that does not declare the capability gets a refusal pointing to Slack while Slack is chosen, and to a coding agent CLI that shows the form otherwise (`docs/design/talk-with-the-factory-design.md`, Session gate). Confirmed: Yes.
 - [x] Every factory launch carries `OVENSPRING_LAUNCH`, and it reaches the launch's shell commands on every CLI. Evidence: `crates/agents/src/backend.rs` (launch env), `crates/cli/src/main.rs` `item_set` and `crates/cli/src/app_cmd.rs` `check_launch`, which read it from inside launches today. Design effect: `ovenspring mcp` refuses to start inside a launch. Confirmed: Yes.
 - [x] A Claude, Codex or OpenCode launch receives only the MCP servers `mcp::resolve` returns: Claude with `--strict-mcp-config`, Codex with every other user server `enabled=false`, OpenCode with defined servers off. An agy launch also loads the owner's own agy servers (ADR-0006 Decision). Evidence: `crates/agents/src/backend.rs` (`claude_args`, `codex_isolation`, `agy_files`), `crates/agents/src/mcp.rs`. Design effect: refusing Oven Spring's server in `resolve` keeps it out of the first three even where the CLI does not pass `OVENSPRING_LAUNCH` to an MCP server's environment. For agy, the `OVENSPRING_LAUNCH` refusal covers it (the agy row above). Confirmed: Yes.
 
@@ -494,7 +494,7 @@ elicitation/create (approve only, sent from the respond call's own task as
 Refusals (isError true, nothing written): setting off; daemon not running; not a git repository;
   unknown or settled id; response not offered; empty answer text; client without form-mode elicitation for approve
   (while Slack is chosen "This CLI cannot show the approval form, so nothing was approved; approve in Slack.",
-  otherwise "This CLI cannot show the approval form, so nothing was approved; approve in Claude Code or Codex.";
+  otherwise "This CLI cannot show the approval form, so nothing was approved; approve in a coding agent CLI that shows it.";
   `docs/design/talk-with-the-factory-design.md`, Session gate); the approval itself still requires an accepted form; form declined, cancelled or unchecked ("Nothing was approved.")
 ```
 
