@@ -179,6 +179,7 @@ export const Filled: Story = {
     await expect(args.onSave).toHaveBeenCalledWith({
       cli: 'codex',
       tracker: { kind: 'github' },
+      depth: 1,
       ways: ['slack'],
       slack: {
         botToken: 'xoxb-0001',
@@ -316,5 +317,65 @@ export const SlackChosenAgainDuringItsCheck: Story = {
     await pause(SLOW_CHECK_MS)
     await expect(canvas.queryByText(/invalid_auth/)).toBeNull()
     await expect(canvas.getByText(/Connected to #acme-factory/)).toBeVisible()
+  },
+}
+
+const NOT_A_WHOLE_NUMBER = 'Enter a whole number from 1 to 4294967295.'
+
+/**
+ * The sub-issue depth starts at 1; a value that is not a whole number keeps Continue from saving and
+ * says so under the field and in the list; the depth entered is what is saved.
+ */
+export const SubIssueDepth: Story = {
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const depth = canvas.getByRole('textbox', { name: 'Sub-issue depth' })
+    await expect(depth).toHaveValue('1')
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Your coding agent session' }))
+    await userEvent.click(canvas.getByRole('radio', { name: 'Codex' }))
+    await userEvent.clear(depth)
+    await userEvent.type(depth, '2.5')
+    await waitFor(() => expect(canvas.getByText(/as kai/)).toBeVisible())
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await expect(depth).toHaveAccessibleDescription(expect.stringContaining(NOT_A_WHOLE_NUMBER))
+    const missing = within(canvas.getByRole('alert'))
+    await userEvent.click(
+      missing.getByRole('link', { name: `Issues: Sub-issue depth: ${NOT_A_WHOLE_NUMBER}` })
+    )
+    await expect(depth).toHaveFocus()
+    await expect(args.onSave).not.toHaveBeenCalled()
+    await userEvent.clear(depth)
+    await userEvent.type(depth, '3')
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(args.onSave).toHaveBeenCalledWith(expect.objectContaining({ depth: 3 }))
+    )
+  },
+}
+
+/** A depth the server refuses (0) shows its reason under the field and in the list. */
+export const SubIssueDepthRefused: Story = {
+  args: {
+    onSave: fn(async () => {
+      throw new ApiError(400, { 'tracker.depth': 'Enter 1 or more.' })
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const depth = canvas.getByRole('textbox', { name: 'Sub-issue depth' })
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Your coding agent session' }))
+    await userEvent.click(canvas.getByRole('radio', { name: 'Codex' }))
+    await userEvent.clear(depth)
+    await userEvent.type(depth, '0')
+    await waitFor(() => expect(canvas.getByText(/as kai/)).toBeVisible())
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(args.onSave).toHaveBeenCalledWith(expect.objectContaining({ depth: 0 }))
+    )
+    await expect(depth).toHaveAccessibleDescription(expect.stringContaining('Enter 1 or more.'))
+    const missing = within(await canvas.findByRole('alert'))
+    await expect(missing.getAllByRole('listitem').map((l) => l.textContent)).toEqual([
+      'Issues: Sub-issue depth: Enter 1 or more.',
+    ])
   },
 }

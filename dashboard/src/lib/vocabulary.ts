@@ -619,6 +619,10 @@ function numberField(fields: Fields, name: string): number | undefined {
 /** Each tracker by its own name: GitHub Issues apart from GitHub, the repository's service. */
 export const TRACKER: Record<TrackerKind, string> = { linear: 'Linear', github: 'GitHub Issues' }
 
+/** The sub-issue depth's hint, in Setup's Connect and in Settings alike. */
+export const SUB_ISSUE_DEPTH_HINT =
+  '1 takes each top issue as one piece of work. A larger number takes the sub-issues your team split it into, down to that level; anything split deeper is taken at that level. 1 or more.'
+
 function trackerOf(fields: Fields): string | undefined {
   const kind = field(fields, 'tracker')
   return kind === 'linear' || kind === 'github' ? TRACKER[kind] : undefined

@@ -3,9 +3,11 @@ import { ApiError } from '../../api/client.ts'
 import type { Cli, SetupCheck, SetupRequest, Way } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import { RadioGroup } from '../../components/Choices/Choices.tsx'
+import { controlClass, Field } from '../../components/Field/Field.tsx'
 import { Warning } from '../../components/Warning/Warning.tsx'
 import { NONE_CHOSEN, WaysChoice } from '../../components/WaysChoice/WaysChoice.tsx'
-import { AGY_LOADS, CLI } from '../../lib/vocabulary.ts'
+import { count, WHOLE_NUMBER } from '../../lib/count.ts'
+import { AGY_LOADS, CLI, SUB_ISSUE_DEPTH_HINT } from '../../lib/vocabulary.ts'
 import { MERGERS } from '../merging.ts'
 import styles from './Setup.module.css'
 import {
@@ -42,6 +44,7 @@ interface Values {
   tracker: 'github' | 'linear'
   team: string
   apiKey: string
+  depth: string
   ways: Way[]
   slack: SlackValues
   cli: Cli | undefined
@@ -54,6 +57,7 @@ const START: Values = {
   tracker: 'github',
   team: '',
   apiKey: '',
+  depth: '1',
   ways: [],
   slack: NO_SLACK,
   cli: undefined,
@@ -180,7 +184,8 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
   const [attempted, setAttempted] = useState(false)
   /** The last Continue found no way chosen; it says so until the next one. */
   const [noWay, setNoWay] = useState(false)
-  const [refused, setRefused] = useState<Record<string, string>>({})
+  // Partial: a key is present only for what the last save refused.
+  const [refused, setRefused] = useState<Partial<Record<string, string>>>({})
   const [saving, setSaving] = useState(false)
   /** Continue was pressed while checks were still answering: it goes on once they pass. */
   const [waiting, setWaiting] = useState(false)
@@ -201,6 +206,9 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
     onCheck
   )
   const slackChosen = values.ways.includes('slack')
+  const depth = count(values.depth, false)
+  // A whole number the server refuses (0) comes back under its configuration key.
+  const depthWhy = depth === 'invalid' ? WHOLE_NUMBER : refused['tracker.depth']
 
   const set =
     <K extends keyof Values>(key: K) =>
@@ -252,22 +260,30 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
       pending: false,
     })
   }
+  if (depthWhy !== undefined) {
+    all.push({
+      target: 'setup-depth',
+      why: `${BLOCKS.tracker}: Sub-issue depth: ${depthWhy}`,
+      pending: false,
+    })
+  }
   if (values.cli === undefined) {
     all.push({ target: 'setup-agents', why: 'Agents: choose the agent.', pending: false })
   }
   // The ways come after GitHub and Issues, as their block does.
-  const order = ['setup-github', 'setup-tracker', 'setup-ways', 'setup-agents']
+  const order = ['setup-github', 'setup-tracker', 'setup-depth', 'setup-ways', 'setup-agents']
   all.sort((x, y) => order.indexOf(x.target) - order.indexOf(y.target))
   const missing = all.filter((b) => !b.pending)
   const pending = all.length - missing.length
-  const others = Object.entries(refused).filter(([k]) => !(k in BLOCKS))
+  const others = Object.entries(refused).filter(([k]) => !(k in BLOCKS) && k !== 'tracker.depth')
 
-  const submit = async (agent: Cli): Promise<void> => {
+  const submit = async (agent: Cli, levels: number): Promise<void> => {
     setSaving(true)
     try {
       await onSave({
         cli: agent,
         tracker: trackerOf(values),
+        depth: levels,
         ways: values.ways,
         slack: slackChosen ? slackOf(values.slack) : null,
         repo: { baseBranch: values.baseBranch.trim(), mergeBy: values.mergeBy },
@@ -293,12 +309,12 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
     for (const block of BLOCK_LIST) {
       checks.settle(block)
     }
-    if (missing.length > 0 || values.cli === undefined) {
+    if (missing.length > 0 || values.cli === undefined || typeof depth !== 'number') {
       setFocusMissing((n) => n + 1)
     } else if (pending > 0) {
       setWaiting(true)
     } else {
-      submit(values.cli).catch(() => undefined)
+      submit(values.cli, depth).catch(() => undefined)
     }
   }
   // Once the checks Continue waited for have answered: on when they all passed, else the list.
@@ -308,10 +324,10 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
       return
     }
     setWaiting(false)
-    if (missing.length === 0 && chosen !== undefined) {
-      latestSubmit.current(chosen).catch(() => undefined)
+    if (missing.length === 0 && chosen !== undefined && typeof depth === 'number') {
+      latestSubmit.current(chosen, depth).catch(() => undefined)
     }
-  }, [waiting, pending, missing.length, chosen])
+  }, [waiting, pending, missing.length, chosen, depth])
   let label = 'Continue'
   if (waiting) {
     label = 'Checking…'
@@ -400,6 +416,23 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
           ]}
           onChange={set('tracker')}
         />
+        <div id="setup-depth">
+          <Field
+            label="Sub-issue depth"
+            hint={SUB_ISSUE_DEPTH_HINT}
+            error={attempted ? depthWhy : undefined}
+          >
+            {(control) => (
+              <input
+                {...control}
+                className={`${controlClass} ${styles['narrow']}`}
+                inputMode="numeric"
+                value={values.depth}
+                onChange={(e) => set('depth')(e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
         {result('tracker')}
       </BlockSection>
 

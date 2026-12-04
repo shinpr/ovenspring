@@ -24,6 +24,7 @@ So that I can delegate a sprint of issues without building or maintaining the fa
 
 1. The owner installs the binary, runs it in a repository, connects the tracker and Slack, and starts the factory. The lead proposes a sprint in Slack; the owner approves it; issues run in parallel and merge as they pass.
 2. An owner who has no Slack app for the factory runs the binary in a repository, connects the tracker, and chooses their coding agent session as the only way they talk with the factory. Setup finishes without asking for any Slack credential, the factory starts without reporting Slack as missing, and the sprint proposal waits for them in the session's status line, where they read and approve it (source: GH-140).
+3. An owner whose team splits issues into sub-issues chooses during setup how deep the factory follows that split. Setup saves that depth before the first sprint proposal, as the depth intake uses until the owner changes it, and the owner needs no step after setup for the first proposal to draw on the pieces of work at that depth rather than on each top-level issue as one piece. A later change in Settings takes effect as AC-089 in [Filter incoming issues](issue-intake-filter-prd.md#mvp-requirements) states (source: GH-133).
 
 ## Functional Requirements
 
@@ -46,6 +47,7 @@ All requirements below are `desired-future`.
 
 - [ ] **Tracker, Slack, and credentials**
   - AC-012: The owner can set the tracker (Linear or GitHub Issues) and its credentials, and, when they chose Slack (AC-098), the Slack credentials and channel, and the Slack users who are owners: in Slack the factory responds only to them and counts only their approvals. Approvals through MCP count as AC-032 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements) describes (source: the owner's answer on GH-108).
+  - AC-101: During setup, along with the tracker, the owner chooses the sub-issue depth (a whole number, 1 or more) that decides which issues of a tree of an issue and its sub-issues the factory takes in (AC-088 and AC-089 in [Filter incoming issues](issue-intake-filter-prd.md#mvp-requirements)). Setup offers 1, so an owner who leaves it gets each top-level issue as one piece of work, and refuses a value that is not a whole number of 1 or more. Setup saves the chosen depth before the first sprint proposal, as the depth intake uses until the owner changes it. When the first proposal starts follows AC-015 in [Set the product goal and start a sprint](sprint-management-prd.md#mvp-requirements), and Settings shows the depth for the owner to change later, a change taking effect as AC-089 states (source: GH-133).
   - AC-013: Credentials are stored outside the repository, and settings stored in the repository contain no credential.
 
 - [ ] **Update the executable**
@@ -65,6 +67,7 @@ All requirements below are `desired-future`.
 ### Qualitative Metrics
 
 1. The owner can set up and use Oven Spring with only their coding agent session, with Slack, or with both, and Settings presents these as equal choices (source: GH-140).
+2. An owner whose team splits issues into sub-issues sets the sub-issue depth during setup, before the first sprint proposal, with no step after setup needed to set it (source: GH-133).
 
 ## Technical Considerations
 
@@ -77,6 +80,7 @@ All requirements below are `desired-future`.
 ### References
 
 - [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
+- [Filter incoming issues](issue-intake-filter-prd.md#mvp-requirements)
 - [Choose how agents run](agent-configuration-prd.md#mvp-requirements)
 - [Set the product goal and start a sprint](sprint-management-prd.md#mvp-requirements)
 - [Configure the base branch and who merges](merge-gate-prd.md#mvp-requirements)

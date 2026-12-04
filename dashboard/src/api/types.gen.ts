@@ -697,6 +697,10 @@ export type SetupFound = { found: string, };
  */
 export type SetupRequest = { cli: Cli, tracker: TrackerSetup, 
 /**
+ * How deep intake follows a tree of sub-issues, saved as `tracker.depth`.
+ */
+depth: number, 
+/**
  * How the owner talks with the factory; one or both.
  */
 ways: Array<Way>, 
