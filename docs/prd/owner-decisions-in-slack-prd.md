@@ -4,7 +4,7 @@
 
 ### One-line Summary
 
-Receive decisions in Slack, answer or approve them in place, and follow reminders in the thread where the factory asked; or notice them in a Claude Code or Codex session's status line and read, answer or approve them there through Oven Spring's MCP server; or both, as the owner chose. In the session, also tell when an error is going on or the factory paused itself, and pause or resume the factory there.
+Receive decisions in Slack, in a channel or in a direct message with the factory's Slack app, answer or approve them in place, and follow reminders in the thread where the factory asked; or notice them in a Claude Code or Codex session's status line and read, answer or approve them there through Oven Spring's MCP server; or both, as the owner chose. In the session, also tell when an error is going on or the factory paused itself, and pause or resume the factory there.
 
 ### Background
 
@@ -16,6 +16,8 @@ An owner must connect Slack even when they want to talk with the factory only th
 
 An owner working in their coding agent session cannot tell there when an error is going on while error notices are on, and to pause or resume the factory they must mention the bot in Slack with `!pause` or `!resume` (source: GH-142).
 
+An owner who wants to talk with the factory in a direct message with its Slack app, instead of in a Slack channel, the same way they do in the channel, cannot (source: GH-146).
+
 ## User Stories
 
 ### User Stories
@@ -24,6 +26,12 @@ An owner working in their coding agent session cannot tell there when an error i
 As an owner
 I want every decision that is mine to reach me in Slack
 So that the factory keeps working while I only answer what it cannot settle
+```
+
+```
+As an owner who talks with the factory in Slack
+I want to talk with it in a direct message with its Slack app instead of a channel, the same way I do in the channel
+So that it does not take up a channel I share with others
 ```
 
 ```
@@ -51,6 +59,7 @@ So that I keep the factory running without Slack
 4. The owner is working in a Claude Code session in the factory's repository, with Oven Spring's MCP server and status line registered there. A spec question arrives; the status line shows that the factory waits on them. The owner reads the question through the MCP server and answers it in the session; the issue continues, the Slack message shows the question answered, and no more reminders arrive in its thread (source: GH-108).
 5. The owner chose only their coding agent session. A design that changes the database schema waits for approval; the status line shows it, and the owner reads and approves it through the MCP server. No Slack message is posted, and the issue continues (source: GH-140).
 6. The owner chose only their coding agent session and keeps error notices on. The tracker connection starts failing; the owner can tell in the session that an error is going on, and once it clears the session no longer shows it. Later an agent CLI reaches its usage limit and the factory pauses itself; the session shows that the factory is paused, why, and that it can be resumed there, and it does so with error notices off as well. When the limit resets, the owner resumes the factory from the session, without Slack (source: GH-142 and the owner's answer on it).
+7. The owner chose a direct message with the factory's Slack app. A design that adds an external connection waits for approval; the request arrives in the direct message and the owner approves it with its button. An hour later another question there has gone unanswered, and a reminder appears in its thread. The owner then asks the lead about the sprint's progress and pauses the factory with `!pause`, both in the direct message, exactly as they would in the channel (source: GH-146).
 
 ## Functional Requirements
 
@@ -66,8 +75,12 @@ All requirements below are `desired-future`.
   - AC-033: When the owner chose Slack, they can talk with the lead in a Slack thread about any subject. The lead is the only agent that speaks to the owner. Starting a conversation with the lead stays in Slack (see Future / Out of Scope).
   - AC-035: The Slack integration is one implementation of a channel interface, so another channel can replace it without changing the factory's rules, roles or steps.
 
+- [ ] **Talk with the factory in a direct message with its Slack app** (source: GH-146 and the owner's answer on it)
+  - AC-108: While a direct message is chosen (AC-105 in [Install and set up](install-and-set-up-prd.md#mvp-requirements)), everything the owner does with the factory in the channel works the same in the direct message between them and the factory's Slack app, and the factory posts nothing in any channel: decisions reach them there and are answered in place (AC-029), approvals are given with the message's buttons and count as AC-032 describes, a merge request lets them start the preview there (AC-031), reminders appear in the request's thread (AC-068), they talk with the lead (AC-033), they pause and resume the factory with `!pause [reason]` and `!resume` and learn why the factory paused itself (AC-034 in [Pause, resume, and recover work](factory-recovery-prd.md#mvp-requirements)), and error notices reach them there as they reach the channel (AC-077 in [Events and error notices](events-and-error-notices-prd.md#mvp-requirements)). The factory talks there with the one Slack owner (AC-106).
+  - AC-109: When the owner changes in Settings between a channel and a direct message, each thing that still waits on them (AC-068) and was delivered in the former place reaches them in the new place, as AC-029 requires: they answer or approve it there, and its reminders appear in the thread of that new message. The factory posts nothing more in the former place (source: GH-146; AC-029).
+
 - [ ] **Remind the owner in the decision thread**
-  - AC-068: The factory records each thing that waits on the owner, namely any decision for them (a question, an approval or a recovery, for example) and an issue's pull request ready for them to merge, together with, once a Slack message asking them has been delivered, that message and when it was delivered. A wait whose Slack message is not delivered, because Slack is not chosen or the post failed, still waits on the owner and can be answered through MCP while the session is chosen (AC-095). The hourly reminder, the dashboard's list of what waits on the owner and the session's status line (AC-094) all read that same record. Reminders are replies in a delivered Slack message's thread, so they reach an owner who chose Slack. Once an hour while a wait lasts, counted from that delivery, the factory reminds the owner with a reply in that message's thread and mentions no one. No reminder is posted as a message of its own in the channel. The working agreements' pull request gets no reminder, because the sprint review thread already links it. When the owner still does not answer, the work that needs the answer keeps waiting (source: GH-51 and the owner's answer on it). An answer given through MCP ends the wait as an answer in Slack does (AC-096).
+  - AC-068: The factory records each thing that waits on the owner, namely any decision for them (a question, an approval or a recovery, for example) and an issue's pull request ready for them to merge, together with, once a Slack message asking them has been delivered, that message and when it was delivered. A wait whose Slack message is not delivered, because Slack is not chosen or the post failed, still waits on the owner and can be answered through MCP while the session is chosen (AC-095). The hourly reminder, the dashboard's list of what waits on the owner and the session's status line (AC-094) all read that same record. Reminders are replies in a delivered Slack message's thread, so they reach an owner who chose Slack. Once an hour while a wait lasts, counted from that delivery, the factory reminds the owner with a reply in that message's thread and mentions no one. No reminder is posted as a message of its own in the channel or direct message the factory talks in. The working agreements' pull request gets no reminder, because the sprint review thread already links it. When the owner still does not answer, the work that needs the answer keeps waiting (source: GH-51 and the owner's answer on it). An answer given through MCP ends the wait as an answer in Slack does (AC-096).
 
 - [ ] **Notice, read and answer requests in the owner's coding agent session** (source: GH-108 and the owner's answers on it; the choice of the session: GH-140)
   - AC-092: The owner chooses the coding agent session as a way to talk with the factory, at setup or in Settings, on an equal footing with Slack (AC-098 in [Install and set up](install-and-set-up-prd.md#mvp-requirements)). While the session is not chosen, no request can be read, answered or approved through Oven Spring's MCP server, the factory can be neither paused nor resumed through it (AC-104), and the session shows no request, error or pause (AC-102, AC-103).
@@ -105,17 +118,18 @@ All requirements below are `desired-future`.
 
 ### Qualitative Metrics
 
-5. While a decision or an issue's pull request ready to merge waits on the owner, no reminder messages appear at the top level of the channel. Each reminder sits in the thread of the message that asked the owner, so the owner finds it under the question, approval or ready-to-merge notice it is about (source: GH-51).
+5. While a decision or an issue's pull request ready to merge waits on the owner, no reminder messages appear at the top level of the channel or direct message the factory talks in. Each reminder sits in the thread of the message that asked the owner, so the owner finds it under the question, approval or ready-to-merge notice it is about (source: GH-51).
 6. An owner with Oven Spring's MCP server and status line registered in Claude Code or Codex, and the feature on, notices in the status line when the factory waits on them and reads and answers or approves the request in that session without opening Slack; when a Slack message for the request was delivered, that message then shows it resolved (source: GH-108).
 7. An owner who chose only their coding agent session sets up and runs the factory without a Slack app, and every decision that is theirs reaches them in the session, where they answer or approve it (source: GH-140).
 8. An owner working in their coding agent session sees there without asking, while error notices are on, that an error is going on, and, whether notices are on or off, that the factory paused itself, why, and that they can resume it; they pause and resume the factory from the session without mentioning the bot in Slack (source: GH-142 and the owner's answer on it).
+9. An owner who chose a direct message with the factory's Slack app receives, answers and approves decisions, follows reminders in their threads, talks with the lead, and pauses and resumes the factory there, as an owner does in the channel, and the factory posts in no Slack channel (source: GH-146).
 
 ## Appendix
 
 ### References
 
 - [Oven Spring product-wide requirements](oven-spring-product-wide-prd.md)
-- [Choose Slack, the coding agent session, or both, and set up Slack credentials and owners](install-and-set-up-prd.md#mvp-requirements)
+- [Choose Slack, the coding agent session, or both, choose a Slack channel or a direct message, and set up Slack credentials and owners](install-and-set-up-prd.md#mvp-requirements)
 - [Keep agents away from decisions and approvals; pause and resume the factory](factory-recovery-prd.md#mvp-requirements)
 - [Errors now and the error notices switch](events-and-error-notices-prd.md#mvp-requirements)
 - [Define when a pull request waits for the owner](merge-gate-prd.md#mvp-requirements)
