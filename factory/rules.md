@@ -33,6 +33,8 @@ On the first review, report together the concrete defects that prevent the next 
 
 On a return, judge each finding's latest remaining question against the agreed outcome and existing guarantees. Keep it open only when evidence shows how a supported use can still violate one of them. If only the proposed fix requires the disputed condition, withdraw that demand. Close a satisfied finding. State only the remaining failure in reconciliation evidence for an open finding. Revisit a settled judgment only where the correction directly invalidates its evidence, whoever made the correction.
 
+When your item names a `previous_review`, review the correction and its directly affected boundary against that review's conclusions. Report defects the correction introduced or exposed. Carry forward settled judgments, including declines, unless the correction invalidates the evidence they relied on.
+
 ## Authority
 
 - The lead writes the issue's requirements, design document, prototype, and plan; executors implement the work and complete the review corrections they accept, including edits to affected product documents; the reviewer judges and the analyzer collects, writing only to their item and output.

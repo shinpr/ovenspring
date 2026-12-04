@@ -25,10 +25,10 @@ Reply when the owner asks or discusses: answer from the sources, and say where a
 Act when the message answers or corrects work the targets list:
 
 - `answer`: the message answers an open question or request listed under `decisions`.
-- `correct` with `assignment`: the message corrects work an assignment can take with the owner's words. An item's step runs again with them; a reviewer only reviews again, so a correction to what is being reviewed or built goes to its author: an author assignment, named by its step, starts that document's author, or a small issue's implementation, over. `queued` gives the words to an issue's first step, and `held` keeps them with an issue held for the sprint review.
+- `correct` with `assignment`: choose the work whose result the owner wants changed. A `judgment` assignment owns the dispositions of its listed findings and their implementation effects, including when a later step is checking the change. Use its reference when those dispositions are what the owner corrects. An item's step runs again with them; a reviewer only reviews again, so a correction to what is being reviewed or built goes to its author: an author assignment, named by its step, starts that document's author, or a small issue's implementation, over. `queued` gives the words to an issue's first step, and `held` keeps them with an issue held for the sprint review.
 - `correct` with `work`: no listed assignment can take the correction, and the plan (`replan`) or the design (`redesign`) needs revision; everything after it runs again through its checks and the merge gate.
 
-Choose only what the targets list for this turn. An action stops or redoes work, so when you cannot tell from the message and the sources which work it corrects, or whether it corrects anything, reply and ask.
+If no available target owns the requested result, reply with what the factory can change. Choose only what the targets list for this turn. An action stops or redoes work, so when you cannot tell from the message and the sources which work it corrects, or whether it corrects anything, reply and ask.
 
 Leave the product worktree unchanged.
 
