@@ -95,13 +95,18 @@ pub(crate) fn kept_under(flow: &IssueState, step: Step, unit: Option<usize>) -> 
 /// The keys under which a check's source reports its findings.
 pub(crate) const FINDING_KEYS: [&str; 4] = ["findings", "issues", "discrepancies", "qualityIssues"];
 
-/// A check output's findings, when it reports new ones rather than a correction re-review.
-pub(crate) fn findings_of(output: &Value) -> Option<Vec<Value>> {
-    if output
+/// Whether a check output is a correction re-review: one that reconciles the judgments of its
+/// earlier findings rather than reporting new ones.
+pub(crate) fn is_recheck(output: &Value) -> bool {
+    output
         .get("prior_feedback_reconciliation")
         .and_then(Value::as_array)
         .is_some_and(|r| !r.is_empty())
-    {
+}
+
+/// A check output's findings, when it reports new ones rather than a correction re-review.
+pub(crate) fn findings_of(output: &Value) -> Option<Vec<Value>> {
+    if is_recheck(output) {
         return None;
     }
     FINDING_KEYS
@@ -370,22 +375,24 @@ fn corrected_checks(record: &IssueRecord) -> Vec<String> {
 
 /// The still-open applied findings when the last result was a reconciliation.
 fn maintained_findings(record: &IssueRecord, key: &str) -> Option<Vec<Value>> {
-    let maintained: Vec<Value> = record
-        .raw_output(key)
-        .and_then(|o| o.get("prior_feedback_reconciliation").cloned())
-        .and_then(|r| r.as_array().cloned())
-        .unwrap_or_default();
-    if maintained.is_empty() {
-        return None;
-    }
-    Some(
-        maintained
-            .into_iter()
-            .filter(|m| m.get("status").and_then(Value::as_str) == Some("maintained"))
-            .filter(|m| m.get("prior_disposition").and_then(Value::as_str) == Some("apply"))
+    let output = record.raw_output(key)?;
+    is_recheck(&output).then(|| {
+        maintained(&output)
             .map(|m| json!({"id": m.get("id"), "remaining": m.get("evidence")}))
-            .collect(),
-    )
+            .collect()
+    })
+}
+
+/// A re-review's reconciliation entries for the applied findings it maintained: the findings
+/// handed back for judgment.
+pub(crate) fn maintained(output: &Value) -> impl Iterator<Item = &Value> {
+    output
+        .get("prior_feedback_reconciliation")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("status").and_then(Value::as_str) == Some("maintained"))
+        .filter(|m| m.get("prior_disposition").and_then(Value::as_str) == Some("apply"))
 }
 
 /// The findings handed to the step that judges them, each as its check returned it, by output
