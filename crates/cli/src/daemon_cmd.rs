@@ -553,32 +553,42 @@ fn tracker_client(
 
 /// Slack with the stored tokens; without them, decisions wait, recorded as unsent, and the
 /// dashboard names the missing connection.
-/// Recorded while Slack is not chosen, and removed once a listener starts with Slack chosen again.
-const SLACK_UNCHOSEN: &str = "slack-unchosen.json";
+/// Where a Slack listener's reading starts when Slack was not chosen at some point: `{"unchosen":
+/// true}` while it is not chosen, then the time it was chosen again, which every later listener
+/// keeps as its earliest start, across restarts.
+const SLACK_CATCH_UP: &str = "slack-catch-up.json";
+const CHOSEN_AGAIN: &str = "chosen_again_unix_microseconds";
 
-/// Records that Slack is not chosen, so the next listener does not read what was sent meanwhile.
+/// Records that Slack is not chosen, so no later listener reads what was sent meanwhile.
 fn note_slack_unchosen(store: &Store) {
-    if let Err(e) = store.write_record(
-        SLACK_UNCHOSEN,
-        &serde_json::json!({"since_unix_microseconds": unix_now_microseconds()}),
-    ) {
+    if let Err(e) = store.write_record(SLACK_CATCH_UP, &serde_json::json!({"unchosen": true})) {
         eprintln!("ovenspring: {e}");
     }
 }
 
 /// Where a new Slack listener starts reading what the channel received before it connected: after
-/// the factory's last record while Slack stayed chosen, and only after now when Slack is chosen
-/// again, since a message sent while Slack was not chosen answers and commands nothing.
+/// the factory's last record, and never before Slack was last chosen again, since a message sent
+/// while Slack was not chosen answers and commands nothing.
 fn catch_up_start(store: &Store) -> Option<i64> {
-    match store.read_record::<serde_json::Value>(SLACK_UNCHOSEN) {
-        Ok(None) => ovenspring_daemon::records::last_activity(store),
-        unchosen => {
-            if let Err(e) = unchosen.and_then(|_| store.remove_record(SLACK_UNCHOSEN)) {
-                eprintln!("ovenspring: {e}");
-            }
-            Some(unix_now_microseconds())
+    let last_record = ovenspring_daemon::records::last_activity(store);
+    let chosen_again = match store.read_record::<serde_json::Value>(SLACK_CATCH_UP) {
+        Ok(None) => return last_record,
+        Ok(Some(record)) => record.get(CHOSEN_AGAIN).and_then(serde_json::Value::as_i64),
+        Err(e) => {
+            eprintln!("ovenspring: {e}");
+            None
         }
-    }
+    };
+    let Some(chosen_again) = chosen_again else {
+        // Unchosen until now, or unreadable: this listener is the first since Slack was chosen.
+        let now = unix_now_microseconds();
+        if let Err(e) = store.write_record(SLACK_CATCH_UP, &serde_json::json!({CHOSEN_AGAIN: now}))
+        {
+            eprintln!("ovenspring: {e}");
+        }
+        return Some(now);
+    };
+    Some(last_record.map_or(chosen_again, |last| last.max(chosen_again)))
 }
 
 fn unix_now_microseconds() -> i64 {
@@ -735,7 +745,6 @@ ways = ["slack"]
         let store = Store::open(temp.path().join("state")).unwrap();
         ovenspring_daemon::records::event(&store, &serde_json::json!({"event": "resumed"}))
             .unwrap();
-        let last_record = ovenspring_daemon::records::last_activity(&store).unwrap();
         let mut config = config();
         config.owner.ways = [ovenspring_core::config::Way::Session].into();
         let inputs = connection_inputs(&config, &Credentials::default());
@@ -751,15 +760,23 @@ ways = ["slack"]
         let chosen_again = unix_now_microseconds();
 
         let first = catch_up_start(&store).unwrap();
-        let next = catch_up_start(&store).unwrap();
+        let after_restart = catch_up_start(&store).unwrap();
+        ovenspring_daemon::records::event(&store, &serde_json::json!({"event": "resumed"}))
+            .unwrap();
+        let newer_record = ovenspring_daemon::records::last_activity(&store).unwrap();
+        let later = catch_up_start(&store).unwrap();
 
         assert!(
             first >= chosen_again,
             "the first listener reads nothing sent while Slack was not chosen"
         );
         assert_eq!(
-            next, last_record,
-            "while Slack stays chosen, a listener reads from the factory's last record"
+            after_restart, first,
+            "a listener started before any newer record still reads nothing sent while Slack was not chosen"
+        );
+        assert_eq!(
+            later, newer_record,
+            "once the factory records something newer, a listener reads from that record"
         );
     }
 
