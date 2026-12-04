@@ -75,6 +75,7 @@ test('with only the session chosen, Connect saves no Slack and Set the goal says
   expect(sent.find((r) => r.method === 'PUT' && r.path === '/setup')?.body).toEqual({
     cli: 'codex',
     tracker: { kind: 'github' },
+    depth: 1,
     ways: ['session'],
     slack: null,
     repo: { baseBranch: 'main', mergeBy: 'factory' },

@@ -26,6 +26,8 @@ use crate::Context;
 pub struct SetupRequest {
     pub cli: Cli,
     pub tracker: TrackerSetup,
+    /// How deep intake follows a tree of sub-issues, saved as `tracker.depth`.
+    pub depth: u32,
     /// How the owner talks with the factory; one or both.
     pub ways: Vec<Way>,
     /// Present exactly when Slack is chosen.
@@ -563,7 +565,7 @@ fn config_of(request: &SetupRequest) -> Config {
             kind,
             team,
             filter: None,
-            depth: 1,
+            depth: request.depth,
         },
         owner: OwnerConfig {
             ways: request.ways.iter().copied().collect(),
@@ -674,6 +676,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "cli": "claude",
             "tracker": {"kind": "linear", "team": "ACME", "apiKey": "lin_api-key"},
+            "depth": 1,
             "ways": ways,
             "slack": slack,
             "repo": {"baseBranch": "main", "mergeBy": "factory"},
@@ -749,6 +752,37 @@ mod tests {
             }
         );
         assert_eq!(saved.ways, Some(config.owner.ways));
+    }
+
+    #[test]
+    fn connect_saves_the_chosen_sub_issue_depth_as_the_depth_intake_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = unconfigured(temp.path(), Arc::new(PassingChecks::default()));
+        let mut chosen = request(&serde_json::json!(["session"]), &serde_json::Value::Null);
+        chosen.depth = 3;
+
+        assert!(save(&context, &chosen).is_ok(), "a depth of 3 should save");
+
+        assert_eq!(Config::read(&context.repo).unwrap().tracker.depth, 3);
+    }
+
+    #[test]
+    fn connect_with_a_sub_issue_depth_of_0_saves_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = unconfigured(temp.path(), Arc::new(PassingChecks::default()));
+        let mut zero = request(&serde_json::json!(["session"]), &serde_json::Value::Null);
+        zero.depth = 0;
+
+        let Err(SetupRefused::Invalid(errors)) = save(&context, &zero) else {
+            panic!("refused as invalid");
+        };
+
+        assert_eq!(
+            errors,
+            BTreeMap::from([("tracker.depth".to_owned(), "Enter 1 or more.".to_owned())])
+        );
+        assert!(!context.repo.join(CONFIG_FILE).exists());
+        assert!(!context.credentials.exists());
     }
 
     #[test]

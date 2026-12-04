@@ -654,6 +654,7 @@ fn setup_request() -> Value {
     json!({
         "cli": "codex",
         "tracker": {"kind": "linear", "team": "ACME", "apiKey": "lin_api_fixture0001"},
+        "depth": 2,
         "ways": ["slack"],
         "slack": {"botToken": "xoxb-fixture-0001", "appToken": "xapp-fixture-0001", "channel": "C0123456789", "owner": "U0123456789"},
         "repo": {"baseBranch": "main", "mergeBy": "owner"},
@@ -681,12 +682,14 @@ fn assert_connected(env: &Env, dash: &Dashboard) {
         (
             config.tracker.kind,
             config.tracker.team.as_deref(),
+            config.tracker.depth,
             config.merge.by,
             config.chosen_slack().map(|slack| slack.owners.clone())
         ),
         (
             TrackerKind::Linear,
             Some("ACME"),
+            2,
             MergeBy::Owner,
             Some(vec!["U0123456789".to_owned()])
         )

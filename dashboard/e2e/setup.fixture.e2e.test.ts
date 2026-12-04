@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { serve } from './support.ts'
 
-test('a first start goes through Connect, Run the product and Set the goal to Now', async ({
+test('a first start goes through Connect, with the sub-issue depth chosen, Run the product and Set the goal to Now', async ({
   page,
 }) => {
   const sent = await serve(page, { step: 'connect' })
@@ -15,6 +15,7 @@ test('a first start goes through Connect, Run the product and Set the goal to No
   await page.getByRole('textbox', { name: 'Channel ID' }).fill('C0123456789')
   await page.getByRole('textbox', { name: 'Your Slack member ID' }).fill('U0123456789')
   await page.getByRole('radio', { name: 'Codex' }).check()
+  await page.getByRole('textbox', { name: 'Sub-issue depth' }).fill('2')
   await expect(page.locator('#setup-ways').getByText('Connected.')).toBeVisible()
   await page.getByRole('button', { name: 'Continue' }).click()
 
@@ -40,6 +41,7 @@ test('a first start goes through Connect, Run the product and Set the goal to No
       {
         cli: 'codex',
         tracker: { kind: 'github' },
+        depth: 2,
         ways: ['slack'],
         slack: {
           botToken: 'xoxb-0001',

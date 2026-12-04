@@ -29,6 +29,8 @@ import {
 } from '../../components/RunChoice/RunChoice.tsx'
 import { type Reasons, SettingRow } from '../../components/SettingRow/SettingRow.tsx'
 import { NONE_CHOSEN, WaysChoice } from '../../components/WaysChoice/WaysChoice.tsx'
+import { count, WHOLE_NUMBER } from '../../lib/count.ts'
+import { SUB_ISSUE_DEPTH_HINT } from '../../lib/vocabulary.ts'
 import {
   type CheckSetup,
   NO_SLACK,
@@ -259,7 +261,7 @@ function TrackerRow({ settings, save }: SectionProps) {
           </Field>
           <Field
             label="Sub-issue depth"
-            hint="1 takes each top issue as one piece of work. A larger number takes the sub-issues your team split it into, down to that level; anything split deeper is taken at that level. 1 or more."
+            hint={SUB_ISSUE_DEPTH_HINT}
             error={reasons['tracker.depth']}
           >
             {(control) => (
@@ -1090,23 +1092,6 @@ function Denied({ settings, save }: SectionProps) {
       onSave={(deny) => save('guard', { deny })}
     />
   )
-}
-
-/** The largest number the server's whole-number settings hold (they are 32-bit unsigned). */
-const MAX_COUNT = 4294967295
-const WHOLE_NUMBER = `Enter a whole number from 1 to ${MAX_COUNT}.`
-
-function count(text: string, optional: boolean): number | null | 'invalid' {
-  const entered = text.trim()
-  if (entered === '' && optional) {
-    return null
-  }
-  // Checked as text: Number() rounds a long fraction such as 2.0000000000000001 to a whole number.
-  if (!/^\d+$/.test(entered)) {
-    return 'invalid'
-  }
-  const n = Number(entered)
-  return n <= MAX_COUNT ? n : 'invalid'
 }
 
 export function Safety(props: SectionProps) {
