@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::conversation::{Conversation, Turn, turn_text};
-use crate::issues::{IssueRecord, Resume, record_path};
+use crate::issues::{Correction, IssueRecord, Resume, record_path};
 use crate::owner::{By, DecisionStatus, TextAnswer, decision_path, reply_reaches};
 use crate::{Daemon, DaemonError};
 
@@ -488,13 +488,20 @@ impl Daemon {
             Target::Decision { id } => self.answer_with(id, &message),
             Target::Item(item) => self
                 .owner_source(c, &item.issue, &message)
-                .and_then(|source| self.replace_item(item, &source)),
+                .and_then(|source| self.replace_item(item, &source, &message.text)),
             Target::Kept { issue, .. } => self
                 .owner_source(c, issue, &message)
                 .and_then(|source| self.keep_words(issue, &source)),
-            Target::Rework { issue, author, .. } => self
-                .owner_source(c, issue, &message)
-                .and_then(|source| self.rework(issue, *author, &source)),
+            Target::Rework { issue, author, .. } => {
+                self.owner_source(c, issue, &message).and_then(|source| {
+                    let correction = Correction {
+                        step: *author,
+                        unit: None,
+                        words: message.text.clone(),
+                    };
+                    self.rework(issue, &source, correction)
+                })
+            }
         };
         let owner = match &effect.target {
             Target::Decision { id } => self
@@ -567,10 +574,15 @@ impl Daemon {
         Ok(format!("Your message answered “{title}”."))
     }
 
-    /// Replaces item `name` with one that runs its step again with the words among its sources.
-    /// A work turn after its preparation goes on as a work turn, in its session. What the
-    /// stopped attempt left in the worktree stays for the next one to look at.
-    fn replace_item(&mut self, target: &ItemRef, source: &str) -> Result<String, DaemonError> {
+    /// Replaces item `name` with one that runs its step again with the words among its sources
+    /// and in its request. A work turn after its preparation goes on as a work turn, in its
+    /// session. What the stopped attempt left in the worktree stays for the next one to look at.
+    fn replace_item(
+        &mut self,
+        target: &ItemRef,
+        source: &str,
+        words: &str,
+    ) -> Result<String, DaemonError> {
         let ItemRef {
             issue: key,
             name,
@@ -597,6 +609,11 @@ impl Daemon {
             };
             self.update_issue(key, |r| {
                 r.answers.push(source.to_owned());
+                r.correction = Some(Correction {
+                    step,
+                    unit,
+                    words: words.to_owned(),
+                });
                 if resume.is_some() {
                     r.resume = resume;
                 }
@@ -645,10 +662,17 @@ impl Daemon {
         })
     }
 
-    /// Sends the issue back to `author` with the words: what was under way or waiting for it is
-    /// retired, and its open questions and requests are superseded, before the revision runs.
-    /// The words join the issue's answers in the same save as the change of stage.
-    fn rework(&mut self, key: &str, author: Step, source: &str) -> Result<String, DaemonError> {
+    /// Sends the issue back to the correction's step, its author, with the words: what was under
+    /// way or waiting for it is retired, and its open questions and requests are superseded,
+    /// before the revision runs. The words join the issue's answers, and the author's next
+    /// request, in the same save as the change of stage.
+    fn rework(
+        &mut self,
+        key: &str,
+        source: &str,
+        correction: Correction,
+    ) -> Result<String, DaemonError> {
+        let author = correction.step;
         let record = self.record_of(key)?;
         if !record.answers.iter().any(|a| a == source) {
             for (name, _) in self
@@ -670,6 +694,7 @@ impl Daemon {
             let source = source.to_owned();
             self.apply_with(key, Fact::OwnerRevised { author }, move |r| {
                 r.answers.push(source);
+                r.correction = Some(correction);
             })?;
         }
         // The work as the owner reads it: a document's name, or a small issue's implementation.

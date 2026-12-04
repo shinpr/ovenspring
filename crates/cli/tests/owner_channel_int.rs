@@ -1346,6 +1346,13 @@ fn a_correction_under_a_preparation_notice_replaces_the_step_and_only_the_replac
         "{}",
         turns[1].1
     );
+    assert!(
+        turns[1].1.contains(&format!(
+            "## The owner's correction\n\nThis item runs again for what the owner wrote in Slack:\n\n> {correction}\n\n## Result"
+        )),
+        "the request states the words it runs again for: {}",
+        turns[1].1
+    );
     let words = std::fs::read_to_string(&source).unwrap();
     assert!(
         words.starts_with(&format!("# The owner's words in Slack\n\n{correction}\n")),
@@ -1706,6 +1713,12 @@ fn a_change_asked_under_a_merge_request_sends_a_small_issue_back_and_its_report_
         "{implementation}"
     );
     assert!(std::fs::read_to_string(source).unwrap().contains(change));
+    assert!(
+        implementation.contains(&format!(
+            "## The owner's correction\n\nThis item runs again for what the owner wrote in Slack:\n\n> {change}\n\n## Result"
+        )),
+        "the request states the words it runs again for: {implementation}"
+    );
 }
 
 /// ACME-132 asks the owner a question; `conversation` is the lead's turns, given the question.

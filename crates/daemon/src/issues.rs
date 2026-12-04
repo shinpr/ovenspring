@@ -155,6 +155,9 @@ pub struct IssueRecord {
     /// The design-phase session the next run of its step resumes.
     #[serde(default)]
     pub resume: Option<Resume>,
+    /// The owner's words that sent a step back, for the request of its next item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     /// Why the owner canceled the issue, as the tracker is told.
     #[serde(default)]
     pub canceled: Option<String>,
@@ -216,6 +219,16 @@ pub struct Resume {
     pub question: Option<String>,
 }
 
+/// The owner's message that sent a step back. The issue's answers keep it as a source for every
+/// later item; the step's next item also states it in its request, as the reason it runs again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Correction {
+    pub step: Step,
+    pub unit: Option<usize>,
+    /// The owner's message as they wrote it.
+    pub words: String,
+}
+
 /// A commit operation is persisted before Git runs and kept until its flow fact is applied. Its
 /// unique reflog action identifies the exact commit if the process stops before recording it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,6 +272,7 @@ impl IssueRecord {
             stopped: None,
             recovery_log: None,
             resume: None,
+            correction: None,
             canceled: None,
             release_due: false,
             change: None,
@@ -906,6 +920,14 @@ impl Daemon {
             };
             let _ = write!(request, "\n{field}: {value}");
         }
+        let corrected = record
+            .correction
+            .as_ref()
+            .filter(|c| (c.step, c.unit) == (step, filing.unit));
+        if let Some(correction) = corrected {
+            request.push_str("\n\n");
+            request.push_str(&correction_text(&correction.words));
+        }
         let item = Item {
             front: Front {
                 step,
@@ -925,8 +947,14 @@ impl Daemon {
         let path = self.store.file_item(&name, &item)?;
         // Keep the saved session until the work item is on disk. If the record write fails or the
         // daemon stops between these writes, reconciliation sees the item and consumes it there.
-        if record.resume.is_some() {
-            self.update_issue(key, |r| r.resume = None)?;
+        if record.resume.is_some() || corrected.is_some() {
+            let corrected = corrected.is_some();
+            self.update_issue(key, |r| {
+                r.resume = None;
+                if corrected {
+                    r.correction = None;
+                }
+            })?;
         }
         let filed = if prepare {
             json!({"event": "filed", "issue": key, "item": name, "step": step, "turn": "prepare"})
@@ -2185,6 +2213,25 @@ fn commit_message(record: &IssueRecord, after: CommitPoint) -> String {
         }
     }
     message
+}
+
+/// The part of a request that says why its item runs again: the owner's message as they wrote
+/// it. The issue's answers keep it with the thread it was said in.
+fn correction_text(words: &str) -> String {
+    let quoted: Vec<String> = words
+        .lines()
+        .map(|line| {
+            if line.is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect();
+    format!(
+        "## The owner's correction\n\nThis item runs again for what the owner wrote in Slack:\n\n{}",
+        quoted.join("\n")
+    )
 }
 
 /// The records an item for `step` refers to, the issue's source first.
