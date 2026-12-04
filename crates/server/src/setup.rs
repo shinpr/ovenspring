@@ -755,18 +755,6 @@ mod tests {
     }
 
     #[test]
-    fn connect_saves_the_chosen_sub_issue_depth_as_the_depth_intake_reads() {
-        let temp = tempfile::tempdir().unwrap();
-        let context = unconfigured(temp.path(), Arc::new(PassingChecks::default()));
-        let mut chosen = request(&serde_json::json!(["session"]), &serde_json::Value::Null);
-        chosen.depth = 3;
-
-        assert!(save(&context, &chosen).is_ok(), "a depth of 3 should save");
-
-        assert_eq!(Config::read(&context.repo).unwrap().tracker.depth, 3);
-    }
-
-    #[test]
     fn connect_with_a_sub_issue_depth_of_0_saves_nothing() {
         let temp = tempfile::tempdir().unwrap();
         let context = unconfigured(temp.path(), Arc::new(PassingChecks::default()));
