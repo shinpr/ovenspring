@@ -924,6 +924,9 @@ impl Daemon {
             .correction
             .as_ref()
             .filter(|c| (c.step, c.unit) == (step, filing.unit));
+        if step == Step::ReviewResponse && record.flow.round.revising_judgment {
+            request.push_str("\nBring the finding dispositions and the current worktree into agreement with the owner's correction. Undo changes supported only by a superseded judgment and preserve changes independently required.");
+        }
         if let Some(correction) = corrected {
             request.push_str("\n\n");
             request.push_str(&correction_text(&correction.words));
@@ -1336,6 +1339,21 @@ impl Daemon {
                     if let Some(Change::Open { before }) = &r.change
                         && e.status == ExecutorStatus::Completed
                     {
+                        // A disposition-only revision of an already reviewed tree needs no
+                        // additional quality run. An interrupted attempt can leave uncommitted
+                        // work, so equality with the launch tree alone is insufficient.
+                        if r.flow.round.revising_judgment
+                            && let (Some(before), Some(after), Some(commit)) =
+                                (before, &tree, &r.last_commit)
+                            && before == after
+                            && git(
+                                &self.worktree_of(key),
+                                &["rev-parse", &format!("{commit}^{{tree}}")],
+                            )
+                            .is_ok_and(|t| t.trim() == after)
+                        {
+                            r.flow.round.revising_judgment = false;
+                        }
                         r.change = Some(Change::Ended {
                             trees: before.clone().zip(tree.clone()),
                         });

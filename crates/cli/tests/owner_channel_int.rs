@@ -2296,3 +2296,139 @@ fn replies_under_another_factorys_notice_or_an_error_notice_start_no_conversatio
     assert_eq!(thread_posts(&stub, &foreign.ts), [] as [String; 0]);
     assert_eq!(thread_posts(&stub, &error.ts), [] as [String; 0]);
 }
+
+#[test]
+fn a_correction_to_a_judgment_still_reaches_it_after_its_change_goes_to_quality() {
+    correct_judgment(true);
+}
+
+#[test]
+fn a_correction_before_the_judgment_changes_code_keeps_the_declines_without_another_review() {
+    correct_judgment(false);
+}
+
+fn export_dispositions(choice: &str) -> Value {
+    json!([
+        {"review":"code-review/1","id":"F010","disposition":choice,"reason":"Reason for the judgment."},
+        {"review":"security-review","id":"S001","disposition":choice,"reason":"Same change."}
+    ])
+}
+
+fn export_judgment_script(key: &str) -> Map<String, Value> {
+    let mut script = straight(key);
+    let code = json!({"verdict":"needs-improvement","findings":[{"id":"F010","description":"Change the export."}]});
+    let security = json!({"status":"needs_revision","findings":[{"id":"S001","description":"Make the same change."}]});
+    script.insert(
+        format!("code-review@{key}"),
+        json!([{"output":code},{"hang":true}]),
+    );
+    script.insert(
+        format!("security-review@{key}"),
+        json!([{"output":security},{"hang":true}]),
+    );
+    let mut first = implement_run("src/optional.ts");
+    first["wait"] = json!(true);
+    first["output"]["dispositions"] = export_dispositions("apply");
+    let revised = json!({"git":[["clean","-f","--","src/optional.ts"]],"output":{
+        "status":"completed","taskName":"Restore the export","changeSummary":"Removed the optional change",
+        "testsAdded":[],"newTestsPassed":true,"requiresTestReview":false,"dispositions":export_dispositions("decline")
+    }});
+    script.insert(format!("review-response@{key}"), json!([first, revised]));
+    script.insert(
+        format!("quality@{key}"),
+        json!([support::scripts::quality_pass(),{"hang":true},support::scripts::quality_pass()]),
+    );
+    script
+}
+
+fn correct_judgment(advance_to_quality: bool) {
+    let key = "ACME-130";
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let stub = SlackStub::default();
+    let slack = stub.channel();
+    let mut script = export_judgment_script(key);
+    env.script_agents(&Value::Object(script.clone()));
+    let mut d = daemon(
+        &env,
+        slack_services(
+            Arc::new(always_passing(&env, requiring_test())),
+            slack.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.begin_issue(&support::new_issue(key, "Export order history", vec![]))
+        .unwrap();
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| work_turn(d, "review-response").is_some(),
+    );
+    let (original, _) = work_turn(&d, "review-response").unwrap();
+    script.insert(
+        "conversation".into(),
+        json!([{"wait":true,"output":{
+            "action":"correct","issue":key,"assignment":original
+        }}]),
+    );
+    env.script_agents(&Value::Object(script));
+    let message = "Keep F010 and S001 declined. Keep the existing export.";
+    let ts = "1800000500.000001";
+    deliver(&slack, &mention(OWNER, message, ts, None));
+    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    let target = shown_issue(&shown_targets(&env, ts, 0), key);
+    assert!(
+        target["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["reference"] == original
+                && a["takes"] == "judgment"
+                && a["findings"] == json!(["code-review/1 F010", "security-review S001"]))
+    );
+    let worktree = env.state().join("worktrees").join(key);
+    if advance_to_quality {
+        release(&env, key, "review-response");
+        run_until(&mut d, 30, |_| {}, |d| work_turn(d, "quality").is_some());
+        assert!(worktree.join("src/optional.ts").exists());
+    }
+    release(&env, "none", "conversation");
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| {
+            if advance_to_quality {
+                stage(d, key) == Stage::Reviewing
+            } else {
+                d.issue(key)
+                    .unwrap()
+                    .is_some_and(|r| r.pushed_sha.is_some())
+            }
+        },
+    );
+    assert_eq!(conversation_turns(&env), 1);
+    let record = d.issue(key).unwrap().unwrap();
+    assert_eq!(
+        record.raw_output("review-response").unwrap()["dispositions"],
+        export_dispositions("decline")
+    );
+    assert!(!worktree.join("src/optional.ts").exists());
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("src/ACME-130.ts")).unwrap(),
+        "export\n"
+    );
+    let turns = archived_work_turns(&env, key, "review-response");
+    assert!(turns.iter().any(|(_, body)| body.contains(message)));
+    if advance_to_quality {
+        assert_eq!(record.flow.round.pending.len(), 2);
+    } else {
+        assert_eq!(support::scripts::filed_items(&env, key, "quality").len(), 1);
+        assert_eq!(
+            support::scripts::filed_items(&env, key, "code-review").len(),
+            1
+        );
+    }
+}
