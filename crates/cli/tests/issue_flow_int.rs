@@ -25,7 +25,7 @@ use ovenspring_daemon::issues::Change;
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_integrations::channel::{Button, ChannelEvent, DecisionKind, NoticeKind};
 use ovenspring_integrations::github::{
-    BranchRules, CheckState, CommentKind, GitHub as _, Permission, ReviewState,
+    BranchRules, CheckState, CommentKind, GitHub as _, Permission, ReviewDecision, ReviewState,
 };
 use serde_json::{Value, json};
 use support::dashboard::Dashboard;
@@ -1222,6 +1222,7 @@ fn github_requiring_one_approval(env: &Env) -> FakeGitHub {
     gh.approvals_required = 1;
     gh.dismiss_stale = true;
     gh.permissions.insert("acme-dev".into(), Permission::Write);
+    gh.permissions.insert("acme-lead".into(), Permission::Write);
     gh.on_open = vec![writer_comment(
         "ovenspring/ACME-123",
         "The total ignores refunds.",
@@ -1282,10 +1283,9 @@ fn assert_reviews_rerequested_after_pushes_and_no_merge(env: &Env, gh: &FakeGitH
         requested.iter().all(|r| *r > pushes[0]),
         "never before the first push"
     );
-    assert!(
-        gh.calls()
-            .contains(&format!("request_reviewers {pr} acme-dev,acme-lead"))
-    );
+    let calls = gh.calls();
+    assert!(calls.contains(&format!("request_reviewers {pr} acme-dev")));
+    assert!(calls.contains(&format!("request_reviewers {pr} acme-lead")));
     assert!(
         !gh.calls()
             .iter()
@@ -1347,6 +1347,193 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
     assert_eq!(
         (&merged[0]["fields"]["pr"], &merged[0]["fields"]["sha"]),
         (&json!(pr), &json!(head))
+    );
+}
+
+/// Branch rules requiring `test` and one approval; ACME-123 gets a writer's comment to apply, and
+/// comment reviews from `acme-qa` (write access) and `acme-guest` (read access). With
+/// `approved_by`, that person's approval stands on every head.
+fn github_with_comment_reviews(env: &Env, approved_by: Option<&str>) -> FakeGitHub {
+    let mut gh = always_passing(
+        env,
+        BranchRules {
+            required_checks: ["test".to_owned()].into(),
+        },
+    );
+    gh.approvals_required = 1;
+    gh.permissions.insert("acme-dev".into(), Permission::Write);
+    gh.permissions.insert("acme-qa".into(), Permission::Write);
+    gh.permissions.insert("acme-lead".into(), Permission::Write);
+    gh.permissions.insert("acme-guest".into(), Permission::Read);
+    gh.on_open = vec![writer_comment(
+        "ovenspring/ACME-123",
+        "The total ignores refunds.",
+    )];
+    let review = |author: &str, state| PlannedReview {
+        branch: "ovenspring/ACME-123".into(),
+        author: author.into(),
+        state,
+    };
+    gh.reviews_on_open = vec![
+        review("acme-qa", ReviewState::Commented),
+        review("acme-guest", ReviewState::Commented),
+    ];
+    gh.reviews_on_open
+        .extend(approved_by.map(|author| review(author, ReviewState::Approved)));
+    gh
+}
+
+/// The sha of each push of ACME-123, in order.
+fn pushed_shas_of_acme_123(env: &Env) -> Vec<String> {
+    env.events()
+        .into_iter()
+        .filter(|e| e["event"] == "pushed" && e["issue"] == "ACME-123")
+        .map(|e| e["sha"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn daemon_with(env: &Env, gh: &Arc<FakeGitHub>) -> ovenspring_daemon::Daemon {
+    daemon(
+        env,
+        services(
+            gh.clone(),
+            Arc::new(RecordingChannel::default()),
+            Arc::new(RecordingTracker::default()),
+        ),
+    )
+}
+
+#[test]
+fn a_comment_reviewer_with_write_access_is_asked_again_after_a_push_while_an_approval_is_missing() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&approval_script());
+    let gh = Arc::new(github_with_comment_reviews(&env, None));
+    let mut d = daemon_with(&env, &gh);
+
+    begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::WaitingReview && pushes_of_acme_123(&env) == 2,
+    );
+
+    let pr = d.issue("ACME-123").unwrap().unwrap().flow.pr.unwrap();
+    assert_eq!(
+        gh.standing(pr).unwrap().review,
+        ReviewDecision::Required,
+        "no change request: only the missing approval holds the pull request"
+    );
+    // The review response's commit was on the remote when the request arrived, so the request
+    // followed that push.
+    let pushed = pushed_shas_of_acme_123(&env);
+    assert_eq!(pushed.len(), 2, "{pushed:?}");
+    assert_eq!(
+        gh.review_requests(),
+        vec![(format!("request_reviewers {pr} acme-qa"), pushed[1].clone())]
+    );
+    assert_ne!(
+        pushed[0], pushed[1],
+        "the review response pushed a new commit"
+    );
+}
+
+#[test]
+fn a_review_request_github_does_not_answer_is_made_again_on_the_next_pass() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&approval_script());
+    let gh = Arc::new(github_with_comment_reviews(&env, None));
+    // The first push asks no one, so this fails the review response's push's request.
+    gh.fail_next_review_request
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut d = daemon_with(&env, &gh);
+
+    begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::WaitingReview && pushes_of_acme_123(&env) == 2,
+    );
+
+    let pr = d.issue("ACME-123").unwrap().unwrap().flow.pr.unwrap();
+    let pushed = pushed_shas_of_acme_123(&env);
+    let attempts = gh
+        .calls()
+        .iter()
+        .filter(|c| **c == format!("request_reviewers {pr} acme-qa"))
+        .count();
+    assert_eq!(attempts, 2, "the 502, then the request on the next pass");
+    assert_eq!(
+        gh.review_requests(),
+        vec![(format!("request_reviewers {pr} acme-qa"), pushed[1].clone())]
+    );
+}
+
+#[test]
+fn a_reviewer_github_refuses_to_ask_does_not_keep_a_comment_reviewer_from_being_asked_again() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&approval_script());
+    let mut gh = github_with_comment_reviews(&env, None);
+    // A former collaborator's change request: GitHub refuses to ask them.
+    gh.reviews_on_open.push(PlannedReview {
+        branch: "ovenspring/ACME-123".into(),
+        author: "acme-former".into(),
+        state: ReviewState::ChangesRequested,
+    });
+    let gh = Arc::new(gh);
+    let mut d = daemon_with(&env, &gh);
+
+    begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::WaitingReview && pushes_of_acme_123(&env) == 2,
+    );
+
+    let pr = d.issue("ACME-123").unwrap().unwrap().flow.pr.unwrap();
+    let pushed = pushed_shas_of_acme_123(&env);
+    assert!(
+        gh.calls()
+            .contains(&format!("request_reviewers {pr} acme-former"))
+    );
+    assert_eq!(
+        gh.review_requests(),
+        vec![(format!("request_reviewers {pr} acme-qa"), pushed[1].clone())]
+    );
+}
+
+#[test]
+fn a_comment_reviewer_is_not_asked_again_after_a_push_when_a_standing_approval_meets_the_rules() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&approval_script());
+    let gh = Arc::new(github_with_comment_reviews(&env, Some("acme-lead")));
+    let mut d = daemon_with(&env, &gh);
+
+    begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::Merged,
+    );
+
+    assert_eq!(pushes_of_acme_123(&env), 2, "the review response pushed");
+    assert!(
+        !gh.calls()
+            .iter()
+            .any(|c| c.starts_with("request_reviewers ")),
+        "{:?}",
+        gh.calls()
     );
 }
 
@@ -3551,15 +3738,13 @@ fn each_comment_of_a_checked_batch_is_answered_once_with_the_commit_after_its_ga
         assert!(to[0].contains(&expected), "{key}: {to:?}");
     }
     let pr = gh.pull_from("ovenspring/ACME-160");
-    assert!(
-        gh.calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("request_reviewers {pr} "))
-                && c.contains(FIRST_REQUESTER)
-                && c.contains(SECOND_REQUESTER)),
-        "{:?}",
-        gh.calls()
-    );
+    let requested: Vec<String> = gh.review_requests().into_iter().map(|(c, _)| c).collect();
+    for person in [FIRST_REQUESTER, SECOND_REQUESTER] {
+        assert!(
+            requested.contains(&format!("request_reviewers {pr} {person}")),
+            "{requested:?}"
+        );
+    }
 }
 
 #[test]
