@@ -147,6 +147,7 @@ pub enum ReviewState {
 pub struct Review {
     pub id: u64,
     pub author: String,
+    pub author_is_bot: bool,
     pub state: ReviewState,
     pub commit_id: Option<String>,
     pub body: String,
@@ -901,9 +902,13 @@ struct RawReview {
 
 impl RawReview {
     fn into_review(self) -> Review {
+        let (author, author_is_bot) = self
+            .user
+            .map_or((String::new(), false), |u| (u.login, u.kind == "Bot"));
         Review {
             id: self.id,
-            author: self.user.map(|u| u.login).unwrap_or_default(),
+            author,
+            author_is_bot,
             state: match self.state.as_str() {
                 "APPROVED" => ReviewState::Approved,
                 "CHANGES_REQUESTED" => ReviewState::ChangesRequested,

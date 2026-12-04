@@ -12,9 +12,9 @@ use ovenspring_integrations::channel::DecisionKind;
 use ovenspring_integrations::comments::{self, Trust, is_configured_bot};
 use ovenspring_integrations::github::{
     BranchRules, Check, CheckState, Comment, CommentKind, GitHub, MergeOutcome, MergeState,
-    NewPull, Pull, PullState, Review, ReviewDecision, ReviewState,
+    NewPull, Permission, Pull, PullState, Review, ReviewDecision, ReviewState,
 };
-use ovenspring_integrations::http::Unanswered;
+use ovenspring_integrations::http::{HttpError, Unanswered};
 use serde_json::json;
 
 use crate::errors::{ErrorKey, Failure, Via, out_of_reach, unanswered_cause};
@@ -153,25 +153,47 @@ fn exchange_name(d: &DecisionRecord) -> Option<&'static str> {
     }
 }
 
-/// Whether changes are requested, and whom to ask again, by each reviewer's latest deciding review.
-fn review_standing(reviews: &[Review]) -> (bool, BTreeSet<String>) {
+/// The pull request's reviews as the factory acts on them, by each reviewer's latest deciding
+/// review (an approval, a change request, or a dismissed approval).
+struct ReviewStanding {
+    changes_requested: bool,
+    /// Who requested changes, and whose approval was dismissed: asked again after every push.
+    ask_again: BTreeSet<String>,
+    /// People, not bots, whose reviews are all comments: asked again after a push only while a
+    /// required approval is missing, since nothing else asks them for it.
+    commented_only: BTreeSet<String>,
+}
+
+fn review_standing(reviews: &[Review]) -> ReviewStanding {
     let mut latest: BTreeMap<&str, ReviewState> = BTreeMap::new();
+    let mut commented: BTreeSet<&str> = BTreeSet::new();
     for r in reviews {
-        if matches!(
-            r.state,
-            ReviewState::Approved | ReviewState::ChangesRequested | ReviewState::Dismissed
-        ) {
-            latest.insert(&r.author, r.state);
+        match r.state {
+            ReviewState::Approved | ReviewState::ChangesRequested | ReviewState::Dismissed => {
+                latest.insert(&r.author, r.state);
+            }
+            ReviewState::Commented if !r.author_is_bot => {
+                commented.insert(&r.author);
+            }
+            ReviewState::Commented | ReviewState::Pending => {}
         }
     }
-    let changes = latest.values().any(|s| *s == ReviewState::ChangesRequested);
-    // Reviewers to ask again after a push: who requested changes, and whose approval was dismissed.
-    let again = latest
+    let changes_requested = latest.values().any(|s| *s == ReviewState::ChangesRequested);
+    let ask_again = latest
         .iter()
         .filter(|(_, s)| matches!(s, ReviewState::ChangesRequested | ReviewState::Dismissed))
         .map(|(a, _)| (*a).to_owned())
         .collect();
-    (changes, again)
+    let commented_only = commented
+        .into_iter()
+        .filter(|a| !latest.contains_key(a))
+        .map(str::to_owned)
+        .collect();
+    ReviewStanding {
+        changes_requested,
+        ask_again,
+        commented_only,
+    }
 }
 
 impl Daemon {
@@ -247,23 +269,8 @@ impl Daemon {
                 body: &body,
             })?,
         };
-        // Reviewers are asked again on the next push when their reviews cannot be read now.
-        let again = match gh.reviews(pull.number) {
-            Ok(reviews) => review_standing(&reviews).1,
-            Err(e) => {
-                self.github_error(key, &e)?;
-                BTreeSet::new()
-            }
-        };
-        if !again.is_empty() && record.pushed_sha.is_some() {
-            let logins: Vec<String> = again.into_iter().collect();
-            if let Err(e) = gh.request_reviewers(pull.number, &logins) {
-                self.github_error(key, &e)?;
-            } else {
-                self.event(
-                    &json!({"event": "review-requested", "issue": key, "reviewers": logins}),
-                )?;
-            }
+        if record.pushed_sha.is_some() {
+            self.ask_again(key, gh, pull.number)?;
         }
         self.update_issue(key, |r| {
             r.flow.pr = Some(pull.number);
@@ -275,6 +282,76 @@ impl Daemon {
         self.event(&json!({"event": "pushed", "issue": key, "sha": sha, "pr": pull.number}))?;
         self.answer_comments(key, true)?;
         Ok(Some(Fact::Pushed))
+    }
+
+    /// Asks reviewers to review again after a push. When GitHub cannot be reached for a read or a
+    /// request, the push fails and is tried again on the next pass, so no one is left unasked
+    /// while a required approval waits on them. What GitHub refuses is logged and left out. Each
+    /// reviewer is asked on their own, since GitHub refuses a whole request naming anyone it
+    /// cannot ask, such as a former collaborator.
+    fn ask_again(&self, key: &str, gh: &dyn GitHub, number: u64) -> Result<(), DaemonError> {
+        let mut asked = Vec::new();
+        for login in self.reviewers_to_ask_again(key, gh, number)? {
+            let request = gh.request_reviewers(number, std::slice::from_ref(&login));
+            if self.answered(key, request)?.is_some() {
+                asked.push(login);
+            }
+        }
+        if !asked.is_empty() {
+            self.event(&json!({"event": "review-requested", "issue": key, "reviewers": asked}))?;
+        }
+        Ok(())
+    }
+
+    fn reviewers_to_ask_again(
+        &self,
+        key: &str,
+        gh: &dyn GitHub,
+        number: u64,
+    ) -> Result<BTreeSet<String>, DaemonError> {
+        let Some(reviews) = self.answered(key, gh.reviews(number))? else {
+            return Ok(BTreeSet::new());
+        };
+        let standing = review_standing(&reviews);
+        let mut again = standing.ask_again;
+        if standing.commented_only.is_empty() {
+            return Ok(again);
+        }
+        // A change request also holds back the approval the rules require; once it turns into an
+        // approval, the approvals still missing come from those asked now.
+        let approval_missing = self.answered(key, gh.standing(number))?.is_some_and(|s| {
+            matches!(
+                s.review,
+                ReviewDecision::Required | ReviewDecision::ChangesRequested
+            )
+        });
+        if !approval_missing {
+            return Ok(again);
+        }
+        // Only someone with write access can give the approval the rules count.
+        for login in standing.commented_only {
+            if self
+                .answered(key, gh.permission(&login))?
+                .is_some_and(|p| p >= Permission::Write)
+            {
+                again.insert(login);
+            }
+        }
+        Ok(again)
+    }
+
+    /// GitHub's answer; `None` when it refused, which is logged. A failure to reach it is an
+    /// error, which the caller's pass tries again.
+    fn answered<T>(
+        &self,
+        key: &str,
+        result: Result<T, HttpError>,
+    ) -> Result<Option<T>, DaemonError> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if out_of_reach(&e).is_some() => Err(e.into()),
+            Err(e) => self.github_error(key, &e).map(|()| None),
+        }
     }
 
     /// The names of the checks that failed on `sha`, once every check finished and one failed.
@@ -341,11 +418,7 @@ impl Daemon {
         .is_ok())
     }
 
-    pub(crate) fn github_error(
-        &self,
-        key: &str,
-        e: &ovenspring_integrations::http::HttpError,
-    ) -> Result<(), DaemonError> {
+    pub(crate) fn github_error(&self, key: &str, e: &HttpError) -> Result<(), DaemonError> {
         self.event(&json!({"event": "github-error", "issue": key, "error": e.to_string()}))
     }
 
@@ -593,7 +666,7 @@ impl Daemon {
                 if error.status().is_some()
                     || matches!(
                         error,
-                        ovenspring_integrations::http::HttpError::Transient {
+                        HttpError::Transient {
                             why: Unanswered::RateLimited,
                             ..
                         }
@@ -816,7 +889,7 @@ impl Daemon {
         let target = self.target_of(Some(&pull));
         let rules = gh.branch_rules(&self.config.repo.base_branch)?;
         let checks = gh.checks(&pull.head_sha)?;
-        let (changes_requested, _) = review_standing(&gh.reviews(subject.pr)?);
+        let changes_requested = review_standing(&gh.reviews(subject.pr)?).changes_requested;
         let standing = gh.standing(subject.pr)?;
         let (github_blocks, behind) = match standing.merge {
             // GitHub has not worked it out yet: the gate looks again on the next poll.
@@ -1285,6 +1358,7 @@ mod tests {
         Review {
             id: 0,
             author: author.into(),
+            author_is_bot: author.ends_with("[bot]"),
             state,
             commit_id: None,
             body: String::new(),
@@ -1293,20 +1367,39 @@ mod tests {
 
     #[test]
     fn each_reviewers_latest_deciding_review_counts() {
-        let (changes, again) = review_standing(&[
+        let standing = review_standing(&[
             review("lee", ReviewState::ChangesRequested),
             review("lee", ReviewState::Commented),
             review("dana", ReviewState::Approved),
             review("mo", ReviewState::Approved),
             review("mo", ReviewState::Dismissed),
         ]);
-        assert!(changes);
-        assert_eq!(again, BTreeSet::from(["lee".to_owned(), "mo".to_owned()]));
-        let (changes, _) = review_standing(&[
+        assert!(standing.changes_requested);
+        assert_eq!(
+            standing.ask_again,
+            BTreeSet::from(["lee".to_owned(), "mo".to_owned()])
+        );
+        let standing = review_standing(&[
             review("lee", ReviewState::ChangesRequested),
             review("lee", ReviewState::Approved),
         ]);
-        assert!(!changes);
+        assert!(!standing.changes_requested);
+    }
+
+    #[test]
+    fn only_people_whose_reviews_are_all_comments_are_commented_only() {
+        let standing = review_standing(&[
+            review("kai", ReviewState::Commented),
+            review("kai", ReviewState::Commented),
+            review("dana", ReviewState::Approved),
+            review("dana", ReviewState::Commented),
+            review("lee", ReviewState::ChangesRequested),
+            review("lee", ReviewState::Commented),
+            review("review-helper[bot]", ReviewState::Commented),
+            review("pat", ReviewState::Pending),
+        ]);
+        assert_eq!(standing.commented_only, BTreeSet::from(["kai".to_owned()]));
+        assert!(!standing.ask_again.contains("kai"));
     }
 
     #[test]
