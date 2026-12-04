@@ -950,14 +950,8 @@ impl Daemon {
         let path = self.store.file_item(&name, &item)?;
         // Keep the saved session until the work item is on disk. If the record write fails or the
         // daemon stops between these writes, reconciliation sees the item and consumes it there.
-        if record.resume.is_some() || corrected.is_some() {
-            let corrected = corrected.is_some();
-            self.update_issue(key, |r| {
-                r.resume = None;
-                if corrected {
-                    r.correction = None;
-                }
-            })?;
+        if record.resume.is_some() {
+            self.update_issue(key, |r| r.resume = None)?;
         }
         let filed = if prepare {
             json!({"event": "filed", "issue": key, "item": name, "step": step, "turn": "prepare"})
@@ -1142,20 +1136,35 @@ impl Daemon {
                 }
                 continue;
             };
-            if self.issue(&key)?.is_none() {
-                // An item filed outside the flow (by hand or a probe) ends where it is.
-                continue;
-            }
             if matches!(item.front.status, Status::Open | Status::Doing) || held.contains(&key) {
                 continue;
             }
-            let taken = self.take_finished(&path, &item, &key);
+            let Some(record) = self.issue(&key)? else {
+                // An item filed outside the flow (by hand or a probe) ends where it is.
+                continue;
+            };
+            let taken = self.take_finished(&path, &item, &record);
             self.settle(&key, "taking in its finished step", taken)?;
         }
         Ok(())
     }
 
-    fn take_finished(&mut self, path: &Path, item: &Item, key: &str) -> Result<(), DaemonError> {
+    fn take_finished(
+        &mut self,
+        path: &Path,
+        item: &Item,
+        record: &IssueRecord,
+    ) -> Result<(), DaemonError> {
+        let key = record.key();
+        // The filed item already carries the words. Consuming them here also covers a restart
+        // between writing the item and saving the issue, for work and preparation turns alike.
+        if record
+            .correction
+            .as_ref()
+            .is_some_and(|c| (c.step, c.unit) == (item.front.step, item.front.unit))
+        {
+            self.update_issue(key, |r| r.correction = None)?;
+        }
         if item.front.prepare {
             return self.take_prepared(path, item, key);
         }

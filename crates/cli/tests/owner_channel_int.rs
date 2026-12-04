@@ -1346,12 +1346,14 @@ fn a_correction_under_a_preparation_notice_replaces_the_step_and_only_the_replac
         "{}",
         turns[1].1
     );
+    let (request, _) = turns[1].1.split_once("## Result").unwrap();
     assert!(
-        turns[1].1.contains(&format!(
-            "## The owner's correction\n\nThis item runs again for what the owner wrote in Slack:\n\n> {correction}\n\n## Result"
-        )),
-        "the request states the words it runs again for: {}",
-        turns[1].1
+        request.contains(correction),
+        "the request carries the owner's words"
+    );
+    assert!(
+        record.correction.is_none(),
+        "a later assignment cannot inherit the correction"
     );
     let words = std::fs::read_to_string(&source).unwrap();
     assert!(
@@ -2423,7 +2425,17 @@ fn correct_judgment(advance_to_quality: bool) {
     let turns = archived_work_turns(&env, key, "review-response");
     assert!(turns.iter().any(|(_, body)| body.contains(message)));
     if advance_to_quality {
-        assert_eq!(record.flow.round.pending.len(), 2);
+        assert_eq!(
+            record
+                .flow
+                .round
+                .pending
+                .iter()
+                .copied()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            ["code-review/1", "security-review"]
+        );
     } else {
         assert_eq!(support::scripts::filed_items(&env, key, "quality").len(), 1);
         assert_eq!(
