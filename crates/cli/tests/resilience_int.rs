@@ -395,7 +395,7 @@ fn a_launch_overloaded_every_time_is_retried_three_times_after_the_wait_then_pau
 
     // The owner resumes while the provider is still overloaded: the bound counts again from
     // there, so the launch gets its three retries before the factory pauses again.
-    d.resume().unwrap();
+    d.resume(None).unwrap();
     run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
     assert_eq!(
         launches_of(&env, "requirements-ACME-123").len(),
@@ -1466,7 +1466,7 @@ fn replacing_a_refused_connection_while_paused_clears_now_and_the_error_waits_fo
         "no read has cleared it yet"
     );
 
-    d.resume().unwrap();
+    d.resume(None).unwrap();
     d.tick().unwrap();
     assert_eq!(going_on(), Vec::new());
     let cleared = error_lines(&env, "tracker-refused")

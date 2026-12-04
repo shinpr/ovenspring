@@ -85,11 +85,13 @@ use support::recording::RecordingTracker;
 use support::scripts::{
     always_passing, history_entry, implement_run, requiring_test, stage, straight,
 };
-use support::slack_stub::{SlackStub, deliver, press_on};
+use support::slack_stub::{SlackStub, deliver, mention, press_on};
 use support::{Env, Running, daemon, run_until};
 
 /// Slack and the session chosen.
 const ON: &str = "\n[owner]\nways = [\"slack\", \"session\"]\n";
+/// The session chosen, Slack not.
+const SESSION_ONLY: &str = "\n[owner]\nways = [\"session\"]\n";
 /// Slack chosen, the session not.
 const SLACK_ONLY: &str = "\n[owner]\nways = [\"slack\"]\n";
 /// What `session::OFF` reads, written out so a change to it is seen here.
@@ -123,7 +125,9 @@ fn request_files(env: &Env) -> Vec<Value> {
 // ---------------------------------------------------------------------------------------------
 
 /// Test 1. AC-094 (design AC "Status line" first bullet); the Codex provider contract (design,
-/// Assumed Behaviors: entry point in one tool's `_meta`, envelope, `UiTree` = null or string).
+/// Assumed Behaviors: entry point in one tool's `_meta`, envelope, `UiTree` = null or string);
+/// GH-142 design AC "Pausing and resuming from the session" last bullet (every tool's input
+/// schema is an object).
 #[test]
 fn status_resource_and_status_line_show_the_waits_in_the_envelope_codex_decodes() {
     let env = Env::new();
@@ -148,8 +152,12 @@ fn status_resource_and_status_line_show_the_waits_in_the_envelope_codex_decodes(
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["waiting", "read_request", "respond"]);
+    assert_eq!(
+        names,
+        ["waiting", "read_request", "respond", "pause", "resume"]
+    );
     for tool in tools["result"]["tools"].as_array().unwrap() {
+        assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
         let entry = &tool["_meta"]["openai/ui"]["entrypoints"];
         if tool["name"] == "waiting" {
             assert_eq!(
@@ -183,12 +191,27 @@ fn status_resource_and_status_line_show_the_waits_in_the_envelope_codex_decodes(
     session.close();
 }
 
-/// Test 2. AC-092 (design AC "Turning it on" first and fourth bullets).
+/// Test 2. AC-092 (design AC "Turning it on" first and fourth bullets; GH-142 design AC "Not
+/// chosen": nothing paused, resumed or shown while the factory is paused).
 #[test]
 fn with_answering_through_mcp_off_nothing_is_read_answered_or_shown_until_it_is_saved_on() {
     let env = Env::new();
     env.configure(SLACK_ONLY);
+    env.script_agents(&json!({}));
     let _daemon = hold_daemon_lock(&env.state());
+    let stub = SlackStub::default();
+    let slack = stub.channel();
+    let mut factory = daemon(
+        &env,
+        slack_services(
+            Arc::new(always_passing(&env, requiring_test())),
+            slack.clone(),
+        ),
+    );
+    deliver(&slack, &mention(OWNER, "!pause", "1800000001.000001", None));
+    factory.tick().unwrap();
+    let halt = || std::fs::read_to_string(env.state().join("HALT")).unwrap();
+    let paused = halt();
     let store = store(&env.state());
     let d = pending_design(&store, "d1", "ACME-1");
     let stored = || std::fs::read_to_string(env.isolated().join("decisions/d1.json")).unwrap();
@@ -199,6 +222,8 @@ fn with_answering_through_mcp_off_nothing_is_read_answered_or_shown_until_it_is_
         session.tool("waiting", &json!({})),
         session.tool("read_request", &json!({"id": d.id})),
         session.tool("respond", &json!({"id": d.id, "response": "approve"})),
+        session.tool("pause", &json!({"reason": "lunch"})),
+        session.tool("resume", &json!({})),
     ];
     let off = (session.status(), status_line(&env, &env.repo));
 
@@ -209,6 +234,7 @@ fn with_answering_through_mcp_off_nothing_is_read_answered_or_shown_until_it_is_
     assert!(!session.received("elicitation/create"), "no form while off");
     assert_eq!(request_files(&env), [] as [Value; 0]);
     assert_eq!(stored(), before, "the decision is unchanged");
+    assert_eq!(halt(), paused, "the pause is unchanged");
     assert_eq!(off, (Value::Null, "\n".to_owned()));
 
     let config = env.repo.join(".ovenspring/config.toml");
@@ -223,7 +249,10 @@ fn with_answering_through_mcp_off_nothing_is_read_answered_or_shown_until_it_is_
         listed.iter().map(|w| w["id"].clone()).collect::<Vec<_>>(),
         [json!("d1")]
     );
-    assert_eq!(on, json!("Oven Spring: 1 request waits for you"));
+    assert_eq!(
+        on,
+        json!("Oven Spring: paused (resume it here) · 1 request waits for you")
+    );
     session.close();
 }
 
@@ -673,7 +702,7 @@ fn the_approval_form_asks_for_one_required_boolean_and_only_an_affirmative_answe
         assert!(written, "{version}: one request file");
         assert_eq!(
             request_files(&env),
-            [json!({"decision": "d1", "response": "approve"})],
+            [json!({"kind": "respond", "decision": "d1", "response": "approve"})],
             "{version}"
         );
         assert!(
@@ -1439,7 +1468,7 @@ fn same_effect_in_slack_and_through_mcp(c: &Case) {
     } else {
         let name = session::submit(
             mcp_daemon.store(),
-            &SessionRequest {
+            &SessionRequest::Respond {
                 decision: mcp_decision.id.clone(),
                 response: c.response,
                 text: None,
@@ -1593,7 +1622,7 @@ fn a_request_the_daemon_cannot_apply_changes_nothing_and_its_result_says_why() {
     let submit = |decision: &str, response| {
         session::submit(
             d.store(),
-            &SessionRequest {
+            &SessionRequest::Respond {
                 decision: decision.into(),
                 response,
                 text: None,
@@ -1682,7 +1711,7 @@ fn a_request_that_cannot_leave_the_queue_is_not_applied() {
     let design = pending_design(d.store(), "d1", "ACME-1");
     session::submit(
         d.store(),
-        &SessionRequest {
+        &SessionRequest::Respond {
             decision: design.id.clone(),
             response: Response::Approve,
             text: None,
@@ -1702,7 +1731,8 @@ fn a_request_that_cannot_leave_the_queue_is_not_applied() {
     assert_eq!(stored(&env, "approvals/d1.json"), Value::Null);
 }
 
-/// Test 13. AC-092 (design AC "Turning it on" second and third bullets).
+/// Test 13. AC-092 (design AC "Turning it on" second and third bullets; GH-142 design AC "Not
+/// chosen" last sentence, for a pause).
 #[test]
 fn a_request_reaching_the_daemon_after_the_setting_is_saved_off_is_refused() {
     for on_at_start in [true, false] {
@@ -1717,35 +1747,37 @@ fn a_request_reaching_the_daemon_after_the_setting_is_saved_off_is_refused() {
             ),
         );
         let design = pending_design(d.store(), "d1", "ACME-1");
-        let name = session::submit(
-            d.store(),
-            &SessionRequest {
+        let names = [
+            SessionRequest::Respond {
                 decision: design.id.clone(),
                 response: Response::Approve,
                 text: None,
             },
-        )
-        .unwrap();
+            SessionRequest::Pause { reason: None },
+        ]
+        .map(|request| session::submit(d.store(), &request).unwrap());
         // Saved off after the daemon loaded its configuration, which still says on.
         let config = env.repo.join(".ovenspring/config.toml");
         let text = std::fs::read_to_string(&config).unwrap();
         std::fs::write(&config, text.replace(ON, SLACK_ONLY)).unwrap();
 
         d.tick_after_config_reload().unwrap();
-        let result = session::take_result(d.store(), &name).unwrap();
+        let results = names.map(|name| session::take_result(d.store(), &name).unwrap());
 
-        assert_eq!(
-            result,
-            Some(SessionResult {
-                settled: false,
-                text: session::OFF.into()
-            }),
-            "on at start: {on_at_start}"
-        );
+        let off = Some(SessionResult {
+            settled: false,
+            text: session::OFF.into(),
+        });
+        assert_eq!(results, [off.clone(), off], "on at start: {on_at_start}");
         assert_eq!(session::OFF, NOT_CHOSEN);
         assert_eq!(stored(&env, "approvals/d1.json"), Value::Null);
         assert_eq!(status_of_decision(&d, "d1"), DecisionStatus::Pending);
         assert_eq!(stub.calls("chat.update"), [] as [Value; 0]);
+        assert!(!d.halt_file().exists(), "not paused");
+        assert!(
+            !env.events().iter().any(|e| e["event"] == "paused"),
+            "no paused line"
+        );
     }
 }
 
@@ -1781,7 +1813,7 @@ fn a_preview_whose_merge_decision_closes_before_the_preview_lock_starts_nothing(
     let preview = |d: &Daemon, x: &DecisionRecord| {
         session::submit(
             d.store(),
-            &SessionRequest {
+            &SessionRequest::Respond {
                 decision: x.id.clone(),
                 response: Response::Preview,
                 text: None,
@@ -1841,7 +1873,7 @@ fn a_preview_of_a_settled_merge_decision_is_refused_and_starts_nothing() {
     record(d.store(), &answered);
     let name = session::submit(
         d.store(),
-        &SessionRequest {
+        &SessionRequest::Respond {
             decision: answered.id.clone(),
             response: Response::Preview,
             text: None,
@@ -1930,5 +1962,646 @@ fn with_answering_through_mcp_on_slack_presses_and_replies_work_as_before() {
     assert_eq!(
         stored(&env, &format!("approvals/{}.json", pressed_by_stranger.id)),
         Value::Null
+    );
+}
+
+// =============================================================================================
+// GH-142: errors and pauses in the session, and `pause` / `resume` through MCP
+// =============================================================================================
+//
+// Test skeleton (GH-142). Governing design: `docs/design/session-errors-and-pause-design.md`
+// (Acceptance Criteria; Test Boundaries, Integration Verification Points 1-5; Verification
+// Strategy, Output Comparison). PRD: `docs/prd/owner-decisions-in-slack-prd.md` AC-092, AC-094,
+// AC-102, AC-103, AC-104; `docs/prd/factory-recovery-prd.md` AC-034, AC-037;
+// `docs/prd/events-and-error-notices-prd.md` AC-077, AC-078; `docs/prd/install-and-set-up-prd.md`
+// AC-099. Owner's words: GH-142-spec-119 (a self-pause shows with notices on or off),
+// GH-142-spec-121 (any pause shows, whoever made it), GH-142-spec-122 (the same rows in every
+// CLI layout).
+//
+// Each test below was added, with its setup and assertions, in the earliest task where its
+// boundary runs: tests 16, 17 and 18 (the pause part) and the changes to tests 1, 2 and 13 with
+// pause and resume from the session; tests 19, 20 and 21 with the errors part. The harness
+// contract at the top of this file applies unchanged: real spawned `ovenspring mcp` /
+// `ovenspring status-line`, real store, config and in-process `Daemon` ticks on the same state;
+// Slack only as `SlackStub` behind the real `Slack` channel; agent CLIs only as the existing
+// resilience fixtures (`support::scripts`, as `resilience_int.rs` /
+// `errors_int.rs` produce a CLI-failure self-pause). Produce `paused` and error lines through the
+// real daemon paths, not test-written lines. Do not call `session::status`,
+// `Daemon::pause` or `pause_for_owner` in place of the spawned binary's tool call or status read.
+// "Status read" below means both `status_line(&env, &env.repo)` and `session.status()`, asserted
+// equal in content (command rows each end in "\n"; the resource is the rows joined by "\n" as one
+// JSON string, or JSON null when there is nothing; the command prints "\n" then).
+//
+// Changes to existing tests in this file: tests 1, 2 and 13 carry the tool list, the refusals
+// while the session is not chosen, and the late `pause` request (design AC "Pausing and resuming
+// from the session" last bullet, "Not chosen"; IVP 4, 5). Test 19 reads the status with an
+// error going on while the session is not chosen.
+//
+// Existing proof kept, not repeated: `resilience_int.rs`
+// `an_owner_pauses_and_resumes_from_slack_and_hears_back_in_the_thread` keeps proving `!pause` /
+// `!resume` replies, no M-08 for an owner pause, and no launch while paused; it must pass
+// unchanged after `on_command` moves onto `pause_for_owner` / `resume_for_owner`.
+// `errors_int.rs` keeps proving the Slack start notice text (`started_text`, now named by
+// `ErrorKey::name`) and M-08 for a self-pause.
+//
+// Proof owned elsewhere (unit tests beside the code, design Test Boundaries "Unit"):
+// `session::status_line` for each combination of parts, `OWNER_PAUSE` giving no row 2, and the
+// row rule (control characters, whitespace runs, exactly 96 kept, 97 cut to 95 + "…", a multibyte
+// character at the cut); `ErrorKey::name` per key; `write_errors_now` order and `[]`;
+// `vocabulary.test.ts` for `paused` / `resumed` with `via: "mcp"`, with `user`, with neither.
+// The tests here keep one representative case of each rule, for the wiring they add.
+//
+// Not provable by any lane here: what Claude Code and Codex actually render of the rows (one row
+// per line, 96 of 100 columns, Codex's 2-row budget and its one-row Plan-mode layout). These are
+// the design's Assumed Behaviors, confirmed from the CLIs' documentation and source; the tests
+// below assert the text contract those behaviors were measured against (at most two rows, each
+// at most 96 characters, fixed words within the first 96 columns).
+
+/// What the session's `pause` says once the daemon has applied it.
+const PAUSED: &str =
+    "Paused. Agents already at work finish their step; nothing new starts until you resume.";
+/// How M-08, the notice of a pause the factory made itself, begins.
+const M08: &str = "Oven Spring paused because";
+
+/// What a requirements step that goes through writes.
+fn ok_requirements() -> Value {
+    json!({"output": {"convergence": {"outcome": "o"}, "structuralScale": "medium", "decision": "proceed"}})
+}
+
+/// A factory configured with `extra`, its agents following `script`, that talks to Slack through
+/// `SlackStub` while Slack is chosen and has no Slack service otherwise, as the daemon builds it.
+fn pausable(env: &Env, extra: &str, script: &Value) -> (Daemon, SlackStub, Arc<Slack<SlackStub>>) {
+    env.configure(extra);
+    env.script_agents(script);
+    let stub = SlackStub::default();
+    let slack = stub.channel();
+    let github = Arc::new(always_passing(env, requiring_test()));
+    let services = if Config::load(&env.repo)
+        .unwrap()
+        .chooses(ovenspring_core::config::Way::Slack)
+    {
+        slack_services(github, slack.clone())
+    } else {
+        Services {
+            github: Some(github),
+            channel: None,
+            tracker: Some(support::linear(Arc::new(RecordingTracker::default()))),
+            secrets: Vec::new(),
+        }
+    };
+    (daemon(env, services), stub, slack)
+}
+
+/// What the spawned server's tool `name` returned for `arguments`, ticking the daemon until the
+/// call returns: it returns only once a tick has applied it.
+fn applied(session: &mut Session, d: &mut Daemon, name: &str, arguments: &Value) -> (bool, String) {
+    let call = session.request("tools/call", &json!({"name": name, "arguments": arguments}));
+    returned(session, d, call)
+}
+
+/// What the call `call` returned, ticking the daemon until it returns.
+fn returned(session: &mut Session, d: &mut Daemon, call: u64) -> (bool, String) {
+    run_until(d, 30, |_| {}, |_| session.answered(call));
+    tool_outcome(&session.response(call))
+}
+
+/// How long a queued call is watched for a reply while the daemon does not tick. An assumed bound:
+/// a reply sent as soon as the request is queued arrives well within it.
+const UNTICKED: Duration = Duration::from_millis(500);
+
+/// Calls the spawned server's tool `name` without ticking the daemon, and returns the call's id
+/// once its request is queued and no reply has come for `UNTICKED`.
+fn queued(session: &mut Session, env: &Env, name: &str, arguments: &Value) -> u64 {
+    let call = session.request("tools/call", &json!({"name": name, "arguments": arguments}));
+    assert!(
+        support::wait_until(10, || !request_files(env).is_empty()),
+        "the {name} request is queued"
+    );
+    std::thread::sleep(UNTICKED);
+    assert!(
+        !session.answered(call),
+        "{name} returns only once a tick applies it"
+    );
+    call
+}
+
+/// The halt file's text, none while the factory runs.
+fn halt_text(env: &Env) -> Option<String> {
+    std::fs::read_to_string(env.state().join("HALT")).ok()
+}
+
+/// The `event` lines recorded so far, each as who and what it says: without `at`.
+fn lines_of(env: &Env, event: &str) -> Vec<Value> {
+    env.events()
+        .into_iter()
+        .filter(|e| e["event"] == event)
+        .map(|mut e| {
+            e.as_object_mut().unwrap().remove("at");
+            e
+        })
+        .collect()
+}
+
+/// How many M-08 notices Slack received.
+fn m08_posts(stub: &SlackStub) -> usize {
+    stub.calls("chat.postMessage")
+        .iter()
+        .filter(|m| m["text"].as_str().is_some_and(|t| t.starts_with(M08)))
+        .count()
+}
+
+/// Both rows of a status read, as `status-line` prints them and the resource returns them.
+fn status_read(env: &Env, session: &mut Session) -> (Value, String) {
+    (session.status(), status_line(env, &env.repo))
+}
+
+/// What a status read shows for `rows`: the resource's one string, and the command's lines.
+fn shown(rows: &[&str]) -> (Value, String) {
+    if rows.is_empty() {
+        return (Value::Null, "\n".to_owned());
+    }
+    (json!(rows.join("\n")), format!("{}\n", rows.join("\n")))
+}
+
+/// Ticks the daemon `count` times.
+fn ticks(d: &mut Daemon, count: usize) {
+    for _ in 0..count {
+        d.tick().unwrap();
+    }
+}
+
+/// Ticks the daemon until issue `key` is launched on its requirements step.
+fn starts(d: &mut Daemon, key: &str) {
+    run_until(
+        d,
+        30,
+        |_| {},
+        |d| stage(d, key) == Stage::running(Step::Requirements),
+    );
+}
+
+/// Test 16. AC-104, AC-034 (design AC "Pausing and resuming from the session" first three
+/// bullets; Integration Verification Point 1; Output Comparison).
+#[test]
+fn pause_and_resume_through_mcp_have_the_same_effect_as_pause_and_resume_in_slack() {
+    let hang = json!({"requirements": [{"hang": true}]});
+    let env = Env::new();
+    let (mut d, stub, _slack) = pausable(&env, ON, &hang);
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+    // The same state, paused and resumed through Slack.
+    let in_slack = Env::new();
+    let (mut s, slack_stub, slack) = pausable(&in_slack, ON, &hang);
+
+    // Queued before the tick that applies the pause, so that tick could launch it.
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    let pause = queued(&mut session, &env, "pause", &json!({"reason": "lunch"}));
+    let paused = returned(&mut session, &mut d, pause);
+    let halt = halt_text(&env);
+    ticks(&mut d, 3);
+    let while_paused = stage(&d, "ACME-123");
+    let resume = queued(&mut session, &env, "resume", &json!({}));
+    let resumed = returned(&mut session, &mut d, resume);
+    let halt_after = halt_text(&env);
+    starts(&mut d, "ACME-123");
+    let posted = m08_posts(&stub);
+    let (paused_lines, resumed_lines) = (lines_of(&env, "paused"), lines_of(&env, "resumed"));
+    let mut pause_and_resume = |arguments: Value| {
+        applied(&mut session, &mut d, "pause", &arguments);
+        let reason = halt_text(&env);
+        applied(&mut session, &mut d, "resume", &json!({}));
+        reason
+    };
+    let unexplained = [
+        pause_and_resume(json!({})),
+        pause_and_resume(json!({"reason": "   "})),
+    ];
+    let with_token = pause_and_resume(json!({"reason": "lunch xoxb-1234-5678-abcdef"}));
+    let token_line = lines_of(&env, "paused").pop().unwrap();
+    session.close();
+
+    s.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    deliver(
+        &slack,
+        &mention(OWNER, "!pause lunch", "1800000001.000001", None),
+    );
+    s.tick().unwrap();
+    let slack_halt = halt_text(&in_slack);
+    ticks(&mut s, 3);
+    let slack_while_paused = stage(&s, "ACME-123");
+    deliver(
+        &slack,
+        &mention(OWNER, "!resume", "1800000002.000001", None),
+    );
+    s.tick().unwrap();
+    let slack_halt_after = halt_text(&in_slack);
+    starts(&mut s, "ACME-123");
+
+    assert_eq!(paused, (false, PAUSED.to_owned()));
+    assert_eq!(resumed, (false, "Resumed.".to_owned()));
+    assert_eq!(
+        (halt.as_deref(), slack_halt.as_deref()),
+        (Some("lunch\n"), Some("lunch\n"))
+    );
+    assert_eq!(
+        (while_paused, slack_while_paused),
+        (Stage::Queued, Stage::Queued),
+        "nothing launches while paused, not even on the tick the pause is applied"
+    );
+    assert_eq!((halt_after, slack_halt_after), (None, None));
+    assert_eq!(
+        (posted, m08_posts(&slack_stub)),
+        (0, 0),
+        "an owner's pause posts no M-08"
+    );
+    // Field by field, only who paused differs.
+    assert_eq!(
+        (paused_lines, resumed_lines),
+        (
+            vec![json!({"event": "paused", "reason": "lunch", "via": "mcp"})],
+            vec![json!({"event": "resumed", "via": "mcp"})]
+        )
+    );
+    assert_eq!(
+        (
+            lines_of(&in_slack, "paused"),
+            lines_of(&in_slack, "resumed")
+        ),
+        (
+            vec![json!({"event": "paused", "reason": "lunch", "user": OWNER})],
+            vec![json!({"event": "resumed"})]
+        )
+    );
+    assert_eq!(
+        unexplained,
+        [
+            Some("paused by the owner\n".to_owned()),
+            Some("paused by the owner\n".to_owned())
+        ]
+    );
+    let with_token = with_token.unwrap();
+    assert!(
+        with_token.starts_with("lunch ") && !with_token.contains("xoxb-"),
+        "{with_token}"
+    );
+    assert_eq!(token_line["reason"], json!(with_token.trim_end()));
+}
+
+/// Test 17. AC-104, AC-103 (design AC "Pausing and resuming from the session" second bullet:
+/// whether the factory paused itself, or the owner paused it from Slack; Integration Verification
+/// Point 1).
+#[test]
+fn resume_through_mcp_resumes_a_pause_the_factory_made_itself_or_the_owner_made_in_slack() {
+    // (a) The factory pauses itself for an agent CLI's failure.
+    let env = Env::new();
+    let (mut d, stub, _slack) = pausable(
+        &env,
+        ON,
+        &json!({
+            "requirements@ACME-123": [{"fail": "fatal"}, ok_requirements()],
+            "requirements@ACME-124": [{"fail": "fatal"}],
+            "codebase-analysis": [{"hang": true}],
+        }),
+    );
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| d.halt_file().exists() && m08_posts(&stub) == 1,
+    );
+
+    let resumed = applied(&mut session, &mut d, "resume", &json!({}));
+    let halt_after = halt_text(&env);
+    run_until(
+        &mut d,
+        30,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::running(Step::CodebaseAnalysis),
+    );
+    d.begin_issue(&support::new_issue("ACME-124", "Import", vec![]))
+        .unwrap();
+    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    ticks(&mut d, 3);
+    session.close();
+
+    assert_eq!(resumed, (false, "Resumed.".to_owned()));
+    assert_eq!(halt_after, None);
+    assert_eq!(
+        lines_of(&env, "resumed"),
+        [json!({"event": "resumed", "via": "mcp"})]
+    );
+    assert_eq!(
+        m08_posts(&stub),
+        2,
+        "a later pause it makes itself is told again"
+    );
+
+    // (b) The owner pauses in Slack.
+    let env = Env::new();
+    let (mut d, _stub, slack) = pausable(&env, ON, &json!({"requirements": [{"hang": true}]}));
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+    deliver(&slack, &mention(OWNER, "!pause", "1800000001.000001", None));
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    ticks(&mut d, 3);
+    let while_paused = stage(&d, "ACME-123");
+
+    let resumed = applied(&mut session, &mut d, "resume", &json!({}));
+    let halt_after = halt_text(&env);
+    starts(&mut d, "ACME-123");
+    session.close();
+
+    assert_eq!(while_paused, Stage::Queued);
+    assert_eq!(resumed, (false, "Resumed.".to_owned()));
+    assert_eq!(halt_after, None);
+    assert_eq!(
+        lines_of(&env, "resumed"),
+        [json!({"event": "resumed", "via": "mcp"})]
+    );
+}
+
+/// Test 18. AC-103, AC-037, AC-078, AC-099 (design AC "Pauses in the session" both bullets;
+/// Integration Verification Point 2; GH-142-spec-119, GH-142-spec-121). Error notices are off, and
+/// where the case allows, only the session is chosen and there is no Slack service.
+#[test]
+fn any_pause_shows_in_the_status_line_with_its_cause_and_that_it_resumes_here_until_resumed() {
+    const NOTICES_OFF: &str = "\n[notices]\nerrors = false\n";
+    let session_only = format!("{SESSION_ONLY}{NOTICES_OFF}");
+    let both = format!("{ON}{NOTICES_OFF}");
+
+    // (a) The factory pauses itself for an agent CLI's failure.
+    let env = Env::new();
+    let (mut d, _, _) = pausable(
+        &env,
+        &session_only,
+        &json!({"requirements": [{"fail": "fatal"}, {"hang": true}]}),
+    );
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    let (resource, command) = status_read(&env, &mut session);
+    let resumed = applied(&mut session, &mut d, "resume", &json!({}));
+    let after = status_read(&env, &mut session);
+    session.close();
+
+    let rows: Vec<&str> = command.lines().collect();
+    assert_eq!(resource, json!(command.trim_end_matches('\n')));
+    assert_eq!(rows.len(), 2, "{command}");
+    assert_eq!(rows[0], "Oven Spring: paused (resume it here)");
+    // The CLI's diagnostic, cut with the row at 96 characters.
+    assert_eq!(
+        rows[1],
+        "Paused because the agent on ACME-123 (requirements) stopped with an error: Claude AI usage limi…"
+    );
+    assert_eq!(resumed, (false, "Resumed.".to_owned()));
+    assert_eq!(after, shown(&[]));
+
+    // (b) The owner pauses from Slack without a reason.
+    let env = Env::new();
+    let (mut d, _, slack) = pausable(&env, &both, &json!({}));
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+    deliver(&slack, &mention(OWNER, "!pause", "1800000001.000001", None));
+    d.tick().unwrap();
+    let paused = status_read(&env, &mut session);
+    applied(&mut session, &mut d, "resume", &json!({}));
+    let after = status_read(&env, &mut session);
+    session.close();
+
+    assert_eq!(paused, shown(&["Oven Spring: paused (resume it here)"]));
+    assert_eq!(after, shown(&[]));
+
+    // (c) The owner pauses from the session.
+    let env = Env::new();
+    let (mut d, _, _) = pausable(&env, &session_only, &json!({}));
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+    applied(&mut session, &mut d, "pause", &json!({"reason": "lunch"}));
+    let paused = status_read(&env, &mut session);
+    applied(&mut session, &mut d, "resume", &json!({}));
+    let after = status_read(&env, &mut session);
+    session.close();
+
+    assert_eq!(
+        paused,
+        shown(&[
+            "Oven Spring: paused (resume it here)",
+            "Paused because lunch"
+        ])
+    );
+    assert_eq!(after, shown(&[]));
+}
+
+/// Takes the bare repository behind `origin` away, so `origin` does not answer while its URL stays
+/// as it is.
+fn take_origin_away(env: &Env) {
+    std::fs::rename(&env.origin, env.dir.path().join("origin-away.git")).unwrap();
+}
+
+fn bring_origin_back(env: &Env) {
+    std::fs::rename(env.dir.path().join("origin-away.git"), &env.origin).unwrap();
+}
+
+/// Whether a line records that GitHub's error `phase` happened: its start, or its clear.
+fn github_error(env: &Env, phase: &str) -> bool {
+    env.events().iter().any(|e| {
+        e["failure"]["key"] == "github-unreachable"
+            && match phase {
+                "started" => e["failure"]["start"] == true,
+                _ => e["event"] == "error-cleared",
+            }
+    })
+}
+
+/// Replaces the file at `path` by a directory for as long as `read` runs, then puts it back.
+fn unreadable_while<T>(path: &Path, read: impl FnOnce() -> T) -> T {
+    let away = path.with_extension("away");
+    std::fs::rename(path, &away).unwrap();
+    std::fs::create_dir(path).unwrap();
+    let read = read();
+    std::fs::remove_dir(path).unwrap();
+    std::fs::rename(&away, path).unwrap();
+    read
+}
+
+/// Rewrites the repository's configuration, `from` replaced by `to`.
+fn reconfigure(env: &Env, from: &str, to: &str) {
+    let config = env.repo.join(".ovenspring/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains(from), "{text}");
+    std::fs::write(&config, text.replacen(from, to, 1)).unwrap();
+}
+
+/// Test 19. AC-102, AC-077, AC-078, AC-092, AC-099 (design AC "Errors in the session" all bullets,
+/// "Every part" fourth bullet, "Not chosen"; Integration Verification Point 3; Output Comparison,
+/// transformation pipeline). Only the session is chosen and there is no Slack service.
+#[test]
+fn an_error_going_on_shows_in_the_status_line_while_notices_are_on_and_goes_when_it_clears() {
+    let env = Env::new();
+    // A small issue goes through its steps to the push of its work to `origin`.
+    let (mut d, _, _) = pausable(&env, SESSION_ONLY, &Value::Object(straight("ACME-123")));
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+    let before_any_tick = status_read(&env, &mut session);
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    take_origin_away(&env);
+    run_until(&mut d, 60, |_| {}, |_| github_error(&env, "started"));
+    let going_on = status_read(&env, &mut session);
+    let page = ovenspring_daemon::events::page(
+        d.store(),
+        &ovenspring_daemon::events::EventsQuery::default(),
+        true,
+        &[],
+    )
+    .unwrap();
+    let on_the_page: Vec<String> = page
+        .errors_now
+        .iter()
+        .map(|e| {
+            e.key
+                .name(e.tracker.unwrap_or(d.config().tracker.kind).name())
+        })
+        .collect();
+    let without_events = unreadable_while(&env.state().join("events.jsonl"), || {
+        status_read(&env, &mut session)
+    });
+    reconfigure(
+        &env,
+        SESSION_ONLY,
+        &format!("{SESSION_ONLY}\n[notices]\nerrors = false\n"),
+    );
+    let notices_off = status_read(&env, &mut session);
+    reconfigure(&env, "errors = false", "errors = true");
+    reconfigure(&env, SESSION_ONLY, SLACK_ONLY);
+    let not_chosen = status_read(&env, &mut session);
+    reconfigure(&env, SLACK_ONLY, SESSION_ONLY);
+    bring_origin_back(&env);
+    run_until(&mut d, 60, |_| {}, |_| github_error(&env, "cleared"));
+    let cleared = status_read(&env, &mut session);
+    session.close();
+
+    assert_eq!(before_any_tick, shown(&[]));
+    assert_eq!(
+        going_on,
+        shown(&["Oven Spring: 1 error going on: can't reach GitHub"])
+    );
+    assert_eq!(
+        on_the_page,
+        ["can't reach GitHub"],
+        "the events page's Errors now"
+    );
+    assert_eq!(
+        without_events, going_on,
+        "a status read does not read events.jsonl"
+    );
+    assert_eq!(notices_off, shown(&[]));
+    assert_eq!(not_chosen, shown(&[]));
+    assert_eq!(
+        cleared,
+        shown(&[]),
+        "read right after the tick that cleared it"
+    );
+}
+
+/// Test 20. AC-094, AC-102, AC-103 (design AC "Every part within what the CLI shows" first two
+/// bullets; Integration Verification Point 3a; Selected Design 2).
+#[test]
+fn every_part_fits_within_the_96_columns_and_two_rows_both_clis_show() {
+    // A self-pause for Claude Code's failure with `message`, two decisions waiting, and the
+    // status read after it.
+    let read = |message: &str| {
+        let env = Env::new();
+        let (mut d, _, _) = pausable(
+            &env,
+            ON,
+            &json!({"requirements": [{"fail": "fatal", "message": message}, {"hang": true}]}),
+        );
+        let _daemon = hold_daemon_lock(&env.state());
+        let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+        d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+            .unwrap();
+        run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+        let store = store(&env.state());
+        pending_design(&store, "d1", "ACME-1");
+        pending_design(&store, "d2", "ACME-2");
+        let read = status_read(&env, &mut session);
+        session.close();
+        read
+    };
+
+    let representative = read("usage limit reached");
+    let long = read(&format!("usage\nlimit {}", "z".repeat(290)));
+
+    let (resource, command) = &representative;
+    assert_eq!(*resource, json!(command.trim_end_matches('\n')));
+    let rows: Vec<&str> = command.lines().collect();
+    assert_eq!(
+        rows,
+        [
+            "Oven Spring: paused (resume it here) · 2 requests wait for you · 1 error going on: Claude Code …",
+            "Paused because the agent on ACME-123 (requirements) stopped with an error: usage limit reached",
+        ]
+    );
+    for row in &rows {
+        assert!(row.chars().count() <= 96, "{row}");
+        assert!(!row.chars().any(char::is_control), "{row:?}");
+    }
+    let within = |row: &str, part: &str| {
+        let shown: String = row.chars().take(96).collect();
+        assert!(shown.contains(part), "{part} within 96 characters of {row}");
+    };
+    for part in [
+        "paused (resume it here)",
+        "2 requests wait for you",
+        "1 error going on",
+    ] {
+        within(rows[0], part);
+    }
+    within(
+        rows[1],
+        "the agent on ACME-123 (requirements) stopped with an error: usage limit reached",
+    );
+
+    assert_eq!(
+        long,
+        shown(&[
+            rows[0],
+            "Paused because the agent on ACME-123 (requirements) stopped with an error: usage limit zzzzzzzz…",
+        ])
+    );
+}
+
+/// Test 21. Design AC "Every part within what the CLI shows" third bullet; Selected Design 4
+/// (Integration Verification Point 3b).
+#[test]
+fn an_unreadable_errors_record_still_shows_the_pause_and_the_waits() {
+    let env = Env::new();
+    let (mut d, _, _) = pausable(&env, ON, &json!({}));
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+    applied(&mut session, &mut d, "pause", &json!({"reason": "lunch"}));
+    pending_design(&store(&env.state()), "d1", "ACME-1");
+    let record = env.state().join("errors-now.json");
+    assert!(record.is_file(), "the tick wrote the record");
+
+    let read = unreadable_while(&record, || status_read(&env, &mut session));
+    session.close();
+
+    assert_eq!(
+        read,
+        shown(&[
+            "Oven Spring: paused (resume it here) · 1 request waits for you",
+            "Paused because lunch",
+        ])
     );
 }

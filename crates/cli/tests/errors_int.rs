@@ -778,7 +778,7 @@ fn an_agent_cli_error_pauses_once_and_its_m08_slack_refused_is_not_posted_after_
     assert!(d.halt_file().exists(), "the pause holds across the restart");
     assert_eq!(m08s(&slack), Vec::<Value>::new());
 
-    d.resume().unwrap();
+    d.resume(None).unwrap();
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "cleared") == 1);
     assert_eq!(notices(&slack, &key), ["cleared"]);
     assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
@@ -887,7 +887,7 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_error_notices_are
     let (key, _) = cli_start(&env);
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
 
-    d.resume().unwrap();
+    d.resume(None).unwrap();
     run_until(&mut d, 30, |_| {}, |_| cleared(&env, &key) == 1);
     for _ in 0..3 {
         d.tick().unwrap();
@@ -985,7 +985,7 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_when_the_daemon_stopped
     assert_eq!(paused[0]["reason"], REASON);
 
     // What the pause held back launches once the owner resumes.
-    d.resume().unwrap();
+    d.resume(None).unwrap();
     run_until(
         &mut d,
         30,
@@ -1049,7 +1049,7 @@ fn an_agent_cli_error_pauses_once_and_stays_open_when_a_launch_of_its_cli_begun_
     );
 
     // A launch of that CLI begun after the failure clears it, once.
-    d.resume().unwrap();
+    d.resume(None).unwrap();
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "cleared") == 1);
     for _ in 0..3 {
         d.tick().unwrap();
@@ -2225,7 +2225,7 @@ fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_
     let (key, _) = cli_start(&env);
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
 
-    d.resume().unwrap();
+    d.resume(None).unwrap();
     run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "cleared") == 1);
 
     let m08 = m08s(&slack);

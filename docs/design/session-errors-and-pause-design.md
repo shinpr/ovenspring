@@ -282,7 +282,7 @@ pause / resume tool
 #### `Daemon::write_errors_now` (crates/daemon/src/errors.rs)
 
 - **Responsibility**: give the session the errors going on without a replay of `events.jsonl`.
-- **Interface**: `pub(crate) fn write_errors_now(&self) -> Result<(), DaemonError>` writes `errors-now.json` (`pub const ERRORS_NOW: &str = "errors-now.json"`) through `Store::write_record`: the names of `self.errors.state.open()` in `ErrorKey` order, `[]` when none. `tick_with_config_reload` calls it once per tick, after `take_session_responses` and before the halt check, through `settle_part("recording the errors going on", r)`. The write is atomic, so a reader sees the previous or the new list. A failed write is reported like any tick part, and the next tick writes again. The file is written whatever the notices setting is; the session applies `config.notices.errors`.
+- **Interface**: `pub(crate) fn write_errors_now(&self) -> Result<(), DaemonError>` writes `errors-now.json` (`pub const ERRORS_NOW: &str = "errors-now.json"`) through `Store::write_record`: the names of `self.errors.state.open()` in `ErrorKey` order, `[]` when none. `tick_with_config_reload` calls it once per tick as the tick's last part, on the paused path (before it returns at the halt check) and on the running path (after `clear_github`), through `settle_part("recording the errors going on", r)`, so the record holds every start and clear the tick recorded, `clear_github`'s and the tracker poll's included, and matches Errors now as of that tick. The write is atomic, so a reader sees the previous or the new list. A failed write is reported like any tick part, and the next tick writes again. The file is written whatever the notices setting is; the session applies `config.notices.errors`.
 
 ### Selected Design
 
@@ -354,7 +354,7 @@ Invariants:
 
 ```yaml
 Contract: errors-now.json
-Writer: the daemon only, once per tick before the halt check, atomically
+Writer: the daemon only, once per tick as its last part (paused or running), atomically
 Type: JSON array of strings, the ErrorKey::name of each key in Errors::open(), in ErrorKey order; [] when none
 Reader: session::status, only while the daemon lock is held and the session is chosen
 Absent or unreadable: no error part

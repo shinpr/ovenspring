@@ -404,6 +404,22 @@ describe('eventSentence', () => {
       line('paused', { reason: 'the agent on ACME-1 (requirements) stopped with an error: x' }),
       'Paused: “the agent on ACME-1 (requirements) stopped with an error: x”.',
     ],
+    [
+      "the owner's pause from the session without words, which never says Slack",
+      line('paused', { reason: 'paused by the owner', via: 'mcp' }),
+      'Paused from your coding agent session.',
+    ],
+    [
+      "the owner's pause from the session with their words",
+      line('paused', { reason: 'lunch', via: 'mcp' }),
+      'Paused from your coding agent session: “lunch”.',
+    ],
+    ["the owner's resume in Slack", line('resumed'), 'Resumed. You sent !resume in Slack.'],
+    [
+      "the owner's resume from the session, which never says Slack",
+      line('resumed', { via: 'mcp' }),
+      'Resumed from your coding agent session.',
+    ],
   ])('words %s', (_, given, expected) => {
     expect(plain(eventSentence(given))).toBe(expected)
   })

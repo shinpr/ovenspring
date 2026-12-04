@@ -971,10 +971,7 @@ const SENTENCE: Record<string, Sentence> = {
     `Reminded you in Slack of ${numberField(f, 'waiting') ?? 'the'} decisions still waiting.`,
   ],
   paused: (f) => paused(f),
-  resumed: (_, line) =>
-    line.issue === null && line.sprint === null
-      ? ['Resumed. You sent ', { code: '!resume' }, ' in Slack.']
-      : ['Goes on: what stopped it was resolved.'],
+  resumed: (f, line) => resumed(f, line),
   command: (f) => ['You sent ', { code: `!${field(f, 'command') ?? ''}` }, ' in Slack.'],
   'ignored-action': ignored,
   'ignored-reply': ignored,
@@ -1124,16 +1121,36 @@ function decision(f: Fields): Part[] {
 /** The reason an owner's `!pause` without words records. */
 const OWNER_PAUSE = 'paused by the owner'
 
-/** A pause: the owner's `!pause` (with their words) when it names who sent it, else its reason. */
+/** Whether the owner did it from their coding agent session, which records `via: "mcp"`. */
+function fromSession(f: Fields): boolean {
+  return field(f, 'via') === 'mcp'
+}
+
+/**
+ * A pause: the owner's, from their coding agent session (`via`) or by `!pause` in Slack (`user`),
+ * with their words; else the factory's own, by its reason.
+ */
 function paused(f: Fields): Part[] {
   const reason = field(f, 'reason')
-  const sent: Part[] = ['Paused. You sent ', { code: '!pause' }, ' in Slack']
-  if (reason === undefined || reason === OWNER_PAUSE) {
-    return [...sent, '.']
+  const byDefault = reason === undefined || reason === OWNER_PAUSE
+  const words: Part[] = byDefault ? ['.'] : [': ', { quote: reason }, '.']
+  if (fromSession(f)) {
+    return ['Paused from your coding agent session', ...words]
   }
-  return field(f, 'user') === undefined
-    ? ['Paused: ', { quote: reason }, '.']
-    : [...sent, ': ', { quote: reason }, '.']
+  return byDefault || field(f, 'user') !== undefined
+    ? ['Paused. You sent ', { code: '!pause' }, ' in Slack', ...words]
+    : ['Paused', ...words]
+}
+
+/** A resume: the owner's, from their coding agent session or by `!resume` in Slack; else the
+ * factory going on by itself once what stopped an issue or sprint was resolved. */
+function resumed(f: Fields, line: EventLine): Part[] {
+  if (fromSession(f)) {
+    return ['Resumed from your coding agent session.']
+  }
+  return line.issue === null && line.sprint === null
+    ? ['Resumed. You sent ', { code: '!resume' }, ' in Slack.']
+    : ['Goes on: what stopped it was resolved.']
 }
 
 function ignored(f: Fields): Part[] {

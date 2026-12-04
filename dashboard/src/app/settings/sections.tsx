@@ -31,6 +31,7 @@ import { type Reasons, SettingRow } from '../../components/SettingRow/SettingRow
 import { NONE_CHOSEN, WaysChoice } from '../../components/WaysChoice/WaysChoice.tsx'
 import { count, WHOLE_NUMBER } from '../../lib/count.ts'
 import { SUB_ISSUE_DEPTH_HINT } from '../../lib/vocabulary.ts'
+import { sessionChosen, WAYS } from '../../lib/ways.ts'
 import {
   type CheckSetup,
   NO_SLACK,
@@ -444,7 +445,7 @@ const SESSION_ANSWERS =
 
 function OwnersRow({ settings, save, slack }: SectionProps & { slack: SlackConfig | undefined }) {
   const [text, setText] = useState('')
-  const session = settings.config.owner.ways.includes('session')
+  const session = sessionChosen(settings.config.owner.ways)
   const summary = (
     <>
       {slack !== undefined && (
@@ -490,14 +491,31 @@ function OwnersRow({ settings, save, slack }: SectionProps & { slack: SlackConfi
   )
 }
 
+/** What error notices do in each way, Slack's first; a choice of both joins its sentences. */
+const NOTICES: Record<Way, { what: string; on: string; off: string }> = {
+  slack: {
+    what: 'A message in Slack when an error starts and when it clears.',
+    on: 'One message when an error starts and one when it clears, however often it repeats in between.',
+    off: 'No messages about errors.',
+  },
+  session: {
+    what: 'Your coding agent session shows each error while it lasts.',
+    on: 'Your coding agent session shows each error while it lasts.',
+    off: 'Your coding agent session shows no errors.',
+  },
+}
+
 function ErrorNoticesRow({ settings, save }: SectionProps) {
   const saved = settings.config.notices.errors
   const [errors, setErrors] = useState(saved)
+  const chosen = WAYS.filter((way) => settings.config.owner.ways.includes(way))
+  const text = (which: 'what' | 'on' | 'off'): string =>
+    chosen.map((way) => NOTICES[way][which]).join(' ')
   return (
     <SettingRow
       name="Error notices"
       applies="Applies at once."
-      what="A message in Slack when an error starts and when it clears."
+      what={text('what')}
       summary={
         saved ? (
           <b>On</b>
@@ -522,12 +540,12 @@ function ErrorNoticesRow({ settings, save }: SectionProps) {
                   <b>On</b> (default)
                 </>
               ),
-              hint: 'One message when an error starts and one when it clears, however often it repeats in between.',
+              hint: text('on'),
             },
             {
               value: 'off',
               label: <b>Off</b>,
-              hint: 'No messages about errors. The Events page still shows every error.',
+              hint: `${text('off')} The Events page still shows every error.`,
             },
           ]}
           onChange={(value) => setErrors(value === 'on')}
@@ -750,7 +768,7 @@ export function Connections(props: SectionProps) {
       <TrackerRow {...props} />
       <WaysRow {...props} />
       {slack !== undefined && <SlackRow {...props} slack={slack} />}
-      {slack !== undefined && <ErrorNoticesRow {...props} />}
+      <ErrorNoticesRow {...props} />
       <OwnersRow {...props} slack={slack} />
     </>
   )
