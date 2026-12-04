@@ -186,7 +186,7 @@ An owner must connect Slack even when they want to talk with the factory only th
 | crates/daemon/src/prerequisites.rs:check_prerequisites | Slack reported missing / factory partly on hold | transform | The Slack branches (not connected, trouble) run only while Slack is chosen. The tracker and GitHub branches are unchanged | crates/daemon/src/prerequisites.rs:77-93; crates/daemon/src/overview.rs:372-376; dashboard/src/components/FactoryStatus/FactoryStatus.tsx:59-92,239-240 |
 | crates/daemon/src/owner.rs:tell_owner | Messages that reach only Slack (non-decision notices) | transform | Preparation, ReadyToMerge, WaitingForIssues, Paused and error notices are posted only while Slack is chosen. Without Slack: no post, no `channel-error`, and `tell_owner` records no `told` event, because nothing was told. The ready pull request still reaches the session through `overview::waits`, and the agreements pull request through `session::requests` (Session requests). Bringing the other notices to a session-only owner is out of scope (owner's answers `GH-140-spec-109`, `GH-140-spec-112`) | crates/daemon/src/owner.rs:760-775,781-830,1418-1446; crates/daemon/src/sprint.rs:331-355; crates/daemon/src/errors.rs:598-683; crates/daemon/src/issues.rs:1217-1219 |
 | crates/cli/src/session_cmd.rs:open | Session gate | transform | Both gates read `config.chooses(Way::Session)`. The OFF text names the new setting. NO_FORM names Slack only while Slack is chosen | crates/cli/src/session_cmd.rs:85-97,39; crates/daemon/src/session.rs:20-21,306-313; crates/cli/tests/owner_session_int.rs:439,1958 |
-| crates/server/src/setup.rs:SetupRequest | Setup Connect contract (API + UI) | transform | `SetupRequest` gains `ways`, and `slack` becomes `SlackSetup \| null`, present exactly when Slack is chosen. The Slack check runs and tokens are written only then. `SetupState` gains `ways` for Set the goal and Run the product. `slackManifest` is still always sent, because the dashboard shows it once Slack is checked | crates/server/src/setup.rs:25-53,381-418,524-575; dashboard/src/app/setup/ConnectView.tsx:55-56,71-77,345-382,440-466,598-633; dashboard/e2e/setup.fixture.e2e.test.ts:33-46; docs/ui-spec/oven-spring-ui-spec.md:537-561 |
+| crates/server/src/setup.rs:SetupRequest | Setup Connect contract (API + UI) | transform | `SetupRequest` gains `ways`, and `slack` becomes `SlackSetup \| null`, present exactly when Slack is chosen. The Slack check runs and tokens are written only then. `SetupState` gains `ways` for Set the goal and Run the product. The Slack manifests are always sent, because the dashboard shows the one for the place drafted once Slack is checked (`slackManifests {channel, directMessage}` in place of `slackManifest`; `docs/design/slack-direct-message-design.md`, Data Contracts, GET /setup) | crates/server/src/setup.rs:25-53,381-418,524-575; dashboard/src/app/setup/ConnectView.tsx:55-56,71-77,345-382,440-466,598-633; dashboard/e2e/setup.fixture.e2e.test.ts:33-46; docs/ui-spec/oven-spring-ui-spec.md:537-561 |
 | dashboard/src/app/settings/sections.tsx:Connections | Settings presentation (AC-098, AC-100) | transform | The OwnerSession section and row are replaced by the `ways` section and WaysRow. The Slack row shows only while Slack is chosen. The Error notices row shows for every choice, with texts by way (`docs/design/session-errors-and-pause-design.md`, Main Components, Error notices row). OwnersRow follows UI Spec OwnersRow. The e2e row assertion and the `OwnerSession` story are updated to the new rows | dashboard/src/app/settings/sections.tsx:255-338,340-378,383-427,429-466,468-479; crates/server/src/settings.rs:369-385,403-405; dashboard/e2e/events.fixture.e2e.test.ts:320-333; docs/ui-spec/oven-spring-ui-spec.md:424,449-465 |
 | dashboard Slack-specific copy | User-facing text that assumes Slack | transform | Each line follows the UI Spec's wording by ways, through `lib/ways.ts`. The Paused panel and RunView drop the resume line without Slack (resume stays Slack's, factory-recovery PRD out of scope). GUIDE describes the choice | dashboard/src/components/FactoryStatus/FactoryStatus.tsx:53-56,108-122,222-238,262-311; dashboard/src/components/Glance/Glance.tsx:66-82; dashboard/src/app/issue/IssueView.tsx:138-144; dashboard/src/app/setup/GoalStepView.tsx:34-35; dashboard/src/app/setup/RunView.tsx:120-136; dashboard/src/app/settings/sections.tsx:684,705,714; dashboard/src/app/merging.ts:13; dashboard/src/components/RoleEditor/RoleEditor.tsx:12; docs/GUIDE.md:45-97,101-102,138,219,263,272-275 |
 | crates/daemon/src/errors.rs:deliver_error_notices | Error notices for session-only owner | transform | Whether a notice is due is decided where today's `off` is: when the start or clear line is written (`failed`, `succeeded`, `notice_state`). While Slack is not chosen the line carries `"notice": "not-due"`, CLI-pause starts and notices switched off included, and is never queued. A notice queued before Slack was removed is settled by the drain with outcome `not-due`, unattempted. `NoticeState` gains `NotDue`, and EventLine shows no told line for it. The channel comparison becomes `Option` equality on the chosen Slack channel | crates/daemon/src/errors.rs:186-190,221-300,458-529,598-612; crates/daemon/src/events.rs:147-156,579-589; crates/daemon/src/lib.rs:307,367 |
@@ -298,14 +298,14 @@ Dashboard: overview.ways / setup.ways / config.owner.ways ─► lib/ways.ts ─
 #### Settings ways section (`crates/server/src/settings.rs`)
 
 - **Responsibility**: changing the choice. A newly added Slack is applied, checked and held pending like the Slack section.
-- **Interface**: `SettingsSection::Ways` (`"ways"`), body `WaysSection` (Data Contracts). When Slack is not in the saved ways and is in the request, it applies `WaysSection.slack` as `SettingsSection::Slack` applies its body: it creates `[slack]` when absent, keeps held tokens for empty token fields, runs the Slack check, and uses `PendingConnection::Slack`. A refusal of that check is filed under the field of the value it names (`SlackRefusal.part`: `BotToken` → `bot_token`, `AppToken` → `app_token`, `Channel` → `slack.channel`, `Member` → `slack.owners`), so WaysRow can open that field. In every other case `slack` must be null, only `owner.ways` changes, and no connection is checked. The `slack` section keeps filing its refusal under `"slack"`, since its editor is unchanged (UI Spec Connections).
+- **Interface**: `SettingsSection::Ways` (`"ways"`), body `WaysSection` (Data Contracts). When Slack is not in the saved ways and is in the request, it applies `WaysSection.slack` as `SettingsSection::Slack` applies its body: it creates `[slack]` when absent, keeps held tokens for empty token fields, runs the Slack check, and uses `PendingConnection::Slack`. A refusal of that check is filed under the field of the value it names, by the drafted place, as the Settings `ways` column of `docs/design/slack-direct-message-design.md`, Server setup and Settings, Refusal keys, says (`BotToken` and `ChannelScopes` → `bot_token`, `AppToken` → `app_token`, `Channel` → `slack.channel`, `Member` and `DirectMessage` → `slack.owners`), so WaysRow can open that field. In every other case `slack` must be null, only `owner.ways` changes, and no connection is checked. The `slack` section files its refusals by the Settings `slack` column of the same table: under `"slack"` as before, except `ChannelScopes` under `bot_token`, `AppToken` under `app_token`, and, with a direct message, `Member` and `DirectMessage` under `slack.owners`.
 - **Slack check** (`Slack::check_setup`, `SetupChecks::slack`): each failing step names the value it tested: `auth.test` → `BotToken`, `conversations.history` → `Channel`, `users.info` → `Member`, `apps.connections.open` (its transport failure included) → `AppToken`. The `why` texts are today's.
 - **Dependencies**: Config, `check_connection`, `save_pair`.
 
 #### Daemon Slack gate (`crates/daemon/src/*`, `crates/cli/src/daemon_cmd.rs`)
 
 - **Responsibility**: no Slack activity while Slack is not chosen. Today's behavior while it is chosen.
-- **Interface**: `connection_inputs` builds `slack: Option<SlackConnection>` from `chosen_slack()`. `services_for` builds `Services.channel: Option<Arc<dyn Channel>>`: `None` for `slack: None`, whatever the pending marker says, since a channel the owner did not choose is never used and the marker only guards which Slack pair to use; else, while a Slack save is pending (`pending.slack()`, including the `PendingConnections::all()` read-failure fallback), the previous services' channel is kept as today, `None` included; else `channel_for` as today (`Unconnected` without tokens). The `slack: None` branch comes first because a Ways save that removes Slack writes only the configuration (no `save_pair`), so a marker left by an interrupted Slack save survives it; the marker stays as it is and is cleared by the next Slack save, as today. The previous services' secrets stay in the mask set while the marker is set, as today. The channel target (`Daemon.services_channel`) follows the same order: `None` for `slack: None`. `Daemon.services_channel: Option<String>`. The one fact "Slack is not chosen" is `services.channel == None` inside the daemon; no call site reads the configuration for it. On `None`:
+- **Interface**: `connection_inputs` builds `slack: Option<SlackConnection>` from `chosen_slack()`. `services_for` builds `Services.channel: Option<Arc<dyn Channel>>`: `None` for `slack: None`, whatever the pending marker says, since a channel the owner did not choose is never used and the marker only guards which Slack pair to use; else, while a Slack save is pending (`pending.slack()`, including the `PendingConnections::all()` read-failure fallback), the previous services' channel is kept only when its target equals the configured Slack place, and otherwise, with or without a previous channel, `Unconnected` with target `None` is built, so nothing is posted in a place the configuration has left (`docs/design/slack-direct-message-design.md`, Daemon services, which owns this pending rule); else `channel_for` as today (`Unconnected` without tokens). The `slack: None` branch comes first because a Ways save that removes Slack writes only the configuration (no `save_pair`), so a marker left by an interrupted Slack save survives it; the marker stays as it is and is cleared by the next Slack save, as today. The previous services' secrets stay in the mask set while the marker is set, as today. The channel target (`Daemon.services_channel`) follows the same order: `None` for `slack: None`, and `None` for a pending save to another place. `Daemon.services_channel: Option<Place>`. The one fact "Slack is not chosen" is `services.channel == None` inside the daemon; no call site reads the configuration for it. A pending save to another place is `services.channel == Some(Unconnected)` with no place in force (`Daemon::place_in_force` is `None`): Slack is chosen and its services wait for the new place. On `None`:
   - `send_decision` / `deliver_waits`: the decision stays `Unsent`, with no event. `decide` still saves it, so `waits` lists it.
   - `post_ready_notice`: after `ready_since` is set, nothing is posted or recorded.
   - `tell_owner`: no post and no `told` event.
@@ -396,14 +396,15 @@ Input:
   Shape (new): |
     [owner]
     ways = ["slack", "session"]   # one or both; written in this order
-    [slack]                       # present when Slack is or was chosen
+    [slack]                       # present when Slack is or was chosen; its keys: docs/design/slack-direct-message-design.md, Data Contracts, Configuration file
+    place = "channel"             # absent = "channel"
     channel = "C0123456789"
     owners = ["U0123456789"]
   Preconditions: a file with [owner] has no [owner_session] (unknown key → parse error, as today for any unknown key)
   Validation (check_shape):
     - owner.ways empty → Invalid key "owner.ways", "Choose Slack, your coding agent session, or both."
     - Slack chosen, [slack] absent → Invalid key "slack.channel", "Enter the Slack channel ID."
-    - Slack chosen → today's slack.channel / slack.owners rules
+    - Slack chosen → the slack.channel / slack.owners rules by slack.place (docs/design/slack-direct-message-design.md, Main Components, Config)
     - Slack not chosen → [slack], when present, is not validated
 Output:
   Type: Config with owner.ways and slack: Option<SlackConfig>
@@ -418,7 +419,7 @@ Invariants:
 ```yaml
 Contract: SetupRequest (camelCase, deny_unknown_fields)
 Input:
-  Type: { cli, tracker, repo, github, ways: Way[], slack: SlackSetup | null }
+  Type: { cli, tracker, repo, github, ways: Way[], slack: SlackSetup | null }   # SlackSetup = { botToken, appToken, place, channel, owner } (docs/design/slack-direct-message-design.md, Data Contracts, PUT /setup)
   Preconditions: ways non-empty; slack non-null exactly when ways contains "slack"
   Validation: ways empty → Invalid {"owner.ways": "Choose Slack, your coding agent session, or both."} (from check_shape);
               slack null while "slack" chosen → Invalid {"slack": "Enter the Slack details."};
@@ -426,7 +427,7 @@ Input:
 Output:
   Type: SetupState
   Guarantees: Slack check run and Slack tokens written only when slack is non-null
-  On Error: SetupRefused::Invalid (keys as above, or the check's section name) — nothing written
+  On Error: SetupRefused::Invalid (keys as above, or the check's section name; for the Slack check, `bot_token` for ChannelScopes, otherwise `slack`, as docs/design/slack-direct-message-design.md, Refusal keys, says) — nothing written
 ```
 
 #### PUT settings section `ways` (`WaysSection`)
@@ -434,7 +435,7 @@ Output:
 ```yaml
 Contract: WaysSection (camelCase, deny_unknown_fields)
 Input:
-  Type: { ways: Way[], slack: SlackSection | null }   # SlackSection = { channel, owners, botToken?, appToken? } as today
+  Type: { ways: Way[], slack: SlackSection | null }   # SlackSection = { place, channel, owners, botToken?, appToken? }, the one shape the slack section takes too (docs/design/slack-direct-message-design.md, Data Contracts, PUT settings section slack)
   Preconditions: slack non-null exactly when "slack" is in ways and not in the saved ways
   Validation: as setup for ways and slack presence; then check_shape; then the Slack check when slack non-null
 Output:
@@ -442,9 +443,9 @@ Output:
   Guarantees: without slack, only owner.ways changes and no connection is checked; with slack, [slack] and tokens are applied, checked, and saved through save_pair(PendingConnection::Slack)
   On Error: Refusal::Invalid (HTTP 400 {"errors": {...}}) — nothing saved, keyed:
     - "owner.ways": no way chosen
-    - "bot_token" / "app_token": token missing ("Enter the bot token.") or refused by the check (SlackRefusal.part BotToken / AppToken)
+    - "bot_token" / "app_token": token missing ("Enter the bot token.") or refused by the check (SlackRefusal.part BotToken or ChannelScopes / AppToken)
     - "slack.channel": invalid (check_shape) or refused by the check (part Channel)
-    - "slack.owners": invalid (check_shape) or refused by the check (part Member, e.g. "Slack has no member U0… (user_not_found).")
+    - "slack.owners": invalid (check_shape) or refused by the check (part Member, e.g. "Slack has no member U0… (user_not_found).", or, with a direct message, part DirectMessage)
     - "slack": slack present or absent against the rule above
 Invariants:
   - Removing Slack leaves [slack], Slack tokens and [notices] as they were
@@ -534,7 +535,7 @@ System Invariants:
 | UI Action | API Endpoint | Request | Response | Error Contract |
 |-----------|-------------|---------|----------|----------------|
 | Connect Continue | `PUT /setup` | `SetupRequest` with `ways`, `slack` or null | `SetupState` | Invalid map keyed by `owner.ways`, `slack`, field keys, check sections → missing list |
-| Slack check while typing (Connect, WaysRow without connection) | `POST /setup/check` `{section: "slack", …}` (unchanged) | as today | `SetupFound` | as today |
+| Slack check while typing (Connect, WaysRow without connection) | `POST /setup/check` `{section: "slack", …}` with `place` (`docs/design/slack-direct-message-design.md`, Data Contracts, POST /setup/check) | the block with `place` and a nullable channel | `SetupFound` | `errors.slack` on the ✗ line; `errors.bot_token` under the bot token field |
 | WaysRow Save / Check and save | `PUT /settings/ways` | `WaysSection` | saved settings; the page shows the rows from `config.owner.ways` of the response | Invalid map → field or buttons by key (UI Error State Design) |
 
 ### Error Handling
