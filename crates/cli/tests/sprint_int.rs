@@ -1628,70 +1628,6 @@ fn a_start_check_the_daemon_stopped_during_runs_again_on_the_next_start() {
     );
 }
 
-// =============================================================================================
-// GH-148: the working agreements and knowledge kept only on this machine
-// =============================================================================================
-//
-// Test skeleton (GH-148). Governing design: `docs/design/agreements-on-this-machine-design.md`
-// (Acceptance Criteria; Test Boundaries, Integration Verification Points; Verification Strategy,
-// Early Verification Point and Output Comparison). PRD: `docs/prd/sprint-management-prd.md`
-// AC-105, AC-042, AC-070, AC-041, AC-015; `docs/prd/owner-decisions-in-slack-prd.md` AC-068.
-//
-// Each test below is added, with its imports, setup and assertions, in the earliest task where
-// its boundary runs (design, Technical Dependencies and Implementation Order): test 1 after
-// item 3 (it is the Early Verification Point; if the next launch's copy does not hold what the
-// apply wrote, the work returns to Selected Design item 2 before the switch rule and the UI);
-// tests 2-5 after item 4. Those not yet runnable stay as comments.
-//
-// Harness contract for every test here (design, Test Boundaries, Mock Boundary Decisions):
-// - Real: `.ovenspring/config.toml` read through `Config` (the setting is written there with
-//   `env.configure`, `[agreements]\nin_repository = false\n`, and a switch mid-run is a rewrite
-//   followed by `Daemon::tick`, which reloads it before the halt check, also while paused), the
-//   store and its
-//   isolated directory (`ovenspring_store::isolated_of(&env.state())`, or `Store::agreements()` /
-//   `Store::knowledge()` once they exist), git and `env.origin`, `Daemon::tick`, `events.jsonl`,
-//   `sprint.json` / `sprints/<id>.json`, and the launch directories under `<state>/launches/`.
-// - Substitutes only outside the claimed boundary: GitHub = `FakeGitHub` (its `calls()` show
-//   every open, push-driven check read and merge), the owner = `RecordingChannel` with the
-//   `owner(.., approve)` helper (or the Slack stub only where a test needs Slack's pause command),
-//   the tracker = `RecordingTracker`, agents = the scripted `fake-agent` whose records carry each
-//   launch's prompt (`env.records()`).
-// - Do not write `<isolated>/agreements` or `<isolated>/knowledge` from the test after the sprint
-//   starts, and do not call `apply_agreements` / `poll_agreements_pr` directly: the proof is that
-//   the daemon's close of the sprint wrote them and later launches read them. Seeding a file
-//   before the daemon starts is allowed (test 1, `lead.md`).
-// - "No owner wait" below means all of: `sprint.agreements_pr` and `.agreements_url` are None,
-//   no `agreements-pr` event, no channel reply containing "working agreements and knowledge" with
-//   a `/pull/` address, and `ovenspring_daemon::overview::of_repo(d.store(), &env.repo)` has
-//   `agreements == None` and no `merge-on-github` decision.
-//
-// Existing proof kept, passing unchanged (design, Verification Strategy): the repository-mode
-// tests in this file at `owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agreements_pr_merged`,
-// `the_agreements_reply_asks_the_owner_to_approve_only_when_github_requires_it`,
-// `an_agreements_file_the_review_leaves_empty_is_deleted`,
-// `a_sprint_ending_without_an_agreements_pull_request_reports_no_cleanup_error`,
-// `agreements_and_knowledge_are_read_and_written_in_the_folders_the_owner_set`,
-// `an_agreements_pull_request_that_failed_to_open_is_opened_on_a_later_poll` and
-// `a_failed_check_on_the_agreements_reaches_the_lead_and_the_next_sprint_starts_once_resolved`;
-// `crates/agents/tests/agreements.rs` `agreements_come_from_their_folder_on_the_base_branch_not_the_working_tree`;
-// `crates/cli/tests/base_bring_in_int.rs` 625-790; `crates/cli/tests/merge_gate_int.rs` 284.
-// Together they prove "While the setting is on, ... exactly as today" (design AC, Kept in the
-// repository); no new test repeats it.
-//
-// Companion skeletons for this feature in the same lane: `crates/cli/tests/launch_int.rs`
-// (GH-148 section: a resumed work turn after the switch) and `crates/cli/tests/dashboard_int.rs`
-// (GH-148 note above `what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from_settings`).
-//
-// Proof owned elsewhere (unit tests beside the code, design Test Boundaries; not repeated here
-// beyond the one representative case each test names): `Config` default and a file without the
-// key (config.rs); `Kept::Machine` reading (absent file gives None), the absolute Context lines,
-// the heading wording, and `continuation` per variant (prompt.rs, `crates/agents/tests/agreements.rs`);
-// `AgreementsDropped` from applying-agreements ends the sprint, `review_applies` for each
-// `review_place` and setting, a `sprint.json` without `review_place` loading as `repository`
-// (core sprint.rs); `merge_agreements`, the overview `agreements` link and `session::requests`
-// per `review_place` and setting (overview.rs, session.rs); vocabulary sentences
-// (`vocabulary.test.ts`).
-//
 /// The `- Knowledge:` folder a prompt names.
 fn knowledge_in(prompt: &str) -> std::path::PathBuf {
     let line = prompt
@@ -1899,8 +1835,7 @@ fn a_sprint_closed_while_kept_only_on_this_machine_applies_its_review_there_and_
             .iter()
             .any(|e| e["event"] == "agreements-applied" && e["sprint"] == ended.as_str())
     );
-    // The next sprint's launch reads the review through its own copy, which it holds while it
-    // runs; the ended review's copy went with its launch.
+    // The next sprint's launch reads the review through its own copy.
     assert!(plans[1].contains("- Run migrations in the e2e lane."));
     assert!(!plans[1].contains(seeded.trim_end()));
     let own = launch_dir_of(&env, &records_of(&env, "sprint-plan")[1]);
@@ -1919,13 +1854,6 @@ fn a_sprint_closed_while_kept_only_on_this_machine_applies_its_review_there_and_
         review(true)["output"]["agreements"][0]["content"]
     );
     assert!(!own.join("agreements/lead.md").exists());
-    let review_record = &records_of(&env, "sprint-review")[0];
-    let review_copy = knowledge_in(review_record["prompt"].as_str().unwrap());
-    assert_eq!(
-        review_copy,
-        launch_dir_of(&env, review_record).join("knowledge")
-    );
-    assert!(!review_copy.exists());
     d.stop_launches();
 }
 
@@ -2311,5 +2239,154 @@ fn a_sprint_stopped_on_its_agreements_pull_request_is_released_and_ends_when_the
         gh.calls()
     );
     assert_nothing_kept_on_this_machine(&env);
+    d.stop_launches();
+}
+
+/// A review applied on this machine whose second write fails leaves the approved files as they
+/// were: the first write is not in effect, and once the owner turns keeping the files in the
+/// repository back on before the retry, the dropped review has changed nothing on this machine.
+#[test]
+fn a_failed_apply_on_this_machine_dropped_after_a_switch_leaves_the_approved_files_as_they_were() {
+    let env = Env::new();
+    let seeded = "- Plan the smallest sprint that reaches the purpose.\n";
+    let approved = env.isolated().join("agreements");
+    std::fs::create_dir_all(&approved).unwrap();
+    std::fs::write(approved.join("lead.md"), seeded).unwrap();
+    // A file where the review's knowledge needs a folder: its write fails after the agreements'.
+    let knowledge = env.isolated().join("knowledge");
+    std::fs::create_dir_all(&knowledge).unwrap();
+    std::fs::write(knowledge.join("checkout"), "kept\n").unwrap();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    let mut learned = learned_review();
+    learned["output"]["agreements"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"file": "lead.md", "content": ""}));
+    script.insert("sprint-review".into(), json!([learned]));
+    let (mut d, gh, channel, _) = setup(
+        &env,
+        "[agreements]\nin_repository = false\n",
+        &script,
+        vec![issue("ACME-120", &[])],
+    );
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        event_index(&env, |e| e["event"] == "agreements-error").is_some()
+    });
+    let sprint = d.sprint().unwrap().unwrap();
+    assert!(!approved.join("common.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(approved.join("lead.md")).unwrap(),
+        seeded
+    );
+
+    keep_in_repository(&env, true);
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| ended_sprint(&env).as_deref() == Some(sprint.id.as_str()),
+    );
+
+    let dropped = after_the_switch(&env, true, |e| e["event"] == "agreements-dropped");
+    assert_eq!(env.events()[dropped]["sprint"], sprint.id.as_str());
+    let mut kept: Vec<_> = std::fs::read_dir(&approved)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, ["lead.md"]);
+    assert_eq!(
+        std::fs::read_to_string(approved.join("lead.md")).unwrap(),
+        seeded
+    );
+    assert_eq!(
+        std::fs::read_to_string(knowledge.join("checkout")).unwrap(),
+        "kept\n"
+    );
+    assert_no_agreements_pull_request(&env, &gh);
+    d.stop_launches();
+}
+
+/// An agreements check that fails to launch while the files are kept only on this machine read
+/// nothing there: once the owner switches back to the repository, the check launched there
+/// checks the review prepared there, and closing the sprint opens its pull request.
+#[test]
+fn an_agreements_check_that_failed_to_launch_on_this_machine_leaves_the_review_to_apply_after_switching_back()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let knowledge = env.isolated().join("knowledge");
+    std::fs::create_dir_all(&knowledge).unwrap();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    let mut waiting = review(true);
+    waiting["wait"] = json!(true);
+    script.insert("sprint-review".into(), json!([waiting]));
+    let (mut d, _gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
+    run_until(
+        &mut d,
+        60,
+        approve_all_but_the_review(channel.clone()),
+        |_| !records_of(&env, "sprint-review").is_empty(),
+    );
+    let sprint = d.sprint().unwrap().unwrap();
+
+    // The check launches on this machine, where copying the knowledge fails.
+    keep_in_repository(&env, false);
+    d.tick().unwrap();
+    std::fs::set_permissions(&knowledge, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::write(
+        env.fake_bin
+            .parent()
+            .unwrap()
+            .join("release-none-sprint-review"),
+        "",
+    )
+    .unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| {
+            event_index(&env, |e| {
+                e["event"] == "operation-failed"
+                    && e.to_string().contains(&knowledge.display().to_string())
+            })
+            .is_some()
+        },
+    );
+    std::fs::set_permissions(&knowledge, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(records_of(&env, "agreements-check").len(), 0);
+    let failed: ovenspring_core::sprint::SprintState =
+        d.store().read_record("sprint.json").unwrap().unwrap();
+    assert_eq!(
+        failed.review_place,
+        ovenspring_core::sprint::ReviewPlace::Repository
+    );
+
+    keep_in_repository(&env, true);
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        event_index(&env, |e| {
+            e["event"] == "agreements-pr" && e["sprint"] == sprint.id.as_str()
+        })
+        .is_some()
+    });
+
+    let checks = records_of(&env, "agreements-check");
+    assert_eq!(checks.len(), 1);
+    assert!(
+        checks[0]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("- Knowledge: `.ovenspring/knowledge` in the worktree")
+    );
+    assert!(
+        !env.events()
+            .iter()
+            .any(|e| e["event"] == "agreements-dropped")
+    );
     d.stop_launches();
 }

@@ -1008,16 +1008,6 @@ fn requirements_item(store: &Store) -> ovenspring_core::item::Item {
     store.read_item(&items[0]).unwrap()
 }
 
-// =============================================================================================
-// GH-148: a resumed work turn reads the working agreements and knowledge from where they are kept
-// =============================================================================================
-//
-// Test skeleton (GH-148). Governing design: `docs/design/agreements-on-this-machine-design.md`
-// (Acceptance Criteria, Kept only on this machine, bullet 2; Test Boundaries, Integration
-// Verification Points, the resumed work turn; Selected Design item 3). PRD:
-// `docs/prd/sprint-management-prd.md` AC-105. The rest of this feature's integration skeletons
-// are in `crates/cli/tests/sprint_int.rs` (GH-148 section).
-//
 /// A work turn resumed after the owner turned keeping the files in the repository off reads the
 /// agreements kept on this machine and is named its own copy of the knowledge, though the session
 /// it continues was prepared with the repository's.

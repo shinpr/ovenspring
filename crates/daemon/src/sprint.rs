@@ -549,14 +549,14 @@ impl Daemon {
 
     /// Records where the sprint review being launched reads the working agreements and knowledge,
     /// so its changes are applied only there.
-    pub(crate) fn record_review_place(&self) -> Result<(), DaemonError> {
+    pub(crate) fn record_review_place(&self) -> Result<Option<ReviewPlace>, DaemonError> {
         self.update_review_place(|_, in_force| in_force)
     }
 
     /// Records that the review's agreements check being launched reads the other place than the
     /// review, when it does: it judges the review's whole-file changes against the files it reads,
     /// so it checks the review in neither place.
-    pub(crate) fn record_check_place(&self) -> Result<(), DaemonError> {
+    pub(crate) fn record_check_place(&self) -> Result<Option<ReviewPlace>, DaemonError> {
         self.update_review_place(|review, in_force| {
             if review == in_force {
                 review
@@ -566,14 +566,26 @@ impl Daemon {
         })
     }
 
+    /// Puts back the review place a launch that did not start replaced, as `record_review_place`
+    /// or `record_check_place` gave it.
+    pub(crate) fn restore_review_place(
+        &self,
+        replaced: Option<ReviewPlace>,
+    ) -> Result<(), DaemonError> {
+        match replaced {
+            Some(place) => self.update_review_place(|_, _| place).map(drop),
+            None => Ok(()),
+        }
+    }
+
     /// Saves the sprint's review place as `place` gives it from the recorded one and the place
-    /// in force.
+    /// in force; gives the recorded one when it changed.
     fn update_review_place(
         &self,
         place: impl FnOnce(ReviewPlace, ReviewPlace) -> ReviewPlace,
-    ) -> Result<(), DaemonError> {
+    ) -> Result<Option<ReviewPlace>, DaemonError> {
         let Some(mut state) = self.sprint()? else {
-            return Ok(());
+            return Ok(None);
         };
         let in_force = if self.config.agreements.in_repository {
             ReviewPlace::Repository
@@ -582,10 +594,11 @@ impl Daemon {
         };
         let place = place(state.review_place, in_force);
         if place == state.review_place {
-            return Ok(());
+            return Ok(None);
         }
-        state.review_place = place;
-        self.save_sprint(&state)
+        let replaced = std::mem::replace(&mut state.review_place, place);
+        self.save_sprint(&state)?;
+        Ok(Some(replaced))
     }
 
     /// Applies the review's agreements and knowledge where the review was prepared and checked:
@@ -602,16 +615,56 @@ impl Daemon {
             return self.drop_agreements(&state);
         }
         if state.review_place == ReviewPlace::Machine {
-            for a in &review.agreements {
-                write_whole(&self.store.agreements().join(a.file.as_str()), &a.content)?;
-            }
-            for k in &review.knowledge {
-                write_whole(&self.store.knowledge().join(&k.file), &k.content)?;
-            }
+            self.apply_on_this_machine(review)?;
             self.event(&json!({"event": "agreements-applied", "sprint": state.id}))?;
             return self.sprint_fact(&SprintFact::AgreementsMerged);
         }
         self.open_agreements_pr(&state, review)
+    }
+
+    /// Writes the review's changes over the approved files kept on this machine as one change:
+    /// each folder is made whole beside them first and then put in their place, so a write that
+    /// fails, and a review dropped after it, leave the approved files as they were.
+    fn apply_on_this_machine(&self, review: &SprintReviewOutput) -> Result<(), DaemonError> {
+        let applying = self.store.isolated().join("applying");
+        remove_dir_if_present(&applying)?;
+        let folders = [
+            (
+                self.store.agreements(),
+                review
+                    .agreements
+                    .iter()
+                    .map(|a| (a.file.as_str(), a.content.as_str()))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                self.store.knowledge(),
+                review
+                    .knowledge
+                    .iter()
+                    .map(|k| (k.file.as_str(), k.content.as_str()))
+                    .collect(),
+            ),
+        ];
+        let mut made = Vec::new();
+        for (approved, changes) in folders {
+            let name = approved.file_name().unwrap_or_default();
+            let next = applying.join("next").join(name);
+            let earlier = applying.join("earlier").join(name);
+            crate::copy_tree(&approved, &next).map_err(StoreError::io(&next))?;
+            for (file, content) in changes {
+                write_whole(&next.join(file), content)?;
+            }
+            made.push((approved, next, earlier));
+        }
+        for (approved, next, earlier) in &made {
+            if approved.exists() {
+                create_parent(earlier)?;
+                fs::rename(approved, earlier).map_err(StoreError::io(approved))?;
+            }
+            fs::rename(next, approved).map_err(StoreError::io(next))?;
+        }
+        remove_dir_if_present(&applying)
     }
 
     /// Leaves the review's changes unapplied in either place and ends the sprint. A pull request
@@ -955,6 +1008,20 @@ impl Daemon {
 }
 
 /// Writes a file the review gives whole, or deletes it when the review leaves it empty.
+fn create_parent(path: &std::path::Path) -> Result<(), DaemonError> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(StoreError::io(dir))?;
+    }
+    Ok(())
+}
+
+fn remove_dir_if_present(dir: &std::path::Path) -> Result<(), DaemonError> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(StoreError::io(dir)(e).into()),
+        _ => Ok(()),
+    }
+}
+
 fn write_whole(path: &std::path::Path, content: &str) -> Result<(), DaemonError> {
     if content.trim().is_empty() {
         if path.exists() {
@@ -962,9 +1029,7 @@ fn write_whole(path: &std::path::Path, content: &str) -> Result<(), DaemonError>
         }
         return Ok(());
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(StoreError::io(dir))?;
-    }
+    create_parent(path)?;
     fs::write(path, content).map_err(StoreError::io(path))?;
     Ok(())
 }

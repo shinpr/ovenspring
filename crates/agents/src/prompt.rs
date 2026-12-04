@@ -60,6 +60,13 @@ pub struct Agreements {
     pub role: Option<String>,
 }
 
+impl Agreements {
+    /// Whether there are no working agreements where they are kept.
+    pub fn none(&self) -> bool {
+        self.common.is_none() && self.role.is_none()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PromptError {
     #[error("the binary holds no factory file {0}")]
@@ -253,7 +260,7 @@ fn push_context(out: &mut String, ctx: &PromptContext<'_>) {
 
 /// The working agreements' section, when there are any where they are kept.
 fn push_agreements(out: &mut String, agreements: &Agreements, kept: &Kept<'_>) {
-    if agreements.common.is_none() && agreements.role.is_none() {
+    if agreements.none() {
         return;
     }
     let source = match kept {
@@ -313,8 +320,9 @@ fn folder(kept: &Kept<'_>, which: Folder) -> String {
 }
 
 /// The next turn of a resumed session: the work turn's item, which the session reads again, and
-/// the working agreements and knowledge where they are kept now, which govern over what the
-/// session read before, so a switch of where they are kept reaches the turn.
+/// the working agreements and knowledge where they are kept now, which replace what the session
+/// read before, so a switch of where they are kept reaches the turn. With no agreements kept there,
+/// the turn is told so: none from earlier in the session apply.
 pub fn continuation(item: &Path, agreements: &Agreements, kept: &Kept<'_>, step: Step) -> String {
     let mut out = format!(
         "# Your work turn\n\nThis session continues with the work. Read your item again: its request, its refs (the owner's answers among them) and its `out` are this turn's. Carry out your item as your step file describes.\n\n- Your item: {}\n",
@@ -323,7 +331,11 @@ pub fn continuation(item: &Path, agreements: &Agreements, kept: &Kept<'_>, step:
     push_folders(&mut out, kept, step);
     out.push('\n');
     push_agreements(&mut out, agreements, kept);
-    out.push_str("The working agreements and knowledge in force for this turn are above; where they differ from earlier in this session, these govern.\n");
+    out.push_str(if agreements.none() {
+        "No working agreements are in force for this turn, so none from earlier in this session apply. The knowledge in force for this turn is above; where it differs from earlier in this session, it governs.\n"
+    } else {
+        "The working agreements and knowledge in force for this turn are above; where they differ from earlier in this session, these govern.\n"
+    });
     out
 }
 
@@ -489,6 +501,7 @@ mod tests {
     }
 
     const GOVERNS: &str = "The working agreements and knowledge in force for this turn are above; where they differ from earlier in this session, these govern.\n";
+    const NONE_IN_FORCE: &str = "No working agreements are in force for this turn, so none from earlier in this session apply. The knowledge in force for this turn is above; where it differs from earlier in this session, it governs.\n";
 
     #[test]
     fn a_resumed_turn_reads_the_agreements_and_knowledge_kept_in_the_repository() {
@@ -534,7 +547,7 @@ mod tests {
 
         assert!(
             without.ends_with(&format!(
-                "- Your item: {}\n- Working agreements: `/s/launches/sprint-review.2/agreements`\n- Knowledge: `/s/launches/sprint-review.2/knowledge`\n\n{GOVERNS}",
+                "- Your item: {}\n- Working agreements: `/s/launches/sprint-review.2/agreements`\n- Knowledge: `/s/launches/sprint-review.2/knowledge`\n\n{NONE_IN_FORCE}",
                 item.display()
             )),
             "{without}"

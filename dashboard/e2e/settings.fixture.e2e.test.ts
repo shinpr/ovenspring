@@ -318,7 +318,7 @@ test.describe('Changes a person reviews matches the binding prototype, with no s
   }
 })
 
-// GH-148: where the working agreements and knowledge are kept. The production bundle runs
+// Where the working agreements and knowledge are kept. The production bundle runs
 // against `serve`; the server's handling is proven in `crates/cli/tests/dashboard_int.rs`.
 
 test('keeping the working agreements and knowledge only on this machine saves that choice with the folders unchanged', async ({
@@ -337,6 +337,7 @@ test('keeping the working agreements and knowledge only on this machine saves th
 
   await page.getByRole('button', { name: `Change ${KEPT}` }).click()
   const form = page.getByRole('form', { name: KEPT })
+  await expect(form.getByRole('radio', { name: /In the repository/ })).toBeChecked()
   await form.getByRole('radio', { name: /Only on this machine/ }).check()
   await form.getByRole('button', { name: 'Save' }).click()
 

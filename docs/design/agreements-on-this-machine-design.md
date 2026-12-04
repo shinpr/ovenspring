@@ -108,7 +108,7 @@ An owner who does not want the factory's working agreements and knowledge in the
 | Existing | `crates/core/src/sprint.rs` | `SprintAction::OpenAgreementsPr` is renamed `ApplyAgreements`. `SprintState` gains `review_place` and `review_applies(in_repository)`. `SprintFact::AgreementsDropped` is added with the same transition as `AgreementsMerged` |
 | Existing | `crates/store/src/lib.rs` | `Store` gains `agreements()` and `knowledge()`: `<isolated>/agreements`, `<isolated>/knowledge` |
 | Existing | `crates/agents/src/prompt.rs` | Agreements are read from where they are kept. The Context lines, the working-agreements heading, and `continuation` depend on the mode |
-| Existing | `crates/daemon/src/lib.rs` | `launch` copies the folders into the launch directory in machine mode, and records the place for a sprint-review or agreements-check launch. `prompt_for` and the resumed branch both pass where the files are kept. `finished` removes the copy |
+| Existing | `crates/daemon/src/lib.rs` | `launch` copies the folders into the launch directory in machine mode, and records the place for a sprint-review or agreements-check launch. `prompt_for` and the resumed branch both pass where the files are kept |
 | Existing | `crates/daemon/src/sprint.rs` | `open_agreements_pr` becomes `apply_agreements`. It and `poll_agreements_pr` apply, follow, or drop through `review_applies` |
 | Existing | `crates/daemon/src/overview.rs` | `merge_agreements` and the overview's `agreements` link show the pull request only when `review_applies` holds; `session::requests` reads `merge_agreements`, so it follows |
 | Existing | `crates/server/src/settings.rs` | `GeneralSection` gains `agreements_in_repository` |
@@ -163,7 +163,7 @@ Direct Impact:
   - crates/core/src/sprint.rs (ApplyAgreements rename, SprintState.review_place and review_applies, SprintFact::AgreementsDropped)
   - crates/store/src/lib.rs (Store::agreements, Store::knowledge under <isolated>)
   - crates/agents/src/prompt.rs (Kept, read_agreements, push_context, heading, continuation)
-  - crates/daemon/src/lib.rs (kept(), launch copy and removal, prompt_for, resumed prompt, review and check place)
+  - crates/daemon/src/lib.rs (kept(), launch copy, prompt_for, resumed prompt, review and check place)
   - crates/daemon/src/sprint.rs (apply_agreements, poll_agreements_pr)
   - crates/daemon/src/overview.rs (merge_agreements and the agreements link gated by review_applies)
   - crates/server/src/settings.rs (GeneralSection.agreements_in_repository)
@@ -211,7 +211,7 @@ launch_dir ─┘                                                               
    launch (resumed) → same copy ; continuation(item, agreements, Kept)
    launch (sprint-review) → also saves sprint.review_place = place in force
    launch (agreements-check) → sets sprint.review_place = mixed when the place in force differs
-   finished         → remove <launch_dir>/{agreements,knowledge}
+   the copy stays with the launch directory, as its log does; no later launch reads it
 
 apply_agreements(review), on Approved and retried by poll:
    review_place == repository and in_repository  → worktree write → commit → push → PR (today)
@@ -234,7 +234,7 @@ merge_agreements / overview agreements link (every read, paused or not):
 | Reading agreements | `prompt::read_agreements` | git show `origin/<base>` | Same, or a file read from `<isolated>/agreements` | `config.agreements.in_repository` | Prompt unit tests for both variants |
 | Naming folders in Context | `prompt::push_context` | "`<path>` in the worktree" | Same, or "`<launch dir copy>`" | Same | Prompt unit test |
 | Resumed work turn | `launch` resume branch, `prompt::continuation` | Item line only | Item line, agreements section and Knowledge line for the place in force | Same | Prompt unit test; `launch_int` resumed launch |
-| Launch copy | `Daemon::launch`, `Daemon::finished` | None | Copy before the process starts; remove when it ends | Same | Whole-sprint test reads the prompt's path |
+| Launch copy | `Daemon::launch` | None | Copy before the process starts | Same | Whole-sprint test reads the prompt's path |
 | Applying the review | `Daemon::apply_agreements`, `poll_agreements_pr` | Branch, commit, push, PR, merge | Same, local write, or drop | `review_applies` | `sprint_int` tests |
 | The owner's wait on the pull request | `overview::merge_agreements`, overview `agreements` | Shown while `agreements_url` is set | Also requires `review_applies` | Same | `overview.rs` and `session.rs` unit tests |
 | Settings | `apply_general`, Agents section | Folder rows | Plus the where-kept row; folder rows only while in the repository | Saved setting | `dashboard_int` save test, Settings fixture E2E, dashboard checks |
@@ -262,14 +262,15 @@ merge_agreements / overview agreements link (every read, paused or not):
 
 #### `Daemon::kept()`, `launch` and `finished` (crates/daemon/src/lib.rs)
 
-- **Responsibility**: derives `Kept` for a launch, stages its copies, records the review's place, and removes the copies.
+- **Responsibility**: derives `Kept` for a launch, stages its copies, and records the review's place.
 - **Interface**:
   - `kept(&self, launch_dir: &Path) -> Kept` reads `config.agreements.in_repository`. `Machine` gets `approved = store.agreements()`, `agreements = <launch_dir>/agreements`, `knowledge = <launch_dir>/knowledge`.
   - In `launch`, after `launch_dir` is made and before the prompt is built: in machine mode, copy every file under `store.agreements()` and `store.knowledge()` into the launch directory's folders, keeping relative paths. An absent source folder gives an empty copy folder. A copy error is the launch's error, handled as any failed launch.
   - Both prompt branches use `kept(&launch_dir)`: `prompt_for` and, when `resume` is set, `continuation`.
   - When the item's step is `Step::SprintReview`, `launch` saves `sprint.review_place` as the place in force (`repository` or `machine`) before starting the process.
+  - A launch whose copy or process start fails read nothing, so the place it saved is put back as it was (`restore_review_place`); only a launch that started leaves its place recorded.
   - When the item's step is `Step::AgreementsCheck` and the place in force differs from `sprint.review_place`, `launch` saves `review_place = mixed` before starting the process. A check launched in the review's place leaves it unchanged.
-  - `finished` removes `<launch_dir>/agreements` and `<launch_dir>/knowledge` when present. A removal error is logged once as an event and changes nothing else.
+  - The copies are not removed when the launch ends. They stay in the launch directory with its log; no later launch reads them, since each launch makes its own, and removing them would have the daemon delete recursively through a directory a launch can change.
 - **Dependencies**: `Store::agreements()`, `Store::knowledge()`.
 
 #### `Daemon::apply_agreements()` (crates/daemon/src/sprint.rs)
@@ -277,7 +278,7 @@ merge_agreements / overview agreements link (every read, paused or not):
 - **Responsibility**: applies the review where it was prepared for, or drops it.
 - **Interface**: replaces `open_agreements_pr`; `poll_agreements_pr` calls it where it called `open_agreements_pr`.
   - First, when `!state.review_applies(config.agreements.in_repository)`: drop (below).
-  - `review_place == machine`: `write_whole` each `review.agreements[i]` to `<isolated>/agreements/<file>` and each `review.knowledge[i]` to `<isolated>/knowledge/<file>`, log `{"event":"agreements-applied","sprint":<id>}`, then `sprint_fact(AgreementsMerged)`.
+  - `review_place == machine`: build each folder whole under `<isolated>/applying/next/` (a copy of the approved folder with `write_whole` of each `review.agreements[i]` or `review.knowledge[i]`), then put each in place of `<isolated>/agreements` and `<isolated>/knowledge` by rename, and log `{"event":"agreements-applied","sprint":<id>}`, then `sprint_fact(AgreementsMerged)`.
   - `review_place == repository`: today's body, unchanged.
 - **Drop**: log `{"event":"agreements-dropped","sprint":<id>,"pr":<agreements_pr or absent>}`, then `sprint_fact(AgreementsDropped)`. It writes, pushes, merges, and closes nothing. An open pull request stays on GitHub as it is, for the owner to merge or close.
 - `poll_agreements_pr` makes the same check first, before its `agreements_pr` None branch, so it holds both for an apply that never opened a pull request and for one that did. When `review_applies` is false it drops instead of applying again, following, pushing, or merging. When `stopped` is also true (the sprint stopped while applying, so its stage is `Exception` or `Asking`), it calls `resume_sprint()` before the drop, as its Merged arm does before `AgreementsMerged`: the stop's `exception` item is archived, its open Recovery, Stopped and Spec decisions are superseded, and `Resume` returns the stage to `ApplyingAgreements`, from which `AgreementsDropped` ends the sprint. Otherwise it is unchanged.
@@ -313,7 +314,7 @@ merge_agreements / overview agreements link (every read, paused or not):
    - The two folder rows render only while the files are kept in the repository; their saved values stay in the config.
 2. **Machine location.**
    - The approved files are `<isolated>/agreements` and `<isolated>/knowledge`, exposed as `Store::agreements()` and `Store::knowledge()`. No launch is given them and the guard denies tool input naming them (Assumed Behaviors, at the guard's documented strength). The factory writes them only in the daemon's apply after the owner closes a sprint.
-   - Each launch reads a copy in its own launch directory, `<launch_dir>/agreements` and `<launch_dir>/knowledge`. Every supported CLI can read its launch directory (Assumed Behaviors). A launch that edits its copy changes only what it reads itself, and the copy is removed when the launch ends.
+   - Each launch reads a copy in its own launch directory, `<launch_dir>/agreements` and `<launch_dir>/knowledge`. Every supported CLI can read its launch directory (Assumed Behaviors). A launch that edits its copy changes only what it reads itself. The copy stays in the launch directory with its log.
 3. **Reading.**
    - Fresh launches: `prompt_for` passes `self.kept(&launch_dir)` to both `read_agreements` and the prompt context.
    - Resumed work turns: `launch` passes the same `Kept` and the agreements read through it to `continuation`. The continuation therefore always names the place in force, in both modes, so a switch between turns governs the next turn.
@@ -342,7 +343,7 @@ merge_agreements / overview agreements link (every read, paused or not):
    - `vocabulary.ts`:
      - `AgreementsMerged`: "The working agreements and knowledge took effect." The fact name stays, because `events.jsonl` stores it.
      - `AgreementsDropped`: "The working agreements and knowledge changes were not applied: where they are kept changed after the review."
-     - `agreements-dropped`: "Left the review's working agreements and knowledge changes unapplied, since where they are kept changed." When `pr` is present, it adds " Pull request #<pr> stays open for you to merge or close."
+     - `agreements-dropped`: "Left the review's working agreements and knowledge changes unapplied, since where they are kept changed." When `pr` is present, it adds " Pull request #<pr> was left as it is on GitHub." The pull request may already have been closed (a close stops the sprint before a switch drops it), so the sentence says only what the daemon did.
      - `agreements-error`: "Applying the working agreements failed: <error>. It is tried again." This replaces the pull-request wording, which the local branch never opens.
 7. **Agent instructions.**
    - `factory/steps/sprint-review.md:3`: "which lets your agreement and knowledge changes merge" becomes "which puts your agreement and knowledge changes into effect".
@@ -360,7 +361,7 @@ Added design surface:
   - **Current evidence**: AC-105, under which the factory keeps them in a place it chooses and writes neither to the repository. AC-070 and the hold of AC-014, under which only the owner-approved review changes them.
   - **Lower-surface insufficiency**: a folder in `<state>` can be written by Claude Code and OpenCode launches, which reach the whole state directory. Worktrees are committed by the factory. The isolated directory is the existing place given to no launch and denied by the guard, where the owner's decisions already sit.
   - **Subtraction result**: without it there is nowhere to keep the files off the repository (AC-105), or a launch's ordinary edit could change what every later launch reads without the owner.
-- **Addition**: the per-launch copy and its removal.
+- **Addition**: the per-launch copy.
   - **Current evidence**: AC-070, under which every launch reads the knowledge, while no launch is given the isolated directory.
   - **Lower-surface insufficiency**: the launch directory is the one place every CLI already reads, including Antigravity, whose workspace holds only the writable folders and its launch directory. A shared readable folder needs a new Antigravity grant and lets one launch's edit reach others.
   - **Subtraction result**: launches could not read the knowledge (AC-070, AC-105).
@@ -420,7 +421,7 @@ Invariants:
 Contract: Daemon::launch in machine mode
 Input: files under <isolated>/agreements and <isolated>/knowledge (either may be absent)
 Output: the same relative paths and bytes under <launch_dir>/agreements and <launch_dir>/knowledge
-Guarantees: made before the process starts, for fresh and resumed launches; removed in finished
+Guarantees: made before the process starts, for fresh and resumed launches; kept with the launch directory afterwards
 On Error: the launch fails as any launch whose preparation fails
 ```
 
@@ -438,6 +439,7 @@ Output:
   On Error: DaemonError returned; agreements-error event on the first call; settle_sprint counts it (Error Handling)
 Invariants:
   - Files the review leaves out are untouched; empty content deletes the file
+  - The approved folders change only by rename once both are built, so a write that fails, and a review dropped after it, leave the approved files as they were. A daemon stopped between the two renames leaves the agreements applied and the knowledge not; the retry builds both again from there
 ```
 
 #### Drop
@@ -621,7 +623,8 @@ N/A. There is no database; the files are plain files under the isolated and stat
 
 | Risk | Impact | Probability | Mitigation |
 |------|--------|-------------|------------|
-| A daemon stopped while a launch runs leaves that launch's copy in its directory | Low (a few small Markdown files; the launch directory itself is kept for its logs) | Low | None needed; the copy is never read again, since every launch makes its own |
+| Each launch's copy stays in its directory | Low (a few small Markdown files; the launch directory itself is kept for its logs) | Certain | None needed; the copy is never read again, since every launch makes its own |
+| A sprint ends while its approved recovery procedure still runs (its review dropped by a switch) | The procedure's result could move the next sprint | Low | A sprint recovery's result moves only the sprint its decision names (`recovery.rs`, `take_recoveries`); for an ended sprint only `recovery-ended` is recorded |
 
 ## References
 

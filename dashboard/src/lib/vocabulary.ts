@@ -1063,7 +1063,7 @@ const SENTENCE: Record<string, Sentence> = {
     return [
       pr === undefined
         ? unapplied
-        : `${unapplied} Pull request #${pr} stays open for you to merge or close.`,
+        : `${unapplied} Pull request #${pr} was left as it is on GitHub.`,
     ]
   },
   'agreements-error': failedWith(

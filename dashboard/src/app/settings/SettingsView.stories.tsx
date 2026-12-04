@@ -114,31 +114,6 @@ function keptOnThisMachine(): Settings {
   }
 }
 
-/** Agents: choosing to keep the working agreements and knowledge only on this machine. */
-export const KeptOnThisMachine: Story = {
-  play: async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement)
-    await userEvent.click(
-      canvas.getByRole('button', {
-        name: 'Change Where the working agreements and knowledge are kept',
-      })
-    )
-    await expect(canvas.getByRole('radio', { name: /In the repository/ })).toBeChecked()
-    await userEvent.click(canvas.getByRole('radio', { name: /Only on this machine/ }))
-    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
-    await expect(args.save).toHaveBeenCalledWith('general', {
-      baseBranch: 'main',
-      mergeBy: 'factory',
-      held: { schema: ['db/migrations/**'] },
-      personReviews: { payments: 'How customers are charged or refunded' },
-      agreementsPath: '.ovenspring/agreements',
-      knowledgePath: '.ovenspring/knowledge',
-      agreementsInRepository: false,
-      githubToken: null,
-    })
-  },
-}
-
 /** Agents, kept only on this machine: no folder rows, and a save keeps the choice and the folders. */
 export const KeptOnThisMachineSaved: Story = {
   args: { settings: keptOnThisMachine() },

@@ -348,9 +348,9 @@ describe('eventSentence', () => {
       "Left the review's working agreements and knowledge changes unapplied, since where they are kept changed.",
     ],
     [
-      'a review dropped with its pull request left open',
+      'a review dropped with its pull request left as it is',
       line('agreements-dropped', { sprint: '20261127-0902', pr: 212 }),
-      "Left the review's working agreements and knowledge changes unapplied, since where they are kept changed. Pull request #212 stays open for you to merge or close.",
+      "Left the review's working agreements and knowledge changes unapplied, since where they are kept changed. Pull request #212 was left as it is on GitHub.",
     ],
     [
       'a failed apply of the working agreements',

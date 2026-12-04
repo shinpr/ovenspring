@@ -50,6 +50,7 @@ use ovenspring_agents::guard::GuardRules;
 use ovenspring_agents::prompt::{self, Agreements, Kept, PromptContext};
 use ovenspring_core::config::{Cli, Config, Role};
 use ovenspring_core::item::{Item, Status};
+use ovenspring_core::sprint::ReviewPlace;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::Channel;
 use ovenspring_integrations::github::GitHub;
@@ -567,25 +568,22 @@ impl Daemon {
     fn record_stopped(&self, item: &str, launch: &Launched) -> Result<(), DaemonError> {
         let (_, outcome) = self.read_end(launch);
         let (usage, cost_usd) = spent(&outcome);
-        self.record_end(records::LaunchEnd {
-            at: jiff::Timestamp::now().to_string(),
-            item: item.to_owned(),
-            ended: true,
-            code: None,
-            attempt: launch.attempt,
-            failure: Some("stopped: the factory ended the launch".into()),
-            error_kind: None,
-            session: outcome.session,
-            usage,
-            model: outcome.model,
-            cost_usd,
-        })
-    }
-
-    /// Records how a launch ended, however it ended, and removes the copies it read.
-    fn record_end(&self, end: records::LaunchEnd) -> Result<(), DaemonError> {
-        self.remove_launch_copies(&end.item, end.attempt)?;
-        records::append_launch(&self.store, &records::LaunchLine::End(end))
+        records::append_launch(
+            &self.store,
+            &records::LaunchLine::End(records::LaunchEnd {
+                at: jiff::Timestamp::now().to_string(),
+                item: item.to_owned(),
+                ended: true,
+                code: None,
+                attempt: launch.attempt,
+                failure: Some("stopped: the factory ended the launch".into()),
+                error_kind: None,
+                session: outcome.session,
+                usage,
+                model: outcome.model,
+                cost_usd,
+            }),
+        )
     }
 
     /// One pass: settle finished launches, turn finished items into facts, take in the owner's
@@ -837,16 +835,13 @@ impl Daemon {
 
     /// The directory a launch's files go in, made when missing.
     fn launch_dir(&self, name: &str, attempt: u32) -> Result<PathBuf, DaemonError> {
-        let dir = self.launch_dir_path(name, attempt);
-        fs::create_dir_all(&dir).map_err(StoreError::io(&dir))?;
-        Ok(dir)
-    }
-
-    fn launch_dir_path(&self, name: &str, attempt: u32) -> PathBuf {
-        self.store
+        let dir = self
+            .store
             .root()
             .join("launches")
-            .join(format!("{name}.{attempt}"))
+            .join(format!("{name}.{attempt}"));
+        fs::create_dir_all(&dir).map_err(StoreError::io(&dir))?;
+        Ok(dir)
     }
 
     /// Where the launch in `launch_dir` finds the working agreements and knowledge. Kept only on
@@ -867,17 +862,23 @@ impl Daemon {
         }
     }
 
-    /// Readies what a `step` launch in `launch_dir` reads where the files are kept: a sprint
-    /// review or its agreements check records the place it reads, so the review's changes are
-    /// applied only where both read; kept only on this machine, the approved files are copied
-    /// into the launch's own folders, so an edit a launch makes reaches only what it reads itself.
-    /// A folder not there yet gives an empty copy.
-    fn stage_kept(&self, step: Step, launch_dir: &Path) -> Result<(), DaemonError> {
+    /// Records the place a sprint review or its agreements check being launched reads, so the
+    /// review's changes are applied only where both read. Gives the place it replaced, for
+    /// `restore_review_place` when the launch does not start.
+    fn record_launch_place(&self, step: Step) -> Result<Option<ReviewPlace>, DaemonError> {
         if step == Step::SprintReview {
-            self.record_review_place()?;
+            self.record_review_place()
         } else if step == Step::AgreementsCheck {
-            self.record_check_place()?;
+            self.record_check_place()
+        } else {
+            Ok(None)
         }
+    }
+
+    /// Kept only on this machine, copies the approved files into the launch's own folders, so an
+    /// edit a launch makes reaches only what it reads itself. A folder not there yet gives an
+    /// empty copy. The copy stays with the launch's directory, which no later launch reads.
+    fn copy_kept(&self, launch_dir: &Path) -> Result<(), DaemonError> {
         let Kept::Machine {
             agreements,
             knowledge,
@@ -897,24 +898,6 @@ impl Daemon {
                     to.display()
                 ))
             })?;
-        }
-        Ok(())
-    }
-
-    /// Removes the copies an ended launch read, whichever way it ended; a failure is recorded and
-    /// changes nothing else, since no later launch reads them.
-    fn remove_launch_copies(&self, item: &str, attempt: u32) -> Result<(), DaemonError> {
-        let dir = self.launch_dir_path(item, attempt);
-        for name in [LAUNCH_AGREEMENTS, LAUNCH_KNOWLEDGE] {
-            let path = dir.join(name);
-            match fs::remove_dir_all(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    self.event(&json!({"event": "cleanup-error", "item": item,
-                        "error": format!("deleting {}: {e}", path.display())}))?;
-                }
-            }
         }
         Ok(())
     }
@@ -976,10 +959,12 @@ impl Daemon {
         let spec = backend::command(&launch, &self.codex_user);
         spec.write_files()?;
 
+        // A launch that does not start read nothing: the review's place stays as it was.
+        let replaced = self.record_launch_place(item.front.step)?;
         let started = self
-            .stage_kept(item.front.step, &launch.launch_dir)
+            .copy_kept(&launch.launch_dir)
             .and_then(|()| self.start_process(path, &spec, &log))
-            .or_else(|e| self.remove_launch_copies(&name, attempt).and(Err(e)))?;
+            .or_else(|e| self.restore_review_place(replaced).and(Err(e)))?;
         let pid = started.id();
         self.watch(name.clone(), started);
 
@@ -1138,19 +1123,22 @@ impl Daemon {
         });
         let failure = backend::classify(exit.success, &outcome, recorded.as_ref(), &tail);
         let (usage, cost_usd) = spent(&outcome);
-        self.record_end(records::LaunchEnd {
-            at: jiff::Timestamp::now().to_string(),
-            item: exit.item.clone(),
-            ended: true,
-            code: exit.code,
-            attempt: run.launch.attempt,
-            failure: failure.as_ref().map(failure_text),
-            error_kind: recorded.as_ref().map(|r| r.kind.clone()),
-            session: outcome.session.clone(),
-            usage,
-            model: outcome.model.clone(),
-            cost_usd,
-        })?;
+        records::append_launch(
+            &self.store,
+            &records::LaunchLine::End(records::LaunchEnd {
+                at: jiff::Timestamp::now().to_string(),
+                item: exit.item.clone(),
+                ended: true,
+                code: exit.code,
+                attempt: run.launch.attempt,
+                failure: failure.as_ref().map(failure_text),
+                error_kind: recorded.as_ref().map(|r| r.kind.clone()),
+                session: outcome.session.clone(),
+                usage,
+                model: outcome.model.clone(),
+                cost_usd,
+            }),
+        )?;
         if failure.is_none() {
             self.cli_ran(&run)?;
         }
@@ -1352,7 +1340,7 @@ fn spawn(
 
 /// Copies every file under `from` to the same relative path under `to`, which is made even when
 /// `from` is absent.
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     let entries = match fs::read_dir(from) {
         Ok(entries) => entries,
