@@ -36,6 +36,7 @@ const PROTOCOL_VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2025_11_25];
 
 const NOTHING_APPROVED: &str = "Nothing was approved.";
+const REASON_NOT_TEXT: &str = "`reason` must be text; the factory was not paused.";
 
 /// What an approval the CLI cannot show the form for says: where the owner can approve instead.
 fn no_form(config: &Config) -> &'static str {
@@ -220,10 +221,11 @@ impl Server {
 
     async fn pause(&self, arguments: &JsonObject) -> Result<String, String> {
         let (store, _) = self.open()?;
-        let reason = arguments
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let reason = match arguments.get("reason") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(reason)) => Some(reason.clone()),
+            Some(_) => return Err(REASON_NOT_TEXT.into()),
+        };
         submitted(&store, &SessionRequest::Pause { reason }).await
     }
 

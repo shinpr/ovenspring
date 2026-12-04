@@ -2249,6 +2249,30 @@ fn pause_and_resume_through_mcp_have_the_same_effect_as_pause_and_resume_in_slac
     assert_eq!(token_line["reason"], json!(with_token.trim_end()));
 }
 
+/// Design: the `pause` tool's `reason` is an optional string. A supplied value that is not text
+/// is refused rather than taken as no reason.
+#[test]
+fn pause_through_mcp_with_a_reason_that_is_not_text_is_refused_and_nothing_pauses() {
+    let env = Env::new();
+    let (mut d, _stub, _slack) = pausable(&env, ON, &json!({}));
+    let _daemon = hold_daemon_lock(&env.state());
+    let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+
+    let refused = session.tool("pause", &json!({"reason": 5}));
+    ticks(&mut d, 1);
+    session.close();
+
+    assert_eq!(
+        refused,
+        (
+            true,
+            "`reason` must be text; the factory was not paused.".to_owned()
+        )
+    );
+    assert_eq!(request_files(&env), [] as [Value; 0]);
+    assert_eq!(halt_text(&env), None);
+}
+
 /// Test 17. AC-104, AC-103 (design AC "Pausing and resuming from the session" second bullet:
 /// whether the factory paused itself, or the owner paused it from Slack; Integration Verification
 /// Point 1).

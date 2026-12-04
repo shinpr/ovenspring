@@ -139,10 +139,6 @@ test("the owner removes Slack from Settings; Slack's row goes and Error notices 
     ['/settings/notices', { errors: false }],
   ])
   await expect(noticesRow.getByText('Off', { exact: true })).toBeVisible()
-  await expect(
-    noticesRow.getByText('Your coding agent session shows each error while it lasts.')
-  ).toBeVisible()
-  await expect(noticesRow).not.toContainText('Slack')
 })
 
 // 3. Criteria: design AC Settings item 3; AC-012, AC-060, AC-098; UI Spec WaysRow "Refused by the

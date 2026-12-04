@@ -779,6 +779,18 @@ export const ConnectionsBoth: Story = {
         'A message in Slack when an error starts and when it clears. Your coding agent session shows each error while it lasts.'
       )
     ).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Error notices' }))
+    const notices = within(canvas.getByRole('group', { name: 'Error notices' }))
+    await expect(
+      notices.getByText(
+        'One message when an error starts and one when it clears, however often it repeats in between. Your coding agent session shows each error while it lasts.'
+      )
+    ).toBeVisible()
+    await expect(
+      notices.getByText(
+        'No messages about errors. Your coding agent session shows no errors. The Events page still shows every error.'
+      )
+    ).toBeVisible()
 
     await userEvent.click(
       canvas.getByRole('button', { name: 'Change How you talk with the factory' })
