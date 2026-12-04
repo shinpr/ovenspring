@@ -280,14 +280,17 @@ struct Raised {
     line: FindingLine,
 }
 
-/// Only accepted outputs contribute to history. PR comments retain their first answer,
-/// which is the one posted in the reply thread.
+/// Only accepted outputs contribute to history, and each finding shows the latest answer to it.
+/// A finding a correction re-review maintained is answered again from that re-review's output,
+/// which does not raise it anew: the answer goes to the finding the re-review checked.
 fn findings(
     items: &[(String, Item)],
     comments: &[Value],
     answered: &BTreeMap<String, Vec<Option<String>>>,
 ) -> Vec<FindingLine> {
     let mut out: Vec<Raised> = Vec::new();
+    // The outputs of correction re-reviews, with the check that wrote each.
+    let mut rechecks: BTreeMap<&str, (Step, Option<Review>)> = BTreeMap::new();
     for (_, item) in items {
         if item.front.status != Status::Done {
             continue;
@@ -312,8 +315,16 @@ fn findings(
                 let answer = text_at(d, &["reason"]);
                 let row = if let Some(sources) = recorded {
                     sources.get(at).cloned().flatten().and_then(|source| {
-                        out.iter()
-                            .rposition(|r| r.id == id && r.source.as_ref() == Some(&source))
+                        match rechecks.get(source.as_str()) {
+                            Some(&(check, review)) => out.iter().rposition(|r| {
+                                r.id == id
+                                    && r.line.disposition.is_some()
+                                    && rechecked_by(r, check, review)
+                            }),
+                            None => out
+                                .iter()
+                                .rposition(|r| r.id == id && r.source.as_ref() == Some(&source)),
+                        }
                     })
                 } else {
                     let named = d
@@ -350,6 +361,9 @@ fn findings(
             continue;
         }
         let review = Review::of(item.front.step, item.front.unit);
+        if crate::handoff::is_recheck(&raw) {
+            rechecks.insert(&item.front.out, (item.front.step, review));
+        }
         for key in crate::handoff::FINDING_KEYS {
             for f in raw.get(key).and_then(Value::as_array).into_iter().flatten() {
                 let what = text_at(f, &["description", "claim"]).unwrap_or_default();
@@ -372,6 +386,16 @@ fn findings(
         }
     }
     out.into_iter().map(|r| r.line).collect()
+}
+
+/// Whether a re-review by `check` (as `review`) rechecks the finding `r`: one its own check raised,
+/// or a pull request comment, which only the once-only check of a comment correction rechecks.
+fn rechecked_by(r: &Raised, check: Step, review: Option<Review>) -> bool {
+    r.review == review
+        && match raised_in(&r.line) {
+            Some((raiser, _)) => raiser == check,
+            None => check == Step::CodeReview && review.is_none(),
+        }
 }
 
 /// Older records lack source paths. Resolve an unnamed finding only when its ID is
@@ -1410,8 +1434,13 @@ mod tests {
 
     fn finished(dir: &Path, step: Step, unit: Option<usize>, output: &Value) -> (String, Item) {
         let name = unit.map_or_else(|| step.to_string(), |unit| format!("{step}-{unit}"));
-        let out = dir.join(format!("{name}.json"));
-        fs::write(&out, output.to_string()).unwrap();
+        finished_at(&dir.join(format!("{name}.json")), step, unit, output)
+    }
+
+    /// A finished item named for its output's file stem.
+    fn finished_at(out: &Path, step: Step, unit: Option<usize>, output: &Value) -> (String, Item) {
+        let name = out.file_stem().unwrap().to_string_lossy().into_owned();
+        fs::write(out, output.to_string()).unwrap();
         let front = ovenspring_core::item::Front {
             step,
             to: step.role(),
@@ -1427,6 +1456,125 @@ mod tests {
         };
         let body = String::new();
         (name, Item { front, body })
+    }
+
+    fn judgment(name: &str, dir: &Path, answers: &Value) -> (String, Item) {
+        finished_at(
+            &dir.join(format!("{name}.json")),
+            Step::ReviewResponse,
+            None,
+            &serde_json::json!({"status": "completed", "taskName": "t", "changeSummary": "c",
+                "requiresTestReview": false, "dispositions": answers}),
+        )
+    }
+
+    fn maintained(id: &str) -> Value {
+        serde_json::json!({"verdict": "needs-improvement", "findings": [],
+            "prior_feedback_reconciliation": [{"id": id, "status": "maintained",
+                "prior_disposition": "apply", "evidence": "still drops it"}]})
+    }
+
+    #[test]
+    fn a_finding_judged_again_after_its_re_review_shows_the_later_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = |name: &str| {
+            dir.path()
+                .join(format!("{name}.json"))
+                .display()
+                .to_string()
+        };
+        let items = vec![
+            finished_at(
+                &dir.path().join("code-review.json"),
+                Step::CodeReview,
+                Some(1),
+                &serde_json::json!({"verdict": "needs-improvement",
+                    "findings": [{"id": "F001", "description": "Totals drop the tax line."}]}),
+            ),
+            judgment(
+                "first-judgment",
+                dir.path(),
+                &serde_json::json!([{"id": "F001", "review": "code-review/1",
+                    "disposition": "apply", "reason": "added the tax line"}]),
+            ),
+            finished_at(
+                &dir.path().join("re-review.json"),
+                Step::CodeReview,
+                Some(1),
+                &maintained("F001"),
+            ),
+            judgment(
+                "second-judgment",
+                dir.path(),
+                &serde_json::json!([{"id": "F001", "review": "code-review/1",
+                    "disposition": "decline", "reason": "tax is out of scope"}]),
+            ),
+        ];
+        let answered = BTreeMap::from([
+            (out("first-judgment"), vec![Some(out("code-review"))]),
+            (out("second-judgment"), vec![Some(out("re-review"))]),
+        ]);
+
+        assert_eq!(
+            findings(&items, &[], &answered),
+            [row(
+                Step::CodeReview,
+                "Totals drop the tax line.",
+                Some(Disposition::Decline),
+                Some("tax is out of scope")
+            )]
+        );
+    }
+
+    #[test]
+    fn a_comment_judged_again_after_its_correction_check_shows_the_later_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = |name: &str| {
+            dir.path()
+                .join(format!("{name}.json"))
+                .display()
+                .to_string()
+        };
+        let items = vec![
+            judgment(
+                "batch-judgment",
+                dir.path(),
+                &serde_json::json!([{"id": "review-comment-1",
+                    "disposition": "apply", "reason": "the order is reversed"}]),
+            ),
+            finished_at(
+                &dir.path().join("comments-check.json"),
+                Step::CodeReview,
+                None,
+                &maintained("review-comment-1"),
+            ),
+            judgment(
+                "check-judgment",
+                dir.path(),
+                &serde_json::json!([{"id": "review-comment-1",
+                    "disposition": "decline", "reason": "the order must stay"}]),
+            ),
+        ];
+        let comments = [
+            serde_json::json!({"id": "review-comment-1", "author": "lee",
+                               "description": "Reverse the write order."}),
+        ];
+        let answered = BTreeMap::from([
+            (out("batch-judgment"), vec![Some(out("comments"))]),
+            (out("check-judgment"), vec![Some(out("comments-check"))]),
+        ]);
+
+        assert_eq!(
+            findings(&items, &comments, &answered),
+            [FindingLine {
+                source: FindingSource::Comment {
+                    author: "lee".to_owned()
+                },
+                text: "Reverse the write order.".to_owned(),
+                disposition: Some(Disposition::Decline),
+                answer: Some("the order must stay".to_owned()),
+            }]
+        );
     }
 
     fn checks_sharing_ids(dir: &Path, round_answers: &Value) -> Vec<(String, Item)> {

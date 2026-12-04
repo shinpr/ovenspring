@@ -95,13 +95,18 @@ pub(crate) fn kept_under(flow: &IssueState, step: Step, unit: Option<usize>) -> 
 /// The keys under which a check's source reports its findings.
 pub(crate) const FINDING_KEYS: [&str; 4] = ["findings", "issues", "discrepancies", "qualityIssues"];
 
-/// A check output's findings, when it reports new ones rather than a correction re-review.
-pub(crate) fn findings_of(output: &Value) -> Option<Vec<Value>> {
-    if output
+/// Whether a check output is a correction re-review: one that reconciles the judgments of its
+/// earlier findings rather than reporting new ones.
+pub(crate) fn is_recheck(output: &Value) -> bool {
+    output
         .get("prior_feedback_reconciliation")
         .and_then(Value::as_array)
         .is_some_and(|r| !r.is_empty())
-    {
+}
+
+/// A check output's findings, when it reports new ones rather than a correction re-review.
+pub(crate) fn findings_of(output: &Value) -> Option<Vec<Value>> {
+    if is_recheck(output) {
         return None;
     }
     FINDING_KEYS
