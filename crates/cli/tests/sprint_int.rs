@@ -2453,3 +2453,92 @@ fn an_apply_on_this_machine_stopped_halfway_is_finished_after_switching_to_the_r
     assert_no_agreements_pull_request(&env, &gh);
     d.stop_launches();
 }
+
+/// The sprint's record is open to launches. One edited to apply a review the owner never closed
+/// writes nothing where the files are kept on this machine: the apply fails, as any other does.
+#[test]
+fn a_sprint_record_edited_to_apply_a_review_the_owner_never_closed_writes_nothing_on_this_machine()
+{
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    script.insert("sprint-review".into(), json!([learned_review()]));
+    let (mut d, gh, channel, _) = setup(
+        &env,
+        "[agreements]\nin_repository = false\n",
+        &script,
+        vec![issue("ACME-120", &[])],
+    );
+    let seen = Mutex::new(BTreeSet::new());
+    let approve_proposals = |d: &Daemon| {
+        for decision in d.decisions().unwrap() {
+            if decision.kind == DecisionKind::Sprint
+                && decision.status == DecisionStatus::Pending
+                && seen.lock().unwrap().insert(decision.id.clone())
+            {
+                channel.push_event(approve(&decision));
+            }
+        }
+    };
+    run_until(&mut d, 60, approve_proposals, |d| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+    });
+    let mut edited: ovenspring_core::sprint::SprintState =
+        d.store().read_record("sprint.json").unwrap().unwrap();
+    edited.stage = SprintStage::ApplyingAgreements;
+    d.store().write_record("sprint.json", &edited).unwrap();
+
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| {
+            event_index(&env, |e| {
+                e["event"] == "operation-failed"
+                    && e["operation"] == "applying the working agreements"
+            })
+            .is_some()
+        },
+    );
+
+    assert_nothing_kept_on_this_machine(&env);
+    assert!(
+        !env.events()
+            .iter()
+            .any(|e| e["event"] == "agreements-applied")
+    );
+    assert_no_agreements_pull_request(&env, &gh);
+    d.stop_launches();
+}
+
+/// A sprint record whose id is not one plain name is corrupt: the daemon does not act on it, so
+/// no file named after it can lie outside the sprint's own folders.
+#[test]
+fn a_sprint_record_whose_id_leaves_its_folder_is_read_as_corrupt() {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    let (mut d, _gh, _channel, _) = setup(
+        &env,
+        "[agreements]\nin_repository = false\n",
+        &script,
+        vec![issue("ACME-120", &[])],
+    );
+    run_until(&mut d, 60, |_| {}, |d| d.sprint().unwrap().is_some());
+    let mut edited: ovenspring_core::sprint::SprintState =
+        d.store().read_record("sprint.json").unwrap().unwrap();
+
+    for id in ["../escaped", "/tmp/escaped", "a/b", ".", ""] {
+        edited.id = id.to_owned();
+        d.store().write_record("sprint.json", &edited).unwrap();
+
+        let read = d.sprint();
+
+        assert!(read.is_err(), "{id:?}: {read:?}");
+    }
+    d.stop_launches();
+}

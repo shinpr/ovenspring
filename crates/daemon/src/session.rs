@@ -545,6 +545,7 @@ mod tests {
             procedure: None,
             asked_by: None,
             proposal: None,
+            review: None,
         }
     }
 

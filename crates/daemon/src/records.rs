@@ -302,8 +302,24 @@ pub(crate) fn take_cancel_requests(
     Ok(out)
 }
 
+/// The current sprint. Its id names the sprint's files and folders, so a record whose id is not
+/// one plain name is corrupt: acting on it would reach other files.
 pub fn sprint(store: &Store) -> Result<Option<SprintState>, DaemonError> {
-    Ok(store.read_record(SPRINT)?)
+    let record: Option<SprintState> = store.read_record(SPRINT)?;
+    if let Some(s) = &record {
+        let mut parts = std::path::Path::new(&s.id).components();
+        if !matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) {
+            return Err(StoreError::Corrupt {
+                path: store.root().join(SPRINT).display().to_string(),
+                message: format!("its id {:?} is not a plain name", s.id),
+            }
+            .into());
+        }
+    }
+    Ok(record)
 }
 
 /// The issue's working record: one the factory works on or holds. It is saved under its own key,

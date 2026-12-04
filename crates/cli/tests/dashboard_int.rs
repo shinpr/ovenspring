@@ -194,6 +194,7 @@ fn decision(id: &str, issue: &str, title: &str, status: DecisionStatus) -> Decis
         procedure: None,
         asked_by: None,
         proposal: None,
+        review: None,
     }
 }
 

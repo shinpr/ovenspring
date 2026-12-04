@@ -634,7 +634,7 @@ pub struct FactsOutput {
     pub facts_path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct KeyResult {
     pub text: String,
@@ -682,7 +682,7 @@ impl AgreementName {
 
 /// A working-agreements file as it should read after the review, `<agreements folder>/<file>`; a
 /// file left with nothing (empty `content`) is deleted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgreementFile {
     pub file: AgreementName,
@@ -690,7 +690,7 @@ pub struct AgreementFile {
 }
 
 /// One knowledge file: its full new content, or empty to delete it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KnowledgeFile {
     pub file: String,
@@ -704,7 +704,7 @@ impl SprintReviewOutput {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SprintReviewOutput {
     pub key_results: Vec<KeyResult>,

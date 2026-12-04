@@ -23,7 +23,7 @@ use ovenspring_store::{Store, StoreError, item_name};
 use serde_json::json;
 
 use crate::issues::{IssueRecord, LocalBranch};
-use crate::owner::{DecisionRecord, DecisionStatus, Proposal};
+use crate::owner::{AnswerKind, DecisionRecord, DecisionStatus, Proposal};
 use crate::pulls::{Gated, OwnerApprovals, Subject};
 use crate::worktree::{git, git_as, git_remote};
 use crate::{Daemon, DaemonError, records};
@@ -404,9 +404,16 @@ impl Daemon {
             }
             _ => None,
         };
+        // What a review closes, fixed with the decision so the apply writes what was closed.
+        let review = if kind == DecisionKind::Review {
+            state.review.clone()
+        } else {
+            None
+        };
         self.decide(DecisionRecord {
             text,
             proposal,
+            review,
             ..self.new_decision(kind, None, title)?
         })
     }
@@ -615,11 +622,33 @@ impl Daemon {
             return self.drop_agreements(&state);
         }
         if state.review_place == ReviewPlace::Machine {
-            self.apply_on_this_machine(&state.id, review)?;
+            let review = self.closed_review(&state.id)?;
+            self.apply_on_this_machine(&state.id, &review)?;
             self.event(&json!({"event": "agreements-applied", "sprint": state.id}))?;
             return self.sprint_fact(&SprintFact::AgreementsMerged);
         }
         self.open_agreements_pr(&state, review)
+    }
+
+    /// The review of sprint `id` as the owner closed it, from its decision in the isolated
+    /// directory. The sprint's own record is open to launches, so what the factory writes where
+    /// they cannot reach comes only from here.
+    fn closed_review(&self, id: &str) -> Result<SprintReviewOutput, DaemonError> {
+        self.decisions()?
+            .into_iter()
+            .rev()
+            .filter(|d| d.kind == DecisionKind::Review && d.sprint.as_deref() == Some(id))
+            .find(|d| {
+                d.answer
+                    .as_ref()
+                    .is_some_and(|a| a.kind == AnswerKind::Approve)
+            })
+            .and_then(|d| d.review)
+            .ok_or_else(|| {
+                DaemonError::NoRecord(format!(
+                    "the sprint review the owner closed for sprint {id}"
+                ))
+            })
     }
 
     /// Whether the review's changes are applied rather than dropped: the place they were prepared

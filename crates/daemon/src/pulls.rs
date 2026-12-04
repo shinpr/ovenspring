@@ -1251,6 +1251,7 @@ mod tests {
             procedure: None,
             asked_by,
             proposal: None,
+            review: None,
         }
     }
 
