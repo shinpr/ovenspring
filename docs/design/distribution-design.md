@@ -213,15 +213,15 @@ team = "ACME"                      # linear team key; for github, the repository
 # filter = "scripts/issue-filter"  # the owner's command that drops issues before any agent reads them (issue-filter design)
 depth = 1                          # sub-issue depth: 1 when absent (issue-tree-intake design)
 
-[slack]
+[owner]
+ways = ["slack", "session"]         # how the owner talks with the factory: "slack", "session", or both (talk-with-the-factory design)
+
+[slack]                            # required while Slack is chosen; kept, unvalidated, after Slack is removed
 channel = "C0123456789"
 owners = ["U0123456789"]           # in Slack, the factory responds only to them and counts only their approvals
 
 [notices]                          # optional; absent means on
 errors = true                      # one Slack message when an error starts and one when it clears (events-and-error-notices design)
-
-[owner_session]                    # optional; absent means off
-mcp = false                        # answer and approve through MCP in the owner's coding agent session (owner-session-mcp design)
 
 [app]                              # how an issue's worktree runs the product; settled in setup
 setup = "pnpm install --frozen-lockfile"
@@ -253,7 +253,7 @@ issues_at_once = 3
 # escalation = 3                   # the third send-back of the same work is held until the owner answers
 ```
 
-Every field has a default except `tracker`, `slack` and each role's `cli`. Setup writes the whole configuration with every default, all four roles on the CLI chosen (no model or effort set); `[app]` is added when the owner settles how the product runs. `[app]` is unsettled until it has `start` or `nothing_to_run` (not both); the factory proposes no sprint until it is settled. Unknown keys and unknown values are errors. The held categories are `schema`, `external-connection`, `infrastructure`, `ci` and `external-contract`; any other name under `[held]` is an error, and a kind of change outside them is described under `[person_reviews]`. A role's `skills` are looked up where its CLI reads skills: `.claude/skills` for Claude Code, `.agents/skills` for Codex and Antigravity, either for OpenCode.
+Every field has a default except `tracker`, `owner.ways`, each role's `cli`, and `slack` while Slack is chosen. A file without `[owner]` (written before the choice existed) is read with Slack chosen, plus the session when its legacy `[owner_session] mcp = true`; `[owner_session]` is never written again (`docs/design/talk-with-the-factory-design.md`, Configuration file). Setup writes the whole configuration with every default, all four roles on the CLI chosen (no model or effort set); `[app]` is added when the owner settles how the product runs. `[app]` is unsettled until it has `start` or `nothing_to_run` (not both); the factory proposes no sprint until it is settled. Unknown keys and unknown values are errors. The held categories are `schema`, `external-connection`, `infrastructure`, `ci` and `external-contract`; any other name under `[held]` is an error, and a kind of change outside them is described under `[person_reviews]`. A role's `skills` are looked up where its CLI reads skills: `.claude/skills` for Claude Code, `.agents/skills` for Codex and Antigravity, either for OpenCode.
 
 #### Credentials
 
@@ -313,7 +313,7 @@ The dashboard tells the owner which version the repository runs and when there i
 Contract: .ovenspring/config.toml
 Input:
   Type: TOML as above
-  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; slack ids match Slack id shape and slack.owners non-empty; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; tracker.depth a whole number at least 1, 1 when absent (`docs/design/issue-tree-intake-design.md` § Data Contracts); limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`); owner_session.mcp a boolean, false when `[owner_session]` or the key is absent (its behavior: `docs/design/owner-session-mcp-design.md`)
+  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; owner.ways non-empty, of "slack" and "session"; while Slack is chosen, [slack] present, its ids match Slack id shape and slack.owners non-empty; while Slack is not chosen, [slack] may be absent and is not validated; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; tracker.depth a whole number at least 1, 1 when absent (`docs/design/issue-tree-intake-design.md` § Data Contracts); limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`); a file without `[owner]` derives owner.ways from the legacy owner_session.mcp, and a file with `[owner]` may not hold `[owner_session]` (its behavior: `docs/design/talk-with-the-factory-design.md`)
 Output:
   Type: typed Config
   On Error: the dashboard shows the key and the reason; the factory starts no work

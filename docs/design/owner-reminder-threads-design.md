@@ -81,7 +81,7 @@ Each wait's reminder belongs under the message the owner has not answered. Today
 ### The record of a wait
 
 - [ ] **When** Slack accepts a decision or a ready-to-merge message, the wait's record in the isolated directory holds that message. Its delivery time is the message's Slack `ts`.
-- [ ] **When** an issue enters `ReadyForOwner` through the merge gate, the system shall post one ready-to-merge message for that entry. In the configured channel, this holds when the post failed, when Slack's answer was lost, and when the daemon stopped before or after posting. While no message is recorded for the entry, the wait gets no reminder.
+- [ ] **When** an issue enters `ReadyForOwner` through the merge gate while Slack is among the owner's chosen ways, the system shall post one ready-to-merge message for that entry. While Slack is not chosen, no message is posted or recorded and the wait reaches the owner through the session (`docs/design/talk-with-the-factory-design.md`, Daemon Slack gate); delivery of an entry with no recorded message resumes when Slack is chosen again. In the configured channel, this holds when the post failed, when Slack's answer was lost, and when the daemon stopped before or after posting. While no message is recorded for the entry, the wait gets no reminder.
 - [ ] **When** the owner changes the Slack channel after Slack accepted an entry's ready-to-merge message and before it was recorded, the system shall post that entry's message in the new channel, record it, and count the cadence from its `ts`. The old channel keeps its copy.
 - [ ] **When** an issue returns to `ReadyForOwner` from a stop, the system shall keep the entry's existing message and cadence.
 - [ ] **When** the dashboard lists what waits on the owner (`GET /overview` `decisions[]`, `GET /issues/{key}` `decision`), the system shall read the same listing the reminder reads, wait records included. `delivered` is true exactly when that listing holds the wait's asking message, which is also the message the reminder replies to. Decision values stay as today. A ready-to-merge pull request keeps `ask: merge-on-github` and `link` = its pull request, and its `delivered` is true only when its current entry's ready-to-merge message is recorded.
@@ -200,7 +200,7 @@ The reply's destination always comes from a record in the isolated directory, re
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
 | Reminder post | `remind_owner` | `post_notice(Notice{kind: Reminder})`, one top-level message | `Channel::reply(message, REMINDER)` per due wait | Direct replacement | `issue_flow_int.rs` transformed test: `Sent::Reply{thread}` equals the question's ts |
 | Ready-to-merge record | `post_ready_notice` | Result of `post_notice` discarded | Saved as the issue's entry in `<isolated>/ready.json` | Direct replacement | `merge_gate_int.rs`: the record's `message.ts` equals the posted M-06's ts, and the reminder replies there |
-| Ready-to-merge retry, recovery, upgrade | `deliver_waits` | None | Posts M-06 (marked) for a `ReadyForOwner` issue whose recorded message is absent or for another `since` | Tick step | SlackStub tests (Integration Verification Points 3–4) |
+| Ready-to-merge retry, recovery, upgrade | `deliver_waits` | None | While Slack is chosen, posts M-06 (marked) for a `ReadyForOwner` issue whose recorded message is absent or for another `since`; while it is not, makes no Slack call (`docs/design/talk-with-the-factory-design.md`) | Tick step | SlackStub tests (Integration Verification Points 3–4) |
 | Dashboard list | `overview()`, `history::issue` | `waiting(...)` | `waits(..., ready_notices, ...)` `.shown` | Direct replacement | `dashboard_int.rs` overview and issue detail tests (Integration Verification Point 5) |
 
 ### Main Components
@@ -222,7 +222,7 @@ The reply's destination always comes from a record in the isolated directory, re
 - **Dependencies**: decision records, issue records, ready notices. `merge_agreements` stays outside it, so the agreements pull request is never reminded.
 
 #### `Daemon::deliver_waits` (owner.rs)
-- **Responsibility**: Get every wait delivered and recorded. Each tick after the halt check:
+- **Responsibility**: Get every wait delivered and recorded while Slack is chosen. While it is not, the daemon holds no channel: steps 1 and 3 make no Slack call, decisions stay `Unsent` and ready entries unrecorded, and both are delivered once Slack is chosen again (`docs/design/talk-with-the-factory-design.md`, Daemon Slack gate). Each tick after the halt check:
   1. Each `Unsent` decision: `send_decision`, as `deliver_decisions` does today.
   2. Each issue in `ReadyForOwner` whose `ready_since` is `None` (written before this change): set it to now and save. Then go on to step 3.
   3. Each issue in `ReadyForOwner` whose entry in `ready.json` is absent or has another `since`: `post_ready_notice(key)`.
