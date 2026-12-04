@@ -2,7 +2,7 @@
 
 ## Overview
 
-The owner meets Oven Spring through two surfaces: Slack, where the owner acts (every decision that is theirs arrives and is answered there, the lead talks with them, and they pause and resume the factory), and a local dashboard, where they set the factory up, keep the product goal in view, see how the work stands, follow the agents, change settings, and download records. Each function lives on one of the two; the terminal is used only to install, start and stop. This specification fixes both surfaces' structure, states and visual contract.
+The owner meets Oven Spring through the ways they chose to talk with it and through a local dashboard. The ways are Slack, their own Claude Code or Codex session through Oven Spring's MCP server and status line, or both (AC-098). Each way is where the owner acts: every decision that is theirs reaches them in each chosen way and is answered there. In Slack, the lead also talks with them, and they pause and resume the factory. On the dashboard they set the factory up, keep the product goal in view, see how the work stands, follow the agents, change settings, and download records. Each function lives on either the ways or the dashboard; the terminal is used only to install, start and stop. This specification fixes the dashboard's and Slack's structure, states and visual contract. The session's requests and status line follow AC-094 and AC-095 and have no screen here.
 
 Five principles decide every dashboard screen below.
 
@@ -10,12 +10,12 @@ Five principles decide every dashboard screen below.
 2. **Two layers, two ways of writing.** Now is glanced at many times a day: position, a fixed set of short words and numbers, no sentences. Every other screen is read: sentences that name who acts.
 3. **Groups are visible.** Distances step up and never overlap (inside an item, between items, heading to list, between subgroups, between groups, between page regions); hairlines only between items of a list; headings step up in size; group content starts 8px in from its heading.
 4. **One signal per state; marks only with their word.** Colour and marks carry meaning only next to the word they mark and only where attention is needed: ● with what is the owner's (and with Setup's "Checking…"), ▲ with a problem the lead is handling. No legend anywhere.
-5. **Decisions are never made in the dashboard.** Each one opens in Slack; commands say where to run them.
+5. **Decisions are never made in the dashboard.** Each one is made in a way the owner chose: it links to its Slack message when it has one, and otherwise names where it is answered; commands say where to run them (AC-049).
 
 ### Requirement Context
 
 - Feature PRDs: [setup](../prd/install-and-set-up-prd.md), [agent configuration](../prd/agent-configuration-prd.md), [issue intake](../prd/issue-intake-filter-prd.md), [sprint management](../prd/sprint-management-prd.md), [merging](../prd/merge-gate-prd.md), [owner decisions in Slack](../prd/owner-decisions-in-slack-prd.md), [recovery](../prd/factory-recovery-prd.md), [dashboard progress](../prd/dashboard-progress-prd.md), [record export](../prd/record-export-prd.md), [events and error notices](../prd/events-and-error-notices-prd.md), and [product-wide requirements](../prd/oven-spring-product-wide-prd.md#functional-requirements)
-- Feature scope: AC-029 to AC-035 (Slack), AC-002, AC-043 to AC-050, AC-053, AC-056, AC-057, AC-059 and AC-060 (dashboard, setup and goal), AC-076 to AC-078 (the Events page, error notices and their switch), how the owner enters the kinds of change in AC-069 (GH-18), and the owner-facing parts of AC-007 to AC-012, AC-027, AC-031, AC-037, AC-052, AC-058 and AC-072 (the issue filter's drops and failures).
+- Feature scope: AC-029 to AC-035 (Slack), AC-002, AC-043 to AC-050, AC-053, AC-056, AC-057, AC-059 and AC-060 (dashboard, setup and goal), AC-076 to AC-078 (the Events page, error notices and their switch), AC-098 to AC-100 (how the owner talks with the factory: Slack, the coding agent session, or both; GH-140), how the owner enters the kinds of change in AC-069 (GH-18), and the owner-facing parts of AC-007 to AC-012, AC-027, AC-031, AC-037, AC-052, AC-058 and AC-072 (the issue filter's drops and failures).
 
 ### Design Source
 
@@ -24,14 +24,15 @@ Five principles decide every dashboard screen below.
 | Prototype code | `docs/ui-spec/assets/dashboard/index.html` (one page) | The layout and wording reference; this document governs where they differ |
 | Prototype code | `docs/ui-spec/assets/events/prototype.html` (one page) | The Events page (S-08), the Error notices row in Settings, and the wording of the Slack error notices (M-13, M-14); approved by the owner (GH-9) |
 | Prototype code | `docs/ui-spec/assets/person-reviews/prototype.html` (one page) | The Changes a person reviews row in Settings and its form; approved by the owner (GH-18) |
+| Prototype code | `docs/ui-spec/assets/talk-with-the-factory/prototype.html` (one page) | The How you talk with the factory choice in Setup (S-00 Connect) and Settings (S-05 Connections), the Connections rows around it, Set the goal's intro, and the Now lines that named Slack; approved by the owner (GH-140) |
 
 ## Prototype Management
 
-- **Attachment path**: `docs/ui-spec/assets/dashboard/`; and `docs/ui-spec/assets/events/prototype.html` for S-08, the Error notices row of S-05 Connections and the wording of M-13 and M-14. Where the two prototypes overlap (the header, the goal band, the Settings page around the new row), the events prototype decides only what it adds: the Events link in the navigation and the Error notices row. `docs/ui-spec/assets/person-reviews/prototype.html` is for the Changes a person reviews row of S-05 Merging, and decides only that row and its form.
+- **Attachment path**: `docs/ui-spec/assets/dashboard/`; and `docs/ui-spec/assets/events/prototype.html` for S-08, the Error notices row of S-05 Connections and the wording of M-13 and M-14. Where the two prototypes overlap (the header, the goal band, the Settings page around the new row), the events prototype decides only what it adds: the Events link in the navigation and the Error notices row. `docs/ui-spec/assets/person-reviews/prototype.html` is for the Changes a person reviews row of S-05 Merging, and decides only that row and its form. `docs/ui-spec/assets/talk-with-the-factory/prototype.html` is for WaysChoice in S-00 Connect and S-05 Connections, the Connections rows' order, visibility and what-lines, Set the goal's intro, and the FactoryStatus and GlanceRow lines it shows; it decides only those.
 - **Version identification**: file date; later changes to the dashboard's look update the file first.
 - **Compliance premise**: the dashboard's tokens (`dashboard/tokens/tokens.json`); no external design system.
 - **Sample content**: data, names and numbers are fictional.
-- **Not part of the product**: the prototype's top control bar (factory situation, Explain each element), its explanation notes and its "How this was designed" page. In the events prototype: its control bar, its "Why this is here" notes, the pages that read "Unchanged by this issue", and the chrome of its "The Slack notices" page (whose message texts are the wording of M-13 and M-14). In the person-reviews prototype: its control bar, its sample kinds, the pages that read "Unchanged by this issue", the Settings page around the row (its other rows are incomplete and cannot be changed there), and its key handler for Enter (the product's form submits natively).
+- **Not part of the product**: the prototype's top control bar (factory situation, Explain each element), its explanation notes and its "How this was designed" page. In the events prototype: its control bar, its "Why this is here" notes, the pages that read "Unchanged by this issue", and the chrome of its "The Slack notices" page (whose message texts are the wording of M-13 and M-14). In the person-reviews prototype: its control bar, its sample kinds, the pages that read "Unchanged by this issue", the Settings page around the row (its other rows are incomplete and cannot be changed there), and its key handler for Enter (the product's form submits natively). In the talk-with-the-factory prototype: its control bar (page, ways, state, theme), its sample data (`#factory`, Oven Spring, Mia Lindqvist, `C07FACTORY`, the member IDs, ACME-141, the counts), the parts that read "Unchanged by this issue", its footnotes under Connections and Now, and the "Saved. Setup goes on to Run the product." line, which stands in for going on to Run the product.
 - **Relationship to canonical spec**: the prototype decides structure, layout, spacing and the words on screen; where this document paraphrases on-screen copy, the prototype's wording applies. This document decides behavior, states, triggers and data, and wins where the two differ on those.
 
 The Slack surface has no prototype; its messages are specified in Slack Messages below.
@@ -43,8 +44,9 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | Design Origin | `docs/ui-spec/assets/dashboard/index.html` | This specification's prototype |
 | Design Origin | `docs/ui-spec/assets/events/prototype.html` (`#/events`, `#/settings/connections` row `row-notices`, `#/slack`) | The Events page, the Error notices row, the Slack error notices (GH-9) |
 | Design Origin | `docs/ui-spec/assets/person-reviews/prototype.html` (`personReviews()`, `kindGroup()`; the states under Show) | The Changes a person reviews row and its form (GH-18) |
+| Design Origin | `docs/ui-spec/assets/talk-with-the-factory/prototype.html` (`waysChoice()`, `connect()`, `goal()`, `connections()`, `waysEditor()`, `now()`) | How you talk with the factory in Setup and Settings, and the lines that follow the choice (GH-140) |
 | Design System | None; tokens in `dashboard/tokens/tokens.json` | Fonts: Hanken Grotesk, IBM Plex Mono (SIL OFL), bundled in the binary |
-| Visual Verification Environment | Storybook: stories for the golden states and the main component states in this document; for GH-9, the Events golden states 9 to 15 below; for GH-18, golden states 16 and 17 | `dashboard/` |
+| Visual Verification Environment | Storybook: stories for the golden states and the main component states in this document; for GH-9, the Events golden states 9 to 15 below; for GH-18, golden states 16 and 17; for GH-140, golden states 18 to 23 | `dashboard/` |
 
 ## AC Traceability (Prototype)
 
@@ -56,7 +58,7 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | AC-046, AC-047 | One download per sprint or issue, masked | S-02, S-03 DownloadPanel | "Download this … records" | Adopted |
 | AC-048 | Light, dark and system themes, WCAG 2.2 AA | All | Theme in the header | Adopted |
 | AC-071 | The version the repository runs; a newer one and how to move to it | All, AppHeader | - (added after the prototype) | Adopted |
-| AC-049 | Decisions link to Slack | S-01 Waiting for you, S-02 Now | ● actions | Adopted |
+| AC-049 | A decision with a Slack message links to it; otherwise it names where it is answered | S-01 Waiting for you, S-02 Now, S-06 | ● actions; talk-with-the-factory prototype `now()` state "A decision waits for you" | Adopted; the link follows the recorded message link, not the ways chosen now, and where it is answered follows the ways chosen now (GlanceRow, Decision status); S-02 and S-06 follow GlanceRow's rule, not prototyped |
 | AC-067 | The owner cancels an issue that has not ended | S-02 CancelPanel; M-02, M-09 Cancel issue | "Cancel issue…" | Adopted |
 | AC-050 | English everywhere | All | All | Adopted |
 | AC-053 | OpenCode note | S-05 Agents, RoleEditor | OpenCode choice | Adopted |
@@ -69,7 +71,11 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | AC-072, AC-076 | The issue filter's drops (key, URL, reason) and failures (key, what failed) readable there | S-08, EventLine, EventFilters "The issue filter's drops and failures" | `#/events` lines ACME-150, ACME-151, ACME-153 | Adopted; the drop's link is named after the recorded URL's tracker; a key with no factory record is not linked to S-02; a filter failure on another issue gets its own line instead of folding into the first |
 | AC-077 | One notice when an error starts and one when it clears, however often it repeats | M-13, M-14; S-08 ErrorsNow and the folded start line | `#/slack`; `#/events` Errors now | Adopted; notices go to Slack only, each message is posted once and one Slack did not accept is not posted again (Slack Messages, Delivery), M-14 is a reply in its start's thread and the start then gets a ✅ reaction, an error that pauses the factory is told by M-08 alone, M-14 drops the prototype's "judged now" sentence, and Errors now on S-08 shows what is going on |
 | AC-078 | Error notices on or off in Settings, on by default; off stops only the notices | S-05 Connections, ErrorNoticesRow; S-08 notices-off state | `#/settings/connections` `row-notices`; situation "Error notices turned off" | Adopted |
-| AC-092 | Answering from the owner's coding agent session on or off in Settings, off by default; saving writes only `[owner_session]` | S-05 Connections, OwnerSessionRow | Storybook `SettingsView` story `OwnerSession` | Adopted; no prototype, the row follows ErrorNoticesRow |
+| AC-092, AC-098 | Slack, the coding agent session, or both, chosen at setup and changed in Settings as equal ways; at least one | S-00 Connect, S-05 Connections; WaysChoice, WaysRow | talk-with-the-factory prototype `waysChoice()`, `connect()`, `waysEditor()` | Adopted; WaysRow replaces the Coding agent session on/off row |
+| AC-012, AC-060, AC-098 | Slack's credentials, channel and owner asked for and checked only when Slack is chosen | S-00 Connect, S-05 Connections | `connect()`, `setupMissing()`, `waysEditor()` | Adopted |
+| AC-099 | With only the session chosen, nothing on the dashboard asks for Slack or says the owner is told there | S-00, S-01 FactoryStatus, GlanceRow, S-02, S-05, S-06, S-08 | `now()`, `connections()` | Adopted; the screens the prototype does not show follow its rule: a line that names Slack names the chosen ways, or drops the Slack part |
+| AC-100 | Who the factory answers, for each chosen way | S-05 Connections, OwnersRow | `answersSummary()` | Adopted |
+| AC-015, AC-029 | The first proposal reaches the owner in each chosen way | S-00 Set the goal; S-01 FactoryStatus | `goal()`, `where()`; `now()` states "Proposing", "The proposal waits for you" | Adopted |
 | AC-076 | Settings changes shown as events | S-08, EventLine | `#/events` "Settings changed: …" | Adopted |
 | AC-069 | The owner's kinds, each with its name and words, and what happens to such a change under each merge setting | S-05 Merging, PersonReviewsRow closed | person-reviews prototype `personReviews()`; Show "Two kinds saved", "No kinds saved"; Who merges | Adopted |
 | GH-18, entering a kind | The owner adds a kind without entering its name and description as one colon-separated line | S-05 Merging, PersonReviewsRow form | person-reviews prototype `kindGroup()`; Show "Adding the first kind", "Changing the saved kinds" | Adopted; the group is a native one named by its title, with the same rendering |
@@ -83,7 +89,7 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 
 | Screen ID | Screen Name | Layer | Description | Entry Condition |
 |-----------|------------|-------|-------------|-----------------|
-| S-00 | Setup | Read | Three steps: Connect (GitHub, issues, Slack, the agent), Run the product, Set the goal | Setup is not finished: no configuration, how the product runs not settled, or no goal |
+| S-00 | Setup | Read | Three steps: Connect (GitHub, issues, how you talk with the factory, the agent), Run the product, Set the goal | Setup is not finished: no configuration, how the product runs not settled, or no goal |
 | G-01 | Goal band | - | The product goal and Rewrite, on every screen under the header | Set up |
 | S-01 | Now | Glance | The factory's state, the sprint line, Waiting for you, In progress, Waiting to start, Done | Root; header "Now" |
 | S-02 | Issue | Read, cancel | Cancel issue… (header), Now, Path, What it is, Review findings, Runs and cost | An issue key or title anywhere |
@@ -105,7 +111,7 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | Any | S-07 | Goal band link | Set up |
 | S-01 | S-02 | Issue key or title | - |
 | S-01 | D-01 | The activity of an issue whose step has a run | A run is under way |
-| S-01 | Slack | A Waiting for you action | Decision delivered |
+| S-01 | Slack | A Waiting for you action, or "Slack message ↗" with the session only | The wait has a recorded link to its Slack message, whatever ways are chosen now |
 | S-01 | GitHub | "Merge on GitHub" or "Approve on GitHub" | `merge.by = owner`, ready; or GitHub requires the owner's approving review on the agreements pull request |
 | S-01 | S-05 section | A prerequisite's link | The prerequisite names a setting |
 | S-02 | S-04 filtered by the issue | "See them in Activity" | - |
@@ -113,9 +119,9 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | S-07 | S-01 | Save | The text changed and is not empty |
 | S-08 | S-02 | An issue key in an event line or in Errors now | The factory has a record of the issue (otherwise the key is not a link) |
 | S-08 | S-03 at the sprint | "Sprint" in an event line | The event concerns a sprint and no issue; S-03 scrolls to that sprint |
-| S-08 | S-05 Connections | "Turn them on in Settings" (Errors now), a link in an error's what-to-do line | Notices are off; the error's fix is a setting |
+| S-08 | S-05 Connections | "Turn them on in Settings" (Errors now), a link in an error's what-to-do line | Slack is chosen and notices are off; the error's fix is a setting |
 | S-08 | Tracker | "Linear issue ↗" / "GitHub issue ↗" / "Tracker issue ↗" on a drop line | The drop recorded a URL |
-| S-05 Connections | S-08 | "Events" in the Error notices row's summary | Notices are off |
+| S-05 Connections | S-08 | "Events" in the Error notices row's summary | Slack is chosen and notices are off |
 | Slack M-13 | S-08 | "See it on Events" | - |
 
 ## Vocabulary (glance layer)
@@ -157,7 +163,7 @@ On S-08, events are grouped under a day heading: "Today, Nov 27", "Yesterday, No
 
 ### Events (read layer)
 
-The server returns each event's kind and fields; the dashboard words them (`dashboard/src/lib/vocabulary.ts`), as it does for the glance layer. Each event is one sentence in the past tense or the present state it left, naming who acted when it was not the factory ("You approved …", "Linear refused …", "Claude Code could not …"). The events prototype's lines are the wording for their kinds: pushed, merged, closed on the tracker, asked in Slack, review round ended, filter dropped, sprint proposed and approved, started, paused and resumed, settings changed, and the error and clear lines below. Closed on the tracker says what the event records: "Marked done on <Tracker>." when it records that the issue was marked done and on which tracker, "Canceled on <Tracker>." when it records a cancellation, and "Closed on the tracker." when it records neither (the factory sets Done for a merged issue and Canceled for one it closes otherwise, under one event kind; `crates/daemon/src/issues.rs`, `notify_dependents` and the close-on-tracker path). Every other kind recorded in `events.jsonl` gets a sentence written the same way in the vocabulary. A kind with no sentence there shows its code with hyphens as spaces and its first letter capitalized ("Replay reset."), so no recorded line is dropped or blank. Quoted words (a reason, a sprint's purpose, the owner's words) are in curly quotes; commands, paths and the output they printed are in the mono face. Every text shown is masked as the download masks it (AC-047).
+The server returns each event's kind and fields; the dashboard words them (`dashboard/src/lib/vocabulary.ts`), as it does for the glance layer. Each event is one sentence in the past tense or the present state it left, naming who acted when it was not the factory ("You approved …", "Linear refused …", "Claude Code could not …"). The events prototype's lines are the wording for their kinds: pushed, merged, closed on the tracker, asked in Slack, review round ended, filter dropped, sprint proposed and approved, started, paused and resumed, settings changed, and the error and clear lines below. Closed on the tracker says what the event records: "Marked done on <Tracker>." when it records that the issue was marked done and on which tracker, "Canceled on <Tracker>." when it records a cancellation, and "Closed on the tracker." when it records neither (the factory sets Done for a merged issue and Canceled for one it closes otherwise, under one event kind; `crates/daemon/src/issues.rs`, `notify_dependents` and the close-on-tracker path). Every other kind recorded in `events.jsonl` gets a sentence written the same way in the vocabulary. The sentences that say "in Slack" stay as they are: each describes something that happened in Slack. A settings change names the key that stores how the owner talks with the factory by the label "How you talk with the factory": "Settings changed: How you talk with the factory was changed." A kind with no sentence there shows its code with hyphens as spaces and its first letter capitalized ("Replay reset."), so no recorded line is dropped or blank. Quoted words (a reason, a sprint's purpose, the owner's words) are in curly quotes; commands, paths and the output they printed are in the mono face. Every text shown is masked as the download masks it (AC-047).
 
 **Errors.** An error is an operation that failed. It starts at its first failure and clears when the same operation next succeeds, or when the owner removes what was failing (removing the issue filter command clears the filter's error, since the factory no longer runs it); the failures between are its repeats. Each error has a name, its start sentence, its clear sentence, and one line of what to do while it lasts. The events prototype fixes four:
 
@@ -181,7 +187,7 @@ App
   +-- AppHeader (wordmark, version and its update notice, repository, navigation Now · Activity · Events · Sprints · Settings, theme)
   +-- GoalBand (G-01)
   +-- Page
-      +-- Setup (S-00) > SetupSteps; Connect > ConnectionBlock x3 (ConnectionResult), AgentChoice; RunTheProduct; SetGoal
+      +-- Setup (S-00) > SetupSteps; Connect > ConnectionBlock GitHub, Issues (ConnectionResult), Block "How you talk with the factory" > WaysChoice (Slack's fields and ConnectionResult under Slack), AgentChoice; RunTheProduct; SetGoal
       +-- Now (S-01)
       |   +-- FactoryStatus (page title; prerequisite list when missing)
       |   +-- SprintLine
@@ -199,7 +205,7 @@ App
       +-- Activity (S-04): ActivityFilters, Group "Under way", Group "Earlier" > HourGroup > RunLine
       +-- Events (S-08): Contact, page title and intro, ErrorsNow > ErrorItem, Group "What the factory did" > EventFilters, DayGroup > EventLine, "Show older events"
       +-- RunPanel (D-01)
-      +-- Settings (S-05): SettingsNav, Group per section > SettingRow / RoleBlock (RoleEditor); Connections > ErrorNoticesRow, OwnerSessionRow; Merging > PersonReviewsRow
+      +-- Settings (S-05): SettingsNav, Group per section > SettingRow / RoleBlock (RoleEditor); Connections > WaysRow (WaysChoice), SlackRow, ErrorNoticesRow, OwnersRow; Merging > PersonReviewsRow
       +-- Prototype (S-06), Goal (S-07)
 ```
 
@@ -234,19 +240,28 @@ Nothing restarts or installs from the dashboard: a restart ends the runs under w
 
 The page title of S-01 (page-title size, so the first line does not move between screens). Exactly one state, in this order; a halting state's title is in `color-fail`, a state waiting only on the owner in `color-accent`. Lines under the title are lead size; instructions appear only when something is the owner's to fix.
 
+Lines that say where something reaches the owner, or where they answer it, follow the ways they chose (AC-029, AC-099; talk-with-the-factory prototype `where()` and `now()`):
+
+| Placeholder | Slack only | Coding agent session only | Both |
+|-------------|-----------|---------------------------|------|
+| `<reach>` (it reaches you …) | in Slack | in your coding agent session | in Slack and in your coding agent session |
+| `<answer>` (you answer, read or are asked …) | in Slack | in your coding agent session | in Slack or in your coding agent session |
+
+With Slack chosen alone, every line reads as it does today.
+
 | State | Trigger | Title | Lines | Evidence |
 |-------|---------|-------|-------|----------|
 | Lost contact | The dashboard's poll fails | The dashboard lost contact with the factory | Last contact <clock>. Everything below is as it was then. If the factory stopped, run `ovenspring start` in a terminal in this repository's folder. It opens a new dashboard tab | AC-043 |
-| Paused | `HALT` exists | Paused | The cause; "Resume with `@<bot name> !resume` in Slack" (after fixing the cause when there is one), the bot's name as Slack shows it (the app manifest's name until Slack has said it) | AC-034, AC-037 |
-| Prerequisites missing | One or more | Partly on hold | "Steps that need these wait; everything else goes on." then one item per prerequisite: what (bold), how to fix and where (muted), a link to the setting that fixes it | AC-060 |
-| Service out of reach | GitHub, the tracker or Slack failing to answer | Can't reach <service> | Since <clock>; the factory tries again every 30 seconds; what waits; nothing to do unless it lasts | AC-062 |
+| Paused | `HALT` exists | Paused | The cause and "Nothing new starts until you resume."; then "Resume with `@<bot name> !resume` in Slack" (after fixing the cause when there is one), the bot's name as Slack shows it (the app manifest's name until Slack has said it). Without Slack chosen: the cause and "Nothing new starts while the factory is paused.", with no resume line | AC-034, AC-037, AC-043 |
+| Prerequisites missing | One or more | Partly on hold | "Steps that need these wait; everything else goes on." then one item per prerequisite: what (bold), how to fix and where (muted), a link to the setting that fixes it. Slack is a prerequisite only while it is chosen, so with only the session chosen this state never names Slack | AC-060, AC-099 |
+| Service out of reach | GitHub, the tracker, or Slack while it is chosen, failing to answer | Can't reach <service> | Since <clock>; the factory tries again every 30 seconds; what waits; nothing to do unless it lasts | AC-062 |
 | Settings not applied | `.ovenspring/config.toml` cannot be used while the factory runs | Settings not applied | The key and the reason; the factory goes on with the settings it last read without an error; change it in Settings or fix the file | AC-010 to AC-012 |
-| Proposing | `sprint-plan` running | Proposing the first sprint (none ended yet) / Proposing the next sprint | The lead is choosing issues from the goal and the open issues on the tracker (their count); the proposal will reach you in Slack | AC-015 |
-| Waiting for an issue | The proposal held no issue | Waiting for an issue that serves the goal | The lead told you in Slack what is missing; a new sprint is proposed once an issue opens | AC-015 |
-| Proposal or review with the owner | Awaiting approval | Waiting for you | No sprint runs until you answer in Slack (proposal) / Read the sprint review in Slack. Reply with what you think of the result, or close the sprint. | AC-016, AC-041 |
-| A sprint step stopped | The lead is finding a way past a sprint step that could not finish | The lead is handling a problem with the sprint | Nothing new starts until it is past; you are asked in Slack if the lead needs you | AC-037 |
-| A sprint step waits for you | The owner is asked about a sprint step | Waiting for you | The sprint goes on when you answer in Slack | AC-037 |
-| Reviewing the sprint | Collecting facts, writing the review, checking agreements | Reviewing the sprint | Which of the three is under way; the review reaches you in Slack | AC-041 |
+| Proposing | `sprint-plan` running | Proposing the first sprint (none ended yet) / Proposing the next sprint | The lead is choosing issues from the goal and the open issues on the tracker (their count); "The proposal will reach you `<reach>`." | AC-015, AC-029 |
+| Waiting for an issue | The proposal held no issue | Waiting for an issue that serves the goal | "None of the <n> open issues on <tracker> moves the product toward the goal; the lead told you in Slack what is missing" (linked to its message when there is one) while Slack is chosen; without Slack, the sentence ends after "the goal." (prototype `now()` state "Waiting for an issue"); a new sprint is proposed once an issue opens | AC-015, AC-099 |
+| Proposal or review with the owner | Awaiting approval | Waiting for you | "No sprint runs until you answer the proposal `<answer>`." (proposal) / "Read the sprint review `<answer>`. Reply with what you think of the result, or close the sprint." | AC-016, AC-041 |
+| A sprint step stopped | The lead is finding a way past a sprint step that could not finish | The lead is handling a problem with the sprint | "Nothing new starts until it is past. You are asked `<answer>` if the lead needs you." | AC-037, AC-029 |
+| A sprint step waits for you | The owner is asked about a sprint step | Waiting for you | "The sprint goes on when you answer `<answer>`." | AC-037, AC-029 |
+| Reviewing the sprint | Collecting facts, writing the review, checking agreements | Reviewing the sprint | Which of the three is under way; "The review then reaches you `<reach>`." ("The review reaches you `<reach>`." before the first of them) | AC-041 |
 | Applying agreements | The agreements pull request is open, the factory merges, and GitHub requires no approving review | Merging the working agreements | They merge once their checks pass, and the next sprint is proposed then. Nothing is needed from you; "See the pull request ↗" | AC-042 |
 | Agreements awaiting approval | The agreements pull request is open, the factory merges, and GitHub requires an approving review | Waiting for you | "Approve the working agreements and knowledge on GitHub. The factory then merges them and proposes the next sprint."; the pull request is an Approve on GitHub row under Waiting for you | AC-042 |
 | Agreements with the owner | The agreements pull request is open and the owner merges (`merge.by = owner`) | Waiting for you | "Merge the working agreements and knowledge on GitHub. The next sprint is proposed once they are merged."; the pull request is a Merge on GitHub row under Waiting for you | AC-042 |
@@ -267,10 +282,24 @@ One grid for every section of S-01: key (mono, muted) · title · phase · statu
 
 | Section | Phase | Status | Meta | Interaction | Evidence |
 |---------|-------|--------|------|-------------|----------|
-| Waiting for you | - | ● <action> ↗ (accent, opens the Slack message in a new tab, or the pull request for Merge on GitHub and Approve on GitHub); "not in Slack yet" (muted) when undelivered; sprint decisions have no key and are titled by the sprint's purpose; the agreements pull request the owner merges is titled "Working agreements and knowledge" | - | Key and title → S-02 | AC-029, AC-030, AC-049 |
+| Waiting for you | - | As in Decision status below; sprint decisions have no key and are titled by the sprint's purpose; the agreements pull request the owner merges is titled "Working agreements and knowledge" | - | Key and title → S-02 | AC-029, AC-030, AC-049 |
 | In progress | Phase word (muted) | Activity; "Addressing <review> feedback" in normal styling while the lead addresses outstanding review findings; ▲ Problem: <cause> in `color-fail`; On hold (paused) muted | Duration | Activity with a running run → D-01 (for "Addressing <review> feedback", the lead's running run only; none before it starts); key and title → S-02 | AC-043 |
 | Waiting to start | - | Reason (muted), a dependency's key links to it | - | → S-02 | AC-030 |
 | Done | - | Outcome (Merged in text colour, the others muted) | Clock time, with the date for an earlier day | → S-02 | AC-041 |
+
+**Decision status** (Waiting for you; talk-with-the-factory prototype `now()`, its decision row, which this table replaces where they differ). Two things decide it, each on its own: whether the wait has a recorded link to its Slack message (the wait's `link`; a message can be delivered without one), whatever ways are chosen now, since a request keeps the message it was asked in after Slack is removed (AC-049, AC-068); and where the owner answers, from the ways chosen now, since an answer in Slack counts only while Slack is chosen (AC-032, AC-096). A link to the message names where it leads; it says to answer in Slack only while Slack is chosen.
+
+| Ways chosen now | The wait | Status |
+|-----------------|----------|--------|
+| Any | Merge on GitHub, Approve on GitHub | "● <action> ↗" (accent), opening the pull request in a new tab |
+| Slack only | Message link recorded | "● <action> ↗" (accent), opening the message in a new tab |
+| Slack only | Delivered, no link recorded | "● <action>" (accent, not a link), then " · in Slack" (muted) |
+| Slack only | Not delivered | "<action> · not in Slack yet" (muted) |
+| Both | Message link recorded | "● <action> ↗" (accent, opening the message), then " · or in your coding agent session" (muted) |
+| Both | Delivered, no link recorded | "● <action>" (accent, not a link), then " · in Slack or in your coding agent session" (muted) |
+| Both | Not delivered | "● <action>" (accent, not a link), then " · in your coding agent session" (muted) |
+| Coding agent session only | Message link recorded | "● <action>" (accent, not a link), then " · in your coding agent session" (muted), then " · Slack message ↗" (muted link, opening the message in a new tab) |
+| Coding agent session only | No link recorded | "● <action>" (accent, not a link), then " · in your coding agent session" (muted) |
 
 Empty sections: "Nothing is in progress." and "No issue has ended yet."; Waiting for you and Waiting to start are omitted when empty. At widths below 960px a row is key and title on the first line, then phase · status · meta under the title; five columns leave a title too little room there.
 
@@ -279,7 +308,7 @@ Empty sections: "Nothing is in progress." and "No issue has ended yet."; Waiting
 | State | Display | Evidence |
 |-------|---------|----------|
 | In progress | "<Who> <activity sentence> · for <duration>" and "follow" when a run is under way; "GitHub won't merge it yet." and "See why on the pull request ↗" while GitHub blocks the merge; "Lead is addressing <review> feedback · for <duration>" and "follow" while the lead addresses outstanding review findings in its running run, or "Addressing <review> feedback · for <duration>" with no one named and no "follow" before that run starts (normal styling); "The lead is handling a problem: <cause>" (`color-fail`) during any other exception; "· on hold while the factory is paused" while paused | AC-044 |
-| Waiting for you | "Waiting for you: <action>" and "Answer in Slack ↗", or "Open the pull request ↗" for Merge on GitHub | AC-049 |
+| Waiting for you | "Waiting for you: <action>", then by the same two things as GlanceRow's Decision status: "Open the pull request ↗" for Merge on GitHub. While Slack is chosen: "Answer in Slack ↗" when a message link is recorded, or "Answer in Slack." (muted) when the message was delivered with no link, either followed by " · or in your coding agent session" (muted) when both are chosen; with no message delivered, "Answer in your coding agent session." (muted) when both are chosen, and nothing more with Slack only. With the session only: "Answer in your coding agent session." (muted), followed by " · Slack message ↗" (muted link) when a message link is recorded | AC-049, AC-029, AC-032 |
 | Waiting to start | The reason: "Starts after <KEY> merges." ("Starts after <KEY> and <KEY> merge." for several), or "Starts when <KEY> (or one of <KEYS>) ends, because Settings limits how many issues run at once." with Settings linked | AC-030 |
 | Done | "<Outcome> at <clock>.", with ": <the owner's words>" when the owner canceled it with words | AC-041 |
 
@@ -354,7 +383,7 @@ Group heading "Errors now". It lists every error that has started and not cleare
 |-------|---------|---------|------------------------|----------|
 | Errors going on | One or more errors have not cleared | One item each: the error's name (`color-fail`, weight 600), then muted "since <time>, first on <KEY>. <n> times, last at <time>." ("first on <KEY>" only when the first failure concerned an issue; "<n> times, last at <time>." only when n > 1); under it, the error's what-to-do line (small) | The key → S-02 when the factory has a record of the issue (plain text otherwise, as in EventLine); a Settings link → S-05 Connections | AC-077; events prototype `OPEN` |
 | Nothing wrong | No error is open | "Nothing is wrong now." | - | events prototype |
-| Notices off | Error notices are off | Above the items or the empty line: "Error notices are off, so Slack tells you nothing about these." and "Turn them on in Settings" (→ S-05 Connections) | Link | AC-078; events prototype situation "Error notices turned off" |
+| Notices off | Slack is chosen and error notices are off (without Slack, error notices reach no one and the Error notices row is not shown, so the note is not shown either) | Above the items or the empty line: "Error notices are off, so Slack tells you nothing about these." and "Turn them on in Settings" (→ S-05 Connections) | Link | AC-078, AC-099; events prototype situation "Error notices turned off" |
 | Unknown | The events cannot be read | "Not known while the events cannot be read." | - | events prototype |
 
 ### Component: EventFilters
@@ -379,9 +408,10 @@ One grid per line: clock (mono, muted) · subject · sentence. The subject is:
 | Error repeat | A failure of an open error on another issue, or with another cause, than its earlier lines | "Error" as above, then the start sentence with this failure's issue key and cause. Second line: the count as above when n > 1, then "Same error as at <time of its start line>, so no new message." | AC-072, AC-077 |
 | Error cleared | The operation next succeeded | "Cleared" (`color-ok`, weight 600), then the clear sentence; second line: whether the owner was told | AC-077 |
 | Told | A start or clear line whose message Slack accepted (M-13, M-14, or M-08 for an error that paused the factory) | "You were told in Slack."; "You were told in Slack at <time>." when it was accepted later than the line | AC-077 |
-| Not told yet | Notices are on and the message has not been posted yet | "Not told yet." | AC-077; Slack Messages, delivery |
+| Not told yet | Slack is chosen, notices are on, and the message has not been posted yet | "Not told yet." | AC-077; Slack Messages, delivery |
 | Slack did not confirm | Slack refused the message, or its answer was lost; the message is not posted again | "Not told: Slack did not confirm the message." | AC-077; Slack Messages, delivery |
 | Not told, notices off | A start or clear line while notices were off, or notices were turned off while its message waited | "Not told: error notices are off." | AC-078 |
+| No notice | A start or clear line while Slack was not chosen | No told line: no notice was due, so nothing is said about one | AC-077, AC-099 |
 | Drop | The issue filter dropped an issue | "The issue filter dropped <KEY>: “<reason>”"; second line: a link that opens the recorded URL in a new tab, named after that URL's tracker ("Linear issue ↗" for a linear.app address, "GitHub issue ↗" for a github.com address, "Tracker issue ↗" otherwise), so a drop recorded before a tracker switch still names what it opens | AC-072 |
 
 The Error and Cleared words carry the meaning; colour only adds to them. Below 620px the grid is clock · one column, and the subject sits above the sentence.
@@ -421,16 +451,16 @@ Label (bold) with one line of what it changes (muted) · the whole current value
 
 | Section | Rows |
 |---------|------|
-| Connections | GitHub (repository, acting account, "Connected when last saved"); Issue tracker (Linear team or GitHub Issues; Filter command, empty for no filter, summarized as "Issues filtered by <command>" or "No filter command"; Sub-issue depth, a whole number, 1 until set, hinted "1 takes each top issue as one piece of work. A larger number takes the sub-issues your team split it into, down to that level; anything split deeper is taken at that level. 1 or more.", summarized as "Top issues only; their sub-issues are left alone" at 1 or "Sub-issues taken down to level <N>" above it; a value that is not a whole number from 1 to 4294967295 is refused under the field with "Enter a whole number from 1 to 4294967295.", and 0 with "Enter 1 or more."); Slack (channel, tokens set); Who the factory answers (member IDs; removing yourself warns). A saved token or key shows as "Saved, ending in" its last four characters, with Replace; its field opens only on Replace, with "Keep the saved one" to go back. A saved GitHub token is replaced, not removed |
+| Connections | GitHub (repository, acting account, "Connected when last saved"); Issue tracker (Linear team or GitHub Issues; Filter command, empty for no filter, summarized as "Issues filtered by <command>" or "No filter command"; Sub-issue depth, a whole number, 1 until set, hinted "1 takes each top issue as one piece of work. A larger number takes the sub-issues your team split it into, down to that level; anything split deeper is taken at that level. 1 or more.", summarized as "Top issues only; their sub-issues are left alone" at 1 or "Sub-issues taken down to level <N>" above it; a value that is not a whole number from 1 to 4294967295 is refused under the field with "Enter a whole number from 1 to 4294967295.", and 0 with "Enter 1 or more."); How you talk with the factory (WaysRow); Slack (channel, tokens set; what-line "Where decisions reach you in Slack, and where you talk with the lead."), Error notices (ErrorNoticesRow), both shown only while Slack is chosen; Who the factory answers (OwnersRow). In that order (talk-with-the-factory prototype `connections()`). A saved token or key shows as "Saved, ending in" its last four characters, with Replace; its field opens only on Replace, with "Keep the saved one" to go back. A saved GitHub token is replaced, not removed |
 | Agents | Roles (RoleBlock per role); Permission mode (Auto default, Bypass with its warning); MCP servers agents may use (where each is defined; a server that reaches GitHub, the tracker or Slack warns); Working agreements folder and Knowledge folder (each a folder in the repository git tracks, `.ovenspring/agreements` and `.ovenspring/knowledge` by default; AC-070) |
-| Merging | Base branch; Who merges; Always held for you (fixed, no Change); Changes a person reviews (PersonReviewsRow; AC-069); Review bots; Also held when a pull request changes these files (one row per category: Schema changes, External connections, Infrastructure, CI changes, External contracts), last, so its heading groups only its rows |
+| Merging | Base branch; Who merges (the hint of "You": "The factory tells you when a pull request is ready.", in the form and in the closed row, since it reaches the owner in each chosen way, AC-027); Always held for you (fixed, no Change; what-line "Whatever you set below, these wait for your approval before the factory merges.", AC-029); Changes a person reviews (PersonReviewsRow; AC-069); Review bots; Also held when a pull request changes these files (one row per category: Schema changes, External connections, Infrastructure, CI changes, External contracts), last, so its heading groups only its rows |
 | Safety and limits | Denied commands (the always-denied list shown above the owner's); Issues at once; Round limits (review rounds, CI fixes; "no limit"); Escalation (the number, or "off"; its line under the name: "The lead asks you when the same work is sent back this many times."; the field's hint: "1 or more. Empty to turn it off."; AC-083) |
-| Running the product | The row "Commands": "Prepare: / Start: / Ready when this answers:" or "Nothing to run." with the reason; Change offers the same choice as setup, and "Check and save" starts the product once before saving |
+| Running the product | The section's intro names what the copies are for without Slack: "Each issue runs its own copy of the product, for agents to check their changes and for the preview you can start before approving a merge. Each copy gets its own port (`$PORT`) and data folder." (AC-031, AC-095). The row "Commands": "Prepare: / Start: / Ready when this answers:" or "Nothing to run." with the reason; Change offers the same choice as setup, and "Check and save" starts the product once before saving |
 | Messages | (Not built in this release: see Open Items) |
 
 ### Component: ErrorNoticesRow
 
-A SettingRow in Connections, after Slack and before Who the factory answers. Label "Error notices", what-line "A message in Slack when an error starts and when it clears." Change opens a RadioGroup with its legend "Error notices" visible:
+A SettingRow in Connections, after Slack and before Who the factory answers, shown only while Slack is chosen, since its notices go to Slack only (AC-077, AC-099). Its saved value stays when Slack is removed and applies again when Slack is added back. Label "Error notices", what-line "A message in Slack when an error starts and when it clears." Change opens a RadioGroup with its legend "Error notices" visible:
 
 - **On** (default): "One message when an error starts and one when it clears, however often it repeats in between."
 - **Off**: "No messages about errors. The Events page still shows every error."
@@ -446,23 +476,70 @@ These two texts are the owner's own words (`sources/answers/GH-9-prototype-14.md
 
 Turning notices off or on is recorded as an event: "Settings changed: Error notices are now off." / "… now on."
 
-### Component: OwnerSessionRow
+### Component: WaysChoice
 
-A SettingRow in Connections, after Error notices and before Who the factory answers. Label "Coding agent session", what-line "Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours." Change opens a RadioGroup with its legend "Coding agent session" visible:
+How the owner talks with the factory, as one choice of two equal ways, at least one of them (AC-092, AC-098). Setup's Connect and Settings' WaysRow use the same control (talk-with-the-factory prototype `waysChoice()`). It is a fieldset with the legend "How you talk with the factory" (visually hidden in Setup, where the block's heading already names it; visible in Settings), described by its hint and, after a refused submit, by its error. The words are the owner's own (`sources/answers/GH-140-prototype-113.md`, `-114.md`) and are used as written:
 
-- **On**: "Set up your CLI as the guide shows."
-- **Off** (default): "You answer requests in Slack only."
+- Hint: "Choose one or both. Your decisions reach you in each, and you can answer in either."
+- **Slack**, with its note "Decisions arrive as messages you answer in place."
+- **Your coding agent session**, with its note "Read, answer and approve in your coding agent session. Its status line shows when the factory is waiting for you."
+- Under the checked session: "Register Oven Spring’s MCP server and status line in your CLI. See Answering from your coding agent session." The link opens `https://github.com/shinpr/ovenspring/blob/v<running version>/docs/GUIDE.md#answering-from-your-coding-agent-session` in a new tab, `<running version>` being the version AppHeader shows, so the guide's steps match the binary that runs. Until the dashboard knows the running version (AppHeader's Unknown state), "Answering from your coding agent session" is plain text, not a link.
+- Under the checked Slack: what the place asks for (Setup: Slack's how-to, fields and check result; Settings: WaysRow's Slack part).
+- Error, under the options: "Choose Slack, your coding agent session, or both."
 
-The buttons are Save and Cancel, with "Applies at once." Saving writes only `[owner_session]` and checks no connection. Registering the commands in each CLI is the owner's, by `docs/GUIDE.md` (Answering from your coding agent session).
+The options are checkboxes, Slack first. What follows an option shows directly beneath it, and only while it is checked.
 
-| State | Trigger | Display | Interaction / Recovery | Evidence |
-|-------|---------|---------|------------------------|----------|
-| Off | The setting is off or was never set | "**Off**" | Change | AC-092 |
-| On | The setting is on | "**On**" | Change | AC-092 |
-| Editing | Change | The RadioGroup with the current value checked; focus on the checked radio | Save stores it and closes the form; Cancel closes it unchanged | AC-092; SettingRow |
-| Save refused | The server refused | The reason under the radios; the choice kept | Save again | SettingRow |
+| State | Trigger | Display | Interaction / Recovery | Source |
+|-------|---------|---------|------------------------|--------|
+| None chosen | Setup opens with no saved choice, or the owner unchecks both | Both unchecked; nothing under them | Check one | AC-098; prototype `setup.ways` |
+| Slack chosen | Slack checked | Slack's part under it | Uncheck; fill in Slack's part | AC-012, AC-098 |
+| Session chosen | Session checked | The registration line under it | Uncheck; the guide link | AC-093, AC-098 |
+| Both chosen | Both checked | Both parts, each under its own option | Uncheck either | AC-098 |
+| Refused, none chosen | Continue or Save with both unchecked | The error under the options, linked to the fieldset as its description | Check one; the error goes at the next submit | AC-098 |
 
-Turning it on or off is recorded as an event: "Settings changed: Coding agent session is now on." / "… now off."
+Checking or unchecking keeps focus on that checkbox.
+
+### Component: WaysRow
+
+A SettingRow in Connections, after Issue tracker and before Slack. It replaces the "Coding agent session" on/off row: the session is now one of the two ways. Label "How you talk with the factory", what-line "Every decision that is yours reaches you in each way you choose." The summary has one line per chosen way: "**Slack**", and "**Your coding agent session**, in Claude Code or Codex". A configuration saved before this choice existed shows Slack chosen, and the session chosen when it was turned on (AC-092).
+
+Change opens WaysChoice with the saved ways checked and focuses its first checkbox. What shows under a checked Slack, and the buttons, depend on the draft (prototype `waysEditor()`):
+
+| Draft | Under Slack | Buttons and note |
+|-------|-------------|------------------|
+| Slack stays as saved (kept, or still unchosen), whatever happens to the session | Nothing; the Slack row changes the connection | Save, Cancel, "Applies at once." |
+| Slack added, with a connection kept from when it was last chosen | "The Slack connection you used before is kept, with its members. It is checked again when you save." Then the Slack row's fields with their saved values, as its editor shows them: the bot token and the app-level token each "Saved, ending in" its last four characters with Replace (the field opens on Replace, with "Keep the saved one"), the channel ID, and the saved Slack members as OwnersRow's members editor shows them ("Slack member IDs, one per line", with its hint). Saved as they are, nothing new is asked for; a value the check refuses, a member ID among them, is replaced here, because OwnersRow's Change is not shown until Slack is saved as chosen | Check and save, Cancel, "Checked before saving. Applies at once." |
+| Slack added, with no saved connection | Slack's how-to and its four fields, as in Setup's Connect (bot token, app-level token, channel ID, your Slack member ID), with its check result line | Check and save, Cancel, "Checked before saving. Applies at once." |
+
+Removing Slack keeps its channel, tokens, members and the Error notices setting, so adding it back asks for nothing new. "Check and save" checks the Slack connection before saving, with SettingRow's "Checking…" while it runs.
+
+| State | Trigger | Display | Interaction / Recovery | Source |
+|-------|---------|---------|------------------------|--------|
+| Closed | Default | The summary lines | Change | AC-098 |
+| Editing | Change | WaysChoice with the saved ways; the table above | Save or Check and save stores it, closes the form and focuses Change; Cancel closes it unchanged and focuses Change | AC-098; SettingRow |
+| Refused, none chosen | Save with neither way | WaysChoice's error; focus on the first checkbox | Check one, save again | AC-098 |
+| Refused, Slack fields missing | Check and save with an empty Slack field | Each empty field's message under it ("Enter the bot token.", "Enter the app-level token.", "Enter the channel ID.", "Enter your Slack member ID."); focus on the first invalid field | Fill it in, save again | AC-012; prototype `saveWays()` |
+| Refused by the check or the server | Slack's check failed, or the server refused | The reason under the field it names, or under the buttons, as SettingRow shows a refusal; the draft kept. With a kept connection, a refused token's field opens as on Replace, so the owner enters the new one there; a member the check refuses ("Slack has no member <ID> (…)") is corrected in the members field shown with the kept connection | Fix it, save again | AC-012, AC-060, AC-098; SettingRow |
+
+Saving a changed choice is recorded as an event: "Settings changed: How you talk with the factory was changed." (the Settings label of the key the Design Doc stores the choice under, in Vocabulary, Events).
+
+The Connections rows that follow the choice:
+
+- **Slack** and **Error notices** show only while Slack is chosen. Their editors are unchanged.
+- **Who the factory answers**: see OwnersRow.
+
+### Component: OwnersRow
+
+A SettingRow in Connections, last, labelled "Who the factory answers". It shows the people the factory answers for each way chosen (AC-100; prototype `answersSummary()`):
+
+| Ways chosen | What-line | Summary |
+|-------------|-----------|---------|
+| Slack (alone or with the session) | "Only these Slack members can approve, answer and pause in Slack." | "In Slack: <member IDs>" (mono, comma-separated), and with the session also chosen, the session line below |
+| Coding agent session only | "Who can answer and approve for you." | The session line |
+
+The session line: "In your coding agent session: whoever answers through Oven Spring's MCP server in this repository. It cannot tell who that is, so an approval there is recorded as given through MCP."
+
+Change shows only while Slack is chosen and opens the Slack members editor as today; the session has no one to set.
 
 ### Component: PersonReviewsRow
 
@@ -519,7 +596,7 @@ When a save is refused, none of its changes are saved. A refusal stays with its 
 
 ### Component: RoleBlock and RoleEditor
 
-Summary: role name, what the role does, then Agent, Model, Effort, Skills from this repository, Additional instructions (two lines, clamped).
+Summary: role name, what the role does (the lead's: "Proposes sprints, plans each issue, writes the documents, judges findings and talks with you.", true in each way the owner chooses), then Agent, Model, Effort, Skills from this repository, Additional instructions (two lines, clamped).
 
 | CLI | Model | Effort |
 |-----|-------|--------|
@@ -538,16 +615,16 @@ Summary: role name, what the role does, then Agent, Model, Effort, Skills from t
 
 Title "Set up Oven Spring for <repository>" and the steps 1 Connect, 2 Run the product, 3 Set the goal (done ones ticked). The goal band and the header navigation are absent. Setup opens on the first step not done, from what is saved: no configuration → Connect; how the product runs not settled → Run the product; no goal → Set the goal. Closing the page loses nothing saved.
 
-**Connect.** Blocks GitHub, Issues, Slack and Agents, one Continue.
+**Connect.** Blocks GitHub, Issues, How you talk with the factory, and Agents, in that order, one Continue (talk-with-the-factory prototype `connect()`).
 
 | Block | Fields | Checked | Evidence |
 |-------|--------|---------|----------|
 | GitHub | Base branch (`main`), Who merges (the factory / you), GitHub token (optional; else the signed-in `gh`) | When the page opens, and again once a changed value is complete; the result names the repository, the acting account and that the base branch exists | AC-002 |
 | Issues | GitHub Issues (default) or Linear (team key, API key) | When the page opens for GitHub Issues; for Linear once both are entered | AC-002 |
-| Slack | How to create the app from the manifest (copy the manifest); bot token, app-level token, channel ID, your member ID | Once all four are entered | AC-002 |
-| Agents | Claude Code, Codex, OpenCode; none chosen | Not checked: the agent runs as set up on this computer, and a run that fails stops the factory with its own error | AC-060, AC-065 |
+| How you talk with the factory | WaysChoice, both unchecked at first. Under a checked Slack: "Create the app once:" and how to create the app from the manifest (copy the manifest); bot token, app-level token, channel ID, your Slack member ID (hint: "Your profile → ⋯ → Copy member ID (starts with U). Only you can approve in Slack until you add others in Settings."); its check result line. Under a checked session: the registration line | Slack only while it is chosen, once all four are entered; the session is not checked | AC-002, AC-012, AC-098 |
+| Agents | Claude Code, Codex, OpenCode, Antigravity; none chosen. With Antigravity selected, the note under the choices: "Runs also use your own Antigravity hooks, skills, MCP servers and plugins, and its built-in skills." (as today; the talk-with-the-factory prototype's Agents fieldset omits it, and this row governs) | Not checked: the agent runs as set up on this computer, and a run that fails stops the factory with its own error | AC-051, AC-060, AC-065, AC-091 |
 
-A block is checked by connecting with its values (debounced while typing, at once on leaving a field); the newest result wins. The result shows under the block, on a line kept even while there is none, so a check starting as a field is left moves nothing below it: ✓ and what was found, or ✗ with what the service answered and "Check again" (for a fix made outside the page, such as inviting the app). Values are not checked by their form. Tokens and keys are password fields with a Show/Hide toggle. Continue lists what is missing above it (empty fields, a choice of agent, a check that failed), each linked to its block and leaving the list once fixed; checks still answering are waited for, the button reading "Checking…". When nothing is missing it saves the configuration (every role on the chosen agent) and the credentials, and goes to Run the product.
+A block is checked by connecting with its values (debounced while typing, at once on leaving a field); the newest result wins. The result shows under the block, on a line kept even while there is none, so a check starting as a field is left moves nothing below it: ✓ and what was found, or ✗ with what the service answered and "Check again" (for a fix made outside the page, such as inviting the app). Values are not checked by their form. Tokens and keys are password fields with a Show/Hide toggle. Continue lists what is missing above it (empty fields, a choice of agent, a check that failed), each linked to its block and leaving the list once fixed. For the ways block the entries read "How you talk with the factory: choose Slack, your coding agent session, or both." when neither is chosen, and "Slack: <the field's message>" for each empty Slack field while Slack is chosen; their link focuses the block's first empty text field, or else its first checkbox. Unchecking Slack takes its entries, its check and its failure off the list; checks still answering are waited for, the button reading "Checking…". When nothing is missing it saves the configuration (every role on the chosen agent, and the chosen ways) and the credentials, and goes to Run the product. Without Slack chosen, nothing of Slack is saved.
 
 **Run the product.** What it is for: each issue's own copy of the product, which agents check against and the owner previews before approving a held merge.
 
@@ -558,17 +635,17 @@ A block is checked by connecting with its values (debounced while typing, at onc
 | Started | The check answered | "It runs with these commands" chosen, with ✓ "Started on port <n> and answered after <duration>", the three commands editable; "There is nothing to run" | Continue saves them; an edit is checked again by starting it, the button reading "Checking…" | AC-066 |
 | Did not start | The check failed, or the lead could not tell how it starts | "It runs with these commands" chosen, with ✗, where it failed and the last output (or the lead's reading); the commands editable (empty when the lead found none) | Continue starts it again with the commands as they stand | AC-066 |
 | Nothing to run | The lead found nothing to run | "There is nothing to run" chosen, with the lead's reading quoted and what it means (tests only, no preview); "It runs with these commands" to enter them | Continue records it | AC-066 |
-| The lead's agent stopped | Its launch failed | "The lead's agent stopped with an error." and the agent's own error as it wrote it; the factory is paused; resume with `@<bot name> !resume` in Slack, and the lead reads the repository again | Slack | AC-034, AC-060 |
+| The lead's agent stopped | Its launch failed | "The lead's agent stopped with an error." and the agent's own error as it wrote it; the factory is paused; while Slack is chosen, resume with `@<bot name> !resume` in Slack, and the lead reads the repository again. Without Slack: "The factory is paused." alone | Slack, while chosen | AC-034, AC-037, AC-060 |
 
-**Set the goal.** What the goal is for and what Start does (the lead proposes the first sprint toward it in Slack; nothing is worked on until that is approved); Goal (textarea, with an example); Start, which saves it and opens Now. An empty goal shows "Enter the goal."
+**Set the goal.** What the goal is for and what Start does: "The goal says where the product is heading. When you start, the lead proposes the first sprint toward it, and the proposal reaches you `<reach>`. Nothing is worked on until you approve it." (`<reach>` as in FactoryStatus, from the ways saved at Connect; prototype `goal()`); Goal (textarea, with an example); Start, which saves it and opens Now. An empty goal shows "Enter the goal."
 
 ### Component: Prototype (S-06)
 
-Breadcrumb to the issue; title; "Approve or reply in Slack ↗" with "You approve it in Slack."; the page in a sandboxed frame.
+Breadcrumb to the issue; title; while the prototype waits for approval, where it is approved, by the same two things as GlanceRow's Decision status: while Slack is chosen, "Approve or reply in Slack ↗" with "You approve it in Slack." when a message link is recorded ("You approve it in Slack or in your coding agent session." in place of the second sentence when both are chosen), "Approve or reply in Slack." with no link when the message was delivered without one (with " or in your coding agent session" before the period when both are chosen), and, with no message delivered, "Approve or reply in your coding agent session." when both are chosen; with the session only, "Approve or reply in your coding agent session." (no link to answer), followed by "Slack message ↗" when a message link is recorded; the page in a sandboxed frame (AC-031, AC-032, AC-049).
 
 ## Slack Messages
 
-Slack is where the owner acts. Every message the factory posts follows the same shape: the conclusion or the question first, in one or two sentences; then each point the owner decides on its own line; then the details, from the first heading on, as a reply in the thread; every PRD the issue writes or updates (M-11) and the Design Doc (M-03) are attached as files. Messages name issues by key and title, never by internal item ids. A sprint proposal and a sprint review open with the product goal they serve (AC-057).
+While the owner chose Slack, it is a place where they act; without it, nothing below is posted. Every message the factory posts follows the same shape: the conclusion or the question first, in one or two sentences; then each point the owner decides on its own line; then the details, from the first heading on, as a reply in the thread; every PRD the issue writes or updates (M-11) and the Design Doc (M-03) are attached as files. Messages name issues by key and title, never by internal item ids. A sprint proposal and a sprint review open with the product goal they serve (AC-057).
 
 | ID | Message | Content | Actions | After the action |
 |----|---------|---------|---------|------------------|
@@ -621,6 +698,12 @@ The factory responds only to the owners set in Settings. Approvals are buttons; 
 | ErrorNoticesRow | Reuse | `components/SettingRow`, `components/Choices` (RadioGroup, legend visible) | Same form as Who merges |
 | PersonReviewsRow: the row, its fields and buttons | Reuse | `components/SettingRow`, `components/Field` (`controlClass`), `components/Button` (`link` for Remove, plain for Add) | SettingRow's focus after a refusal and its unsaved-change notice must behave as PersonReviewsRow says: SettingRow moves focus once for each refused save, and gives its form's children a way to report a change |
 | PersonReviewsRow: the group for one kind | New | - (in `app/settings/`) | No Settings form repeats a group of fields, and only this row needs to. `LinesSetting` stays for the rows with one value per line; its `show` prop goes, as only this row used it |
+| WaysChoice | Extend | `components/Choices` (CheckGroup) | CheckGroup gains what RadioGroup has: content under a checked option (`more`). Its group hint and an error become the fieldset's description (`aria-describedby`). Its two users (RoleEditor, AgentsSettings) render as before |
+| WaysRow | New | `components/SettingRow` with WaysChoice, in `app/settings/sections.tsx` | Replaces OwnerSessionRow. SettingRow's `checks` is fixed per row, while this row's button is Save or Check and save by the draft, so SettingRow lets a row say per save whether it checks |
+| Slack fields and how-to in WaysRow | Reuse | `app/setup/ConnectView.tsx` (`SlackHowTo`, the Slack fields and check) | The same fields and check as Setup's, moved under WaysChoice's Slack option in both places |
+| SlackRow, ErrorNoticesRow, OwnersRow | Extend | `app/settings/sections.tsx` | Shown, worded and editable by the chosen ways as Connections says; editors unchanged |
+| FactoryStatus, DecisionRow, IssueNow, PrototypePage, GoalStepView, RunView, ErrorsNow, EventLine | Extend | `components/FactoryStatus`, `components/Glance`, `app/issue/*`, `app/setup/*`, `app/events/*` | Each reads the chosen ways and words its lines as specified above; the `<reach>` and `<answer>` phrases have one owner, shared by FactoryStatus and Set the goal |
+| Running version for the guide link | Reuse | `app/Shell.tsx` (`api.version`), the version AppHeader shows | Setup and Settings read the same running version |
 | GoalBand | Reuse | `components/GoalBand` | Links to S-07 to rewrite the goal |
 | Button, Field, Choices, Warning | Reuse | `components/*` | Selects, radios and checkboxes drawn from tokens (no operating-system defaults) |
 | SettingRow, RoleEditor, AgentsSettings | Reuse | `components/*` | Per-CLI model and effort |
@@ -699,6 +782,12 @@ The wordmark is the `Wordmark` component, drawn in `color-text`; the favicon is 
 15. **S-05 Connections** with the Error notices row open.
 16. **S-05 Merging, light**: the Changes a person reviews form open on two saved kinds.
 17. **S-05 Merging, dark, 320px wide**: that form refused, with the first kind's description and the second kind's name missing. Both errors show under their fields, and focus is on the first kind's Description.
+18. **S-00 Connect, light**: Continue with nothing chosen: WaysChoice's error and the missing list, focus on the list.
+19. **S-00 Connect**: Slack and the session both chosen, Slack's fields filled and connected, the registration line with its guide link.
+20. **S-05 Connections, Slack only**, **session only** and **both**: the rows, their order, what-lines and summaries for each.
+21. **S-05 Connections, dark**: WaysRow open, adding Slack with no saved connection (its fields and Check and save), and adding it back with a kept connection (its saved tokens with Replace, its channel ID and its saved member IDs), refused by the check with the refused token's field open, and refused because Slack has no saved member, with the members field there to correct it.
+22. **S-01**: Proposing, the proposal waiting, and Waiting for an issue, with only the session chosen.
+23. **S-01 Working**: one decision waiting, with Slack only, both, and only the session, each with a message link recorded and without one (Decision status).
 
 ### Layout Constraints
 
@@ -716,7 +805,7 @@ The wordmark is the `Wordmark` component, drawn in `color-text`; the favicon is 
 |-----------|-----------|-------------|----------|
 | AppHeader | 1 | Enter | Follows the link; theme select; the update button opens or closes its steps (`aria-expanded`, `aria-controls`) |
 | GoalBand | 2 | Enter | Rewrite → S-07 |
-| GlanceRow | in order | Enter | Key/title → S-02; activity → D-01; action → Slack |
+| GlanceRow | in order | Enter | Key/title → S-02; activity → D-01; action → its Slack message or pull request, when it is a link |
 | PhaseItem, SprintRow, DownloadPanel, findings | in order | Enter / Space | Expands or collapses |
 | RunPanel | on open | Escape | Closes; focus returns to the page |
 | SettingRow | in order | Enter | Change opens the form and focuses its first field |
@@ -724,6 +813,8 @@ The wordmark is the `Wordmark` component, drawn in `color-text`; the favicon is 
 | EventLine, ErrorItem links | in order | Enter | Key → S-02 (only a key the factory has a record of is a link); Sprint → that sprint on S-03 when S-03 lists it, named as EventLine says ("Sprint: <purpose>" or "Sprint begun <date, clock>") to screen readers; a sprint S-03 does not list is not a link and needs no key, since its name is visible text; tracker link → new tab |
 | "Show older events" | after the last line | Enter / Space | Shows older lines; focus stays on the button, or moves to the first new line when the button goes away |
 | ErrorNoticesRow | in order | Arrow keys, Enter | Arrow keys move between On and Off; Save with Enter |
+| WaysChoice | Slack, then the fields under it, then the session, then the guide link | Space | Toggles a way; focus stays on it while its part appears or goes. A missing-list link focuses the block's first empty text field, or else its first checkbox |
+| WaysRow | in order | Enter | Change focuses the first checkbox; a refused save focuses the first invalid field, or else the first checkbox; Save and Cancel return focus to Change |
 | PersonReviewsRow | In each kind: Remove, Name, Description; then Add, Save, Cancel | Enter; Space on buttons | On opening, focus goes to the first Name, after that kind's Remove. Enter in Name saves; in Description it adds a line break; on a button it presses it. Focus after Add, Remove, Save and Cancel is as PersonReviewsRow says |
 
 ### Screen Reader
@@ -741,6 +832,9 @@ The wordmark is the `Wordmark` component, drawn in `color-text`; the favicon is 
 | Event lists | list | - | none (new lines are not announced) |
 | Error / Cleared | text | the word itself | none |
 | Error notices radios | radiogroup in a fieldset | the visible legend "Error notices" | none |
+| WaysChoice | group (a `fieldset`) of checkboxes | "How you talk with the factory" (legend; visually hidden in Setup); described by the hint, and the error while it shows | none (a refused submit moves focus) |
+| WaysChoice options | checkbox | "Slack", "Your coding agent session"; each note as its description | none |
+| Slack check result | status | its text | polite |
 | PersonReviewsRow, each kind | group (a `fieldset` named by its title through `aria-labelledby`) | "Kind <n>" | none |
 | PersonReviewsRow, Remove | button | "Remove kind <n>" | none |
 | PersonReviewsRow, Name and Description | textbox | "Name", "Description"; the hint, then any error, as its description; marked invalid while it has an error | none (a refused save moves focus to the first invalid field) |
@@ -771,6 +865,7 @@ These are explained in `docs/GUIDE.md`:
 - A goal change is kept in the records the downloads hold.
 - A service that stops answering after it was connected shows on Now.
 - The factory merges the exact commit that passed, once checks, required approvals and the owner's approvals for held changes are in.
+- How to register Oven Spring's MCP server and status line in Claude Code and Codex, in "Answering from your coding agent session", which the registration line links to. The guide's Connect description and that section name the How you talk with the factory choice, not a Slack block or a Coding agent session switch (`docs/GUIDE.md`).
 
 ## Open Items
 

@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How you talk with the factory: Slack, your coding agent session, or both</title>
+<style>
+/* The dashboard's tokens (dashboard/tokens/tokens.json). */
+:root{
+  color-scheme:light;
+  --color-bg:#f7f3ec;--color-raised:#fffdf9;--color-line:#e4dccf;--color-field-border:#8a7c6b;
+  --color-text:#2a1f16;--color-text-muted:#6e6152;--color-accent:#9c4416;--color-on-accent:#fffdf9;
+  --color-ok:#3f6b33;--color-fail:#a3301c;
+  --font-sans:"Hanken Grotesk Variable","Hanken Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular","Menlo",monospace;
+  --text-page-title:30px;--text-section-title:22px;--text-lead:17px;--text-body:15px;--text-small:14px;--text-mono:13px;
+  --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;--space-6:40px;--space-7:64px;
+  --radius-control:4px;--width-content:1200px;
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --color-bg:#16110d;--color-raised:#1f1813;--color-line:#30271f;--color-field-border:#7a6c5c;
+  --color-text:#f2e9dc;--color-text-muted:#ab9d8b;--color-accent:#f0a25a;--color-on-accent:#16110d;
+  --color-ok:#a3c98f;--color-fail:#f08a72;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font-family:var(--font-sans);font-size:var(--text-body);line-height:1.55}
+code,kbd{font-family:var(--font-mono);font-size:var(--text-mono);overflow-wrap:anywhere}
+kbd{padding:1px 5px;border:1px solid var(--color-line);border-radius:var(--radius-control)}
+a{color:var(--color-accent);text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--color-accent);outline-offset:3px}
+input[type=checkbox],input[type=radio]{accent-color:var(--color-accent);width:16px;height:16px;margin:3px 0 0}
+
+/* Prototype controls: not part of the product. */
+.proto{background:#2a1f16;color:#f2e9dc;font:13px/1.4 var(--font-sans);padding:8px 16px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+.proto label{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.proto select{font:inherit;max-width:100%;background:#1f1813;color:#f2e9dc;border:1px solid #7a6c5c;border-radius:4px;padding:2px 4px}
+.proto [hidden]{display:none}
+
+main{max-width:calc(var(--width-content) + 2*var(--space-6));margin:0 auto;padding:var(--space-6) var(--space-6) var(--space-7)}
+h1{margin:0;font-size:var(--text-page-title);font-weight:600;line-height:1.2;letter-spacing:-.015em}
+h2{margin:0;font-size:var(--text-section-title);font-weight:600;line-height:1.25}
+h3{margin:0;font-size:var(--text-lead);font-weight:600;line-height:1.3}
+p{margin:0}
+.small{font-size:var(--text-small)}
+.muted{color:var(--color-text-muted)}
+.ok{color:var(--color-ok)}
+.fail{color:var(--color-fail)}
+.accent{color:var(--color-accent)}
+.unchanged{color:var(--color-text-muted);font-size:var(--text-small);font-style:italic}
+
+/* Buttons and fields, as the dashboard's components draw them. */
+.btn{display:inline-flex;align-items:center;padding:7px 12px;border-radius:var(--radius-control);border:1px solid var(--color-field-border);background:var(--color-bg);color:var(--color-text);font:inherit;font-size:var(--text-small);font-weight:600;white-space:nowrap;cursor:pointer}
+.btn.primary{background:var(--color-accent);border-color:var(--color-accent);color:var(--color-on-accent)}
+.btn.concealed{visibility:hidden}
+.link{border:0;background:none;padding:0;font:inherit;color:var(--color-accent);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.field{display:grid;align-content:start}
+.field label{font-weight:600;font-size:var(--text-small)}
+.hint{margin-top:2px;color:var(--color-text-muted);font-size:var(--text-small)}
+.error{margin-top:4px;color:var(--color-fail);font-size:var(--text-small)}
+.control{width:100%;margin-top:6px;padding:7px 9px;border:1px solid var(--color-field-border);border-radius:var(--radius-control);background:var(--color-raised);color:var(--color-text);font:inherit;font-size:var(--text-small)}
+.control.narrow{max-width:240px}
+.control[aria-invalid="true"]{border-color:var(--color-fail)}
+fieldset{border:0;margin:0;padding:0;min-width:0}
+legend{padding:0;font-weight:600;font-size:var(--text-small)}
+.choices{display:grid;gap:8px;margin-top:6px}
+.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:start;font-size:var(--text-small);cursor:pointer}
+.choice .note{grid-column:2;color:var(--color-text-muted)}
+.more{display:grid;gap:var(--space-3);margin:2px 0 var(--space-2);padding-left:24px}
+.how{margin:0;padding-left:20px;display:grid;gap:6px;font-size:var(--text-small)}
+
+/* Setup (S-00). */
+.frame{display:grid;max-width:760px}
+.frame>*+*{margin-top:var(--space-6)}
+.steps{margin:var(--space-3) 0 0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-5);color:var(--color-text-muted);font-size:var(--text-small)}
+.steps [aria-current]{color:var(--color-text);font-weight:600}
+.steps .number{margin-right:6px;font-weight:600}
+.intro{display:grid;gap:var(--space-2)}
+.block{padding-top:var(--space-5);border-top:1px solid var(--color-line);margin-top:var(--space-5) !important}
+.block>:not(:first-child){margin-top:var(--space-3)}
+.block>h3+.small{margin-top:var(--space-1)}
+.status{min-height:22px}
+.missing{padding:var(--space-3) var(--space-4);border-left:3px solid var(--color-fail);display:grid;gap:var(--space-2)}
+.missing ul{margin:0;padding-left:20px;display:grid;gap:var(--space-1)}
+.actions{display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:center}
+
+/* Settings (S-05). */
+.layout{display:grid;grid-template-columns:200px minmax(0,1fr);gap:28px;align-items:start;margin-top:16px}
+.subnav{display:flex;flex-direction:column;gap:2px}
+.subnav span{padding:6px 0;color:var(--color-text-muted);font-size:var(--text-small)}
+.subnav span[aria-current]{color:var(--color-text);font-weight:700}
+.rows{margin:var(--space-5) 0 0;padding:0;list-style:none}
+.item{padding:var(--space-3) var(--space-2);border-top:1px solid var(--color-line)}
+.item:last-child{border-bottom:1px solid var(--color-line)}
+.row{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr) auto;gap:6px 18px;align-items:start}
+.name{font-weight:600}
+.what{margin-top:2px;color:var(--color-text-muted);font-size:var(--text-small)}
+.summary{min-width:0;overflow-wrap:anywhere;font-size:var(--text-small)}
+.line+.line{margin-top:3px}
+.editor{margin-top:6px;padding-top:4px}
+.fields{display:grid;gap:var(--space-3);padding-top:6px}
+.applies{font-size:var(--text-small);color:var(--color-text-muted)}
+.actions.form{margin-top:14px}
+
+/* Now (S-01). */
+.status-title{font-size:var(--text-page-title);font-weight:600;line-height:1.2}
+.status-title.yours{color:var(--color-accent)}
+.lead{font-size:var(--text-lead);margin-top:var(--space-2)}
+.glance{margin-top:var(--space-7)}
+.glance ul{list-style:none;margin:var(--space-5) 0 0;padding:0}
+.glance li{display:grid;grid-template-columns:90px minmax(0,1fr) minmax(0,auto);gap:var(--space-4);padding:var(--space-3) var(--space-2);border-top:1px solid var(--color-line);font-size:var(--text-small)}
+.glance li:last-child{border-bottom:1px solid var(--color-line)}
+.key{font-family:var(--font-mono);font-size:var(--text-mono);color:var(--color-text-muted)}
+
+@media (max-width:760px){
+  .row,.layout,.glance li{grid-template-columns:minmax(0,1fr)}
+  .subnav{flex-direction:row;flex-wrap:wrap;gap:4px 16px}
+}
+@media (max-width:759px){main{padding-left:var(--space-4);padding-right:var(--space-4)}}
+</style>
+</head>
+<body>
+<div class="proto" role="region" aria-label="Prototype controls, not part of the product">
+  <b>PROTOTYPE</b>
+  <label>Page
+    <select id="page-choice">
+      <option value="connect">Setup: Connect</option>
+      <option value="goal">Setup: Set the goal</option>
+      <option value="settings">Settings: Connections</option>
+      <option value="now">Now</option>
+    </select>
+  </label>
+  <label id="ways-control">Chosen
+    <select id="ways">
+      <option value="slack">Slack</option>
+      <option value="session">Coding agent session</option>
+      <option value="both" selected>Both</option>
+    </select>
+  </label>
+  <label id="state-control">State
+    <select id="state">
+      <option value="waiting">A decision waits for you</option>
+      <option value="proposing">Proposing the first sprint</option>
+      <option value="proposal">The proposal waits for you</option>
+      <option value="no-issue">Waiting for an issue</option>
+    </select>
+  </label>
+  <label>Theme
+    <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select>
+  </label>
+  <span id="proto-note"></span>
+</div>
+
+<main id="main"></main>
+
+<script>
+const $ = (id) => document.getElementById(id)
+const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;'})[c])
+
+const SLACK_FIELDS = [
+  {name:'botToken', label:'Bot token', hint:'Starts with <code>xoxb-</code>.', missing:'Enter the bot token.', secret:true},
+  {name:'appToken', label:'App-level token', hint:'Starts with <code>xapp-</code>.', missing:'Enter the app-level token.', secret:true},
+  {name:'channel', label:'Channel ID', hint:'Channel details, at the bottom (starts with C).', missing:'Enter the channel ID.', narrow:true},
+  {name:'owner', label:'Your Slack member ID', hint:'Your profile → ⋯ → Copy member ID (starts with U). Only you can approve in Slack until you add others in Settings.', missing:'Enter your Slack member ID.', narrow:true},
+]
+/** The version this Oven Spring runs, as the header shows it (sample). */
+const RUNNING_VERSION = '0.7.1'
+/** The guide's section for the version that runs, so its steps match the binary. */
+const guideLink = (version) =>
+  `https://github.com/shinpr/ovenspring/blob/v${version}/docs/GUIDE.md#answering-from-your-coding-agent-session`
+const NONE_CHOSEN = 'Choose Slack, your coding agent session, or both.'
+
+/** The two ways, as one choice: each on an equal footing, at least one of them. */
+function waysChoice({slack, session}, opts) {
+  const {prefix, refused, slackFields} = opts
+  return `<fieldset aria-describedby="${prefix}-ways-hint${refused ? ` ${prefix}-ways-error` : ''}">
+    <legend${opts.legendHidden ? ' class="visually-hidden" style="position:absolute;clip-path:inset(50%)"' : ''}>How you talk with the factory</legend>
+    <p class="hint" id="${prefix}-ways-hint">Choose one or both. Your decisions reach you in each, and you can answer in either.</p>
+    <div class="choices">
+      <label class="choice"><input type="checkbox" data-way="slack"${slack ? ' checked' : ''}>
+        <span><b>Slack</b></span>
+        <span class="note">Decisions arrive as messages you answer in place.</span></label>
+      ${slack && slackFields ? `<div class="more">${slackFields}</div>` : ''}
+      <label class="choice"><input type="checkbox" data-way="session"${session ? ' checked' : ''}>
+        <span><b>Your coding agent session</b></span>
+        <span class="note">Read, answer and approve in your coding agent session. Its status line shows when the factory is waiting for you.</span></label>
+      ${session ? `<div class="more"><p class="small">Register Oven Spring’s MCP server and status line in your CLI. See <a href="${guideLink(RUNNING_VERSION)}" target="_blank" rel="noreferrer">Answering from your coding agent session</a>.</p></div>` : ''}
+    </div>
+    ${refused ? `<p class="error" id="${prefix}-ways-error">${NONE_CHOSEN}</p>` : ''}
+  </fieldset>
+`
+}
+
+function textField(prefix, f, value, error) {
+  const id = `${prefix}-${f.name}`
+  return `<div class="field"><label for="${id}">${f.label}</label>
+    <span class="hint" id="${id}-hint">${f.hint}</span>
+    <input id="${id}" class="control${f.narrow ? ' narrow' : ''}" data-field="${f.name}" type="${f.secret ? 'password' : 'text'}" spellcheck="false"
+      value="${esc(value)}" aria-describedby="${id}-hint${error ? ` ${id}-error` : ''}"${error ? ' aria-invalid="true"' : ''}>
+    ${error ? `<span class="error" id="${id}-error">${error}</span>` : ''}</div>`
+}
+
+const SLACK_HOW = `<p class="small">Create the app once:</p>
+  <ol class="how">
+    <li><a href="#" onclick="return false">Create a Slack app</a> “From a manifest”, and paste this app's manifest: <button type="button" class="link">copy the manifest</button></li>
+    <li>Install it to your workspace, then copy the <b>Bot User OAuth Token</b> (OAuth &amp; Permissions).</li>
+    <li>Under Basic Information → App-Level Tokens, create one with <code>connections:write</code>.</li>
+    <li>Invite the app to the channel the factory will use.</li>
+  </ol>`
+
+const slackComplete = (v) => SLACK_FIELDS.every((f) => v[f.name].trim() !== '')
+const slackResult = (v) => slackComplete(v)
+  ? `<p class="small"><span class="ok" aria-hidden="true">✓</span> Connected to <b>#factory</b> as <b>Oven Spring</b>. You are <b>Mia Lindqvist</b>.</p>`
+  : ''
+
+/* ---------- Setup: Connect ---------- */
+
+const setup = {ways:{slack:false, session:false}, slack:{botToken:'', appToken:'', channel:'', owner:''}, cli:null, attempted:false, saved:false}
+
+function setupMissing() {
+  const missing = []
+  if (!setup.ways.slack && !setup.ways.session) missing.push({target:'setup-ways', why:`How you talk with the factory: ${NONE_CHOSEN.charAt(0).toLowerCase()}${NONE_CHOSEN.slice(1)}`})
+  if (setup.ways.slack) for (const f of SLACK_FIELDS) if (setup.slack[f.name].trim() === '') missing.push({target:'setup-ways', why:`Slack: ${f.missing}`})
+  if (setup.cli === null) missing.push({target:'setup-agents', why:'Agents: choose the agent.'})
+  return missing
+}
+
+function connect() {
+  const err = (f) => setup.attempted && setup.slack[f.name].trim() === '' ? f.missing : ''
+  const slackFields = `${SLACK_HOW}${SLACK_FIELDS.map((f) => textField('setup', f, setup.slack[f.name], err(f))).join('')}
+    <div class="status" aria-live="polite">${slackResult(setup.slack)}</div>`
+  const missing = setup.attempted ? setupMissing() : []
+  return `<div class="frame">
+    <div><h1>Set up Oven Spring for acme/shop</h1>
+      <ol class="steps" aria-label="Setup steps"><li aria-current="step"><span class="number">1</span>Connect</li><li><span class="number">2</span>Run the product</li><li><span class="number">3</span>Set the goal</li></ol></div>
+    ${setup.saved ? `<p class="lead">Saved. Setup goes on to Run the product. <button type="button" class="link" id="setup-again">Show Connect again</button></p>` : `
+    <div class="intro"><h2>Connect</h2>
+      <p>Each connection is checked once its values are in, and nothing is saved until all pass. Only <code>.ovenspring/config.toml</code> goes into the repository. Tokens stay outside it.</p></div>
+    <section class="block"><h3>GitHub</h3><p class="unchanged">Unchanged by this issue: base branch, who merges, GitHub token.</p>
+      <p class="small"><span class="ok" aria-hidden="true">✓</span> <b>acme/shop</b> as <b>mia-l</b>. Base branch <code>main</code> exists.</p></section>
+    <section class="block"><h3>Issues</h3><p class="unchanged">Unchanged by this issue: GitHub Issues or Linear.</p>
+      <p class="small"><span class="ok" aria-hidden="true">✓</span> GitHub Issues: 12 open.</p></section>
+    <section class="block" id="setup-ways"><h3>How you talk with the factory</h3>
+      ${waysChoice(setup.ways, {prefix:'setup', refused:setup.attempted && !setup.ways.slack && !setup.ways.session, slackFields, legendHidden:true})}</section>
+    <section class="block" id="setup-agents"><h3>Agents</h3>
+      <p class="small">The agent every role runs on, as set up on this computer. You can change it for each role in Settings later.</p>
+      <fieldset><legend style="position:absolute;clip-path:inset(50%)">Agent</legend><div class="choices">
+        ${['Claude Code','Codex','OpenCode','Antigravity'].map((c) => `<label class="choice"><input type="radio" name="cli" value="${c}"${setup.cli === c ? ' checked' : ''}><span><b>${c}</b></span></label>`).join('')}
+      </div></fieldset>
+      ${setup.attempted && setup.cli === null ? '<p class="small fail">Choose the agent.</p>' : ''}</section>
+    ${missing.length > 0 ? `<div class="missing" id="missing" tabindex="-1" role="alert"><h3>Before you continue</h3>
+      <ul>${missing.map((m) => `<li><a href="#${m.target}" data-focus="${m.target}">${esc(m.why)}</a></li>`).join('')}</ul></div>` : ''}
+    <div class="actions"><button type="button" class="btn primary" id="continue">Continue</button></div>`}
+  </div>`
+}
+
+/* ---------- Setup: Set the goal ---------- */
+
+function where(ways) {
+  if (ways.slack && ways.session) return 'in Slack and in your coding agent session'
+  return ways.slack ? 'in Slack' : 'in your coding agent session'
+}
+
+function goal() {
+  const ways = waysOf()
+  return `<div class="frame">
+    <div><h1>Set up Oven Spring for acme/shop</h1>
+      <ol class="steps" aria-label="Setup steps"><li><span class="number">1</span>Connect <span class="ok" aria-hidden="true">✓</span></li><li><span class="number">2</span>Run the product <span class="ok" aria-hidden="true">✓</span></li><li aria-current="step"><span class="number">3</span>Set the goal</li></ol></div>
+    <div class="intro"><h2>Set the goal</h2>
+      <p>The goal says where the product is heading. When you start, the lead proposes the first sprint toward it, and the proposal reaches you ${where(ways)}. Nothing is worked on until you approve it.</p></div>
+    <p class="unchanged">Unchanged by this issue: the Goal field and Start.</p>
+  </div>`
+}
+
+/* ---------- Settings: Connections ---------- */
+
+const settings = {ways:{slack:true, session:true}, slackSaved:true, owners:['U04ABCD1234','U05EFGH5678'], open:null, draft:null, attempted:false}
+
+function settingRow(id, name, what, summary, change, editor = '') {
+  const open = settings.open === id
+  return `<li class="item"><div class="row">
+    <div><div class="name">${name}</div><div class="what">${what}</div></div>
+    <div class="summary">${summary}</div>
+    <div>${change ? `<button type="button" class="btn${open ? ' concealed' : ''}" data-open="${id}" aria-label="Change ${name}">Change</button>` : ''}</div></div>
+    ${open ? editor : ''}</li>`
+}
+
+function waysSummary(ways) {
+  return [
+    ways.slack ? '<div class="line"><b>Slack</b></div>' : '',
+    ways.session ? '<div class="line"><b>Your coding agent session</b>, in Claude Code or Codex</div>' : '',
+  ].join('')
+}
+
+function waysEditor() {
+  const d = settings.draft
+  // Slack's connection is asked for only when Slack is added and none is saved; one kept from before is
+  // checked again; one in use is changed in the Slack row.
+  const adding = d.ways.slack && !settings.ways.slack
+  const entering = adding && !settings.slackSaved
+  const err = (f) => settings.attempted && d.slack[f.name].trim() === '' ? f.missing : ''
+  let slackFields = ''
+  if (entering) {
+    slackFields = `${SLACK_HOW}${SLACK_FIELDS.map((f) => textField('settings', f, d.slack[f.name], err(f))).join('')}
+    <div class="status" aria-live="polite">${slackResult(d.slack)}</div>`
+  } else if (adding) {
+    slackFields = `<p class="small">The Slack connection you used before is kept: channel <code>C07FACTORY</code>, its tokens and its members. It is checked again when you save, and you change it in the Slack row afterwards.</p>`
+  }
+  return `<div class="editor" role="form" aria-label="How you talk with the factory"><div class="fields">
+    ${waysChoice(d.ways, {prefix:'settings', refused:settings.attempted && !d.ways.slack && !d.ways.session, slackFields})}
+    </div>
+    <div class="actions form"><button type="button" class="btn primary" id="save">${adding ? 'Check and save' : 'Save'}</button>
+      <button type="button" class="btn" id="cancel">Cancel</button>
+      <span class="applies">${adding ? 'Checked before saving. Applies at once.' : 'Applies at once.'}</span></div></div>`
+}
+
+function answersSummary(ways) {
+  return [
+    ways.slack ? `<div class="line">In Slack: ${settings.owners.map((o) => `<code>${o}</code>`).join(', ')}</div>` : '',
+    ways.session ? '<div class="line">In your coding agent session: whoever answers through Oven Spring\'s MCP server in this repository. It cannot tell who that is, so an approval there is recorded as given through MCP.</div>' : '',
+  ].join('')
+}
+
+function connections() {
+  const ways = settings.ways
+  return `<h1>Settings</h1>
+  <div class="layout">
+    <nav class="subnav" aria-label="Settings sections">${['Connections','Agents','Merging','Safety and limits','Running the product'].map((s, i) => `<span${i === 0 ? ' aria-current="page"' : ''}>${s}</span>`).join('')}</nav>
+    <section aria-labelledby="section-title"><h2 id="section-title">Connections</h2>
+    <ul class="rows">
+      ${settingRow('github', 'GitHub', 'Where the code lives and who opens pull requests.', '<span class="unchanged">Unchanged by this issue</span>', false)}
+      ${settingRow('tracker', 'Issue tracker', 'Where the factory takes its work from.', '<span class="unchanged">Unchanged by this issue</span>', false)}
+      ${settingRow('ways', 'How you talk with the factory', 'Every decision that is yours reaches you in each way you choose.', waysSummary(ways), true, settings.open === 'ways' ? waysEditor() : '')}
+      ${ways.slack ? settingRow('slack', 'Slack', 'Where decisions reach you in Slack, and where you talk with the lead.',
+        '<div class="line">Channel <code>C07FACTORY</code></div><div class="line">Bot token and app-level token set</div><div class="line">Connected when last saved</div>', false) : ''}
+      ${ways.slack ? settingRow('notices', 'Error notices', 'A message in Slack when an error starts and when it clears.', '<b>On</b>', false) : ''}
+      ${settingRow('owners', 'Who the factory answers', ways.slack ? 'Only these Slack members can approve, answer and pause in Slack.' : 'Who can answer and approve for you.', answersSummary(ways), false)}
+    </ul>
+    <p class="unchanged" style="margin-top:var(--space-3)">The Slack, Error notices and Who the factory answers rows change as they do today; only their place and the lines above are new here. The prototype's Change works on “How you talk with the factory” only.</p>
+    </section>
+  </div>`
+}
+
+function saveWays() {
+  const d = settings.draft
+  settings.attempted = true
+  const entering = d.ways.slack && !settings.ways.slack && !settings.slackSaved
+  if ((!d.ways.slack && !d.ways.session) || (entering && !slackComplete(d.slack))) {
+    render()
+    ;(document.querySelector('[aria-invalid="true"]') ?? document.querySelector('[data-way]')).focus()
+    return
+  }
+  settings.ways = {...d.ways}
+  if (entering) settings.slackSaved = true
+  syncWaysControl()
+  closeForm()
+}
+
+function closeForm() {
+  settings.open = null
+  settings.draft = null
+  settings.attempted = false
+  render()
+  document.querySelector('[data-open="ways"]')?.focus()
+}
+
+/* ---------- Now ---------- */
+
+function now() {
+  const ways = waysOf()
+  const state = $('state').value
+  const both = ways.slack && ways.session
+  const answerIn = both ? 'in Slack or in your coding agent session' : where(ways)
+  let title, tone = '', lines
+  switch (state) {
+    case 'proposing':
+      title = 'Proposing the first sprint'
+      lines = [`The lead is choosing issues from the goal and the 12 open issues on GitHub. The proposal will reach you ${where(ways)}.`]
+      break
+    case 'proposal':
+      title = 'Waiting for you'; tone = 'yours'
+      lines = [`No sprint runs until you answer the proposal ${answerIn}.`]
+      break
+    case 'no-issue':
+      title = 'Waiting for an issue that serves the goal'
+      lines = [ways.slack
+          ? 'None of the 12 open issues on GitHub moves the product toward the goal; the lead told you in Slack what is missing.'
+          : 'None of the 12 open issues on GitHub moves the product toward the goal.',
+        'A new sprint is proposed as soon as an issue opens on GitHub.']
+      break
+    default:
+      title = 'Working'
+      lines = ['2 issues in progress. 1 waits for you.']
+  }
+  // A decision row: a link to its Slack message while Slack is chosen and the message was delivered;
+  // otherwise it names where it is answered.
+  const action = ways.slack
+    ? `<a class="accent" href="#" onclick="return false"><span aria-hidden="true">● </span>Approve design ↗</a>${both ? '<span class="muted"> · or in your coding agent session</span>' : ''}`
+    : `<span class="accent"><span aria-hidden="true">● </span>Approve design</span><span class="muted"> · in your coding agent session</span>`
+  return `<div class="status-title ${tone}">${title}</div>
+    ${lines.map((l) => `<p class="lead">${l}</p>`).join('')}
+    ${state === 'waiting' ? `<section class="glance" aria-labelledby="yours"><h2 id="yours">Waiting for you</h2>
+      <ul><li><span class="key">ACME-141</span><span><a href="#" onclick="return false">Refunds reach the customer's card</a></span><span>${action}</span></li></ul></section>` : ''}
+    <p class="unchanged" style="margin-top:var(--space-6)">Only the lines that named Slack are shown. With only the coding agent session chosen, Now never shows “Partly on hold” for Slack.</p>`
+}
+
+/* ---------- Page ---------- */
+
+function waysOf() {
+  const v = $('ways').value
+  return {slack: v !== 'session', session: v !== 'slack'}
+}
+function syncWaysControl() {
+  const w = settings.ways
+  $('ways').value = w.slack && w.session ? 'both' : (w.slack ? 'slack' : 'session')
+}
+
+function render() {
+  const page = $('page-choice').value
+  $('ways-control').hidden = page === 'connect'
+  $('state-control').hidden = page !== 'now'
+  $('proto-note').textContent = page === 'connect'
+    ? 'Nothing is chosen at first. Try Continue with nothing chosen, then choose Slack.'
+    : ''
+  $('main').innerHTML = page === 'connect' ? connect() : page === 'goal' ? goal() : page === 'settings' ? connections() : now()
+}
+
+$('main').addEventListener('change', (event) => {
+  const t = event.target
+  const page = $('page-choice').value
+  if (t.dataset.way !== undefined) {
+    const ways = page === 'connect' ? setup.ways : settings.draft.ways
+    ways[t.dataset.way] = t.checked
+    render()
+    document.querySelector(`[data-way="${t.dataset.way}"]`).focus()
+  } else if (t.name === 'cli') {
+    setup.cli = t.value
+    render()
+  }
+})
+$('main').addEventListener('input', (event) => {
+  const name = event.target.dataset.field
+  if (name === undefined) return
+  const values = $('page-choice').value === 'connect' ? setup.slack : settings.draft.slack
+  values[name] = event.target.value
+})
+$('main').addEventListener('focusout', (event) => {
+  // A block is checked on leaving a field once its values are complete.
+  if (event.target.dataset.field === undefined) return
+  const values = $('page-choice').value === 'connect' ? setup.slack : settings.draft?.slack
+  const status = document.querySelector('.status')
+  // A field removed by a render (the form closed) leaves nothing to check.
+  if (values !== undefined && status !== null) status.innerHTML = slackResult(values)
+})
+$('main').addEventListener('click', (event) => {
+  const t = event.target.closest('button, a[data-focus]')
+  if (t === null) return
+  if (t.dataset.focus) {
+    event.preventDefault()
+    const block = $(t.dataset.focus)
+    ;(Array.from(block.querySelectorAll('input')).find((i) => i.type !== 'checkbox' && i.type !== 'radio' && i.value === '') ?? block.querySelector('input')).focus()
+  } else if (t.id === 'continue') {
+    setup.attempted = true
+    if (setupMissing().length === 0) setup.saved = true
+    render()
+    $('missing')?.focus()
+  } else if (t.id === 'setup-again') {
+    setup.saved = false
+    render()
+  } else if (t.dataset.open === 'ways') {
+    settings.open = 'ways'
+    settings.draft = {ways:{...settings.ways}, slack:{botToken:'', appToken:'', channel:'', owner:''}}
+    render()
+    document.querySelector('[data-way]').focus()
+  } else if (t.id === 'save') saveWays()
+  else if (t.id === 'cancel') closeForm()
+})
+
+$('page-choice').addEventListener('change', render)
+$('ways').addEventListener('change', () => {
+  const w = waysOf()
+  settings.ways = w
+  // A Slack never chosen has no saved connection, so choosing it in Settings asks for one.
+  settings.slackSaved = w.slack
+  settings.open = null
+  render()
+})
+$('state').addEventListener('change', render)
+$('theme').addEventListener('change', (event) => { document.documentElement.dataset.theme = event.target.value })
+if (matchMedia('(prefers-color-scheme: dark)').matches) {
+  $('theme').value = 'dark'
+  document.documentElement.dataset.theme = 'dark'
+}
+render()
+</script>
+</body>
+</html>
