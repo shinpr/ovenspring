@@ -375,22 +375,24 @@ fn corrected_checks(record: &IssueRecord) -> Vec<String> {
 
 /// The still-open applied findings when the last result was a reconciliation.
 fn maintained_findings(record: &IssueRecord, key: &str) -> Option<Vec<Value>> {
-    let maintained: Vec<Value> = record
-        .raw_output(key)
-        .and_then(|o| o.get("prior_feedback_reconciliation").cloned())
-        .and_then(|r| r.as_array().cloned())
-        .unwrap_or_default();
-    if maintained.is_empty() {
-        return None;
-    }
-    Some(
-        maintained
-            .into_iter()
-            .filter(|m| m.get("status").and_then(Value::as_str) == Some("maintained"))
-            .filter(|m| m.get("prior_disposition").and_then(Value::as_str) == Some("apply"))
+    let output = record.raw_output(key)?;
+    is_recheck(&output).then(|| {
+        maintained(&output)
             .map(|m| json!({"id": m.get("id"), "remaining": m.get("evidence")}))
-            .collect(),
-    )
+            .collect()
+    })
+}
+
+/// A re-review's reconciliation entries for the applied findings it maintained: the findings
+/// handed back for judgment.
+pub(crate) fn maintained(output: &Value) -> impl Iterator<Item = &Value> {
+    output
+        .get("prior_feedback_reconciliation")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("status").and_then(Value::as_str) == Some("maintained"))
+        .filter(|m| m.get("prior_disposition").and_then(Value::as_str) == Some("apply"))
 }
 
 /// The findings handed to the step that judges them, each as its check returned it, by output

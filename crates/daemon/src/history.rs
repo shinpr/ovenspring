@@ -278,6 +278,8 @@ struct Raised {
     source: Option<String>,
     review: Option<Review>,
     line: FindingLine,
+    /// Handed back for judgment by a re-review that maintained it, and not answered since.
+    reopened: bool,
 }
 
 /// Only accepted outputs contribute to history, and each finding shows the latest answer to it.
@@ -314,27 +316,21 @@ fn findings(
                     .and_then(|v| serde_json::from_value(v.clone()).ok());
                 let answer = text_at(d, &["reason"]);
                 let row = if let Some(sources) = recorded {
-                    sources.get(at).cloned().flatten().and_then(|source| {
-                        match rechecks.get(source.as_str()) {
-                            Some(&(check, review)) => out.iter().rposition(|r| {
-                                r.id == id
-                                    && r.line.disposition.is_some()
-                                    && rechecked_by(r, check, review)
-                            }),
-                            None => out
-                                .iter()
-                                .rposition(|r| r.id == id && r.source.as_ref() == Some(&source)),
-                        }
-                    })
+                    sources
+                        .get(at)
+                        .and_then(Option::as_deref)
+                        .and_then(|source| recorded_line(&out, &rechecks, id, source))
                 } else {
                     let named = d
                         .get("review")
                         .and_then(|v| serde_json::from_value(v.clone()).ok());
-                    unrecorded_line(&out, id, named, item.front.step)
+                    reopened_line(&out, id, named, item.front.step)
+                        .or_else(|| unrecorded_line(&out, id, named, item.front.step))
                 };
                 if let Some(r) = row.and_then(|at| out.get_mut(at)) {
                     r.line.disposition = disposition;
                     r.line.answer = answer;
+                    r.reopened = false;
                 } else if !out.iter().any(|r| r.id == id)
                     && let Some(c) = comments
                         .iter()
@@ -352,6 +348,7 @@ fn findings(
                             disposition,
                             answer,
                         },
+                        reopened: false,
                     });
                 }
             }
@@ -363,6 +360,7 @@ fn findings(
         let review = Review::of(item.front.step, item.front.unit);
         if crate::handoff::is_recheck(&raw) {
             rechecks.insert(&item.front.out, (item.front.step, review));
+            reopen(&mut out, &raw, item.front.step, review);
         }
         for key in crate::handoff::FINDING_KEYS {
             for f in raw.get(key).and_then(Value::as_array).into_iter().flatten() {
@@ -381,11 +379,43 @@ fn findings(
                         disposition: None,
                         answer: None,
                     },
+                    reopened: false,
                 });
             }
         }
     }
     out.into_iter().map(|r| r.line).collect()
+}
+
+/// The finding an answer recorded as answering the check output `source` settles: the one that
+/// output raised, or, when it is a correction re-review's, the answered finding it rechecked.
+fn recorded_line(
+    out: &[Raised],
+    rechecks: &BTreeMap<&str, (Step, Option<Review>)>,
+    id: &str,
+    source: &str,
+) -> Option<usize> {
+    match rechecks.get(source) {
+        Some(&(check, review)) => out.iter().rposition(|r| {
+            r.id == id && r.line.disposition.is_some() && rechecked_by(r, check, review)
+        }),
+        None => out
+            .iter()
+            .rposition(|r| r.id == id && r.source.as_deref() == Some(source)),
+    }
+}
+
+/// Marks each answered finding the re-review `output` by `check` (as `review`) handed back for
+/// judgment, so a later answer recorded without its source can still reach it.
+fn reopen(out: &mut [Raised], output: &Value, check: Step, review: Option<Review>) {
+    for id in crate::handoff::maintained(output).filter_map(|m| text_at(m, &["id"])) {
+        if let Some(r) = out
+            .iter_mut()
+            .rfind(|r| r.id == id && r.line.disposition.is_some() && rechecked_by(r, check, review))
+        {
+            r.reopened = true;
+        }
+    }
 }
 
 /// Whether a re-review by `check` (as `review`) rechecks the finding `r`: one its own check raised,
@@ -396,6 +426,21 @@ fn rechecked_by(r: &Raised, check: Step, review: Option<Review>) -> bool {
             Some((raiser, _)) => raiser == check,
             None => check == Step::CodeReview && review.is_none(),
         }
+}
+
+/// Older records lack source paths. A finding a re-review handed back for judgment takes the
+/// answer when it is the only such finding of this ID the judge receives (of the named review).
+fn reopened_line(out: &[Raised], id: &str, named: Option<Review>, judge: Step) -> Option<usize> {
+    let mut reopened = out.iter().enumerate().filter(|(_, r)| {
+        r.id == id
+            && r.reopened
+            && (named.is_none() || r.review == named)
+            && raised_in(&r.line).map_or(Step::ReviewResponse, |(check, _)| {
+                crate::handoff::receiver(check.as_str())
+            }) == judge
+    });
+    let (only, _) = reopened.next()?;
+    reopened.next().is_none().then_some(only)
 }
 
 /// Older records lack source paths. Resolve an unnamed finding only when its ID is
@@ -1574,6 +1619,72 @@ mod tests {
                 disposition: Some(Disposition::Decline),
                 answer: Some("the order must stay".to_owned()),
             }]
+        );
+    }
+
+    #[test]
+    fn an_earlier_versions_judgment_after_a_re_review_shows_the_later_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let items = vec![
+            finished_at(
+                &dir.path().join("code-review.json"),
+                Step::CodeReview,
+                Some(1),
+                &serde_json::json!({"verdict": "needs-improvement",
+                    "findings": [{"id": "F001", "description": "Totals drop the tax line."}]}),
+            ),
+            judgment(
+                "first-judgment",
+                dir.path(),
+                &serde_json::json!([
+                    {"id": "F001", "disposition": "apply", "reason": "added the tax line"},
+                    {"id": "review-comment-1", "disposition": "apply", "reason": "the order is reversed"}
+                ]),
+            ),
+            finished_at(
+                &dir.path().join("re-review.json"),
+                Step::CodeReview,
+                Some(1),
+                &maintained("F001"),
+            ),
+            finished_at(
+                &dir.path().join("comments-check.json"),
+                Step::CodeReview,
+                None,
+                &maintained("review-comment-1"),
+            ),
+            judgment(
+                "second-judgment",
+                dir.path(),
+                &serde_json::json!([
+                    {"id": "F001", "disposition": "decline", "reason": "tax is out of scope"},
+                    {"id": "review-comment-1", "disposition": "decline", "reason": "the order must stay"}
+                ]),
+            ),
+        ];
+        let comments = [
+            serde_json::json!({"id": "review-comment-1", "author": "lee",
+                               "description": "Reverse the write order."}),
+        ];
+
+        assert_eq!(
+            findings(&items, &comments, &BTreeMap::new()),
+            [
+                row(
+                    Step::CodeReview,
+                    "Totals drop the tax line.",
+                    Some(Disposition::Decline),
+                    Some("tax is out of scope")
+                ),
+                FindingLine {
+                    source: FindingSource::Comment {
+                        author: "lee".to_owned()
+                    },
+                    text: "Reverse the write order.".to_owned(),
+                    disposition: Some(Disposition::Decline),
+                    answer: Some("the order must stay".to_owned()),
+                }
+            ]
         );
     }
 
