@@ -675,12 +675,7 @@ impl Daemon {
             }
         };
         let note = format!("{note}\n{url}");
-        let at = ovenspring_integrations::channel::MessageRef {
-            channel: m.channel,
-            ts: m.ts,
-            permalink: m.permalink,
-        };
-        if let Err(e) = channel.reply(&at, &note) {
+        if let Err(e) = channel.reply(&m, &note) {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
         Ok(())

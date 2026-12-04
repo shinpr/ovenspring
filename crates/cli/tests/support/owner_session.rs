@@ -254,6 +254,7 @@ pub fn decision(id: &str, kind: DecisionKind, issue: Option<&str>, title: &str) 
             channel: "C0123456789".into(),
             ts: "1800000000.000100".into(),
             permalink: Some(format!("https://slack.test/archives/C0123456789/p{id}")),
+            place: ovenspring_integrations::channel::Place::Channel("C0123456789".into()),
         }),
         answer: None,
         procedure: None,

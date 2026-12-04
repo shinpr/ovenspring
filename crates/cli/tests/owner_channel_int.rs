@@ -725,7 +725,7 @@ fn a_cancel_from_the_dashboard_ends_a_held_issue_and_settles_its_merge_request()
         [json!({"state": "canceled", "tracker": "linear"})]
     );
     // The issue page says the owner canceled it, in their words.
-    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-125", None)
+    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-125", None, None)
         .unwrap()
         .unwrap();
     assert_eq!(

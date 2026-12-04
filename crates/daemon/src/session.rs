@@ -139,38 +139,46 @@ pub fn requests(store: &Store, config: &Config) -> Result<Vec<SessionWait>, Daem
                 .to_owned(),
             ),
         });
-    let waits = crate::overview::waits(&open, &issues, &ready, purpose)
-        .into_iter()
-        .map(|w| {
-            let decision = w
-                .decision
+    let waits = crate::overview::waits(
+        &open,
+        &issues,
+        &ready,
+        crate::overview::ShownAs {
+            purpose,
+            saved: crate::slack_place(config).as_ref(),
+        },
+    )
+    .into_iter()
+    .map(|w| {
+        let decision = w
+            .decision
+            .as_deref()
+            .and_then(|id| open.iter().find(|d| d.id == id));
+        let text = match decision {
+            Some(_) => None,
+            None => w
+                .shown
+                .issue
                 .as_deref()
-                .and_then(|id| open.iter().find(|d| d.id == id));
-            let text = match decision {
-                Some(_) => None,
-                None => w
-                    .shown
-                    .issue
-                    .as_deref()
-                    .and_then(|key| issues.iter().find(|r| r.key() == key))
-                    .map(|r| {
-                        format!(
-                            "{}\nMerge it on GitHub.",
-                            crate::owner::ready_text(r, config)
-                        )
-                    }),
-            };
-            SessionWait {
-                id: w.decision,
-                issue: w.shown.issue,
-                ask: w.shown.ask,
-                title: w.shown.title,
-                delivered: w.shown.delivered,
-                link: w.shown.link,
-                responses: decision.map(|d| offers(d, preview)).unwrap_or_default(),
-                text,
-            }
-        });
+                .and_then(|key| issues.iter().find(|r| r.key() == key))
+                .map(|r| {
+                    format!(
+                        "{}\nMerge it on GitHub.",
+                        crate::owner::ready_text(r, config)
+                    )
+                }),
+        };
+        SessionWait {
+            id: w.decision,
+            issue: w.shown.issue,
+            ask: w.shown.ask,
+            title: w.shown.title,
+            delivered: w.shown.delivered,
+            link: w.shown.link,
+            responses: decision.map(|d| offers(d, preview)).unwrap_or_default(),
+            text,
+        }
+    });
     Ok(agreements.into_iter().chain(waits).collect())
 }
 

@@ -74,7 +74,7 @@ impl SetupChecks for Checks {
         Slack::new(
             Ureq::new(),
             slack.bot_token.trim().to_owned(),
-            slack.channel.trim().to_owned(),
+            slack.place()?,
         )
         .check_setup(slack.app_token.trim(), slack.owner.trim())
     }

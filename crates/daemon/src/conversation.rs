@@ -14,7 +14,7 @@ use ovenspring_core::config::Role;
 use ovenspring_core::item::{Front, Item, Status};
 use ovenspring_core::output::{ConversationOutput, StepOutput};
 use ovenspring_core::step::Step;
-use ovenspring_integrations::channel::{MessageRef, NoticeKind, Subject, ThreadRoot};
+use ovenspring_integrations::channel::{MessageRef, NoticeKind, Place, Subject, ThreadRoot};
 use ovenspring_store::item_name;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -47,6 +47,10 @@ pub struct Conversation {
     pub channel: String,
     /// The thread's root message.
     pub thread: String,
+    /// The place the thread is in; absent in a record written before places existed, which was
+    /// in its channel (`Conversation::place`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
     /// What the thread is about, when it started under a factory message about an issue or a
     /// sprint. An issue's finished work waits while the lead takes a message in its thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +80,13 @@ pub struct Root {
 }
 
 impl Conversation {
+    /// The place the thread is in.
+    pub(crate) fn place(&self) -> Place {
+        self.place
+            .clone()
+            .unwrap_or_else(|| Place::Channel(self.channel.clone()))
+    }
+
     /// Records the factory's report of what it did with the message just taken, to be sent.
     pub(crate) fn report(&mut self, text: &str) {
         self.say(FACTORY, text);
@@ -168,6 +179,7 @@ impl Daemon {
                 Conversation {
                     channel: said.thread.channel.clone(),
                     thread: said.thread.ts.clone(),
+                    place: Some(said.thread.place.clone()),
                     subject: said.opening.map(|o| o.subject.clone()),
                     root,
                     turns: Vec::new(),
@@ -319,8 +331,8 @@ impl Daemon {
     }
 
     /// Sends each turn Slack has not confirmed, and records what it confirmed. A turn that does
-    /// not arrive is sent again on a later pass; the failure is logged. While Slack is not chosen
-    /// the turns stay undelivered, to be sent if it is chosen again.
+    /// not arrive is sent again on a later pass; the failure is logged. While Slack is not chosen,
+    /// or the thread is not in the place in force, the turns stay undelivered.
     fn deliver(&self, c: &mut Conversation) -> Result<(), DaemonError> {
         let Some(channel) = &self.services.channel else {
             return self.save_conversation(c);
@@ -329,7 +341,13 @@ impl Daemon {
             channel: c.channel.clone(),
             ts: c.thread.clone(),
             permalink: None,
+            place: c.place(),
         };
+        // A thread in a former place gets nothing; its turns are sent if that place is in force
+        // again.
+        if self.place_in_force() != Some(&thread.place) {
+            return self.save_conversation(c);
+        }
         let mut failed = None;
         for turn in c.turns.iter_mut().filter(|t| t.undelivered) {
             match channel.reply(&thread, &turn.text) {
@@ -389,4 +407,19 @@ pub(crate) fn turn_text(t: &Turn) -> String {
         owner => format!("The owner (<@{owner}>)"),
     };
     format!("**{who}**, {}:\n\n{}", t.at, t.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_conversation_recorded_before_places_existed_is_in_its_channel() {
+        let recorded = json!({"channel": "C0123456789", "thread": "1800000010.000001",
+                              "turns": [], "item": null, "asked": 0});
+
+        let c: Conversation = serde_json::from_value(recorded).unwrap();
+
+        assert_eq!(c.place(), Place::Channel("C0123456789".into()));
+    }
 }

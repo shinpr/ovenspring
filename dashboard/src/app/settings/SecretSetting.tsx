@@ -13,6 +13,8 @@ interface Props {
   value: string
   onChange: (value: string) => void
   error?: string | undefined
+  /** A new one is asked for, so the field opens as Replace opens it, once each time this turns on. */
+  asked?: boolean
 }
 
 function withHelp(help: ReactNode, state: string): ReactNode {
@@ -31,8 +33,23 @@ function withHelp(help: ReactNode, state: string): ReactNode {
  * A token or key. A saved one is named by how it ends and kept until the owner chooses to replace
  * it, so it is never overwritten by a stray keystroke.
  */
-export function SecretSetting({ label, help, saved, value, onChange, error }: Props) {
-  const [replacing, setReplacing] = useState(false)
+export function SecretSetting({
+  label,
+  help,
+  saved,
+  value,
+  onChange,
+  error,
+  asked = false,
+}: Props) {
+  const [replacing, setReplacing] = useState(asked)
+  const [wasAsked, setWasAsked] = useState(asked)
+  if (asked !== wasAsked) {
+    setWasAsked(asked)
+    if (asked) {
+      setReplacing(true)
+    }
+  }
   // A refusal opens the field as Replace does, in the render that shows it, so the refusal's
   // focus lands on the field where the new one is entered. A field shown with a refusal already
   // made opens too.

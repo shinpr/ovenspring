@@ -20,7 +20,7 @@ export const settings: Settings = {
       analyzer: { cli: 'claude', append: 'Count merged pull requests by week.' },
     },
     tracker: { kind: 'linear', team: 'ACME', depth: 1 },
-    slack: { channel: 'C0123456789', owners: ['U0123456789'] },
+    slack: { place: 'channel', channel: 'C0123456789', owners: ['U0123456789'] },
     app: { setup: 'pnpm install', start: 'pnpm dev --port $PORT' },
     guard: { deny: ['terraform apply *'] },
     review: { bots: ['ai-reviewer[bot]'] },

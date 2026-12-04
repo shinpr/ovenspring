@@ -10,7 +10,7 @@ use ovenspring_core::sprint::SprintFact;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{
     Button, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
-    NoticeMarker, Origin, Subject,
+    NoticeMarker, Origin, Place, Subject,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -585,6 +585,44 @@ impl Daemon {
         Ok(())
     }
 
+    /// Posts again, in the place in force, each wait whose message is in a former place: a pending
+    /// decision with its buttons, details and attachments, and an issue's ready-to-merge message
+    /// for its current wait. A repost Slack refuses leaves the former message recorded, so the
+    /// next pass posts it again, also while the factory is paused. Nothing moves while no place
+    /// is in force.
+    pub(crate) fn move_waits(&self) -> Result<(), DaemonError> {
+        let Some(place) = self.place_in_force().cloned() else {
+            return Ok(());
+        };
+        let pending: Vec<DecisionRecord> = self
+            .decisions()?
+            .into_iter()
+            .filter(|d| d.status == DecisionStatus::Pending)
+            .collect();
+        let issues = self.issues()?;
+        let ready = crate::records::ready_notices(&self.store)?;
+        for wait in crate::overview::waits(
+            &pending,
+            &issues,
+            &ready,
+            crate::overview::ShownAs::default(),
+        ) {
+            if wait.message.as_ref().is_none_or(|m| m.place == place) {
+                continue;
+            }
+            match (&wait.decision, &wait.shown.issue) {
+                (Some(id), _) => {
+                    if let Some(d) = pending.iter().find(|d| d.id == *id) {
+                        self.send_decision(d.clone())?;
+                    }
+                }
+                (None, Some(key)) => self.post_ready_notice(key)?,
+                (None, None) => {}
+            }
+        }
+        Ok(())
+    }
+
     fn pending_for(
         &self,
         issue: &str,
@@ -825,12 +863,31 @@ impl Daemon {
             (now, text)
         };
         let mut ready = crate::records::ready_notices(&self.store)?;
-        if ready.get(key).is_some_and(|n| n.since == ready_since) {
-            return Ok(());
-        }
+        // This wait's message, when it is in a former place, is posted again in the place in
+        // force; otherwise a recorded message for this wait is the one.
+        let former = match ready.get(key).filter(|n| n.since == ready_since) {
+            None => None,
+            Some(n) if self.place_in_force().is_some_and(|p| n.message.place != *p) => {
+                Some(n.message.ts.clone())
+            }
+            Some(_) => return Ok(()),
+        };
         // Without Slack the session lists the wait from the issue's record.
         let Some(channel) = &self.services.channel else {
             return Ok(());
+        };
+        // A repost's marker names the message it replaces, so a retry finds the copy Slack took
+        // instead of posting twice, while a copy an earlier post of the wait left in a place is
+        // not taken for it.
+        let marker = match former {
+            None => NoticeMarker {
+                id: format!("ready:{key}@{ready_since}"),
+                recorded: since.as_second(),
+            },
+            Some(ts) => NoticeMarker {
+                recorded: delivered_at(&ts).map_or(since.as_second(), jiff::Timestamp::as_second),
+                id: format!("ready:{key}@{ready_since}/{ts}"),
+            },
         };
         let notice = Notice {
             kind: NoticeKind::ReadyToMerge,
@@ -838,10 +895,7 @@ impl Daemon {
             text: ready_text(&record, &self.config),
             preview: self.config.app.start.is_some(),
             thread: None,
-            marker: Some(NoticeMarker {
-                id: format!("ready:{key}@{ready_since}"),
-                recorded: since.as_second(),
-            }),
+            marker: Some(marker),
             origin: self.origin(Subject::Issue(key.into())),
         };
         match channel.post_notice(&notice) {
@@ -855,7 +909,7 @@ impl Daemon {
                 );
                 self.store.write_isolated(READY_NOTICES, &ready)?;
             }
-            // `deliver_waits` posts it again on a later tick.
+            // `deliver_waits`, or `move_waits` for a repost, posts it again on a later tick.
             Err(e) => self.event(&json!({"event": "channel-error", "issue": key, "error": e.0}))?,
         }
         Ok(())
@@ -962,7 +1016,7 @@ impl Daemon {
     /// Marks an open decision superseded and says so on its message, so a later press does nothing.
     pub(crate) fn supersede(&self, d: &mut DecisionRecord) -> Result<(), DaemonError> {
         d.status = DecisionStatus::Superseded;
-        if let Some(m) = &d.message
+        if let Some(m) = self.message_in_force(d)
             && let Some(channel) = &self.services.channel
             && let Err(e) = channel.mark_resolved(m, "Settled another way; nothing is needed here.")
         {
@@ -973,6 +1027,14 @@ impl Daemon {
             d,
             json!({"event": "decision-superseded", "id": d.id}),
         ))
+    }
+
+    /// The decision's message, while it is in the place in force; one in a former place is left as
+    /// it is.
+    fn message_in_force<'a>(&self, d: &'a DecisionRecord) -> Option<&'a MessageRef> {
+        d.message
+            .as_ref()
+            .filter(|m| self.place_in_force() == Some(&m.place))
     }
 
     pub(crate) fn is_owner(&self, user: &str) -> bool {
@@ -1004,7 +1066,7 @@ impl Daemon {
         d.status = DecisionStatus::Answered;
         d.answer = Some(answer);
         self.save_decision(&d)?;
-        if let Some(m) = &d.message
+        if let Some(m) = self.message_in_force(&d)
             && let Some(channel) = &self.services.channel
             && let Err(e) = channel.mark_resolved(m, note)
         {
@@ -1477,8 +1539,15 @@ impl Daemon {
         let last_check = self.last_reminder_check;
         self.last_reminder_check = last_check.max(now);
         let mut reminded = 0;
-        for wait in crate::overview::waits(&pending, &issues, &ready, None) {
-            let Some(message) = wait.message else {
+        let in_force = self.place_in_force().cloned();
+        for wait in crate::overview::waits(
+            &pending,
+            &issues,
+            &ready,
+            crate::overview::ShownAs::default(),
+        ) {
+            // A message in a former place gets no reminder; its wait is posted again first.
+            let Some(message) = wait.message.filter(|m| in_force.as_ref() == Some(&m.place)) else {
                 continue;
             };
             // Reminders count their cadence from the whole second Slack took the message.
@@ -1515,12 +1584,17 @@ impl Daemon {
                 return Ok(());
             }
         };
+        // No place is in force while a save of another place is unfinished: it is announced
+        // once the services for that place are built.
+        let Some(place) = self.place_in_force().cloned() else {
+            return Ok(());
+        };
         let halt = self.halt_file();
         let reason = std::fs::read_to_string(&halt).map_err(StoreError::io(&halt))?;
         let notice = Notice {
             kind: NoticeKind::Paused,
             issue: None,
-            text: pause_text(&reason),
+            text: pause_text(&reason, &place),
             preview: false,
             marker: None,
             thread: None,
@@ -1536,10 +1610,14 @@ impl Daemon {
     }
 }
 
-/// M-08: why the factory paused, and how to start it again.
-pub(crate) fn pause_text(reason: &str) -> String {
+/// M-08: why the factory paused, and how to start it again in `place`.
+pub(crate) fn pause_text(reason: &str, place: &Place) -> String {
+    let resume = match place {
+        Place::Channel(_) => "mention me with `!resume`",
+        Place::DirectMessage(_) => "send me `!resume`",
+    };
     format!(
-        "Oven Spring paused because {}.\nAgents already at work finish their step; nothing new starts. To start again, mention me with `!resume`.",
+        "Oven Spring paused because {}.\nAgents already at work finish their step; nothing new starts. To start again, {resume}.",
         reason.trim()
     )
 }
@@ -1627,7 +1705,8 @@ fn reminder_due(
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, AnswerKind, ApprovalRecord, By, delivered_at, reminder_due, split_details,
+        Answer, AnswerKind, ApprovalRecord, By, Place, delivered_at, pause_text, reminder_due,
+        split_details,
     };
     use serde_json::json;
 
@@ -1727,6 +1806,27 @@ mod tests {
             at(3 * 3600 + 10),
             HOUR
         ));
+    }
+
+    #[test]
+    fn m08_tells_how_to_resume_in_the_place_it_is_posted_in() {
+        let in_channel = pause_text(
+            "Claude Code failed to start\n",
+            &Place::Channel("C01".into()),
+        );
+        let in_direct_message = pause_text(
+            "Claude Code failed to start",
+            &Place::DirectMessage("U01".into()),
+        );
+
+        assert_eq!(
+            in_channel,
+            "Oven Spring paused because Claude Code failed to start.\nAgents already at work finish their step; nothing new starts. To start again, mention me with `!resume`."
+        );
+        assert_eq!(
+            in_direct_message,
+            "Oven Spring paused because Claude Code failed to start.\nAgents already at work finish their step; nothing new starts. To start again, send me `!resume`."
+        );
     }
 
     #[test]

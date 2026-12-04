@@ -1246,6 +1246,7 @@ mod tests {
                 channel: "C01".into(),
                 ts: "1.0".into(),
                 permalink: link.map(str::to_owned),
+                place: ovenspring_integrations::channel::Place::Channel("C01".into()),
             }),
             answer: None,
             procedure: None,

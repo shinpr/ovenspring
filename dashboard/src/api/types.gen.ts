@@ -476,7 +476,11 @@ mention: string,
  * cannot be used: the running factory may then follow an earlier choice the file no longer
  * shows.
  */
-ways: Array<Way> | null, };
+ways: Array<Way> | null, 
+/**
+ * Where in Slack the factory talks with the owner, while Slack is chosen.
+ */
+slackPlace: SlackPlace | null, };
 
 export type OwnerConfig = { 
 /**
@@ -685,7 +689,7 @@ export type SetupCheck = { "section": "github", token: string | null, baseBranch
 /**
  * The GitHub token entered above, which GitHub Issues are read with.
  */
-githubToken: string | null, } | { "section": "slack", botToken: string, appToken: string, channel: string, owner: string, };
+githubToken: string | null, } | { "section": "slack" } & SlackSetup;
 
 /**
  * What a passed check found, in one sentence the dashboard shows.
@@ -737,9 +741,14 @@ origin: string | null,
  */
 error: string | null, 
 /**
- * The manifest the owner creates the Slack app from, as the JSON they paste.
+ * The manifests the owner creates the Slack app from, one per place.
  */
-slackManifest: string, 
+slackManifests: SlackManifests, 
+/**
+ * Where the saved configuration has the factory talk in Slack; none while Slack is not
+ * chosen or the configuration does not read.
+ */
+slackPlace: SlackPlace | null, 
 /**
  * How the owner talks with the factory, once Connect has saved a configuration that reads.
  */
@@ -767,16 +776,43 @@ export type SkillInfo = { name: string, description: string, };
 
 export type Skills = { claude: CliSkills, codex: CliSkills, opencode: CliSkills, agy: CliSkills, };
 
-export type SlackConfig = { channel: string, 
+export type SlackConfig = { 
 /**
- * The Slack users the factory responds to and whose approvals count.
+ * Absent in a file written before the choice existed, which talked in a channel.
+ */
+place: SlackPlace, 
+/**
+ * Required with a channel; not read with a direct message.
+ */
+channel?: string | null, 
+/**
+ * The Slack users the factory responds to and whose approvals count. With a direct message,
+ * exactly one: the member the factory talks with.
  */
 owners: Array<string>, };
 
 /**
- * `slack`: the channel, who the factory answers, and the tokens.
+ * Each place's Slack app manifest, as the JSON the owner pastes.
  */
-export type SlackSection = { channel: string, owners: Array<string>, 
+export type SlackManifests = { channel: string, directMessage: string, };
+
+/**
+ * Where in Slack the factory talks with the owner.
+ */
+export type SlackPlace = "channel" | "direct-message";
+
+/**
+ * `slack`: where the factory talks, who it answers, and the tokens.
+ */
+export type SlackSection = { 
+/**
+ * Absent from a save that predates the choice, which meant a channel.
+ */
+place: SlackPlace, 
+/**
+ * Kept while a direct message is chosen, for a later switch back to the channel.
+ */
+channel: string | null, owners: Array<string>, 
 /**
  * Empty to keep the token already held.
  */
@@ -786,9 +822,17 @@ botToken: string | null,
  */
 appToken: string | null, };
 
-export type SlackSetup = { botToken: string, appToken: string, channel: string, 
+export type SlackSetup = { botToken: string, appToken: string, 
 /**
- * The owner's Slack member id.
+ * Absent from a request that predates the choice, which meant a channel.
+ */
+place: SlackPlace, 
+/**
+ * The channel's ID; not read with a direct message.
+ */
+channel: string | null, 
+/**
+ * The owner's Slack member id; with a direct message, the member the factory talks with.
  */
 owner: string, };
 

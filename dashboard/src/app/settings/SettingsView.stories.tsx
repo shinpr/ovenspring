@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
+import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test'
+import { ApiError } from '../../api/client.ts'
 import type { Config, Settings, SlackConfig, Way } from '../../api/types.gen.ts'
 import { NONE_CHOSEN } from '../../components/WaysChoice/WaysChoice.tsx'
 import { settings, skills } from '../../fixtures/settings.ts'
@@ -15,7 +16,11 @@ const meta = {
     save: fn(async () => ({})),
     version: '0.7.1',
     slackApp: {
-      manifest: '{\n  "display_information": { "name": "Oven Spring" }\n}',
+      manifests: {
+        channel: '{\n  "display_information": { "name": "Oven Spring" },\n  "for": "a channel"\n}',
+        directMessage:
+          '{\n  "display_information": { "name": "Oven Spring" },\n  "for": "a direct message"\n}',
+      },
       check: fn(async () => 'Connected to #acme-factory as Oven Spring.'),
     },
   },
@@ -862,6 +867,7 @@ export const AddSlackNew: Story = {
     await expect(args.save).toHaveBeenCalledWith('ways', {
       ways: ['slack', 'session'],
       slack: {
+        place: 'channel',
         channel: 'C0123456789',
         owners: ['U0123456789'],
         botToken: 'xoxb-0002',
@@ -894,6 +900,7 @@ export const SlackChosenWithoutDetails: Story = {
     await expect(args.save).toHaveBeenCalledWith('ways', {
       ways: ['slack'],
       slack: {
+        place: 'channel',
         channel: 'C0123456789',
         owners: ['U0123456789'],
         botToken: 'xoxb-0002',
@@ -933,7 +940,13 @@ export const AddSlackBackRefusedToken: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
     await expect(args.save).toHaveBeenCalledWith('ways', {
       ways: ['slack', 'session'],
-      slack: { channel: 'C0123456789', owners: ['U0123456789'], botToken: null, appToken: null },
+      slack: {
+        place: 'channel',
+        channel: 'C0123456789',
+        owners: ['U0123456789'],
+        botToken: null,
+        appToken: null,
+      },
     })
     const bot = await canvas.findByLabelText('Bot token')
     await expect(bot).toHaveFocus()
@@ -986,7 +999,333 @@ export const AddSlackBackNoMember: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
     await expect(args.save).toHaveBeenLastCalledWith('ways', {
       ways: ['slack', 'session'],
-      slack: { channel: 'C0123456789', owners: ['U0987654321'], botToken: null, appToken: null },
+      slack: {
+        place: 'channel',
+        channel: 'C0123456789',
+        owners: ['U0987654321'],
+        botToken: null,
+        appToken: null,
+      },
     })
+  },
+}
+
+const DIRECT: SlackConfig = { place: 'direct-message', channel: null, owners: ['U0123456789'] }
+const TWO_MEMBERS: SlackConfig = {
+  place: 'channel',
+  channel: 'C0123456789',
+  owners: ['U0123456789', 'U0222222222'],
+}
+const NO_MEMBER = 'Slack has no member U0333333333 (user_not_found).'
+const CHANNEL_SCOPES =
+  "This token still has the app's channel permissions. Slack keeps them until the app is removed: remove the app from your workspace, install it again and enter the new bot token."
+
+/** The row a Change button belongs to. */
+const rowOf = (canvas: ReturnType<typeof within>, name: string) =>
+  within(canvas.getByRole('button', { name: `Change ${name}` }).closest('li') ?? document.body)
+
+/**
+ * Golden state 26, light: a direct message saved: the Slack row and Who the factory answers say so,
+ * and Who the factory answers opens on its one-member field, refusing it empty and saving the member
+ * in the same place.
+ */
+export const DirectMessageSaved: Story = {
+  args: { section: 'connections', settings: withWays(['slack'], DIRECT) },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await expect(rowOf(canvas, 'Slack').getByText(/^Direct message with/)).toHaveTextContent(
+      'Direct message with U0123456789'
+    )
+    const owners = rowOf(canvas, 'Who the factory answers')
+    await expect(
+      owners.getByText('The one Slack member who can approve, answer and pause in Slack.')
+    ).toBeVisible()
+    await expect(owners.getByText(/^In Slack:/)).toHaveTextContent(
+      'In Slack: U0123456789, in a direct message'
+    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Who the factory answers' }))
+    const member = canvas.getByRole('textbox', { name: 'Slack member ID' })
+    await expect(member).toHaveValue('U0123456789')
+    await expect(member).toHaveAccessibleDescription(
+      'The one person the factory talks with in the direct message (starts with U). To let several people answer, choose a channel in the Slack row.'
+    )
+    await expect(canvas.queryByLabelText('Slack member IDs, one per line')).toBeNull()
+    await userEvent.clear(member)
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).not.toHaveBeenCalled()
+    await expect(member).toHaveFocus()
+    await expect(member).toHaveAccessibleDescription(
+      expect.stringContaining('Enter a Slack member ID.')
+    )
+    await userEvent.type(member, 'U0222222222')
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).toHaveBeenCalledWith('slack', {
+      place: 'direct-message',
+      channel: null,
+      owners: ['U0222222222'],
+      botToken: null,
+      appToken: null,
+    })
+  },
+}
+
+/**
+ * Who the factory answers with a direct message: a refused member shows under its one field; a
+ * token refusal of the saved connection, which names no field the row has, shows on the status line
+ * with the member draft kept.
+ */
+export const OwnersRowRefusals: Story = {
+  args: {
+    section: 'connections',
+    settings: withWays(['slack'], DIRECT),
+    save: fn<Save>(async (_section, body) =>
+      JSON.stringify(body).includes('U0333333333')
+        ? { 'slack.owners': NO_MEMBER }
+        : { bot_token: CHANNEL_SCOPES }
+    ),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Who the factory answers' }))
+    const member = canvas.getByRole('textbox', { name: 'Slack member ID' })
+    await userEvent.clear(member)
+    await userEvent.type(member, 'U0333333333')
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(member).toHaveFocus())
+    await expect(member).toHaveAccessibleDescription(expect.stringContaining(NO_MEMBER))
+    await userEvent.clear(member)
+    await userEvent.type(member, 'U0222222222')
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(await canvas.findByRole('alert')).toHaveTextContent(CHANNEL_SCOPES)
+    await expect(member).toHaveValue('U0222222222')
+  },
+}
+
+/**
+ * Golden state 27, dark: the Slack row moving from a channel with two members to a direct message:
+ * the update block, whose copy control copies the direct message's manifest; the bot token asked
+ * for anew; DmPerson empty with the two members in its hint, refused empty and then by the check,
+ * the new bot token kept; and the applies note with its moving sentence.
+ */
+export const SlackRowToADirectMessage: Story = {
+  args: {
+    section: 'connections',
+    settings: withWays(['slack'], TWO_MEMBERS),
+    save: fn<Save>(async () => ({ 'slack.owners': NO_MEMBER })),
+  },
+  globals: { theme: 'dark' },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const copied = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Slack' }))
+    const channel = canvas.getByRole('radio', { name: 'In a channel' })
+    await expect(channel).toBeChecked()
+    await expect(channel).toHaveFocus()
+    await expect(canvas.queryByText('Update the Slack app first.')).toBeNull()
+    await expect(canvas.getByText('Checked before saving. Applies at once.')).toBeVisible()
+    await userEvent.click(canvas.getByRole('radio', { name: 'In a direct message with the app' }))
+    await expect(canvas.getByText('Update the Slack app first.')).toBeVisible()
+    await expect(canvas.getByText(/It needs the permissions for a direct message:/)).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'copy the manifest' }))
+    await expect(copied).toHaveBeenCalledWith(args.slackApp.manifests.directMessage)
+    await expect(
+      canvas.getByText(
+        'Checked before saving. Applies at once. What waits for you moves to the direct message, and nothing more is posted in the channel.'
+      )
+    ).toBeVisible()
+    await expect(canvas.queryByLabelText('Channel ID')).toBeNull()
+    const person = canvas.getByRole('textbox', { name: 'Slack member ID' })
+    await expect(person).toHaveValue('')
+    await expect(person).toHaveAccessibleDescription(
+      'The one person the factory talks with in the direct message (starts with U). Only this member is answered in Slack and can approve there. Who the factory answers now holds U0123456789, U0222222222; saving keeps only this one.'
+    )
+    const bot = canvas.getByLabelText('Bot token')
+    await expect(bot).toHaveAttribute('type', 'password')
+    await userEvent.type(bot, 'xoxb-0003')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).not.toHaveBeenCalled()
+    await expect(person).toHaveFocus()
+    await expect(person).toHaveAccessibleDescription(
+      expect.stringContaining('Enter a Slack member ID.')
+    )
+    await userEvent.type(person, 'U0333333333')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenCalledWith('slack', {
+      place: 'direct-message',
+      channel: 'C0123456789',
+      owners: ['U0333333333'],
+      botToken: 'xoxb-0003',
+      appToken: null,
+    })
+    await waitFor(() => expect(person).toHaveFocus())
+    await expect(person).toHaveAccessibleDescription(expect.stringContaining(NO_MEMBER))
+    await expect(person).toHaveValue('U0333333333')
+    await expect(canvas.getByLabelText('Bot token')).toHaveValue('xoxb-0003')
+    // The row's summary still names the saved channel while its form is open.
+    await expect(canvas.getByText('Channel')).toHaveTextContent('Channel C0123456789')
+  },
+}
+
+/**
+ * Golden state 27, dark: the Slack row moving back to a channel from a direct message saved with no
+ * channel: the update block for a channel, an empty Channel ID refused; then the app-level token the
+ * check refuses shows under its own field.
+ */
+export const SlackRowBackToAChannel: Story = {
+  args: {
+    section: 'connections',
+    settings: withWays(['slack'], DIRECT),
+    save: fn<Save>(async () => ({
+      app_token: 'Slack refused the app-level token (invalid_auth).',
+    })),
+  },
+  globals: { theme: 'dark' },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Slack' }))
+    await expect(
+      canvas.getByRole('radio', { name: 'In a direct message with the app' })
+    ).toBeChecked()
+    await expect(canvas.getByRole('textbox', { name: 'Slack member ID' })).toHaveValue(
+      'U0123456789'
+    )
+    await userEvent.click(canvas.getByRole('radio', { name: 'In a channel' }))
+    await expect(canvas.getByText(/It needs the permissions for a channel:/)).toBeVisible()
+    await expect(
+      canvas.getByText(
+        'Checked before saving. Applies at once. What waits for you moves to the channel, and nothing more is posted in the direct message.'
+      )
+    ).toBeVisible()
+    const channel = canvas.getByRole('textbox', { name: 'Channel ID' })
+    await expect(channel).toHaveValue('')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).not.toHaveBeenCalled()
+    await expect(channel).toHaveFocus()
+    await expect(channel).toHaveAccessibleDescription(
+      expect.stringContaining('Enter the channel ID.')
+    )
+    await userEvent.type(channel, 'C0444444444')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenCalledWith('slack', {
+      place: 'channel',
+      channel: 'C0444444444',
+      owners: ['U0123456789'],
+      botToken: null,
+      appToken: null,
+    })
+    const app = await canvas.findByLabelText('App-level token')
+    await waitFor(() => expect(app).toHaveFocus())
+    await expect(app).toHaveAccessibleDescription(
+      expect.stringContaining('Slack refused the app-level token (invalid_auth).')
+    )
+    await expect(canvas.queryByRole('alert')).toBeNull()
+  },
+}
+
+/**
+ * Golden state 28: adding Slack back with a kept direct message: SlackPlaceChoice on the direct
+ * message, the saved tokens, DmPerson holding the saved member and no Channel ID; a member the check
+ * refuses shows under DmPerson.
+ */
+export const AddSlackBackKeptDirectMessage: Story = {
+  args: {
+    section: 'connections',
+    settings: withWays(['session'], DIRECT),
+    save: fn<Save>(async (_section, body) =>
+      JSON.stringify(body).includes('U0333333333') ? { 'slack.owners': NO_MEMBER } : {}
+    ),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+    )
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await expect(
+      canvas.getByRole('radio', { name: 'In a direct message with the app' })
+    ).toBeChecked()
+    await expect(canvas.queryByText('Update the Slack app first.')).toBeNull()
+    await expect(canvas.getByText(/Saved, ending in Q7mT\./)).toBeVisible()
+    await expect(canvas.queryByLabelText('Channel ID')).toBeNull()
+    await expect(canvas.queryByLabelText('Slack member IDs, one per line')).toBeNull()
+    const person = canvas.getByRole('textbox', { name: 'Slack member ID' })
+    await expect(person).toHaveValue('U0123456789')
+    await userEvent.clear(person)
+    await userEvent.type(person, 'U0333333333')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await waitFor(() => expect(person).toHaveFocus())
+    await expect(person).toHaveAccessibleDescription(expect.stringContaining(NO_MEMBER))
+    await userEvent.clear(person)
+    await userEvent.type(person, 'U0123456789')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenLastCalledWith('ways', {
+      ways: ['slack', 'session'],
+      slack: {
+        place: 'direct-message',
+        channel: null,
+        owners: ['U0123456789'],
+        botToken: null,
+        appToken: null,
+      },
+    })
+  },
+}
+
+/**
+ * Golden state 28: adding Slack with no saved connection and a direct message chosen: three fields,
+ * the check with no channel; a check refusing the token's channel permissions shows under the bot
+ * token field (the representative case of the Refusal keys for the new connection's check).
+ */
+export const AddSlackNewDirectMessage: Story = {
+  args: {
+    section: 'connections',
+    settings: {
+      ...withWays(['session'], null),
+      held: settings.held.filter((h) => !h.credential.startsWith('slack-')),
+    },
+    slackApp: {
+      manifests: { channel: '{}', directMessage: '{}' },
+      check: fn(async () => {
+        throw new ApiError(400, { bot_token: CHANNEL_SCOPES })
+      }),
+    },
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+    )
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await userEvent.click(canvas.getByRole('radio', { name: 'In a direct message with the app' }))
+    await expect(canvas.queryByLabelText('Channel ID')).toBeNull()
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).not.toHaveBeenCalled()
+    for (const [label, why] of [
+      ['Bot token', 'Enter the bot token.'],
+      ['App-level token', 'Enter the app-level token.'],
+      ['Your Slack member ID', 'Enter your Slack member ID.'],
+    ] as const) {
+      await expect(canvas.getByLabelText(label)).toHaveAccessibleDescription(
+        expect.stringContaining(why)
+      )
+    }
+    await userEvent.type(canvas.getByLabelText('Bot token'), 'xoxb-0002')
+    await userEvent.type(canvas.getByLabelText('App-level token'), 'xapp-0002')
+    await userEvent.type(canvas.getByLabelText('Your Slack member ID'), 'U0123456789')
+    await userEvent.tab()
+    await waitFor(() =>
+      expect(canvas.getByLabelText('Bot token')).toHaveAccessibleDescription(
+        expect.stringContaining(CHANNEL_SCOPES)
+      )
+    )
+    await expect(args.slackApp.check).toHaveBeenCalledWith({
+      section: 'slack',
+      botToken: 'xoxb-0002',
+      appToken: 'xapp-0002',
+      place: 'direct-message',
+      channel: null,
+      owner: 'U0123456789',
+    })
+    await expect(canvas.queryByRole('button', { name: 'Check again' })).toBeNull()
   },
 }

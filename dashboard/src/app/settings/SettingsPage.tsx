@@ -42,7 +42,7 @@ export function SettingsPage() {
       settings={loaded.settings}
       skills={loaded.skills}
       version={version}
-      slackApp={{ manifest: setup.slackManifest, check: api.checkSetup }}
+      slackApp={{ manifests: setup.slackManifests, check: api.checkSetup }}
       save={async (part, body) => {
         try {
           const settings = await api.saveSettings(part, body)

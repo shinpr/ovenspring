@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
+import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test'
 import { ApiError } from '../../api/client.ts'
 import type { SetupCheck } from '../../api/types.gen.ts'
 import { ConnectView } from './ConnectView.tsx'
@@ -12,6 +12,19 @@ const passing = (block: SetupCheck): string =>
     tracker: 'This repository, 9 open issues.',
     slack: 'Connected to #acme-factory as Oven Spring.',
   })[block.section]
+
+/** Each place's manifest, told apart by what they ask for. */
+const MANIFESTS = {
+  channel: '{\n  "display_information": { "name": "Oven Spring" },\n  "for": "a channel"\n}',
+  directMessage:
+    '{\n  "display_information": { "name": "Oven Spring" },\n  "for": "a direct message"\n}',
+}
+
+const DM_CONNECTED = 'Connected as Oven Spring. It talks with Mia Lindqvist in a direct message.'
+const DM_UNREACHABLE =
+  'The app cannot message you directly. Paste the manifest for a direct message into the app and reinstall it.'
+const CHANNEL_SCOPES =
+  "This token still has the app's channel permissions. Slack keeps them until the app is removed: remove the app from your workspace, install it again and enter the new bot token."
 
 /** Whether a story's first Slack check has started, for a story whose first check differs. */
 const slackCheckStarted = { current: false }
@@ -26,7 +39,7 @@ const meta = {
     ),
   ],
   args: {
-    manifest: '{\n  "display_information": { "name": "Oven Spring" }\n}',
+    manifests: MANIFESTS,
     origin: 'acme/storefront',
     onCheck: fn(async (block: SetupCheck) => passing(block)),
     onSave: fn(async () => undefined),
@@ -44,6 +57,15 @@ async function fillSlack(canvas: Canvas): Promise<void> {
   await userEvent.type(canvas.getByLabelText('Bot token'), 'xoxb-0001')
   await userEvent.type(canvas.getByLabelText('App-level token'), 'xapp-0001')
   await userEvent.type(canvas.getByRole('textbox', { name: 'Channel ID' }), 'C0123456789')
+  await userEvent.type(canvas.getByRole('textbox', { name: 'Your Slack member ID' }), 'U0123456789')
+}
+
+/** Chooses Slack in a direct message and fills its three fields. */
+async function fillDirectMessage(canvas: Canvas): Promise<void> {
+  await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+  await userEvent.click(canvas.getByRole('radio', { name: 'In a direct message with the app' }))
+  await userEvent.type(canvas.getByLabelText('Bot token'), 'xoxb-0001')
+  await userEvent.type(canvas.getByLabelText('App-level token'), 'xapp-0001')
   await userEvent.type(canvas.getByRole('textbox', { name: 'Your Slack member ID' }), 'U0123456789')
 }
 
@@ -123,6 +145,7 @@ export const BothChosen: Story = {
           slack: {
             botToken: 'xoxb-0001',
             appToken: 'xapp-0001',
+            place: 'channel',
             channel: 'C0123456789',
             owner: 'U0123456789',
           },
@@ -184,6 +207,7 @@ export const Filled: Story = {
       slack: {
         botToken: 'xoxb-0001',
         appToken: 'xapp-0001',
+        place: 'channel',
         channel: 'C0123456789',
         owner: 'U0123456789',
       },
@@ -377,5 +401,173 @@ export const SubIssueDepthRefused: Story = {
     await expect(missing.getAllByRole('listitem').map((l) => l.textContent)).toEqual([
       'Issues: Sub-issue depth: Enter 1 or more.',
     ])
+  },
+}
+
+/**
+ * Golden state 24, light: Slack in a direct message: SlackPlaceChoice with the owner's notes, the
+ * how-to with no invite step whose copy control copies the direct message's manifest, three fields,
+ * and the check sent with no channel answering the direct message's ✓ line; Continue saves it.
+ */
+export const DirectMessageConnected: Story = {
+  args: {
+    onCheck: fn(async (block: SetupCheck) =>
+      block.section === 'slack' ? DM_CONNECTED : passing(block)
+    ),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const copied = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    const place = canvas.getByRole('group', { name: 'Where in Slack the factory talks with you' })
+    await expect(place).toHaveAccessibleDescription(
+      'The Slack app asks only for the permissions this choice needs.'
+    )
+    await expect(within(place).getByRole('radio', { name: 'In a channel' })).toBeChecked()
+    await expect(
+      within(place).getByRole('radio', { name: 'In a channel' })
+    ).toHaveAccessibleDescription('Others in the channel can read along.')
+    const direct = within(place).getByRole('radio', { name: 'In a direct message with the app' })
+    await expect(direct).toHaveAccessibleDescription(
+      'Only you and the app see it. The factory talks with one Slack member there.'
+    )
+    await userEvent.click(direct)
+    await expect(direct).toHaveFocus()
+    await expect(canvas.queryByRole('textbox', { name: 'Channel ID' })).toBeNull()
+    await expect(canvas.queryByText(/Invite the app/)).toBeNull()
+    await expect(canvas.getByText(/paste this app's manifest for a direct message/)).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'copy the manifest' }))
+    await expect(copied).toHaveBeenCalledWith(MANIFESTS.directMessage)
+    await expect(await canvas.findByText(/Copied\./)).toBeVisible()
+    await expect(
+      canvas.getByRole('textbox', { name: 'Your Slack member ID' })
+    ).toHaveAccessibleDescription(
+      'Your profile → ⋯ → Copy member ID (starts with U). The factory talks with you in a direct message with the app.'
+    )
+    await userEvent.type(canvas.getByLabelText('Bot token'), 'xoxb-0001')
+    await userEvent.type(canvas.getByLabelText('App-level token'), 'xapp-0001')
+    await userEvent.type(
+      canvas.getByRole('textbox', { name: 'Your Slack member ID' }),
+      'U0123456789'
+    )
+    await userEvent.tab()
+    await expect(await canvas.findByText(DM_CONNECTED)).toBeVisible()
+    await expect(args.onCheck).toHaveBeenCalledWith({
+      section: 'slack',
+      botToken: 'xoxb-0001',
+      appToken: 'xapp-0001',
+      place: 'direct-message',
+      channel: null,
+      owner: 'U0123456789',
+    })
+    await userEvent.click(canvas.getByRole('radio', { name: 'Claude Code' }))
+    await waitFor(() => expect(canvas.getByText(/as kai/)).toBeVisible())
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(args.onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          slack: {
+            botToken: 'xoxb-0001',
+            appToken: 'xapp-0001',
+            place: 'direct-message',
+            channel: null,
+            owner: 'U0123456789',
+          },
+        })
+      )
+    )
+  },
+}
+
+/** Golden state 24, light: the direct message's ✗ line when the app cannot reach the member. */
+export const DirectMessageUnreachable: Story = {
+  args: {
+    onCheck: fn(async (block: SetupCheck) => {
+      if (block.section === 'slack') {
+        throw new ApiError(400, { slack: DM_UNREACHABLE })
+      }
+      return passing(block)
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await fillDirectMessage(canvas)
+    await userEvent.tab()
+    await expect(await canvas.findByText(DM_UNREACHABLE)).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Check again' })).toBeVisible()
+  },
+}
+
+/**
+ * The Refusal keys in Setup (owned here through useChecks and SlackPart): a check refusing the
+ * token's channel permissions under `bot_token` shows under the bot token field, not on the ✗ line.
+ */
+export const ChannelScopesUnderTheBotToken: Story = {
+  args: {
+    onCheck: fn(async (block: SetupCheck) => {
+      if (block.section === 'slack') {
+        throw new ApiError(400, { bot_token: CHANNEL_SCOPES })
+      }
+      return passing(block)
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await fillDirectMessage(canvas)
+    await userEvent.tab()
+    const bot = canvas.getByLabelText('Bot token')
+    await waitFor(() =>
+      expect(bot).toHaveAccessibleDescription(expect.stringContaining(CHANNEL_SCOPES))
+    )
+    await expect(canvas.queryByRole('button', { name: 'Check again' })).toBeNull()
+    await expect(canvas.getAllByText(CHANNEL_SCOPES)).toHaveLength(1)
+  },
+}
+
+/**
+ * Golden state 25, dark: Continue with a direct message chosen and its fields empty lists the three
+ * Slack entries, none for a channel.
+ */
+export const DirectMessageMissing: Story = {
+  globals: { theme: 'dark' },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await userEvent.click(canvas.getByRole('radio', { name: 'In a direct message with the app' }))
+    await userEvent.click(canvas.getByRole('radio', { name: 'Claude Code' }))
+    await waitFor(() => expect(canvas.getByText(/as kai/)).toBeVisible())
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    const missing = within(canvas.getByRole('alert'))
+    await expect(missing.getAllByRole('link').map((l) => l.textContent)).toEqual([
+      'Slack: Enter the bot token.',
+      'Slack: Enter the app-level token.',
+      'Slack: Enter your Slack member ID.',
+    ])
+    await expect(args.onSave).not.toHaveBeenCalled()
+  },
+}
+
+/** A save refusing the bot token (`bot_token`) shows the reason under that field. */
+export const SaveRefusesTheBotToken: Story = {
+  args: {
+    onCheck: fn(async (block: SetupCheck) =>
+      block.section === 'slack' ? DM_CONNECTED : passing(block)
+    ),
+    onSave: fn(async () => {
+      throw new ApiError(400, { bot_token: CHANNEL_SCOPES })
+    }),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await fillDirectMessage(canvas)
+    await userEvent.tab()
+    await expect(await canvas.findByText(DM_CONNECTED)).toBeVisible()
+    await userEvent.click(canvas.getByRole('radio', { name: 'Claude Code' }))
+    await waitFor(() => expect(canvas.getByText(/as kai/)).toBeVisible())
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(args.onSave).toHaveBeenCalled())
+    await expect(canvas.getByLabelText('Bot token')).toHaveAccessibleDescription(
+      expect.stringContaining(CHANNEL_SCOPES)
+    )
   },
 }

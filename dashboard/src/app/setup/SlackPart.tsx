@@ -4,8 +4,9 @@
 
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client.ts'
-import type { SetupCheck, SlackSetup } from '../../api/types.gen.ts'
+import type { SetupCheck, SlackManifests, SlackPlace, SlackSetup } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
+import { RadioGroup } from '../../components/Choices/Choices.tsx'
 import { ExternalLink } from '../../components/ExternalLink/ExternalLink.tsx'
 import { controlClass, Field, SecretInput } from '../../components/Field/Field.tsx'
 import styles from './Setup.module.css'
@@ -17,6 +18,8 @@ export interface Result {
   key: string
   state: 'checking' | 'ok' | 'fail'
   text: string
+  /** The field a refusal names, when it names one rather than the whole connection. */
+  field?: 'bot_token'
 }
 
 /** How long typing pauses before a complete connection is checked. */
@@ -54,19 +57,23 @@ export function useChecks(
         return
       }
       setResults((r) => ({ ...r, [block]: { key, state: 'checking', text: '' } }))
-      const answer = (state: Result['state'], text: string): void => {
+      const answer = (result: Omit<Result, 'key'>): void => {
         if (attempts.current[block] === attempt) {
-          setResults((r) => ({ ...r, [block]: { key, state, text } }))
+          setResults((r) => ({ ...r, [block]: { key, ...result } }))
         }
       }
       onCheck(check).then(
-        (found) => answer('ok', found),
-        (e: unknown) =>
+        (found) => answer({ state: 'ok', text: found }),
+        (e: unknown) => {
+          const errors = e instanceof ApiError ? e.errors : {}
+          const whole = errors[check.section]
+          const bot = errors['bot_token']
           answer(
-            'fail',
-            (e instanceof ApiError ? e.errors[check.section] : undefined) ??
-              'The check could not run.'
+            whole === undefined && bot !== undefined
+              ? { state: 'fail', text: bot, field: 'bot_token' }
+              : { state: 'fail', text: whole ?? 'The check could not run.' }
           )
+        }
       )
     },
     [onCheck]
@@ -216,36 +223,118 @@ export function ResultLine(props: {
   )
 }
 
-export type SlackValues = SlackSetup
-export type SlackField = keyof SlackValues
+/** Slack's place and fields as the owner chooses and types them, before they are trimmed into a request. */
+export interface SlackValues {
+  place: SlackPlace
+  botToken: string
+  appToken: string
+  channel: string
+  owner: string
+}
+export type SlackField = Exclude<keyof SlackValues, 'place'>
 
-export const NO_SLACK: SlackValues = { botToken: '', appToken: '', channel: '', owner: '' }
+export const NO_SLACK: SlackValues = {
+  place: 'channel',
+  botToken: '',
+  appToken: '',
+  channel: '',
+  owner: '',
+}
 
-/** Slack's fields in the order they are asked for, with what to say when one is empty. */
-export const SLACK_NEEDED: ReadonlyArray<[SlackField, string]> = [
+/**
+ * Slack's fields the place asks for, in the order they are asked for, with what to say when one is
+ * empty. A direct message has no channel.
+ */
+export function slackNeeded(place: SlackPlace): ReadonlyArray<[SlackField, string]> {
+  return SLACK_NEEDED.filter(([field]) => field !== 'channel' || place === 'channel')
+}
+
+const SLACK_NEEDED: ReadonlyArray<[SlackField, string]> = [
   ['botToken', 'Enter the bot token.'],
   ['appToken', 'Enter the app-level token.'],
   ['channel', 'Enter the channel ID.'],
   ['owner', 'Enter your Slack member ID.'],
 ]
 
-/** What Slack's values are saved as, trimmed. */
+/** The empty fields the place asks for, by field, with what to say about each. */
+export function slackMissing(v: SlackValues): Partial<Record<SlackField, string>> {
+  return Object.fromEntries(slackNeeded(v.place).filter(([f]) => v[f].trim() === ''))
+}
+
+/** What Slack's values are saved as, trimmed; a direct message sends no channel. */
 export function slackOf(v: SlackValues): SlackSetup {
   return {
     botToken: v.botToken.trim(),
     appToken: v.appToken.trim(),
-    channel: v.channel.trim(),
+    place: v.place,
+    channel: v.place === 'channel' ? v.channel.trim() : null,
     owner: v.owner.trim(),
   }
 }
 
-/** Slack's check, or null while a value it needs is empty. */
+/** Slack's check, or null while a value the place needs is empty. */
 export function slackCheck(v: SlackValues): SetupCheck | null {
-  return SLACK_NEEDED.some(([f]) => v[f].trim() === '') ? null : { section: 'slack', ...slackOf(v) }
+  return Object.keys(slackMissing(v)).length > 0 ? null : { section: 'slack', ...slackOf(v) }
 }
 
-function SlackHowTo({ manifest }: { manifest: string }) {
+/** How a place is named in a sentence: "a channel", "a direct message". */
+const PLACE_AS: Record<SlackPlace, string> = {
+  channel: 'a channel',
+  'direct-message': 'a direct message',
+}
+
+/** Where in Slack the factory talks with the owner; the notes are the owner's own words. */
+export function SlackPlaceChoice({
+  place,
+  onChange,
+}: {
+  place: SlackPlace
+  onChange: (place: SlackPlace) => void
+}) {
+  return (
+    <RadioGroup
+      legend="Where in Slack the factory talks with you"
+      hint="The Slack app asks only for the permissions this choice needs."
+      value={place}
+      options={[
+        {
+          value: 'channel',
+          label: <b>In a channel</b>,
+          hint: 'Others in the channel can read along.',
+        },
+        {
+          value: 'direct-message',
+          label: <b>In a direct message with the app</b>,
+          hint: 'Only you and the app see it. The factory talks with one Slack member there.',
+        },
+      ]}
+      onChange={onChange}
+    />
+  )
+}
+
+/** Copies the place's manifest, saying so beside the link once it is copied. */
+function CopyManifest({ manifest }: { manifest: string }) {
   const [copied, setCopied] = useState(false)
+  return (
+    <>
+      <Button
+        variant="link"
+        onClick={() => {
+          navigator.clipboard.writeText(manifest).then(
+            () => setCopied(true),
+            () => undefined
+          )
+        }}
+      >
+        copy the manifest
+      </Button>
+      <span aria-live="polite">{copied ? ' Copied.' : ''}</span>
+    </>
+  )
+}
+
+function SlackHowTo({ manifests, place }: { manifests: SlackManifests; place: SlackPlace }) {
   return (
     <>
       <p className={styles['small']}>Create the app once:</p>
@@ -254,19 +343,8 @@ function SlackHowTo({ manifest }: { manifest: string }) {
           <ExternalLink href="https://api.slack.com/apps?new_app=1">
             Create a Slack app
           </ExternalLink>{' '}
-          “From a manifest”, and paste this app's manifest:{' '}
-          <Button
-            variant="link"
-            onClick={() => {
-              navigator.clipboard.writeText(manifest).then(
-                () => setCopied(true),
-                () => undefined
-              )
-            }}
-          >
-            copy the manifest
-          </Button>
-          <span aria-live="polite">{copied ? ' Copied.' : ''}</span>
+          “From a manifest”, and paste this app's manifest for {PLACE_AS[place]}:{' '}
+          <CopyManifest key={place} manifest={manifestOf(manifests, place)} />
         </li>
         <li>
           Install it to your workspace, then copy the <b>Bot User OAuth Token</b> (OAuth &amp;
@@ -276,41 +354,123 @@ function SlackHowTo({ manifest }: { manifest: string }) {
           Under Basic Information → App-Level Tokens, create one with <code>connections:write</code>
           .
         </li>
-        <li>Invite the app to the channel the factory will use.</li>
+        {place === 'channel' && <li>Invite the app to the channel the factory will use.</li>}
       </ol>
     </>
   )
 }
 
+/** The manifest the owner pastes for the place. */
+function manifestOf(manifests: SlackManifests, place: SlackPlace): string {
+  return place === 'channel' ? manifests.channel : manifests.directMessage
+}
+
+/**
+ * What to do in Slack before saving another place: the app's permissions follow its manifest, and
+ * Slack keeps those it gave until the app is removed, so the app is installed again.
+ */
+export function SlackUpdate({
+  manifests,
+  place,
+}: {
+  manifests: SlackManifests
+  place: SlackPlace
+}) {
+  return (
+    <div className={styles['update']}>
+      <p className={styles['small']}>
+        <b>Update the Slack app first.</b> It needs the permissions for {PLACE_AS[place]}:
+      </p>
+      <ol className={styles['how']}>
+        <li>
+          Copy this app's manifest for {PLACE_AS[place]}:{' '}
+          <CopyManifest key={place} manifest={manifestOf(manifests, place)} />
+        </li>
+        <li>
+          In your Slack app's settings, open App Manifest, paste it over the old one and save.
+        </li>
+        <li>
+          Remove the app from your workspace, then install it again. Slack keeps the permissions it
+          gave the app until it is removed.
+        </li>
+        <li>Enter the new bot token below. The app-level token stays the same.</li>
+      </ol>
+    </div>
+  )
+}
+
+/** "the channel", "the direct message", as the moving sentence names a place. */
+const PLACE_NAMED: Record<SlackPlace, string> = {
+  channel: 'the channel',
+  'direct-message': 'the direct message',
+}
+
+/** What saving another place does to what waits, after the note on when a save applies. */
+export function moving(saved: SlackPlace, drafted: SlackPlace): string {
+  return saved === drafted
+    ? ''
+    : ` What waits for you moves to ${PLACE_NAMED[drafted]}, and nothing more is posted in ${PLACE_NAMED[saved]}.`
+}
+
+/** The member field's hint in Setup, by the place. */
+const OWNER_HINT: Record<SlackPlace, string> = {
+  channel:
+    'Your profile → ⋯ → Copy member ID (starts with U). Only you can approve in Slack until you add others in Settings.',
+  'direct-message':
+    'Your profile → ⋯ → Copy member ID (starts with U). The factory talks with you in a direct message with the app.',
+}
+
 interface SlackPartProps {
-  /** The Slack app manifest, as the owner pastes it. */
-  manifest: string
+  /** The Slack app manifests, one per place, as the owner pastes them. */
+  manifests: SlackManifests
   values: SlackValues
-  onChange: (field: SlackField, value: string) => void
+  onChange: (values: SlackValues) => void
+  /** Why each field is refused: empty after a submit, or the bot token refused by a save. */
   errors: Partial<Record<SlackField, string>>
   /** Leaving a field checks the values at once. */
   onLeave: () => void
-  /** The check's result line. */
-  result: ReactNode
+  /** The check's result for the values as they are now. */
+  result: Result | undefined
+  /** Why a save refused the whole connection, on the result line. */
+  refused: string | undefined
+  onAgain: () => void
 }
 
-/** Slack's how-to and its four fields, then its check's result. */
-export function SlackPart({ manifest, values, onChange, errors, onLeave, result }: SlackPartProps) {
+/**
+ * Where in Slack, then the place's how-to and fields, then the check's result. A check refusing
+ * the bot token shows under that field; any other refusal on the result line.
+ */
+export function SlackPart({
+  manifests,
+  values,
+  onChange,
+  errors,
+  onLeave,
+  result,
+  refused,
+  onAgain,
+}: SlackPartProps) {
+  const botRefused = result?.state === 'fail' && result.field === 'bot_token'
+  // The check answers the values as they are now, so its refusal outranks an earlier one.
+  const shownErrors: Partial<Record<SlackField, string>> = botRefused
+    ? { ...errors, botToken: result.text }
+    : errors
   const field = (
     name: SlackField,
     f: Pick<FieldProps, 'label' | 'hint' | 'narrow' | 'secret'>
   ): ReactNode => (
     <SetupField
       {...f}
-      error={errors[name]}
+      error={shownErrors[name]}
       value={values[name]}
-      onChange={(value) => onChange(name, value)}
+      onChange={(value) => onChange({ ...values, [name]: value })}
       onBlur={onLeave}
     />
   )
   return (
     <>
-      <SlackHowTo manifest={manifest} />
+      <SlackPlaceChoice place={values.place} onChange={(place) => onChange({ ...values, place })} />
+      <SlackHowTo manifests={manifests} place={values.place} />
       {field('botToken', {
         label: 'Bot token',
         hint: (
@@ -329,17 +489,18 @@ export function SlackPart({ manifest, values, onChange, errors, onLeave, result 
         ),
         secret: true,
       })}
-      {field('channel', {
-        label: 'Channel ID',
-        hint: 'Channel details, at the bottom (starts with C).',
-        narrow: true,
-      })}
+      {values.place === 'channel' &&
+        field('channel', {
+          label: 'Channel ID',
+          hint: 'Channel details, at the bottom (starts with C).',
+          narrow: true,
+        })}
       {field('owner', {
         label: 'Your Slack member ID',
-        hint: 'Your profile → ⋯ → Copy member ID (starts with U). Only you can approve in Slack until you add others in Settings.',
+        hint: OWNER_HINT[values.place],
         narrow: true,
       })}
-      {result}
+      <ResultLine result={botRefused ? undefined : result} refused={refused} onAgain={onAgain} />
     </>
   )
 }

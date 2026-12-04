@@ -178,7 +178,13 @@ test('adding Slack back with a kept connection that the check refuses opens the 
       '/settings/ways',
       {
         ways: ['slack', 'session'],
-        slack: { channel: 'C0123456789', owners: ['U0123456789'], botToken: null, appToken: null },
+        slack: {
+          place: 'channel',
+          channel: 'C0123456789',
+          owners: ['U0123456789'],
+          botToken: null,
+          appToken: null,
+        },
       },
     ],
   ])

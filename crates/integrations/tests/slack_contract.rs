@@ -15,12 +15,12 @@ mod common;
 
 use common::Recorded;
 use ovenspring_integrations::channel::slack::{
-    Envelope, Raw, Slack, SlackPart, SlackRefusal, WebApi, app_manifest, catch_up, decision_blocks,
-    notice_blocks, parse_envelope,
+    Conversation, Envelope, Raw, Slack, SlackPart, SlackRefusal, WebApi, catch_up,
+    channel_manifest, decision_blocks, direct_message_manifest, notice_blocks, parse_envelope,
 };
 use ovenspring_integrations::channel::{
-    Channel, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
-    NoticeMarker, Origin, Subject, ThreadRoot,
+    Button, Channel, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
+    NoticeMarker, Origin, Place, Subject, ThreadRoot,
 };
 use ovenspring_integrations::http::{HttpError, Method, Request, Response, Transport, Unanswered};
 use serde_json::{Value, json};
@@ -30,7 +30,12 @@ const CHANNEL: &str = "C0123456789";
 const BOT: &str = "U0BOT00001";
 
 fn slack(t: &Recorded) -> Slack<&Recorded> {
-    Slack::with_api(t, API, "xoxb-fixture-0001".into(), CHANNEL.into())
+    Slack::with_api(
+        t,
+        API,
+        "xoxb-fixture-0001".into(),
+        Place::Channel(CHANNEL.into()),
+    )
 }
 
 fn message_envelope(event: &Value) -> String {
@@ -43,7 +48,7 @@ fn message_envelope(event: &Value) -> String {
 fn messages_in_the_channel_reach_the_daemon_and_everything_else_is_only_acknowledged() {
     let reply = json!({"type": "message", "channel": CHANNEL, "user": "U1", "text": "No, active orders only.", "ts": "2.0", "thread_ts": "1.0"});
     assert_eq!(
-        parse_envelope(&message_envelope(&reply), CHANNEL, BOT),
+        parse_envelope(&message_envelope(&reply), CHANNEL, false, BOT),
         Envelope {
             ack: Some("env-1".into()),
             disconnect: false,
@@ -59,7 +64,7 @@ fn messages_in_the_channel_reach_the_daemon_and_everything_else_is_only_acknowle
         let also = json!({"type": "message", "subtype": subtype, "channel": CHANNEL, "user": "U1",
                           "text": "Drafts too.", "ts": "6.0", "thread_ts": "1.0"});
         assert_eq!(
-            parse_envelope(&message_envelope(&also), CHANNEL, BOT)
+            parse_envelope(&message_envelope(&also), CHANNEL, false, BOT)
                 .events
                 .len(),
             1,
@@ -71,19 +76,25 @@ fn messages_in_the_channel_reach_the_daemon_and_everything_else_is_only_acknowle
         json!({"type": "message", "channel": CHANNEL, "bot_id": "B1", "text": "the factory itself", "ts": "4.0"}),
         json!({"type": "message", "subtype": "message_changed", "channel": CHANNEL, "ts": "5.0"}),
     ] {
-        let e = parse_envelope(&message_envelope(&ignored), CHANNEL, BOT);
+        let e = parse_envelope(&message_envelope(&ignored), CHANNEL, false, BOT);
         assert_eq!(
             (e.ack.as_deref(), e.events.len()),
             (Some("env-1"), 0),
             "{ignored}"
         );
     }
-    let hello = parse_envelope(r#"{"type": "hello", "num_connections": 1}"#, CHANNEL, BOT);
+    let hello = parse_envelope(
+        r#"{"type": "hello", "num_connections": 1}"#,
+        CHANNEL,
+        false,
+        BOT,
+    );
     assert_eq!(hello, Envelope::default());
     assert!(
         parse_envelope(
             r#"{"type": "disconnect", "reason": "refresh_requested"}"#,
             CHANNEL,
+            false,
             BOT
         )
         .disconnect
@@ -97,12 +108,12 @@ fn a_command_is_the_bots_mention_followed_by_a_bang_name_and_plain_text_never_is
         if let Some(t) = thread {
             e["thread_ts"] = json!(t);
         }
-        parse_envelope(&message_envelope(&e), CHANNEL, BOT).events
+        parse_envelope(&message_envelope(&e), CHANNEL, false, BOT).events
     };
     let plain = |text: &str| {
         let e =
             json!({"type": "message", "channel": CHANNEL, "user": "U1", "text": text, "ts": "9.0"});
-        parse_envelope(&message_envelope(&e), CHANNEL, BOT).events
+        parse_envelope(&message_envelope(&e), CHANNEL, false, BOT).events
     };
     let cases: Vec<(&str, Vec<Raw>, Vec<Raw>)> = vec![
         (
@@ -189,7 +200,7 @@ fn a_button_press_carries_its_decision_and_who_pressed_it() {
         "channel": {"id": CHANNEL}, "container": {"message_ts": "1.0"},
         "actions": [{"action_id": "approve", "value": "ACME-125-merge-4", "type": "button"}]
     }});
-    let e = parse_envelope(&pressed.to_string(), CHANNEL, BOT);
+    let e = parse_envelope(&pressed.to_string(), CHANNEL, false, BOT);
     assert_eq!(e.ack.as_deref(), Some("env-2"));
     assert_eq!(
         e.events,
@@ -713,6 +724,7 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
             channel: CHANNEL.into(),
             ts: ts.into(),
             permalink: None,
+            place: Place::Channel(CHANNEL.into()),
         })
     };
     assert_eq!(
@@ -802,6 +814,7 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
         channel: CHANNEL.into(),
         ts: "7.0".into(),
         permalink: None,
+        place: Place::Channel(CHANNEL.into()),
     };
     assert_eq!(
         s.events(),
@@ -829,6 +842,7 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
                     channel: CHANNEL.into(),
                     ts: "12.0".into(),
                     permalink: None,
+                    place: Place::Channel(CHANNEL.into()),
                 },
                 ts: "13.0".into(),
                 mentioned: false,
@@ -860,7 +874,7 @@ fn preview_names_the_issue_and_the_message_to_answer_in() {
     s.inbox()
         .lock()
         .unwrap()
-        .extend(parse_envelope(&pressed.to_string(), CHANNEL, BOT).events);
+        .extend(parse_envelope(&pressed.to_string(), CHANNEL, false, BOT).events);
     assert_eq!(
         s.events(),
         [ChannelEvent::Preview {
@@ -869,7 +883,8 @@ fn preview_names_the_issue_and_the_message_to_answer_in() {
             at: MessageRef {
                 channel: CHANNEL.into(),
                 ts: "4.0".into(),
-                permalink: None
+                permalink: None,
+                place: Place::Channel(CHANNEL.into()),
             },
         }]
     );
@@ -889,6 +904,7 @@ fn resolving_keeps_the_content_and_replaces_the_buttons() {
         channel: CHANNEL.into(),
         ts: "1.0".into(),
         permalink: None,
+        place: Place::Channel(CHANNEL.into()),
     };
     slack(&t)
         .mark_resolved(&m, "Approved by <@U0123456789>.")
@@ -915,6 +931,7 @@ fn a_slack_error_is_an_error() {
         channel: CHANNEL.into(),
         ts: "1.0".into(),
         permalink: None,
+        place: Place::Channel(CHANNEL.into()),
     };
     let err = slack(&t).reply(&m, "hello").unwrap_err();
     assert!(err.0.contains("not_in_channel"), "{}", err.0);
@@ -932,6 +949,7 @@ fn clear_in_thread_of(channel: &str) -> Notice {
             channel: channel.into(),
             ts: "1795000001.000100".into(),
             permalink: None,
+            place: Place::Channel(channel.into()),
         }),
         origin: None,
     }
@@ -1034,6 +1052,7 @@ fn a_notice_open_to_discussion_carries_its_origin_which_a_reply_reads_back_after
                 channel: CHANNEL.into(),
                 ts: "1795000002.000100".into(),
                 permalink: None,
+                place: Place::Channel(CHANNEL.into()),
             },
             ts: "1795000003.000100".into(),
             mentioned: false,
@@ -1143,11 +1162,11 @@ fn marking_a_message_ended_adds_a_check_mark_reaction_to_it() {
         200,
         &json!({"ok": true}),
     );
-    // The message stays where it was posted, even after the factory moved to `CHANNEL`.
     let m = MessageRef {
-        channel: "C0OLDCHANNEL".into(),
+        channel: CHANNEL.into(),
         ts: "1795000001.000100".into(),
         permalink: None,
+        place: Place::Channel(CHANNEL.into()),
     };
     slack(&t).mark_ended(&m).unwrap();
     let sent = t.sent();
@@ -1155,10 +1174,8 @@ fn marking_a_message_ended_adds_a_check_mark_reaction_to_it() {
     assert!(sent[0].url.ends_with("/reactions.add"), "{}", sent[0].url);
     assert_eq!(
         sent[0].body,
-        Some(
-            json!({"channel": "C0OLDCHANNEL", "timestamp": "1795000001.000100",
-                    "name": "white_check_mark"})
-        )
+        Some(json!({"channel": CHANNEL, "timestamp": "1795000001.000100",
+                    "name": "white_check_mark"}))
     );
 }
 
@@ -1173,39 +1190,60 @@ fn a_check_mark_without_the_reaction_permission_is_an_error() {
         channel: CHANNEL.into(),
         ts: "1795000001.000100".into(),
         permalink: None,
+        place: Place::Channel(CHANNEL.into()),
     };
     let err = slack(&t).mark_ended(&m).unwrap_err();
     assert_eq!(err.0, "Slack reactions.add: missing_scope");
 }
 
 #[test]
-fn the_app_manifest_asks_for_socket_mode_buttons_and_the_scopes_the_channel_uses() {
-    let m = app_manifest();
-    assert_eq!(m["settings"]["socket_mode_enabled"], true);
-    assert_eq!(m["settings"]["interactivity"]["is_enabled"], true);
-    let list = |v: &Value| -> Vec<String> {
-        v.as_array()
-            .unwrap()
-            .iter()
-            .map(|s| s.as_str().unwrap().to_owned())
-            .collect()
-    };
-    let scopes = list(&m["oauth_config"]["scopes"]["bot"]);
-    for scope in [
-        "chat:write",
-        "channels:history",
-        "groups:history",
-        "app_mentions:read",
-        "files:write",
-        "users:read",
-        "reactions:write",
-    ] {
-        assert!(scopes.iter().any(|s| s == scope), "missing {scope}");
-    }
-    let events = list(&m["settings"]["event_subscriptions"]["bot_events"]);
-    for event in ["app_mention", "message.channels", "message.groups"] {
-        assert!(events.iter().any(|e| e == event), "missing {event}");
-    }
+fn the_channels_manifest_is_exactly_the_one_0_7_2_asks_for() {
+    // Copied from `app_manifest` at v0.7.2: an owner who keeps the channel reinstalls nothing.
+    let released = json!({
+        "display_information": { "name": "Oven Spring" },
+        "features": { "bot_user": { "display_name": "Oven Spring", "always_online": true } },
+        "oauth_config": { "scopes": { "bot": [
+            "app_mentions:read", "channels:history", "groups:history",
+            "chat:write", "files:write", "users:read", "reactions:write"
+        ] } },
+        "settings": {
+            "event_subscriptions": { "bot_events": ["app_mention", "message.channels", "message.groups"] },
+            "interactivity": { "is_enabled": true },
+            "socket_mode_enabled": true,
+            "org_deploy_enabled": false,
+            "token_rotation_enabled": false
+        }
+    });
+
+    assert_eq!(channel_manifest(), released);
+}
+
+#[test]
+fn the_direct_messages_manifest_asks_only_for_what_a_direct_message_needs() {
+    assert_eq!(
+        direct_message_manifest(),
+        json!({
+            "display_information": { "name": "Oven Spring" },
+            "features": {
+                "bot_user": { "display_name": "Oven Spring", "always_online": true },
+                "app_home": {
+                    "home_tab_enabled": false,
+                    "messages_tab_enabled": true,
+                    "messages_tab_read_only_enabled": false
+                }
+            },
+            "oauth_config": { "scopes": { "bot": [
+                "chat:write", "files:write", "im:history", "im:write", "reactions:write", "users:read"
+            ] } },
+            "settings": {
+                "event_subscriptions": { "bot_events": ["message.im"] },
+                "interactivity": { "is_enabled": true },
+                "socket_mode_enabled": true,
+                "org_deploy_enabled": false,
+                "token_rotation_enabled": false
+            }
+        })
+    );
 }
 
 #[test]
@@ -1382,8 +1420,13 @@ fn a_setup_check_that_cannot_reach_socket_mode_names_the_app_level_token() {
             ),
     );
 
-    let checked = Slack::with_api(t, API, "xoxb-fixture-0001".into(), CHANNEL.into())
-        .check_setup("xapp-fixture-0001", "U0123456789");
+    let checked = Slack::with_api(
+        t,
+        API,
+        "xoxb-fixture-0001".into(),
+        Place::Channel(CHANNEL.into()),
+    )
+    .check_setup("xapp-fixture-0001", "U0123456789");
 
     assert_eq!(
         checked,
@@ -1422,7 +1465,16 @@ fn what_arrived_while_no_connection_was_open_is_read_when_one_opens() {
         base: API,
         bot_token: "xoxb-fixture-0001",
     };
-    let missed = catch_up(&api, CHANNEL, BOT, "100.000000").unwrap();
+    let missed = catch_up(
+        &api,
+        Conversation {
+            id: CHANNEL,
+            direct: false,
+        },
+        BOT,
+        "100.000000",
+    )
+    .unwrap();
     assert_eq!(
         missed,
         [
@@ -1489,6 +1541,7 @@ fn thread() -> MessageRef {
         channel: CHANNEL.into(),
         ts: "1.0".into(),
         permalink: None,
+        place: Place::Channel(CHANNEL.into()),
     }
 }
 
@@ -1533,4 +1586,708 @@ fn every_attached_file_is_uploaded_then_all_are_shared_in_one_call() {
             "thread_ts": "1.0",
         }))
     );
+}
+
+const MEMBER: &str = "U0123456789";
+const DIRECT: &str = "D0DIRECT001";
+
+/// Slack's answer when the app opens its direct message with `MEMBER`.
+fn opens_direct_message(t: Recorded) -> Recorded {
+    t.on(
+        (Method::Post, &format!("{API}/conversations.open")),
+        200,
+        &json!({"ok": true, "channel": {"id": DIRECT}}),
+    )
+}
+
+fn direct_slack(t: &Recorded) -> Slack<&Recorded> {
+    Slack::with_api(
+        t,
+        API,
+        "xoxb-fixture-0001".into(),
+        Place::DirectMessage(MEMBER.into()),
+    )
+}
+
+fn in_direct_message(ts: &str) -> MessageRef {
+    MessageRef {
+        channel: DIRECT.into(),
+        ts: ts.into(),
+        permalink: None,
+        place: Place::DirectMessage(MEMBER.into()),
+    }
+}
+
+/// A message the owner sends in the direct message, as Slack delivers `message.im`.
+fn im_envelope(text: &str, ts: &str, thread_ts: Option<&str>) -> String {
+    let mut e = json!({"type": "message", "channel": DIRECT, "channel_type": "im",
+                       "user": MEMBER, "text": text, "ts": ts});
+    if let Some(t) = thread_ts {
+        e["thread_ts"] = json!(t);
+    }
+    message_envelope(&e)
+}
+
+fn count(t: &Recorded, method: &str) -> usize {
+    t.sent()
+        .iter()
+        .filter(|r| r.url.split('?').next().unwrap_or_default() == format!("{API}/{method}"))
+        .count()
+}
+
+#[test]
+fn a_record_written_before_places_existed_reads_as_its_channel_and_places_are_always_written() {
+    let legacy: MessageRef =
+        serde_json::from_value(json!({"channel": "C0123456789", "ts": "1.0", "permalink": null}))
+            .unwrap();
+    assert_eq!(legacy.place, Place::Channel("C0123456789".into()));
+
+    let direct = in_direct_message("2.0");
+    let written = serde_json::to_value(&direct).unwrap();
+    assert_eq!(
+        written,
+        json!({"channel": DIRECT, "ts": "2.0", "permalink": null,
+               "place": {"directMessage": MEMBER}})
+    );
+    assert_eq!(
+        serde_json::from_value::<MessageRef>(written).unwrap(),
+        direct
+    );
+    assert_eq!(
+        serde_json::to_value(&legacy).unwrap()["place"],
+        json!({"channel": "C0123456789"})
+    );
+}
+
+#[test]
+fn what_the_owner_sends_in_the_direct_message_means_what_its_channel_counterpart_means() {
+    let decision_root = json!([{"ts": "1.0", "metadata": {"event_type": "ovenspring_decision",
+                                "event_payload": {"id": "ACME-123-spec-2"}}}]);
+    let pause_notice = json!([{"ts": "20.0", "bot_id": "B0BOT00001", "user": BOT,
+                               "text": "Paused: GitHub isn't answering. Send me `!resume`."}]);
+    let replies = |ts: &str| {
+        format!(
+            "{API}/conversations.replies?channel={DIRECT}&ts={ts}&limit=1&include_all_metadata=true"
+        )
+    };
+    let t = opens_direct_message(Recorded::new())
+        .on(
+            (Method::Get, &replies("1.0")),
+            200,
+            &history(&decision_root),
+        )
+        .on(
+            (Method::Get, &replies("20.0")),
+            200,
+            &history(&pause_notice),
+        )
+        .on(
+            (Method::Post, &format!("{API}/auth.test")),
+            200,
+            &json!({"ok": true, "user_id": BOT}),
+        );
+    let s = direct_slack(&t);
+    let envelopes = [
+        im_envelope("!pause x", "3.0", None),
+        im_envelope("<@U0BOT00001> !resume", "4.0", None),
+        im_envelope("what is left?", "5.0", None),
+        im_envelope("No, active orders only.", "6.0", Some("1.0")),
+        im_envelope("ok", "21.0", Some("20.0")),
+        // Elsewhere, or the factory's own: not the owner's message in this direct message.
+        message_envelope(
+            &json!({"type": "message", "channel": CHANNEL, "user": MEMBER,
+                                 "text": "in the old channel", "ts": "7.0"}),
+        ),
+        message_envelope(
+            &json!({"type": "message", "channel": DIRECT, "channel_type": "im",
+                                 "bot_id": "B0BOT00001", "user": BOT, "text": "the factory", "ts": "8.0"}),
+        ),
+    ];
+    for e in &envelopes {
+        s.inbox()
+            .lock()
+            .unwrap()
+            .extend(parse_envelope(e, DIRECT, true, BOT).events);
+    }
+
+    assert_eq!(
+        s.events(),
+        [
+            ChannelEvent::Command {
+                name: "pause".into(),
+                args: "x".into(),
+                user: MEMBER.into(),
+                at: Some(in_direct_message("3.0")),
+            },
+            ChannelEvent::Command {
+                name: "resume".into(),
+                args: String::new(),
+                user: MEMBER.into(),
+                at: Some(in_direct_message("4.0")),
+            },
+            ChannelEvent::Said {
+                text: "what is left?".into(),
+                user: MEMBER.into(),
+                thread: in_direct_message("5.0"),
+                ts: "5.0".into(),
+                mentioned: true,
+                root: None,
+            },
+            ChannelEvent::Reply {
+                decision: "ACME-123-spec-2".into(),
+                text: "No, active orders only.".into(),
+                user: MEMBER.into(),
+                thread: in_direct_message("1.0"),
+                ts: "6.0".into(),
+            },
+            ChannelEvent::Said {
+                text: "ok".into(),
+                user: MEMBER.into(),
+                thread: in_direct_message("20.0"),
+                ts: "21.0".into(),
+                mentioned: false,
+                root: Some(ThreadRoot {
+                    text: "Paused: GitHub isn't answering. Send me `!resume`.".into(),
+                    notice: None,
+                }),
+            },
+        ]
+    );
+    assert_eq!(count(&t, "conversations.open"), 1);
+}
+
+#[test]
+fn in_the_direct_message_a_mention_reads_as_in_a_channel_and_a_command_works_in_a_thread() {
+    let parse = |text: &str, thread: Option<&str>| {
+        parse_envelope(&im_envelope(text, "9.0", thread), DIRECT, true, BOT).events
+    };
+    let cases: Vec<(&str, Vec<Raw>, Raw)> = vec![
+        (
+            "a mention in a thread speaks to the bot",
+            parse("<@U0BOT00001> and the export?", Some("1.0")),
+            Raw::Mention {
+                user: MEMBER.into(),
+                text: "and the export?".into(),
+                ts: "9.0".into(),
+                thread_ts: Some("1.0".into()),
+            },
+        ),
+        (
+            "a command in a thread",
+            parse("!pause  waiting ", Some("1.0")),
+            Raw::Command {
+                name: "pause".into(),
+                args: "waiting".into(),
+                user: MEMBER.into(),
+                ts: "9.0".into(),
+                thread_ts: Some("1.0".into()),
+            },
+        ),
+        (
+            "someone else mentioned first",
+            parse("<@U0OTHER001> <@U0BOT00001> !pause", None),
+            Raw::Mention {
+                user: MEMBER.into(),
+                text: "<@U0OTHER001> <@U0BOT00001> !pause".into(),
+                ts: "9.0".into(),
+                thread_ts: None,
+            },
+        ),
+    ];
+    for (case, got, want) in cases {
+        assert_eq!(got, [want], "{case}");
+    }
+}
+
+#[test]
+fn posts_go_to_the_direct_message_after_opening_it_once() {
+    let t = opens_direct_message(Recorded::new())
+        .on(
+            (Method::Post, &format!("{API}/chat.postMessage")),
+            200,
+            &json!({"ok": true, "ts": "1795000002.000100"}),
+        )
+        .on(
+            (
+                Method::Get,
+                &format!("{API}/chat.getPermalink?channel={DIRECT}&message_ts=1795000002.000100"),
+            ),
+            200,
+            &json!({"ok": true, "permalink": "https://norsica.slack.test/p2"}),
+        );
+    let s = direct_slack(&t);
+
+    let decision = s
+        .post_decision(&decision(DecisionKind::Design, "The design."))
+        .unwrap();
+    let notice = s
+        .post_notice(&Notice {
+            kind: NoticeKind::ReadyToMerge,
+            issue: Some("ACME-125".into()),
+            text: "ACME-125 is ready to merge.".into(),
+            preview: false,
+            marker: None,
+            thread: None,
+            origin: None,
+        })
+        .unwrap();
+
+    let posted_to: Vec<Value> = t
+        .sent()
+        .iter()
+        .filter(|r| r.url.ends_with("/chat.postMessage"))
+        .map(|r| r.body.clone().unwrap()["channel"].clone())
+        .collect();
+    assert_eq!(posted_to, [json!(DIRECT), json!(DIRECT)]);
+    assert_eq!(count(&t, "conversations.open"), 1);
+    assert_eq!(
+        t.sent()
+            .iter()
+            .find(|r| r.url.ends_with("/conversations.open"))
+            .unwrap()
+            .body,
+        Some(json!({"users": MEMBER}))
+    );
+    for m in [decision, notice] {
+        assert_eq!(
+            (m.channel.as_str(), &m.place, m.permalink.as_deref()),
+            (
+                DIRECT,
+                &Place::DirectMessage(MEMBER.into()),
+                Some("https://norsica.slack.test/p2")
+            )
+        );
+    }
+}
+
+#[test]
+fn a_direct_message_slack_will_not_open_now_is_an_error_to_retry() {
+    let t = Recorded::new().on(
+        (Method::Post, &format!("{API}/conversations.open")),
+        200,
+        &json!({"ok": false, "error": "ratelimited"}),
+    );
+
+    let err = direct_slack(&t)
+        .post_decision(&decision(DecisionKind::Design, "The design."))
+        .unwrap_err();
+
+    assert_eq!(err.0, "Slack conversations.open: ratelimited");
+    assert_eq!(count(&t, "chat.postMessage"), 0);
+}
+
+#[test]
+fn nothing_is_written_to_a_message_in_a_place_the_factory_no_longer_talks_in() {
+    let in_channel = MessageRef {
+        channel: CHANNEL.into(),
+        ts: "1.0".into(),
+        permalink: None,
+        place: Place::Channel(CHANNEL.into()),
+    };
+    let in_old_channel = MessageRef {
+        channel: "C0OLDCHANNEL".into(),
+        ts: "1.0".into(),
+        permalink: None,
+        place: Place::Channel("C0OLDCHANNEL".into()),
+    };
+    let with_another_member = MessageRef {
+        channel: "D0DIRECT002".into(),
+        ts: "1.0".into(),
+        permalink: None,
+        place: Place::DirectMessage("U0OTHER001".into()),
+    };
+    let t = Recorded::new();
+    let (direct, channel) = (direct_slack(&t), slack(&t));
+    let writes: [(&dyn Channel, &MessageRef); 3] = [
+        (&direct, &in_channel),
+        (&direct, &with_another_member),
+        (&channel, &in_old_channel),
+    ];
+
+    for (s, m) in writes {
+        let refused = [
+            s.reply(m, "hello").map(drop),
+            s.attach(m, &files()),
+            s.mark_resolved(m, "Approved."),
+            s.mark_ended(m),
+        ];
+        for r in refused {
+            let err = r.unwrap_err();
+            assert!(
+                err.0
+                    .ends_with("is in a place the factory no longer talks in"),
+                "{}",
+                err.0
+            );
+        }
+    }
+    assert!(t.sent().is_empty(), "{:?}", t.sent());
+}
+
+#[test]
+fn a_notice_threads_only_into_a_message_in_the_direct_message() {
+    let t = opens_direct_message(Recorded::new())
+        .on(
+            (Method::Post, &format!("{API}/chat.postMessage")),
+            200,
+            &json!({"ok": true, "ts": "1795000002.000100"}),
+        )
+        .on(
+            (
+                Method::Get,
+                &format!("{API}/chat.getPermalink?channel={DIRECT}&message_ts=1795000002.000100"),
+            ),
+            200,
+            &json!({"ok": true, "permalink": "https://norsica.slack.test/p2"}),
+        );
+    let s = direct_slack(&t);
+    let clear = |thread: MessageRef| Notice {
+        thread: Some(thread),
+        ..clear_in_thread_of(CHANNEL)
+    };
+
+    s.post_notice(&clear(in_direct_message("1795000001.000100")))
+        .unwrap();
+    s.post_notice(&clear(MessageRef {
+        channel: CHANNEL.into(),
+        ts: "1795000001.000100".into(),
+        permalink: None,
+        place: Place::Channel(CHANNEL.into()),
+    }))
+    .unwrap();
+
+    let posts: Vec<Value> = t
+        .sent()
+        .iter()
+        .filter(|r| r.url.ends_with("/chat.postMessage"))
+        .map(|r| r.body.clone().unwrap())
+        .collect();
+    assert_eq!(
+        posts
+            .iter()
+            .map(|p| (p["channel"].clone(), p.get("thread_ts").cloned()))
+            .collect::<Vec<_>>(),
+        [
+            (json!(DIRECT), Some(json!("1795000001.000100"))),
+            (json!(DIRECT), None),
+        ]
+    );
+}
+
+#[test]
+fn presses_in_the_direct_message_reach_the_daemon_as_the_owners() {
+    let pressed = |action: &str, value: &str| {
+        json!({"envelope_id": "env-3", "type": "interactive", "payload": {
+            "type": "block_actions", "user": {"id": MEMBER},
+            "channel": {"id": DIRECT}, "container": {"type": "message", "message_ts": "4.0"},
+            "actions": [{"action_id": action, "value": value, "type": "button"}]
+        }})
+        .to_string()
+    };
+    let t = opens_direct_message(Recorded::new());
+    let s = direct_slack(&t);
+    for e in [
+        pressed("preview", "ACME-125"),
+        pressed("approve", "ACME-125-merge-4"),
+    ] {
+        s.inbox()
+            .lock()
+            .unwrap()
+            .extend(parse_envelope(&e, DIRECT, true, BOT).events);
+    }
+
+    assert_eq!(
+        s.events(),
+        [
+            ChannelEvent::Preview {
+                issue: "ACME-125".into(),
+                user: MEMBER.into(),
+                at: in_direct_message("4.0"),
+            },
+            ChannelEvent::Action {
+                decision: "ACME-125-merge-4".into(),
+                button: Button::Approve,
+                user: MEMBER.into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_command_in_the_direct_message_is_answered_in_its_thread_there() {
+    let t = opens_direct_message(Recorded::new())
+        .on(
+            (Method::Post, &format!("{API}/chat.postMessage")),
+            200,
+            &json!({"ok": true, "ts": "3.5"}),
+        )
+        .on(
+            (
+                Method::Get,
+                &format!("{API}/chat.getPermalink?channel={DIRECT}&message_ts=3.5"),
+            ),
+            200,
+            &json!({"ok": true, "permalink": "https://norsica.slack.test/p3"}),
+        );
+    let s = direct_slack(&t);
+    s.inbox()
+        .lock()
+        .unwrap()
+        .extend(parse_envelope(&im_envelope("!pause x", "3.0", None), DIRECT, true, BOT).events);
+    let events = s.events();
+    let [ChannelEvent::Command { at: Some(at), .. }] = events.as_slice() else {
+        panic!("not one command with a place to answer");
+    };
+
+    s.reply(at, "Paused.").unwrap();
+
+    let post = t
+        .sent()
+        .into_iter()
+        .find(|r| r.url.ends_with("/chat.postMessage"))
+        .unwrap()
+        .body
+        .unwrap();
+    assert_eq!(
+        (&post["channel"], &post["thread_ts"]),
+        (&json!(DIRECT), &json!("3.0"))
+    );
+}
+
+#[test]
+fn documents_are_attached_in_the_direct_messages_thread() {
+    let t = two_uploads();
+
+    direct_slack(&t)
+        .attach(&in_direct_message("1.0"), &files())
+        .unwrap();
+
+    let shared = t
+        .sent()
+        .into_iter()
+        .find(|r| r.url.ends_with("/files.completeUploadExternal"))
+        .unwrap()
+        .body
+        .unwrap();
+    assert_eq!(
+        (&shared["channel_id"], &shared["thread_ts"]),
+        (&json!(DIRECT), &json!("1.0"))
+    );
+}
+
+#[test]
+fn what_arrived_in_the_direct_message_while_no_connection_was_open_is_read_by_its_rule() {
+    let history = json!({"ok": true, "messages": [
+        {"type": "message", "user": MEMBER, "text": "Is ACME-3 next?", "ts": "150.0"},
+        {"type": "message", "user": MEMBER, "text": "!pause lunch", "ts": "140.0"}
+    ]});
+    let t = Recorded::new().on(
+        (
+            Method::Get,
+            &format!("{API}/conversations.history?channel={DIRECT}&limit=200"),
+        ),
+        200,
+        &history,
+    );
+    let api = WebApi {
+        transport: &&t,
+        base: API,
+        bot_token: "xoxb-fixture-0001",
+    };
+
+    let missed = catch_up(
+        &api,
+        Conversation {
+            id: DIRECT,
+            direct: true,
+        },
+        BOT,
+        "100.000000",
+    )
+    .unwrap();
+
+    assert_eq!(
+        missed,
+        [
+            Raw::Command {
+                name: "pause".into(),
+                args: "lunch".into(),
+                user: MEMBER.into(),
+                ts: "140.0".into(),
+                thread_ts: None,
+            },
+            Raw::Mention {
+                user: MEMBER.into(),
+                text: "Is ACME-3 next?".into(),
+                ts: "150.0".into(),
+                thread_ts: None,
+            },
+        ]
+    );
+}
+
+const DIRECT_MESSAGE_SCOPES: &str =
+    "chat:write,files:write,im:history,im:write,reactions:write,users:read";
+
+/// Slack's answers for the direct message's check, with the bot token holding `scopes`.
+fn direct_check_routes(scopes: &str) -> Recorded {
+    opens_direct_message(Recorded::new().on_with(
+        (Method::Post, &format!("{API}/auth.test")),
+        &[("x-oauth-scopes", scopes)],
+        &json!({"ok": true, "user_id": BOT}),
+    ))
+    .on(
+        (Method::Get, &format!("{API}/users.info?user={MEMBER}")),
+        200,
+        &json!({"ok": true, "user": {"name": "kai", "real_name": "Kai Moreno"}}),
+    )
+    .on(
+        (Method::Get, &format!("{API}/users.info?user={BOT}")),
+        200,
+        &json!({"ok": true, "user": {"name": "oven_spring", "real_name": "Oven Spring",
+                 "profile": {"display_name": "Oven Spring"}}}),
+    )
+    .on(
+        (Method::Post, &format!("{API}/apps.connections.open")),
+        200,
+        &json!({"ok": true, "url": "wss://wss.slack.test/link"}),
+    )
+}
+
+#[test]
+fn the_direct_messages_check_confirms_the_scopes_the_member_the_direct_message_and_socket_mode() {
+    let t = direct_check_routes(&format!(" {} ", DIRECT_MESSAGE_SCOPES.replace(',', ", ")));
+
+    assert_eq!(
+        direct_slack(&t).check_setup("xapp-fixture-0001", MEMBER),
+        Ok("Connected as Oven Spring. It talks with Kai Moreno in a direct message.".into())
+    );
+    assert_eq!(count(&t, "conversations.open"), 1);
+    assert_eq!(count(&t, "conversations.history"), 0);
+}
+
+#[test]
+fn the_direct_messages_check_refuses_a_token_without_its_scopes_before_any_further_call() {
+    let cannot = SlackRefusal {
+        part: SlackPart::DirectMessage,
+        why: "The app cannot message you directly. Paste the manifest for a direct message into the app and reinstall it.".into(),
+    };
+    for scopes in [
+        "files:write,im:history,im:write,reactions:write,users:read",
+        "",
+        "channels:history,files:write,im:history,im:write,reactions:write,users:read",
+    ] {
+        let t = direct_check_routes(scopes);
+
+        let checked = direct_slack(&t).check_setup("xapp-fixture-0001", MEMBER);
+
+        assert_eq!(checked, Err(cannot.clone()), "{scopes}");
+        assert_eq!(calls(&t), [format!("POST {API}/auth.test")], "{scopes}");
+    }
+}
+
+#[test]
+fn the_direct_messages_check_refuses_a_token_that_still_has_channel_scopes() {
+    for extra in ["channels:history", "groups:history", "app_mentions:read"] {
+        let t = direct_check_routes(&format!("{DIRECT_MESSAGE_SCOPES},{extra}"));
+
+        assert_eq!(
+            direct_slack(&t).check_setup("xapp-fixture-0001", MEMBER),
+            Err(SlackRefusal {
+                part: SlackPart::ChannelScopes,
+                why: "This token still has the app's channel permissions. Slack keeps them until the app is removed: remove the app from your workspace, install it again and enter the new bot token.".into(),
+            }),
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn the_direct_messages_check_names_the_member_the_direct_message_or_the_token_slack_refused() {
+    let refused = |error: &str| json!({"ok": false, "error": error});
+    let cases = [
+        (
+            Recorded::new().on(
+                (Method::Post, &format!("{API}/auth.test")),
+                200,
+                &refused("invalid_auth"),
+            ),
+            SlackRefusal {
+                part: SlackPart::BotToken,
+                why: "Slack refused the bot token (Slack auth.test: invalid_auth).".into(),
+            },
+        ),
+        (
+            Recorded::new()
+                .on(
+                    (Method::Get, &format!("{API}/users.info?user={MEMBER}")),
+                    200,
+                    &refused("user_not_found"),
+                )
+                .on_with(
+                    (Method::Post, &format!("{API}/auth.test")),
+                    &[("x-oauth-scopes", DIRECT_MESSAGE_SCOPES)],
+                    &json!({"ok": true, "user_id": BOT}),
+                ),
+            SlackRefusal {
+                part: SlackPart::Member,
+                why: format!("Slack has no member {MEMBER} (Slack users.info: user_not_found)."),
+            },
+        ),
+        (
+            Recorded::new()
+                .on(
+                    (Method::Post, &format!("{API}/conversations.open")),
+                    200,
+                    &refused("cannot_dm_bot"),
+                )
+                .on_with(
+                    (Method::Post, &format!("{API}/auth.test")),
+                    &[("x-oauth-scopes", DIRECT_MESSAGE_SCOPES)],
+                    &json!({"ok": true, "user_id": BOT}),
+                )
+                .on(
+                    (Method::Get, &format!("{API}/users.info?user={MEMBER}")),
+                    200,
+                    &json!({"ok": true, "user": {"name": "kai"}}),
+                ),
+            SlackRefusal {
+                part: SlackPart::DirectMessage,
+                why: "The app cannot message you directly. Paste the manifest for a direct message into the app and reinstall it.".into(),
+            },
+        ),
+        (
+            Recorded::new()
+                .on(
+                    (Method::Post, &format!("{API}/apps.connections.open")),
+                    200,
+                    &refused("invalid_auth"),
+                )
+                .on(
+                    (Method::Post, &format!("{API}/conversations.open")),
+                    200,
+                    &json!({"ok": true, "channel": {"id": DIRECT}}),
+                )
+                .on_with(
+                    (Method::Post, &format!("{API}/auth.test")),
+                    &[("x-oauth-scopes", DIRECT_MESSAGE_SCOPES)],
+                    &json!({"ok": true, "user_id": BOT}),
+                )
+                .on(
+                    (Method::Get, &format!("{API}/users.info?user={MEMBER}")),
+                    200,
+                    &json!({"ok": true, "user": {"name": "kai"}}),
+                ),
+            SlackRefusal {
+                part: SlackPart::AppToken,
+                why: "Slack refused the app-level token (invalid_auth).".into(),
+            },
+        ),
+    ];
+    for (t, refusal) in cases {
+        assert_eq!(
+            direct_slack(&t).check_setup("xapp-fixture-0001", MEMBER),
+            Err(refusal)
+        );
+    }
 }

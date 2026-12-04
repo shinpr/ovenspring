@@ -19,7 +19,7 @@ export function SetupPage() {
       return (
         <SetupFrame repository={setup.repository} step={1}>
           <ConnectView
-            manifest={setup.slackManifest}
+            manifests={setup.slackManifests}
             origin={setup.origin}
             version={version}
             onCheck={api.checkSetup}
@@ -72,6 +72,7 @@ function RunStep({ setup, reloadSetup }: { setup: SetupState; reloadSetup: () =>
         <RunView
           run={run}
           ways={polled.data?.ways ?? setup.ways}
+          slackPlace={polled.data === undefined ? setup.slackPlace : polled.data.slackPlace}
           onSave={async (request) => {
             await api.saveRun(request)
             await reloadSetup()

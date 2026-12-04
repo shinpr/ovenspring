@@ -482,6 +482,7 @@ fn fatal_launch_failure_pauses_with_the_cause_until_resume() {
             channel: "C0123456789".into(),
             ts: "5.0".into(),
             permalink: None,
+            place: ovenspring_integrations::channel::Place::Channel("C0123456789".into()),
         }),
     });
     d.tick().unwrap();
@@ -518,6 +519,7 @@ fn an_owner_pauses_and_resumes_from_slack_and_hears_back_in_the_thread() {
             channel: "C0123456789".into(),
             ts: ts.into(),
             permalink: None,
+            place: ovenspring_integrations::channel::Place::Channel("C0123456789".into()),
         })
     };
     let command = |name: &str, user: &str, ts: &str| ChannelEvent::Command {

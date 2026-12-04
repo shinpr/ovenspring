@@ -504,7 +504,7 @@ fn assert_findings_read_how_each_was_answered(store: &ovenspring_store::Store) {
         "{:?}",
         record.answered
     );
-    let detail = ovenspring_daemon::history::issue_detail(store, "ACME-123", None)
+    let detail = ovenspring_daemon::history::issue_detail(store, "ACME-123", None, None)
         .unwrap()
         .unwrap();
     let found: Vec<(String, Option<Disposition>)> = detail
@@ -2114,7 +2114,7 @@ fn a_planned_tasks_test_review_names_its_task_and_carries_no_earlier_tasks_revie
         .unwrap();
 
     let next = |d: &ovenspring_daemon::Daemon| {
-        ovenspring_daemon::history::issue_detail(d.store(), key, None)
+        ovenspring_daemon::history::issue_detail(d.store(), key, None, None)
             .unwrap()
             .unwrap()
             .now
@@ -3358,7 +3358,7 @@ fn link_of(gh: &FakeGitHub, key: &str) -> String {
 /// shows them.
 fn comment_findings(env: &Env, key: &str) -> Vec<(String, Option<Disposition>)> {
     let store = ovenspring_store::Store::open(env.state()).unwrap();
-    ovenspring_daemon::history::issue_detail(&store, key, None)
+    ovenspring_daemon::history::issue_detail(&store, key, None, None)
         .unwrap()
         .unwrap()
         .findings
@@ -5397,6 +5397,13 @@ fn a_ready_message_whose_answer_was_lost_before_a_channel_change_is_posted_and_r
     while jiff::Timestamp::now() < sent_at(&o) + SECOND {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    let mut config = ovenspring_core::config::Config::read(&env.repo).unwrap();
+    config.slack.as_mut().unwrap().channel = Some(SECOND_CHANNEL.into());
+    std::fs::write(
+        env.repo.join(".ovenspring/config.toml"),
+        config.to_toml().unwrap(),
+    )
+    .unwrap();
     let mut d = slack_daemon(&env, gh, stub.channel_on(SECOND_CHANNEL));
     let replies = || stub_reply_threads(&stub);
 
@@ -5619,7 +5626,7 @@ fn write_ready_wait(
             .write_isolated(
                 "ready.json",
                 &json!({"ACME-123": {"since": since,
-                    "message": {"channel": "C-TEST", "ts": o, "permalink": null}}}),
+                    "message": {"channel": CHANNEL, "ts": o, "permalink": null}}}),
             )
             .unwrap();
     }
@@ -5656,8 +5663,8 @@ fn pending_decision(ts: &str) -> Value {
         "id": "ACME-123-spec-1", "kind": "spec", "issue": "ACME-123", "sha": null,
         "categories": [], "title": "Archived orders?", "text": "Include archived orders?",
         "status": "pending", "answer": null,
-        "message": {"channel": "C-TEST", "ts": ts,
-            "permalink": "https://slack.test/archives/C-TEST/p1"},
+        "message": {"channel": CHANNEL, "ts": ts,
+            "permalink": format!("https://slack.test/archives/{CHANNEL}/p1")},
     })
 }
 

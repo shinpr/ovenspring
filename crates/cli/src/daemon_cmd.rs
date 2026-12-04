@@ -12,9 +12,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use ovenspring_agents::backend;
 use ovenspring_core::config::{CONFIG_FILE, Config, TrackerKind};
-use ovenspring_daemon::{ConnectedTracker, Daemon, Parts, Paths, Services, Timing};
+use ovenspring_daemon::{ConnectedTracker, Daemon, Parts, Paths, Services, Timing, slack_place};
 use ovenspring_integrations::channel::slack::Slack;
-use ovenspring_integrations::channel::{Channel, Unconnected};
+use ovenspring_integrations::channel::{Channel, Place, Unconnected};
 use ovenspring_integrations::github::{GitHub, GitHubApi};
 use ovenspring_integrations::http::Ureq;
 use ovenspring_integrations::tracker::Tracker;
@@ -332,7 +332,7 @@ impl RunningFactory {
                 previous: None,
             },
         );
-        let active_services = ActiveServices::from(&services, channel);
+        let active_services = ActiveServices::from(&services, channel.clone());
         let mut daemon = Daemon::new(Parts {
             paths: paths.clone(),
             factory: crate::setup_checks::repo_id(&paths.repo)
@@ -343,7 +343,8 @@ impl RunningFactory {
             services,
             timing: Timing::default(),
             delete_folder: Arc::new(|folder: &Path| fs::remove_dir_all(folder)),
-        });
+        })
+        .with_services_place(channel);
         daemon.recover()?;
         Ok(Self {
             daemon,
@@ -369,7 +370,7 @@ impl RunningFactory {
                 },
             );
             self.active = ActiveServices::from(&services, channel.clone());
-            self.daemon.replace_services_for_channel(services, channel);
+            self.daemon.replace_services_for_place(services, channel);
             self.inputs = connections;
             self.pending = pending;
         }
@@ -386,13 +387,13 @@ fn pending_or_withheld(store: &Store) -> PendingConnections {
 
 struct ActiveServices {
     channel: Option<Arc<dyn Channel>>,
-    channel_target: Option<String>,
+    channel_target: Option<Place>,
     tracker: Option<ConnectedTracker>,
     secrets: Vec<String>,
 }
 
 impl ActiveServices {
-    fn from(services: &Services, channel_target: Option<String>) -> Self {
+    fn from(services: &Services, channel_target: Option<Place>) -> Self {
         Self {
             channel: services.channel.clone(),
             channel_target,
@@ -402,13 +403,15 @@ impl ActiveServices {
     }
 }
 
-/// The services for `snapshot`, with the Slack channel their listener uses: none while Slack is
-/// not chosen, whatever a pending Slack save says, since an unchosen channel is never used.
+/// The services for `snapshot`, with the Slack place their listener uses: none while Slack is
+/// not chosen, whatever a pending Slack save says, since an unchosen channel is never used; and
+/// none while a Slack save of another place than the listener's is pending, so nothing is
+/// written in Slack until the services for the new place are built.
 fn services_for(
     repo: &Path,
     store: &Store,
     snapshot: ServiceSnapshot<'_>,
-) -> (Services, Option<String>) {
+) -> (Services, Option<Place>) {
     let connections = snapshot.connections;
     let pending = snapshot.pending;
     let previous = snapshot.previous;
@@ -434,18 +437,18 @@ fn services_for(
         }
     }
     let (channel, channel_target): (Option<Arc<dyn Channel>>, _) =
-        match (&connections.slack_channel, previous) {
+        match (&connections.slack_place, previous) {
             // The kept tokens build no client for a Slack the owner did not choose.
             (None, _) => {
                 note_slack_unchosen(store);
                 (None, None)
             }
-            (Some(_), Some(active)) if pending.slack() => {
+            (Some(configured), Some(active))
+                if pending.slack() && active.channel_target.as_ref() == Some(configured) =>
+            {
                 (active.channel.clone(), active.channel_target.clone())
             }
-            (Some(configured), None) if pending.slack() => {
-                (Some(Arc::new(Unconnected)), Some(configured.clone()))
-            }
+            (Some(_), _) if pending.slack() => (Some(Arc::new(Unconnected)), None),
             (Some(configured), _) => {
                 let channel = channel_for(configured, &connections.slack_tokens, store);
                 (Some(channel), Some(configured.clone()))
@@ -488,8 +491,8 @@ struct TrackerConnection {
 
 #[derive(Clone, PartialEq, Eq)]
 struct ConnectionInputs {
-    /// The chosen Slack channel; none while Slack is not chosen.
-    slack_channel: Option<String>,
+    /// The chosen Slack place; none while Slack is not chosen.
+    slack_place: Option<Place>,
     /// Read whether or not Slack is chosen, so the daemon keeps masking held tokens.
     slack_tokens: SlackTokens,
     tracker: TrackerConnection,
@@ -498,7 +501,7 @@ struct ConnectionInputs {
 
 fn connection_inputs(config: &Config, held: &Credentials) -> ConnectionInputs {
     ConnectionInputs {
-        slack_channel: config.chosen_slack().map(|slack| slack.channel.clone()),
+        slack_place: slack_place(config),
         slack_tokens: SlackTokens {
             bot: held.slack.bot_token.clone(),
             app: held.slack.app_token.clone(),
@@ -599,11 +602,11 @@ fn unix_now_microseconds() -> i64 {
         })
 }
 
-fn channel_for(channel: &str, tokens: &SlackTokens, store: &Store) -> Arc<dyn Channel> {
+fn channel_for(place: &Place, tokens: &SlackTokens, store: &Store) -> Arc<dyn Channel> {
     let (Some(bot), Some(app)) = (tokens.bot.clone(), tokens.app.clone()) else {
         return Arc::new(Unconnected);
     };
-    let slack = Slack::new(Ureq::new(), bot, channel.to_owned());
+    let slack = Slack::new(Ureq::new(), bot, place.clone());
     if let Some(start) = catch_up_start(store) {
         slack.catch_up_from(start);
     }
@@ -614,6 +617,7 @@ fn channel_for(channel: &str, tokens: &SlackTokens, store: &Store) -> Arc<dyn Ch
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ovenspring_core::config::SlackPlace;
 
     fn held(path: &Path, shared: bool) -> File {
         let lock = File::options()
@@ -684,7 +688,13 @@ ways = ["slack"]
     }
 
     fn slack_channel(config: &Config) -> Option<&str> {
-        config.chosen_slack().map(|slack| slack.channel.as_str())
+        config
+            .chosen_slack()
+            .and_then(|slack| slack.channel.as_deref())
+    }
+
+    fn channel(id: &str) -> Place {
+        Place::Channel(id.into())
     }
 
     #[test]
@@ -701,7 +711,7 @@ ways = ["slack"]
         let inputs = connection_inputs(&config, &held);
         let previous = ActiveServices {
             channel: Some(Arc::new(Unconnected)),
-            channel_target: Some("C0123456789".into()),
+            channel_target: Some(channel("C0123456789")),
             tracker: None,
             secrets: vec![],
         };
@@ -794,6 +804,67 @@ ways = ["slack"]
     }
 
     #[test]
+    fn a_change_of_only_the_slack_place_or_its_member_rebuilds_the_slack_connection() {
+        let mut config = config();
+        let held = Credentials::default();
+        let in_the_channel = connection_inputs(&config, &held);
+
+        config.slack.as_mut().unwrap().place = SlackPlace::DirectMessage;
+        let with_the_first_member = connection_inputs(&config, &held);
+        config.slack.as_mut().unwrap().owners = vec!["U0987654321".into()];
+        let with_another_member = connection_inputs(&config, &held);
+
+        assert!(with_the_first_member != in_the_channel);
+        assert!(with_another_member != with_the_first_member);
+        assert_eq!(
+            with_the_first_member.slack_place,
+            Some(Place::DirectMessage("U0123456789".into()))
+        );
+        assert_eq!(
+            with_another_member.slack_place,
+            Some(Place::DirectMessage("U0987654321".into()))
+        );
+    }
+
+    #[test]
+    fn a_pending_slack_save_of_another_place_gives_unconnected_services_for_no_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let store = Store::open(temp.path().join("state")).unwrap();
+        let previous_channel: Arc<dyn Channel> = Arc::new(Unconnected);
+        let previous = ActiveServices {
+            channel: Some(Arc::clone(&previous_channel)),
+            channel_target: Some(channel("C0123456789")),
+            tracker: None,
+            secrets: vec![],
+        };
+        let mut config = config();
+        config.slack.as_mut().unwrap().place = SlackPlace::DirectMessage;
+        let mut held = Credentials::default();
+        held.slack.bot_token = Some("xoxb-new-value".into());
+        held.slack.app_token = Some("xapp-new-value".into());
+        let inputs = connection_inputs(&config, &held);
+
+        for previous in [Some(&previous), None] {
+            let (services, channel_target) = services_for(
+                &repo,
+                &store,
+                ServiceSnapshot {
+                    connections: &inputs,
+                    pending: PendingConnections::all(),
+                    previous,
+                },
+            );
+
+            let built = services.channel.unwrap();
+            assert!(!Arc::ptr_eq(&built, &previous_channel));
+            assert!(!built.connected());
+            assert_eq!(channel_target, None);
+        }
+    }
+
+    #[test]
     fn refresh_applies_new_settings_only_after_credentials_can_be_read() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
@@ -820,7 +891,7 @@ ways = ["slack"]
 
         held.linear.api_key = Some("new-linear".into());
         held.slack.bot_token = Some("new-slack".into());
-        settings.slack.as_mut().unwrap().channel = "C9999999999".into();
+        settings.slack.as_mut().unwrap().channel = Some("C9999999999".into());
         settings.tracker.team = Some("NEW".into());
         fs::write(file, settings.to_toml().unwrap()).unwrap();
         fs::write(&credentials, "[slack").unwrap();
@@ -835,19 +906,69 @@ ways = ["slack"]
             &tracker_before,
             &factory.active.tracker.unwrap().client
         ));
-        assert_eq!(
-            factory.active.channel_target.as_deref(),
-            Some("C9999999999")
-        );
+        assert_eq!(factory.active.channel_target, Some(channel("C9999999999")));
         let applied = factory.inputs;
         assert!(
-            applied.slack_channel.as_deref() == Some("C9999999999")
+            applied.slack_place == Some(channel("C9999999999"))
                 && applied.slack_tokens.bot.as_deref() == Some("new-slack")
         );
         assert!(
             applied.tracker.team.as_deref() == Some("NEW")
                 && applied.tracker.api_key.as_deref() == Some("new-linear")
         );
+    }
+
+    #[test]
+    fn refresh_puts_no_place_in_force_while_the_saved_slack_marker_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let file = repo.join(CONFIG_FILE);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut settings = config();
+        fs::write(&file, settings.to_toml().unwrap()).unwrap();
+        let credentials = dir.path().join("credentials/held.toml");
+        let mut held = Credentials::default();
+        held.slack.bot_token = Some("xoxb-kept".into());
+        ovenspring_store::credentials::write(&credentials, &held).unwrap();
+        let store = Store::open(dir.path().join("state")).unwrap();
+        let paths = Paths {
+            repo: repo.clone(),
+            home: dir.path().to_owned(),
+            codex_home: dir.path().join("codex"),
+            ovenspring: dir.path().join("ovenspring"),
+            agent_path: vec![],
+            dashboard: None,
+        };
+        let mut factory = RunningFactory::open(&paths, &store, &credentials).unwrap();
+        assert_eq!(
+            factory.daemon.place_in_force(),
+            Some(&channel("C0123456789"))
+        );
+
+        // A Settings save of the direct message: the configuration is written and its pending
+        // marker, as the server persists it, is still set.
+        let slack = settings.slack.as_mut().unwrap();
+        slack.place = SlackPlace::DirectMessage;
+        slack.channel = None;
+        fs::write(&file, settings.to_toml().unwrap()).unwrap();
+        store
+            .write_record(
+                "connection-save-state.json",
+                &serde_json::json!({"slack": true}),
+            )
+            .unwrap();
+        factory.refresh(&repo, &credentials).unwrap();
+
+        assert_eq!(factory.daemon.place_in_force(), None);
+        assert_eq!(factory.active.channel_target, None);
+        assert!(!factory.active.channel.as_ref().unwrap().connected());
+
+        store.remove_record("connection-save-state.json").unwrap();
+        factory.refresh(&repo, &credentials).unwrap();
+
+        let direct = Place::DirectMessage("U0123456789".into());
+        assert_eq!(factory.daemon.place_in_force(), Some(&direct));
+        assert_eq!(factory.active.channel_target, Some(direct));
     }
 
     #[test]
@@ -867,7 +988,7 @@ ways = ["slack"]
         };
         let previous = ActiveServices {
             channel: Some(Arc::clone(&previous_channel)),
-            channel_target: Some("C0123456789".into()),
+            channel_target: Some(channel("C0123456789")),
             tracker: Some(previous_tracker.clone()),
             secrets: vec![
                 "xoxb-old-value".into(),
@@ -876,7 +997,6 @@ ways = ["slack"]
             ],
         };
         let mut config = config();
-        config.slack.as_mut().unwrap().channel = "C9999999999".into();
         config.tracker.team = Some("TEAM-NEW".into());
         let mut held = Credentials::default();
         held.slack.bot_token = Some("xoxb-new-value".into());
@@ -898,7 +1018,7 @@ ways = ["slack"]
             services.channel.as_ref().unwrap(),
             &previous_channel
         ));
-        assert_eq!(channel_target.as_deref(), Some("C0123456789"));
+        assert_eq!(channel_target, Some(channel("C0123456789")));
         let current_tracker = services.tracker.unwrap();
         assert!(Arc::ptr_eq(
             &current_tracker.client,

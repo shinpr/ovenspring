@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
-use ovenspring_core::config::{Cli, Config, MergeBy, Role, TrackerKind};
+use ovenspring_core::config::{Cli, Config, MergeBy, Role, SlackConfig, SlackPlace, TrackerKind};
 use ovenspring_core::flow::{Cause, Stage};
 use ovenspring_core::output::{Review, SprintPlanOutput};
 use ovenspring_core::sprint::{SprintStage, SprintState};
@@ -189,6 +189,7 @@ fn decision(id: &str, issue: &str, title: &str, status: DecisionStatus) -> Decis
             channel: "C0123456789".into(),
             ts: format!("{id}.0"),
             permalink: Some(format!("https://acme.slack.test/p/{id}")),
+            place: ovenspring_integrations::channel::Place::Channel("C0123456789".into()),
         }),
         answer: None,
         procedure: None,
@@ -286,6 +287,47 @@ fn write_overview_records(store: &Store) {
         };
         store.write_record(&path, &r).unwrap();
     }
+}
+
+#[test]
+fn with_a_direct_message_saved_a_wait_in_the_channel_reads_as_not_delivered_on_both_pages() {
+    let env = Env::new();
+    env.configure("");
+    let mut config = Config::read(&env.repo).unwrap();
+    config.slack = Some(SlackConfig {
+        place: SlackPlace::DirectMessage,
+        channel: None,
+        owners: vec!["U0123456789".into()],
+    });
+    std::fs::write(
+        env.repo.join(".ovenspring/config.toml"),
+        config.to_toml().unwrap(),
+    )
+    .unwrap();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_overview_records(&dash.store);
+
+    let issue = dash.get("/api/v1/issues/ACME-153").json();
+    let o = dash.get("/api/v1/overview").json();
+
+    let not_delivered = json!({"issue": "ACME-153", "ask": "answer-question",
+                               "title": "Title of ACME-153", "link": null, "delivered": false});
+    assert_eq!(issue["decision"], not_delivered);
+    let shown = |key: &str| {
+        o["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["issue"] == key)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(shown("ACME-153"), not_delivered);
+    assert_eq!(
+        shown("ACME-162")["link"],
+        "https://github.test/acme/storefront/pull/7"
+    );
+    assert_eq!(o["slackPlace"], "direct-message");
 }
 
 #[test]
@@ -1415,8 +1457,8 @@ fn credentials_saved_through_settings_are_write_only_and_stay_out_of_config_toml
     assert_eq!(
         config
             .chosen_slack()
-            .map(|slack| (slack.channel.as_str(), slack.owners.len())),
-        Some(("C0987654321", 2))
+            .map(|slack| (slack.channel.as_deref(), slack.owners.len())),
+        Some((Some("C0987654321"), 2))
     );
     let text = std::fs::read_to_string(env.repo.join(".ovenspring/config.toml")).unwrap();
     assert!(!text.contains("fixture"), "{text}");
