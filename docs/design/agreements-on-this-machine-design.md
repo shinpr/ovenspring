@@ -439,7 +439,7 @@ Output:
   On Error: DaemonError returned; agreements-error event on the first call; settle_sprint counts it (Error Handling)
 Invariants:
   - Files the review leaves out are untouched; empty content deletes the file
-  - The approved folders change only by rename once both are built, so a write that fails, and a review dropped after it, leave the approved files as they were. A daemon stopped between the two renames leaves the agreements applied and the knowledge not; the retry builds both again from there
+  - Both folders are built whole under `<isolated>/applying/<sprint id>/next`, which is then renamed `ready`; only after that rename are the approved folders replaced by what `ready` holds. A write that fails before it, and a review dropped after such a failure, leave the approved files as they were. From that rename on, the apply is decided: a retry after a failure or a daemon stop only puts in place what `ready` still holds, and is not dropped by a switch made in between (`review_applies` holds while `ready` exists), so the approved files never keep half a review reported as not applied. The next apply clears what an earlier one left under `applying`
 ```
 
 #### Drop

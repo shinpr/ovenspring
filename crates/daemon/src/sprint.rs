@@ -611,60 +611,80 @@ impl Daemon {
         let Some(review) = &state.review else {
             return Ok(());
         };
-        if !state.review_applies(self.config.agreements.in_repository) {
+        if !self.review_applies(&state) {
             return self.drop_agreements(&state);
         }
         if state.review_place == ReviewPlace::Machine {
-            self.apply_on_this_machine(review)?;
+            self.apply_on_this_machine(&state.id, review)?;
             self.event(&json!({"event": "agreements-applied", "sprint": state.id}))?;
             return self.sprint_fact(&SprintFact::AgreementsMerged);
         }
         self.open_agreements_pr(&state, review)
     }
 
+    /// Whether the review's changes are applied rather than dropped: the place they were prepared
+    /// and checked in is the place in force, or their apply on this machine already reached the
+    /// point from which it is finished whatever the setting says now.
+    fn review_applies(&self, state: &SprintState) -> bool {
+        self.ready_to_put_in_place(&state.id).is_dir()
+            || state.review_applies(self.config.agreements.in_repository)
+    }
+
+    /// Where sprint `id`'s review is applied on this machine: its folders are built whole under
+    /// `next`, which is then renamed `ready`. From that rename on, the apply is decided, and a
+    /// retry, after a failure or a stop, only puts in place what `ready` still holds.
+    fn ready_to_put_in_place(&self, id: &str) -> std::path::PathBuf {
+        self.store
+            .isolated()
+            .join("applying")
+            .join(id)
+            .join("ready")
+    }
+
     /// Writes the review's changes over the approved files kept on this machine as one change:
-    /// each folder is made whole beside them first and then put in their place, so a write that
-    /// fails, and a review dropped after it, leave the approved files as they were.
-    fn apply_on_this_machine(&self, review: &SprintReviewOutput) -> Result<(), DaemonError> {
-        let applying = self.store.isolated().join("applying");
-        remove_dir_if_present(&applying)?;
-        let folders = [
-            (
-                self.store.agreements(),
+    /// both folders are made whole beside them first and only then put in their place, so a write
+    /// that fails, and a review dropped after it, leave the approved files as they were.
+    fn apply_on_this_machine(
+        &self,
+        id: &str,
+        review: &SprintReviewOutput,
+    ) -> Result<(), DaemonError> {
+        let ready = self.ready_to_put_in_place(id);
+        let approved = [self.store.agreements(), self.store.knowledge()];
+        if !ready.is_dir() {
+            // What an earlier sprint's apply, or this one's unfinished build, left.
+            let applying = self.store.isolated().join("applying");
+            remove_dir_if_present(&applying)?;
+            let next = applying.join(id).join("next");
+            let changes: [Vec<(&str, &str)>; 2] = [
                 review
                     .agreements
                     .iter()
                     .map(|a| (a.file.as_str(), a.content.as_str()))
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                self.store.knowledge(),
+                    .collect(),
                 review
                     .knowledge
                     .iter()
                     .map(|k| (k.file.as_str(), k.content.as_str()))
                     .collect(),
-            ),
-        ];
-        let mut made = Vec::new();
-        for (approved, changes) in folders {
-            let name = approved.file_name().unwrap_or_default();
-            let next = applying.join("next").join(name);
-            let earlier = applying.join("earlier").join(name);
-            crate::copy_tree(&approved, &next).map_err(StoreError::io(&next))?;
-            for (file, content) in changes {
-                write_whole(&next.join(file), content)?;
+            ];
+            for (folder, changes) in approved.iter().zip(changes) {
+                let built = next.join(folder.file_name().unwrap_or_default());
+                crate::copy_tree(folder, &built).map_err(StoreError::io(&built))?;
+                for (file, content) in changes {
+                    write_whole(&built.join(file), content)?;
+                }
             }
-            made.push((approved, next, earlier));
+            fs::rename(&next, &ready).map_err(StoreError::io(&next))?;
         }
-        for (approved, next, earlier) in &made {
-            if approved.exists() {
-                create_parent(earlier)?;
-                fs::rename(approved, earlier).map_err(StoreError::io(approved))?;
+        for folder in &approved {
+            let built = ready.join(folder.file_name().unwrap_or_default());
+            if built.is_dir() {
+                remove_dir_if_present(folder)?;
+                fs::rename(&built, folder).map_err(StoreError::io(&built))?;
             }
-            fs::rename(next, approved).map_err(StoreError::io(next))?;
         }
-        remove_dir_if_present(&applying)
+        Ok(())
     }
 
     /// Leaves the review's changes unapplied in either place and ends the sprint. A pull request
@@ -838,7 +858,7 @@ impl Daemon {
     ) -> Result<(), DaemonError> {
         // Before anything is applied, followed, pushed or merged: the changes apply nowhere else
         // than where they were prepared and checked. A stop on them ends with them.
-        if !state.review_applies(self.config.agreements.in_repository) {
+        if !self.review_applies(state) {
             if stopped {
                 self.resume_sprint()?;
             }

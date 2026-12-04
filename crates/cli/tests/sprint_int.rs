@@ -2390,3 +2390,66 @@ fn an_agreements_check_that_failed_to_launch_on_this_machine_leaves_the_review_t
     );
     d.stop_launches();
 }
+
+/// A review whose apply on this machine stops after its agreements are in place, before its
+/// knowledge is, is finished there when the factory runs again, even after the owner turns
+/// keeping the files in the repository back on: the approved files never hold half a review
+/// that is then reported as not applied.
+#[test]
+fn an_apply_on_this_machine_stopped_halfway_is_finished_after_switching_to_the_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    // A folder in the approved knowledge that cannot be emptied stops putting the knowledge in
+    // place once the agreements are.
+    let locked = env.isolated().join("knowledge/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("note.md"), "kept\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    script.insert("sprint-review".into(), json!([learned_review()]));
+    let (mut d, gh, channel, _) = setup(
+        &env,
+        "[agreements]\nin_repository = false\n",
+        &script,
+        vec![issue("ACME-120", &[])],
+    );
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        event_index(&env, |e| e["event"] == "agreements-error").is_some()
+    });
+    let sprint = d.sprint().unwrap().unwrap();
+    let common = env.isolated().join("agreements/common.md");
+    let saved = env.isolated().join("knowledge/checkout/saved-addresses.md");
+    let applied = review(true)["output"]["agreements"][0]["content"].clone();
+    assert_eq!(std::fs::read_to_string(&common).unwrap(), applied);
+    assert!(!saved.exists());
+
+    keep_in_repository(&env, true);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| ended_sprint(&env).as_deref() == Some(sprint.id.as_str()),
+    );
+
+    let finished = after_the_switch(&env, true, |e| e["event"] == "agreements-applied");
+    assert_eq!(env.events()[finished]["sprint"], sprint.id.as_str());
+    assert!(
+        !env.events()
+            .iter()
+            .any(|e| e["event"] == "agreements-dropped")
+    );
+    assert_eq!(std::fs::read_to_string(&common).unwrap(), applied);
+    assert_eq!(
+        std::fs::read_to_string(&saved).unwrap(),
+        learned_review()["output"]["knowledge"][0]["content"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(locked.join("note.md")).unwrap(),
+        "kept\n"
+    );
+    assert_no_agreements_pull_request(&env, &gh);
+    d.stop_launches();
+}
