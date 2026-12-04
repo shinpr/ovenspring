@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use ovenspring_core::config::Config;
+use ovenspring_core::config::{Config, Way};
 use ovenspring_daemon::session::{self, Response, SessionRequest};
 use ovenspring_store::{LAUNCH_ENV, Store, state_dir_for};
 use rmcp::model::{
@@ -36,7 +36,15 @@ const PROTOCOL_VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2025_11_25];
 
 const NOTHING_APPROVED: &str = "Nothing was approved.";
-const NO_FORM: &str = "This CLI cannot show the approval form; approve in Slack.";
+
+/// What an approval the CLI cannot show the form for says: where the owner can approve instead.
+fn no_form(config: &Config) -> &'static str {
+    if config.chooses(Way::Slack) {
+        "This CLI cannot show the approval form, so nothing was approved; approve in Slack."
+    } else {
+        "This CLI cannot show the approval form, so nothing was approved; approve in a coding agent CLI that shows it."
+    }
+}
 
 /// Prints the line Claude Code's `statusLine` shows: what waits on the owner, or an empty line
 /// whenever there is nothing to show, including when it cannot be read.
@@ -79,8 +87,8 @@ pub fn mcp() -> Result<ExitCode> {
     served.map(|()| ExitCode::SUCCESS)
 }
 
-/// The store and settings of the repository, when its daemon runs and the owner has turned the
-/// session on; otherwise why nothing is read or answered. Read on every request, so a change to
+/// The store and settings of the repository, when its daemon runs and the owner has chosen the
+/// session; otherwise why nothing is read or answered. Read on every request, so a change to
 /// the setting or the daemon applies to the next one.
 fn open(repo: &Path) -> Result<(Store, Config), String> {
     if !lock_held(repo) {
@@ -91,7 +99,7 @@ fn open(repo: &Path) -> Result<(Store, Config), String> {
     }
     let config =
         Config::load(repo).map_err(|e| format!("Oven Spring's settings could not be read: {e}"))?;
-    if !config.owner_session.mcp {
+    if !config.chooses(Way::Session) {
         return Err(session::OFF.into());
     }
     let store = Store::open(state_dir_for(repo)).map_err(|e| e.to_string())?;
@@ -137,8 +145,11 @@ impl Server {
     }
 
     /// The request to leave for the daemon, once the response is one the open decision takes,
-    /// with the question its approval form asks.
-    fn checked(&self, arguments: &JsonObject) -> Result<(Store, SessionRequest, String), String> {
+    /// with the question its approval form asks and what is said when the form cannot be shown.
+    fn checked(
+        &self,
+        arguments: &JsonObject,
+    ) -> Result<(Store, SessionRequest, String, &'static str), String> {
         let (store, config) = self.open()?;
         let id = text_argument(arguments, "id")?;
         let response: Response = arguments
@@ -177,6 +188,7 @@ impl Server {
                 text,
             },
             form,
+            no_form(&config),
         ))
     }
 
@@ -185,13 +197,13 @@ impl Server {
         arguments: &JsonObject,
         peer: &Peer<RoleServer>,
     ) -> Result<String, String> {
-        let (store, request, form) = self.checked(arguments)?;
+        let (store, request, form, no_form) = self.checked(arguments)?;
         if request.response == Response::Approve {
             if !peer
                 .supported_elicitation_modes()
                 .contains(&ElicitationMode::Form)
             {
-                return Err(NO_FORM.into());
+                return Err(no_form.into());
             }
             if !approved(peer, &form).await {
                 return Err(NOTHING_APPROVED.into());
@@ -391,5 +403,49 @@ impl ServerHandler for Server {
                 None,
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choosing(ways: &str) -> Config {
+        let text = format!(
+            r#"
+[roles.lead]
+cli = "codex"
+[roles.executor]
+cli = "codex"
+[roles.reviewer]
+cli = "codex"
+[roles.analyzer]
+cli = "codex"
+[tracker]
+kind = "github"
+[slack]
+channel = "C0123456789"
+owners = ["U0123456789"]
+[owner]
+ways = {ways}
+"#
+        );
+        Config::parse(&text, "config.toml").unwrap()
+    }
+
+    #[test]
+    fn without_the_approval_form_the_owner_is_sent_to_slack_only_while_slack_is_chosen() {
+        let slack =
+            "This CLI cannot show the approval form, so nothing was approved; approve in Slack.";
+        for (ways, said) in [
+            (r#"["slack"]"#, slack),
+            (r#"["slack", "session"]"#, slack),
+            (
+                r#"["session"]"#,
+                "This CLI cannot show the approval form, so nothing was approved; approve in a coding agent CLI that shows it.",
+            ),
+        ] {
+            assert_eq!(no_form(&choosing(ways)), said, "{ways}");
+        }
     }
 }

@@ -718,8 +718,8 @@ fn press_preview(f: &Factory, key: &str) -> MessageRef {
 }
 
 /// The replies in the thread of the press at `ts`.
-fn replies_to(f: &Factory, ts: &str) -> Vec<String> {
-    f.channel
+fn replies_to(channel: &RecordingChannel, ts: &str) -> Vec<String> {
+    channel
         .sent()
         .into_iter()
         .filter_map(|s| match s {
@@ -757,21 +757,60 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     assert!(checkout(&env, "ACME-123").join(".git").exists());
     assert_release_waits(&env, &f.d);
     std::fs::write(&ready, "").unwrap();
-    let replied = || {
-        f.channel.sent().iter().any(|s| {
-            matches!(s, Sent::Reply { thread, text } if *thread == pressed.ts && text.starts_with("ACME-123's preview: [http://localhost:"))
-        })
-    };
-    assert!(wait_until(60, replied), "{:?}", f.channel.sent());
+    assert!(
+        wait_until(60, || app_folder(&env, "ACME-123")
+            .join("data/started")
+            .exists()),
+        "the preview's app starts"
+    );
     assert!(ovenspring_daemon::app::alive(pid), "the preview's app runs");
+    let replied = |channel: &RecordingChannel| {
+        replies_to(channel, &pressed.ts)
+            .iter()
+            .any(|r| r.starts_with("ACME-123's preview: [http://localhost:"))
+    };
     run_until(
         &mut f.d,
-        30,
+        60,
         |_| {},
-        |d| d.issue("ACME-123").unwrap().is_none(),
+        |d| replied(&f.channel) && d.issue("ACME-123").unwrap().is_none(),
     );
     assert_released(&env, &f.d, "ACME-123");
     assert!(!ovenspring_daemon::app::alive(pid));
+}
+
+/// Design AC "Running with the session only": once the daemon applies the removal of Slack, a
+/// preview pressed in Slack before it finishes starting replies nowhere.
+#[test]
+fn a_preview_that_finishes_starting_after_slack_is_removed_replies_nowhere() {
+    let env = Env::new();
+    let (app, ready) = gated_app(&env);
+    let mut f = factory(&env, &app, straight("ACME-123"));
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+    let pressed = press_preview(&f, "ACME-123");
+    f.d.tick().unwrap();
+    assert!(
+        wait_until(30, || app_pid(&env, "ACME-123").is_some()),
+        "the preview start is under way"
+    );
+    let mut session_only = services(f.gh.clone(), f.channel.clone(), f.tracker.clone());
+    session_only.channel = None;
+    f.d.replace_services_for_channel(session_only, None);
+
+    std::fs::write(&ready, "").unwrap();
+    // The issue's release waits for the preview start, so its end shows the start has finished.
+    cancel(&f.d, "ACME-123");
+    run_until(
+        &mut f.d,
+        60,
+        |_| {},
+        |d| d.issue("ACME-123").unwrap().is_none(),
+    );
+    f.d.tick().unwrap();
+
+    assert_eq!(replies_to(&f.channel, &pressed.ts), Vec::<String>::new());
 }
 
 #[test]
@@ -1633,7 +1672,7 @@ fn a_preview_pressed_for_an_ended_issue_replies_that_it_has_ended_and_starts_not
     f.d.tick().unwrap();
 
     assert_eq!(
-        replies_to(&f, &pressed.ts),
+        replies_to(&f.channel, &pressed.ts),
         vec![
             "ACME-123's preview cannot start: ACME-123 has ended, so there is nothing to preview."
                 .to_owned()
@@ -1700,10 +1739,11 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
     std::fs::write(&ready, "").unwrap();
 
     let ended = vec!["ACME-123 has ended, so there is nothing to preview.".to_owned()];
-    assert!(
-        wait_until(60, || replies_to(&f, &pressed.ts) == ended),
-        "{:?}",
-        f.channel.sent()
+    run_until(
+        &mut f.d,
+        60,
+        |_| {},
+        |_| replies_to(&f.channel, &pressed.ts) == ended,
     );
     assert!(!app_folder(&env, "ACME-123").exists());
     assert!(checkout(&env, "ACME-123").join(".git").exists());
@@ -1743,7 +1783,7 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
     f.d.tick().unwrap();
 
     assert_eq!(
-        replies_to(&f, &earlier.ts),
+        replies_to(&f.channel, &earlier.ts),
         vec![
             "ACME-123's preview cannot start: ACME-123 has ended, so there is nothing to preview."
                 .to_owned()
@@ -1752,14 +1792,16 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
     assert!(!app_folder(&env, "ACME-123").exists());
 
     let current = press_preview(&f, "ACME-123");
-    f.d.tick().unwrap();
 
-    assert!(
-        wait_until(60, || replies_to(&f, &current.ts)
-            .iter()
-            .any(|r| r.starts_with("ACME-123's preview: [http://localhost:"))),
-        "{:?}",
-        f.channel.sent()
+    run_until(
+        &mut f.d,
+        60,
+        |_| {},
+        |_| {
+            replies_to(&f.channel, &current.ts)
+                .iter()
+                .any(|r| r.starts_with("ACME-123's preview: [http://localhost:"))
+        },
     );
     assert!(app_folder(&env, "ACME-123").join("app.pid").exists());
 }

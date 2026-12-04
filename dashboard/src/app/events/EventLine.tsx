@@ -72,19 +72,24 @@ function Subject({ line }: { line: Line }) {
   )
 }
 
-/** Whether the owner heard of this start or clear. */
-function toldWords(told: NoticeState, at: string): string {
+/**
+ * Whether the owner heard of this start or clear; nothing when no notice was due, because Slack was
+ * not chosen.
+ */
+function toldWords(told: NoticeState, at: string): string[] {
   switch (told.state) {
     case 'told': {
       const when = clockOn(told.at, at)
-      return when === clock(at) ? 'You were told in Slack.' : `You were told in Slack at ${when}.`
+      return [when === clock(at) ? 'You were told in Slack.' : `You were told in Slack at ${when}.`]
     }
     case 'waiting':
-      return 'Not told yet.'
+      return ['Not told yet.']
     case 'failed':
-      return 'Not told: Slack did not confirm the message.'
+      return ['Not told: Slack did not confirm the message.']
     case 'off':
-      return 'Not told: error notices are off.'
+      return ['Not told: error notices are off.']
+    case 'notDue':
+      return []
   }
 }
 
@@ -102,7 +107,7 @@ function after(line: Line): string[] {
               `Happened ${e.times} times${e.open ? ' so far' : ''}, last at ${clockOn(e.last, line.at)}.`,
             ]
           : []),
-        toldWords(e.told, line.at),
+        ...toldWords(e.told, line.at),
       ]
     case 'repeat':
       return [
@@ -110,7 +115,7 @@ function after(line: Line): string[] {
         `Same error as at ${clockOn(e.startedAt, line.at)}, so no new message.`,
       ]
     case 'cleared':
-      return [toldWords(e.told, line.at)]
+      return toldWords(e.told, line.at)
   }
 }
 

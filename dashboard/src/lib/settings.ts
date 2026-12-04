@@ -17,7 +17,7 @@ const PAGE_OF: Record<string, SettingsPage> = {
   tracker: 'connections',
   slack: 'connections',
   notices: 'connections',
-  'owner-session': 'connections',
+  ways: 'connections',
   agents: 'agents',
   roles: 'agents',
   review: 'merging',

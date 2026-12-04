@@ -5480,7 +5480,7 @@ fn slack_daemon(
         env,
         ovenspring_daemon::Services {
             github: Some(gh),
-            channel: slack,
+            channel: Some(slack),
             tracker: Some(support::linear(Arc::new(RecordingTracker::default()))),
             secrets: Vec::new(),
         },

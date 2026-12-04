@@ -11,7 +11,7 @@ import { SetupFrame } from './SetupFrame.tsx'
 
 /** Setup opens on its first step not done, as the server reads it from what is saved. */
 export function SetupPage() {
-  const { setup, reloadSetup, overview } = useShell()
+  const { setup, reloadSetup, overview, version } = useShell()
   switch (setup.step) {
     case 'done':
       return <Navigate to="/" replace />
@@ -21,6 +21,7 @@ export function SetupPage() {
           <ConnectView
             manifest={setup.slackManifest}
             origin={setup.origin}
+            version={version}
             onCheck={api.checkSetup}
             onSave={async (request) => {
               await api.saveSetup(request)
@@ -35,6 +36,7 @@ export function SetupPage() {
       return (
         <SetupFrame repository={setup.repository} step={3}>
           <GoalStepView
+            ways={setup.ways}
             onStart={async (text) => {
               try {
                 await api.saveGoal(text)
@@ -69,6 +71,7 @@ function RunStep({ setup, reloadSetup }: { setup: SetupState; reloadSetup: () =>
       {run !== null && (
         <RunView
           run={run}
+          ways={polled.data?.ways ?? setup.ways}
           onSave={async (request) => {
             await api.saveRun(request)
             await reloadSetup()

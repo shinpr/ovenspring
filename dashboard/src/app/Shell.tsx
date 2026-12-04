@@ -10,6 +10,8 @@ import styles from './App.module.css'
 export interface ShellContext {
   overview: Polled<Overview>
   setup: SetupState
+  /** The version that runs, as the header shows it; undefined until it is known. */
+  version: string | undefined
   /** Reads the setup state again, as after the setup is saved. */
   reloadSetup: () => Promise<void>
 }
@@ -85,7 +87,16 @@ export function Shell() {
           </p>
         )}
         {setup !== undefined && (
-          <Outlet context={{ overview, setup, reloadSetup } satisfies ShellContext} />
+          <Outlet
+            context={
+              {
+                overview,
+                setup,
+                version: version.data?.running,
+                reloadSetup,
+              } satisfies ShellContext
+            }
+          />
         )}
       </main>
     </>

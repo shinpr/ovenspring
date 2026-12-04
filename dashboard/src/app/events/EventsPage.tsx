@@ -3,6 +3,8 @@ import { useSearchParams } from 'react-router'
 import { api } from '../../api/client.ts'
 import { usePoll } from '../../api/usePoll.ts'
 import { Contact } from '../../components/Contact/Contact.tsx'
+import { slackChosen } from '../../lib/ways.ts'
+import { useShell } from '../Shell.tsx'
 import { SHOWS } from './EventFilters.tsx'
 import { EventsView } from './EventsView.tsx'
 
@@ -13,6 +15,7 @@ function oldest(lines: ReadonlyArray<{ seq: number }>): number | undefined {
 
 export function EventsPage() {
   const [params, setParams] = useSearchParams()
+  const { overview } = useShell()
   const show = SHOWS.find((s) => s === params.get('show')) ?? 'all'
   const issue = params.get('issue') ?? ''
   const key = `events:${show}:${issue}`
@@ -62,6 +65,7 @@ export function EventsPage() {
       <EventsView
         page={page}
         unanswered={polled.failed && page === undefined}
+        slack={slackChosen(overview.data?.ways ?? null)}
         show={show}
         issue={issue}
         onFilter={(f) => {

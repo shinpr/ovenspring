@@ -15,14 +15,14 @@ mod common;
 
 use common::Recorded;
 use ovenspring_integrations::channel::slack::{
-    Envelope, Raw, Slack, WebApi, app_manifest, catch_up, decision_blocks, notice_blocks,
-    parse_envelope,
+    Envelope, Raw, Slack, SlackPart, SlackRefusal, WebApi, app_manifest, catch_up, decision_blocks,
+    notice_blocks, parse_envelope,
 };
 use ovenspring_integrations::channel::{
     Channel, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
     NoticeMarker, Origin, Subject, ThreadRoot,
 };
-use ovenspring_integrations::http::Method;
+use ovenspring_integrations::http::{HttpError, Method, Request, Response, Transport, Unanswered};
 use serde_json::{Value, json};
 
 const API: &str = "https://slack.test/api";
@@ -1275,9 +1275,122 @@ fn setup_check_confirms_both_tokens_the_channel_and_the_owner() {
     let t = routes(json!({"ok": false, "error": "not_in_channel"}));
     assert_eq!(
         slack(&t).check_setup("xapp-fixture-0001", "U0123456789"),
-        Err(format!(
-            "The app is not in channel {CHANNEL}; invite it there."
-        ))
+        Err(SlackRefusal {
+            part: SlackPart::Channel,
+            why: format!("The app is not in channel {CHANNEL}; invite it there."),
+        })
+    );
+}
+
+#[test]
+fn a_setup_check_refusal_names_the_value_slack_refused() {
+    let ok = (200, json!({"ok": true}));
+    let refused = |error: &str| (200, json!({"ok": false, "error": error}));
+    let routes =
+        |auth: &(u16, Value), history: &(u16, Value), user: &(u16, Value), open: &(u16, Value)| {
+            Recorded::new()
+                .on((Method::Post, &format!("{API}/auth.test")), auth.0, &auth.1)
+                .on(
+                    (
+                        Method::Get,
+                        &format!("{API}/conversations.history?channel={CHANNEL}&limit=1"),
+                    ),
+                    history.0,
+                    &history.1,
+                )
+                .on(
+                    (Method::Get, &format!("{API}/users.info?user=U0123456789")),
+                    user.0,
+                    &user.1,
+                )
+                .on(
+                    (Method::Post, &format!("{API}/apps.connections.open")),
+                    open.0,
+                    &open.1,
+                )
+        };
+    let cases = [
+        (
+            routes(&refused("invalid_auth"), &ok, &ok, &ok),
+            SlackPart::BotToken,
+            "Slack refused the bot token (Slack auth.test: invalid_auth).".to_owned(),
+        ),
+        (
+            routes(&ok, &refused("channel_not_found"), &ok, &ok),
+            SlackPart::Channel,
+            format!(
+                "The bot cannot read channel {CHANNEL} (Slack conversations.history: channel_not_found)."
+            ),
+        ),
+        (
+            routes(&ok, &ok, &refused("user_not_found"), &ok),
+            SlackPart::Member,
+            "Slack has no member U0123456789 (Slack users.info: user_not_found).".to_owned(),
+        ),
+        (
+            routes(&ok, &ok, &ok, &refused("invalid_auth")),
+            SlackPart::AppToken,
+            "Slack refused the app-level token (invalid_auth).".to_owned(),
+        ),
+        (
+            routes(&ok, &ok, &ok, &(503, json!({}))),
+            SlackPart::AppToken,
+            format!("POST {API}/apps.connections.open: HTTP 503"),
+        ),
+    ];
+    for (t, part, why) in cases {
+        assert_eq!(
+            slack(&t).check_setup("xapp-fixture-0001", "U0123456789"),
+            Err(SlackRefusal { part, why })
+        );
+    }
+}
+
+/// Answers from the recorded routes, except that opening Socket Mode gets no answer at all.
+struct SocketModeUnreachable(Recorded);
+
+impl Transport for SocketModeUnreachable {
+    fn send(&self, request: &Request) -> Result<Response, HttpError> {
+        if request.url.ends_with("/apps.connections.open") {
+            return Err(HttpError::transient(
+                Unanswered::NoConnection,
+                "connection reset by peer".into(),
+            ));
+        }
+        (&self.0).send(request)
+    }
+}
+
+#[test]
+fn a_setup_check_that_cannot_reach_socket_mode_names_the_app_level_token() {
+    let ok = json!({"ok": true});
+    let t = SocketModeUnreachable(
+        Recorded::new()
+            .on((Method::Post, &format!("{API}/auth.test")), 200, &ok)
+            .on(
+                (
+                    Method::Get,
+                    &format!("{API}/conversations.history?channel={CHANNEL}&limit=1"),
+                ),
+                200,
+                &ok,
+            )
+            .on(
+                (Method::Get, &format!("{API}/users.info?user=U0123456789")),
+                200,
+                &ok,
+            ),
+    );
+
+    let checked = Slack::with_api(t, API, "xoxb-fixture-0001".into(), CHANNEL.into())
+        .check_setup("xapp-fixture-0001", "U0123456789");
+
+    assert_eq!(
+        checked,
+        Err(SlackRefusal {
+            part: SlackPart::AppToken,
+            why: "connection reset by peer".into(),
+        })
     );
 }
 

@@ -19,6 +19,7 @@ const meta = {
     onFilter: fn(),
     onOlder: fn(),
     now: EVENTS_NOW,
+    slack: true,
   },
 } satisfies Meta<typeof EventsView>
 
@@ -77,6 +78,17 @@ export const NoticesOff: Story = {
     await expect(canvas.getByRole('link', { name: 'Turn them on in Settings' })).toBeVisible()
     await expect(canvas.getAllByText(/Not told: error notices are off\./)).toHaveLength(2)
     await expect(canvas.getByText('Settings changed: Error notices are now off.')).toBeVisible()
+  },
+}
+
+/** Without Slack, error notices reach no one, so Errors now has no note about turning them on. */
+export const NoticesOffWithoutSlack: Story = {
+  args: { page: first('off'), slack: false },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('heading', { name: 'Errors now' })).toBeVisible()
+    await expect(canvas.queryByText(/Error notices are off/)).toBeNull()
+    await expect(canvas.queryByRole('link', { name: 'Turn them on in Settings' })).toBeNull()
   },
 }
 
@@ -226,5 +238,28 @@ export const RepeatWaitingFailedAndUnlistedSprint: Story = {
     await expect(
       within(line(898)).getByText('Not told: Slack did not confirm the message.')
     ).toBeVisible()
+  },
+}
+
+/**
+ * Slack not chosen: a start and a clear recorded with no notice due show no line about being told,
+ * whatever Error notices says.
+ */
+export const NoNoticeDue: Story = {
+  args: {
+    page: {
+      ...open,
+      lines: open.lines.map((l) =>
+        l.error === null || l.error.role === 'repeat'
+          ? l
+          : { ...l, error: { ...l.error, told: { state: 'notDue' as const } } }
+      ),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const did = canvas.getByRole('region', { name: 'What the factory did' })
+    await expect(did).toHaveTextContent('Happened 23 times so far, last at')
+    await expect(did).not.toHaveTextContent(/Not told|You were told/)
   },
 }

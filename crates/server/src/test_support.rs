@@ -1,12 +1,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
+
 use crate::{
     Context,
     setup::{GitHubConnection, SetupChecks, SlackSetup, TrackerSetup},
 };
 
-/// Every service refuses, so a section saved through them would be refused.
+/// Every service refuses, so a section saved through them would be refused; Slack refuses the
+/// app-level token.
 pub(crate) struct RefusedChecks;
 
 impl SetupChecks for RefusedChecks {
@@ -19,8 +22,11 @@ impl SetupChecks for RefusedChecks {
         Err("the tracker refused".into())
     }
 
-    fn slack(&self, _slack: &SlackSetup) -> Result<String, String> {
-        Err("Slack refused".into())
+    fn slack(&self, _slack: &SlackSetup) -> Result<String, SlackRefusal> {
+        Err(SlackRefusal {
+            part: SlackPart::AppToken,
+            why: "Slack refused".into(),
+        })
     }
 
     fn github(
@@ -57,6 +63,8 @@ kind = "github"
 [slack]
 channel = "C0123456789"
 owners = ["U0123456789"]
+[owner]
+ways = ["slack"]
 "#,
     )
     .unwrap();

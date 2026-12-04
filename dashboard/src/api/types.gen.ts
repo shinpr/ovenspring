@@ -81,7 +81,17 @@ held: { [key in Approval]?: HeldCategory },
  * Kinds of change a person reviews before they merge, by the owner's name for each, described
  * in the owner's words; the design and the code review judge which a change falls under.
  */
-person_reviews: { [key in string]: string }, agents: AgentsConfig, roles: Roles, tracker: TrackerConfig, slack: SlackConfig, app: AppConfig, guard: GuardConfig, review: ReviewConfig, limits: Limits, agreements: AgreementsConfig, knowledge: KnowledgeConfig, notices: NoticesConfig, owner_session: OwnerSessionConfig, };
+person_reviews: { [key in string]: string }, agents: AgentsConfig, roles: Roles, tracker: TrackerConfig, 
+/**
+ * Kept while Slack is not chosen, so choosing it again reuses the connection; in force only
+ * while Slack is chosen (`Config::chosen_slack`).
+ */
+slack?: SlackConfig | null, app: AppConfig, guard: GuardConfig, review: ReviewConfig, limits: Limits, agreements: AgreementsConfig, knowledge: KnowledgeConfig, notices: NoticesConfig, 
+/**
+ * Always set once read: a file written before the choice existed is read with the ways it
+ * meant.
+ */
+owner: OwnerConfig, };
 
 export type Credential = "slack-bot-token" | "slack-app-token" | "linear-api-key" | "github-token";
 
@@ -421,7 +431,7 @@ setting?: string | null, };
 /**
  * Whether the owner was told of a start or a clear.
  */
-export type NoticeState = { "state": "told", at: string, } | { "state": "waiting" } | { "state": "failed" } | { "state": "off" };
+export type NoticeState = { "state": "told", at: string, } | { "state": "waiting" } | { "state": "failed" } | { "state": "off" } | { "state": "notDue" };
 
 /**
  * What the factory tells the owner in Slack without being asked.
@@ -460,17 +470,19 @@ agreements: string | null,
 /**
  * What the owner types after `@` to mention the factory in Slack.
  */
-mention: string, };
+mention: string, 
+/**
+ * The ways the owner chose to talk with the factory, or `null` while the configuration file
+ * cannot be used: the running factory may then follow an earlier choice the file no longer
+ * shows.
+ */
+ways: Array<Way> | null, };
 
+export type OwnerConfig = { 
 /**
- * The owner's own coding agent session, through `ovenspring mcp` and `ovenspring status-line`.
+ * One or both; empty only in a file the check refuses.
  */
-export type OwnerSessionConfig = { 
-/**
- * Requests are read, answered and approved through Oven Spring's MCP server. Off until the
- * owner turns it on: turning it on is what makes an approval given there count.
- */
-mcp: boolean, };
+ways: Array<Way>, };
 
 export type Permissions = "auto" | "bypass";
 
@@ -664,7 +676,7 @@ githubAccount: GitHubAccount | null, };
 /**
  * The sections saved on their own.
  */
-export type SettingsSection = "general" | "agents" | "roles" | "tracker" | "slack" | "limits" | "app" | "guard" | "review" | "notices" | "owner-session";
+export type SettingsSection = "general" | "agents" | "roles" | "tracker" | "slack" | "limits" | "app" | "guard" | "review" | "notices" | "ways";
 
 /**
  * One Connect block, checked on its own before anything is saved.
@@ -683,7 +695,15 @@ export type SetupFound = { found: string, };
 /**
  * Connect's save: the connections and the agent every role starts on.
  */
-export type SetupRequest = { cli: Cli, tracker: TrackerSetup, slack: SlackSetup, repo: RepoSetup, github: GitHubSetup, };
+export type SetupRequest = { cli: Cli, tracker: TrackerSetup, 
+/**
+ * How the owner talks with the factory; one or both.
+ */
+ways: Array<Way>, 
+/**
+ * Present exactly when Slack is chosen.
+ */
+slack: SlackSetup | null, repo: RepoSetup, github: GitHubSetup, };
 
 export type SetupRun = { 
 /**
@@ -716,6 +736,10 @@ error: string | null,
  * The manifest the owner creates the Slack app from, as the JSON they paste.
  */
 slackManifest: string, 
+/**
+ * How the owner talks with the factory, once Connect has saved a configuration that reads.
+ */
+ways: Array<Way> | null, 
 /**
  * Where finding how the product runs stands, while that is the step.
  */
@@ -886,3 +910,14 @@ title: string,
  * Where the owner acts: the Slack message once delivered, or the pull request to merge.
  */
 link: string | null, delivered: boolean, };
+
+/**
+ * A way the owner talks with the factory.
+ */
+export type Way = "slack" | "session";
+
+/**
+ * `ways`: how the owner talks with the factory. Slack's fields come only with a save that adds
+ * Slack, and are then applied and checked as the `slack` section's; removing Slack keeps them.
+ */
+export type WaysSection = { ways: Array<Way>, slack: SlackSection | null, };

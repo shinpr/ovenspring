@@ -15,6 +15,8 @@ interface Props extends Filter {
   onFilter: (filter: Filter) => void
   onOlder: () => void
   now: Date
+  /** Slack is one of the ways chosen, so error notices can reach the owner. */
+  slack: boolean
 }
 
 /** Lines in their order, newest first, grouped by the local day they fall on. */
@@ -83,7 +85,7 @@ function List({
 
 /** S-08: what the factory did and whether something is wrong now. */
 export function EventsView(props: Props) {
-  const { page, unanswered, show, issue, onFilter, onOlder, now } = props
+  const { page, unanswered, show, issue, onFilter, onOlder, now, slack } = props
   return (
     <>
       <h1 className={appStyles['title']}>Events</h1>
@@ -93,6 +95,7 @@ export function EventsView(props: Props) {
           <ErrorsNow
             errors={page?.errorsNow}
             notices={page?.notices ?? true}
+            slack={slack}
             unreadable={page?.unreadable ?? false}
             now={now}
           />

@@ -157,14 +157,14 @@ pub(crate) fn launch_lines(store: &Store) -> Result<Vec<LaunchLine>, DaemonError
         .collect())
 }
 
-/// When the factory last recorded something, in Unix seconds: where reading what the owner sent
-/// while it was not running starts.
+/// When the factory last recorded something, in Unix microseconds: where reading what the owner
+/// sent while it was not running starts.
 pub fn last_activity(store: &Store) -> Option<i64> {
     lines(store, "events.jsonl")
         .ok()?
         .last()
         .and_then(|e| e.get("at")?.as_str()?.parse::<jiff::Timestamp>().ok())
-        .map(jiff::Timestamp::as_second)
+        .map(jiff::Timestamp::as_microsecond)
 }
 
 /// Appends `value` to `events.jsonl` with the time it happened.

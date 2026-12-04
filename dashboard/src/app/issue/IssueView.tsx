@@ -1,6 +1,13 @@
 import { type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
-import type { IssueDetail, LaunchRow, PhaseSpan, Preparation } from '../../api/types.gen.ts'
+import type {
+  IssueDetail,
+  LaunchRow,
+  PhaseSpan,
+  Preparation,
+  Waiting,
+  Way,
+} from '../../api/types.gen.ts'
 import { Breadcrumb } from '../../components/Breadcrumb/Breadcrumb.tsx'
 import { Button } from '../../components/Button/Button.tsx'
 import { CancelPanel } from '../../components/CancelPanel/CancelPanel.tsx'
@@ -25,11 +32,21 @@ import {
   STEP_NAME,
   statusRun,
 } from '../../lib/vocabulary.ts'
+import { answer, decisionStatus } from '../../lib/ways.ts'
 import appStyles from '../App.module.css'
 import styles from './Issue.module.css'
 
+interface NowLineProps {
+  issue: IssueDetail
+  now: Date
+  follow: Follow
+  ways: readonly Way[] | null
+}
+
 interface Props {
   issue: IssueDetail
+  /** The ways the owner chose to talk with the factory; `null` while they are unknown. */
+  ways: readonly Way[] | null
   /** The issue's runs, newest first. */
   runs: readonly LaunchRow[]
   now: Date
@@ -121,8 +138,41 @@ function waiting(issue: IssueDetail): ReactNode {
   return 'Waiting to start.'
 }
 
+/** Where the owner takes the decision the issue waits on. */
+function WhereToAnswer({ decision, ways }: { decision: Waiting; ways: readonly Way[] | null }) {
+  const at = decisionStatus(ways, decision)
+  if (at.at === 'github') {
+    return (
+      at.pullRequest !== null && (
+        <ExternalLink href={at.pullRequest}>Open the pull request</ExternalLink>
+      )
+    )
+  }
+  const inSlack = at.answerAt !== null || at.inSlack
+  return (
+    <>
+      {at.answerAt !== null && <ExternalLink href={at.answerAt}>Answer in Slack</ExternalLink>}
+      {at.inSlack && <span className={styles['muted']}>Answer in Slack.</span>}
+      {inSlack && at.inSession && (
+        <span className={styles['muted']}> · or{answer(['session'])}</span>
+      )}
+      {!inSlack && at.inSession && (
+        <span className={styles['muted']}>Answer{answer(['session'])}.</span>
+      )}
+      {at.message !== null && (
+        <span className={styles['muted']}>
+          {at.inSession ? ' · ' : ''}
+          <ExternalLink className={styles['muted']} href={at.message}>
+            Slack message
+          </ExternalLink>
+        </span>
+      )}
+    </>
+  )
+}
+
 /** Where the issue is now, in one line. */
-function NowLine({ issue, now, follow }: { issue: IssueDetail; now: Date; follow: Follow }) {
+function NowLine({ issue, now, follow, ways }: NowLineProps) {
   const p = issue.now
   let text: ReactNode
   switch (p.section) {
@@ -135,13 +185,7 @@ function NowLine({ issue, now, follow }: { issue: IssueDetail; now: Date; follow
           <b className={styles['accent']}>
             Waiting for you: {issue.decision === null ? 'your answer' : ASK[issue.decision.ask]}
           </b>{' '}
-          {issue.decision?.link != null && (
-            <ExternalLink href={issue.decision.link}>
-              {issue.decision.ask === 'merge-on-github'
-                ? 'Open the pull request'
-                : 'Answer in Slack'}
-            </ExternalLink>
-          )}
+          {issue.decision !== null && <WhereToAnswer decision={issue.decision} ways={ways} />}
         </>
       )
       break
@@ -342,7 +386,7 @@ function prototypePath(issue: IssueDetail): string {
 }
 
 /** One issue: where it is, the path it takes, what it is, what reviews found, and its runs. */
-export function IssueView({ issue, runs, now, onOpenRun, onDownload, onCancel }: Props) {
+export function IssueView({ issue, ways, runs, now, onOpenRun, onDownload, onCancel }: Props) {
   // The cancel form belongs to the run it was opened for: a poll that shows another run of the key
   // closes it, and that run's form starts empty, so words written about one run never cancel another.
   const [cancelingRun, setCancelingRun] = useState<string | null>(null)
@@ -389,7 +433,7 @@ export function IssueView({ issue, runs, now, onOpenRun, onDownload, onCancel }:
           onCancel={onCancel}
         />
       )}
-      <NowLine issue={issue} now={now} follow={{ running, onOpenRun }} />
+      <NowLine issue={issue} now={now} follow={{ running, onOpenRun }} ways={ways} />
       <div className={styles['region']}>
         <Group title="Path">
           <ol className={styles['path']}>

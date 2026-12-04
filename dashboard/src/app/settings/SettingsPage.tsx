@@ -9,7 +9,7 @@ import { SettingsView } from './SettingsView.tsx'
 const NOT_SAVED = { request: 'The setting could not be saved. Try again.' }
 
 export function SettingsPage() {
-  const { overview } = useShell()
+  const { overview, setup, version } = useShell()
   const { section } = useParams()
   const [loaded, setLoaded] = useState<{ settings: Settings; skills: Skills } | undefined>()
   const [failed, setFailed] = useState<string | undefined>()
@@ -41,6 +41,8 @@ export function SettingsPage() {
       section={page}
       settings={loaded.settings}
       skills={loaded.skills}
+      version={version}
+      slackApp={{ manifest: setup.slackManifest, check: api.checkSetup }}
       save={async (part, body) => {
         try {
           const settings = await api.saveSettings(part, body)

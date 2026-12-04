@@ -4,7 +4,7 @@
 
 ### One-line Summary
 
-Oven Spring is a software factory: a single binary that takes the issues a team writes in its tracker through requirements, design, implementation, review, CI and merge with coding agents, while the owner decides only what only a person can decide, through Slack or, once they turn it on, in their own Claude Code or Codex session through Oven Spring's MCP server.
+Oven Spring is a software factory: a single binary that takes the issues a team writes in its tracker through requirements, design, implementation, review, CI and merge with coding agents, while the owner decides only what only a person can decide, through Slack, in their own Claude Code or Codex session through Oven Spring's MCP server, or both, as they choose.
 
 ### Background
 
@@ -30,7 +30,8 @@ C4Context
         System(factory, "Factory daemon", "board, launcher, merge gate, hooks")
         System(cli, "Command line", "start, stop")
         System(dash, "Local dashboard", "state, settings, logs")
-        System(slack, "Slack channel", "decisions and conversation")
+        System(slack, "Slack channel", "decisions and conversation, when the owner chooses it")
+        System(session, "Owner session", "MCP server and status line for decisions, when the owner chooses it")
         System(adapters, "Tracker adapters", "Linear, GitHub Issues")
         System(backends, "Agent backends", "Claude Code, Codex, OpenCode, Antigravity")
         System(prompts, "Factory rules, roles, steps, skills", "shipped in the binary")
@@ -92,12 +93,12 @@ None sourced for v0.1.0.
 - Agent CLIs: Claude Code, Codex, OpenCode, Antigravity (whichever the configuration uses).
 - `git` and GitHub (repository hosting, pull requests, branch rules, CI status).
 - Tracker: Linear or GitHub Issues.
-- Slack workspace with an app the owner installs.
+- Slack workspace with an app the owner installs, when the owner chooses Slack (AC-098 in [Install and set up](install-and-set-up-prd.md#mvp-requirements)).
 
 ### Assumptions
 
 - The agent CLIs keep a non-interactive mode with machine-readable output and a hook or equivalent for Claude Code and Codex.
-- Slack Socket Mode remains available, so the factory needs no public endpoint.
+- Slack Socket Mode remains available, so the factory needs no public endpoint when the owner chooses Slack.
 - Linear's and GitHub's APIs expose issue dependencies (Linear relations; GitHub `dependencies/blocked_by`).
 
 ### Risks and Mitigation
@@ -133,7 +134,7 @@ None.
 - **R3 Configuration** — [agent configuration](agent-configuration-prd.md), [merge gate](merge-gate-prd.md), [install and set up](install-and-set-up-prd.md)
 - **R4 Sprint planning** (source: the factory loop in the design article) — [sprint management](sprint-management-prd.md), [issue intake filter](issue-intake-filter-prd.md)
 - **R5 Issue pipeline** (source: the design article's loop) — [issue design and implementation](issue-design-and-implementation-prd.md), [code and pull request review](code-and-pull-request-review-prd.md), [merge gate](merge-gate-prd.md)
-- **R6 Decisions and conversation in Slack** — [owner decisions in slack](owner-decisions-in-slack-prd.md), [factory recovery](factory-recovery-prd.md)
+- **R6 Decisions and conversation in Slack and the owner's coding agent session** — [owner decisions in slack](owner-decisions-in-slack-prd.md), [factory recovery](factory-recovery-prd.md)
 - **R7 Exceptions and resilience** (source: the design article's exceptions and running sections) — [factory recovery](factory-recovery-prd.md), [owner decisions in slack](owner-decisions-in-slack-prd.md), [merge gate](merge-gate-prd.md), [sprint management](sprint-management-prd.md)
 - **R8 Sprint review and retrospective** (source: the design article) — [sprint management](sprint-management-prd.md)
 - **R9 Dashboard** — [dashboard progress](dashboard-progress-prd.md), [record export](record-export-prd.md), [events and error notices](events-and-error-notices-prd.md)

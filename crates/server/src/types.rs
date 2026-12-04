@@ -71,6 +71,7 @@ fn roots(d: &mut Declarations) {
     d.visit::<crate::settings::RoleSection>();
     d.visit::<crate::settings::TrackerSection>();
     d.visit::<crate::settings::SlackSection>();
+    d.visit::<crate::settings::WaysSection>();
     d.visit::<AgentsConfig>();
     d.visit::<Limits>();
     d.visit::<AppConfig>();

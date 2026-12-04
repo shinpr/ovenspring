@@ -153,6 +153,8 @@ pub enum NoticeState {
     Failed,
     /// No notice was or will be sent: notices were off.
     Off,
+    /// No notice was due: Slack was not chosen.
+    NotDue,
 }
 
 /// An error going on.
@@ -536,6 +538,7 @@ enum Recorded {
     Told { at: String },
     Failed,
     Dropped,
+    NotDue,
 }
 
 fn told(lines: &[Value]) -> Notices {
@@ -561,6 +564,7 @@ fn told(lines: &[Value]) -> Notices {
                 at: text("/at").unwrap_or_default().to_owned(),
             },
             Some("failed") => Recorded::Failed,
+            Some("not-due") => Recorded::NotDue,
             _ => Recorded::Dropped,
         };
         let id = (
@@ -581,10 +585,15 @@ impl Notices {
             Some(Recorded::Told { at }) => NoticeState::Told { at: at.clone() },
             Some(Recorded::Failed) => NoticeState::Failed,
             Some(Recorded::Dropped) => NoticeState::Off,
-            None if failure.and_then(|f| f.get("notice")) == Some(&Value::from("off")) => {
-                NoticeState::Off
-            }
-            None => NoticeState::Waiting,
+            Some(Recorded::NotDue) => NoticeState::NotDue,
+            None => match failure
+                .and_then(|f| f.get("notice"))
+                .and_then(Value::as_str)
+            {
+                Some("off") => NoticeState::Off,
+                Some("not-due") => NoticeState::NotDue,
+                _ => NoticeState::Waiting,
+            },
         }
     }
 }

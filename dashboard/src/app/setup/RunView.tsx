@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from 'react'
 import { ApiError } from '../../api/client.ts'
-import type { RunCommandsOutput, RunRequest, SetupRun } from '../../api/types.gen.ts'
+import type { RunCommandsOutput, RunRequest, SetupRun, Way } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import {
   RunChoice,
@@ -9,16 +9,19 @@ import {
   runRequest,
 } from '../../components/RunChoice/RunChoice.tsx'
 import { seconds } from '../../lib/time.ts'
+import { slackChosen } from '../../lib/ways.ts'
 import styles from './Setup.module.css'
 
 interface Props {
   run: SetupRun
+  /** The ways saved at Connect; `null` while they are unknown. */
+  ways: readonly Way[] | null
   /** Settles how the product runs; a refusal carries `check` (the failed start) or `start`. */
   onSave: (request: RunRequest) => Promise<void>
 }
 
 /** Run the product: the lead finds how it starts, the factory starts it once, the owner decides. */
-export function RunView({ run, onSave }: Props) {
+export function RunView({ run, ways, onSave }: Props) {
   return (
     <>
       <div className={styles['intro']}>
@@ -28,17 +31,17 @@ export function RunView({ run, onSave }: Props) {
           for you to preview. Confirm how it starts, or say there is nothing to run.
         </p>
       </div>
-      <Body run={run} onSave={onSave} />
+      <Body run={run} ways={ways} onSave={onSave} />
     </>
   )
 }
 
-function Body({ run, onSave }: Props) {
+function Body({ run, ways, onSave }: Props) {
   if (run.found !== null && !run.checking) {
     return <Decide key={JSON.stringify(run.found)} run={run} found={run.found} onSave={onSave} />
   }
   if (run.found === null && run.stopped !== null) {
-    return <Stopped reason={run.stopped} mention={run.mention} />
+    return <Stopped reason={run.stopped} mention={slackChosen(ways) ? run.mention : null} />
   }
   return <Finding run={run} />
 }
@@ -116,8 +119,11 @@ function Finding({ run }: { run: SetupRun }) {
   )
 }
 
-/** The lead's agent failed to run: its own error, and how the factory goes on. */
-function Stopped({ reason, mention }: { reason: string; mention: string }) {
+/**
+ * The lead's agent failed to run: its own error, and how the factory goes on. Resuming is Slack's,
+ * so the line says how only while Slack is chosen (`mention` given).
+ */
+function Stopped({ reason, mention }: { reason: string; mention: string | null }) {
   return (
     <div role="status">
       <p className={styles['text']}>
@@ -129,8 +135,14 @@ function Stopped({ reason, mention }: { reason: string; mention: string }) {
       </p>
       <pre className={styles['out']}>{reason}</pre>
       <p className={styles['small']}>
-        The factory is paused. When it can run, resume with <kbd>@{mention} !resume</kbd> in Slack,
-        and the lead reads the repository again.
+        {mention === null ? (
+          'The factory is paused.'
+        ) : (
+          <>
+            The factory is paused. When it can run, resume with <kbd>@{mention} !resume</kbd> in
+            Slack, and the lead reads the repository again.
+          </>
+        )}
       </p>
     </div>
   )

@@ -2,7 +2,7 @@
 //! through which its responses reach the daemon and their results come back. The session's
 //! process (`ovenspring mcp`) only reads records and writes requests; the daemon applies them.
 
-use ovenspring_core::config::Config;
+use ovenspring_core::config::{Config, MergeBy, Way};
 use ovenspring_integrations::channel::{Button, DecisionKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -17,8 +17,8 @@ const REQUESTS: &str = "session/requests";
 /// Where the daemon leaves the result of each response for the process that asked.
 const RESULTS: &str = "session/results";
 
-/// What a response refused because the owner turned answering through MCP off says.
-pub const OFF: &str = "Coding agent session is off in Settings; nothing was done.";
+/// What a request refused because the owner has not chosen their coding agent session says.
+pub const OFF: &str = "Your coding agent session is not chosen in Settings, under How you talk with the factory; nothing was done.";
 /// What an answer without text says.
 pub const NO_TEXT: &str = "An answer needs its text; nothing was done.";
 /// What a request file the daemon could not read is answered with.
@@ -83,7 +83,7 @@ pub fn offers(d: &DecisionRecord, preview: bool) -> Vec<Response> {
 /// A wait on the owner as the session lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionWait {
-    /// The decision that asks; none for a pull request ready to merge on GitHub.
+    /// The decision that asks; none for a pull request waiting on the owner on GitHub.
     pub id: Option<String>,
     pub issue: Option<String>,
     pub ask: Ask,
@@ -91,13 +91,18 @@ pub struct SessionWait {
     pub delivered: bool,
     pub link: Option<String>,
     pub responses: Vec<Response>,
-    /// For a pull request ready to merge: what its Slack notice says, and where to merge it.
+    /// For a pull request waiting on GitHub: what it waits for, and where to act on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
 
-/// What waits on the owner in this repository, as the dashboard reads it (`overview::waits`),
-/// with each decision's id and the responses it takes.
+/// What the working agreements pull request waiting for the owner's merge says.
+const AGREEMENTS_MERGE: &str = "Merge the working agreements and knowledge on GitHub. The next sprint is proposed once they are merged.";
+/// What the working agreements pull request waiting for the owner's approving review says.
+const AGREEMENTS_APPROVE: &str = "Approve the working agreements and knowledge on GitHub. The factory then merges them and proposes the next sprint.";
+
+/// What waits on the owner in this repository, as the dashboard reads it: the working agreements
+/// pull request first, then `overview::waits`, with each decision's id and the responses it takes.
 pub fn requests(store: &Store, config: &Config) -> Result<Vec<SessionWait>, DaemonError> {
     let issues = records::issues(store)?;
     let ready = records::ready_notices(store)?;
@@ -111,7 +116,24 @@ pub fn requests(store: &Store, config: &Config) -> Result<Vec<SessionWait>, Daem
         .and_then(|s| s.plan.as_ref())
         .map(|p| p.purpose.as_str());
     let preview = config.app.start.is_some();
-    Ok(crate::overview::waits(&open, &issues, &ready, purpose)
+    let agreements =
+        crate::overview::merge_agreements(sprint.as_ref(), Some(config)).map(|w| SessionWait {
+            id: None,
+            issue: w.issue,
+            ask: w.ask,
+            title: w.title,
+            delivered: w.delivered,
+            link: w.link,
+            responses: Vec::new(),
+            text: Some(
+                match config.merge.by {
+                    MergeBy::Owner => AGREEMENTS_MERGE,
+                    MergeBy::Factory => AGREEMENTS_APPROVE,
+                }
+                .to_owned(),
+            ),
+        });
+    let waits = crate::overview::waits(&open, &issues, &ready, purpose)
         .into_iter()
         .map(|w| {
             let decision = w
@@ -142,8 +164,8 @@ pub fn requests(store: &Store, config: &Config) -> Result<Vec<SessionWait>, Daem
                 responses: decision.map(|d| offers(d, preview)).unwrap_or_default(),
                 text,
             }
-        })
-        .collect())
+        });
+    Ok(agreements.into_iter().chain(waits).collect())
 }
 
 /// The status line for `waits` requests waiting on the owner; none when nothing waits.
@@ -299,7 +321,7 @@ impl Daemon {
 
     /// Applies `request`, named `name`, and returns its result; none for a preview, whose start
     /// leaves its own. The setting is read from the configuration file as the request is applied,
-    /// so a request that reaches the daemon after the owner turned answering through MCP off
+    /// so a request that reaches the daemon after the owner stopped choosing the session
     /// changes nothing.
     fn apply_session_request(
         &mut self,
@@ -308,7 +330,7 @@ impl Daemon {
     ) -> Result<Option<SessionResult>, DaemonError> {
         let config = Config::read(&self.paths.repo)
             .map_err(|e| DaemonError::Invalid(format!("the settings could not be read: {e}")))?;
-        if !config.owner_session.mcp {
+        if !config.chooses(Way::Session) {
             return Ok(Some(refused(OFF)));
         }
         let Some(d) = open_decision(&self.store, &request.decision)? else {
@@ -514,6 +536,93 @@ mod tests {
             status_line(3).as_deref(),
             Some("Oven Spring: 3 requests wait for you")
         );
+    }
+
+    fn applying_agreements(merge_by: &str, need_approval: bool) -> Vec<SessionWait> {
+        applying_agreements_opened(merge_by, need_approval, true)
+    }
+
+    fn applying_agreements_opened(
+        merge_by: &str,
+        need_approval: bool,
+        opened: bool,
+    ) -> Vec<SessionWait> {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("state")).unwrap();
+        store
+            .write_record(
+                records::SPRINT,
+                &ovenspring_core::sprint::SprintState {
+                    id: "s1".into(),
+                    stage: ovenspring_core::sprint::SprintStage::ApplyingAgreements,
+                    plan: None,
+                    review: None,
+                    agreements_pr: opened.then_some(9),
+                    agreements_url: opened.then(|| "https://github.com/acme/app/pull/9".into()),
+                    agreements_need_approval: need_approval,
+                    agreements_pushed_at: None,
+                    started_at: None,
+                    ended_at: None,
+                    failed: None,
+                    failure: None,
+                    resume: None,
+                },
+            )
+            .unwrap();
+        let text = format!(
+            "[roles.lead]\ncli = \"codex\"\n[roles.executor]\ncli = \"codex\"\n\
+             [roles.reviewer]\ncli = \"codex\"\n[roles.analyzer]\ncli = \"codex\"\n\
+             [tracker]\nkind = \"github\"\n[owner]\nways = [\"session\"]\n\
+             [merge]\nby = \"{merge_by}\"\n"
+        );
+        let config = Config::parse(&text, "config.toml").unwrap();
+        requests(&store, &config).unwrap()
+    }
+
+    #[test]
+    fn the_agreements_pull_request_waiting_on_the_owner_is_listed_with_what_it_waits_for() {
+        let cases = [
+            (
+                "owner",
+                false,
+                Ask::MergeOnGithub,
+                "Merge the working agreements and knowledge on GitHub. The next sprint is proposed once they are merged.",
+            ),
+            (
+                "factory",
+                true,
+                Ask::ApproveOnGithub,
+                "Approve the working agreements and knowledge on GitHub. The factory then merges them and proposes the next sprint.",
+            ),
+        ];
+        for (merge_by, need_approval, ask, text) in cases {
+            let listed = applying_agreements(merge_by, need_approval);
+            assert_eq!(
+                listed,
+                [SessionWait {
+                    id: None,
+                    issue: None,
+                    ask,
+                    title: "Working agreements and knowledge".into(),
+                    delivered: true,
+                    link: Some("https://github.com/acme/app/pull/9".into()),
+                    responses: Vec::new(),
+                    text: Some(text.into()),
+                }],
+                "merge.by = {merge_by}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_agreements_pull_request_the_factory_merges_unreviewed_waits_on_nobody() {
+        assert_eq!(applying_agreements("factory", false), []);
+    }
+
+    #[test]
+    fn agreements_whose_pull_request_the_factory_has_not_opened_yet_wait_on_nobody() {
+        assert_eq!(applying_agreements_opened("owner", false, false), []);
+        assert_eq!(applying_agreements_opened("factory", true, false), []);
     }
 
     #[test]

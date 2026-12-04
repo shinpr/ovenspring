@@ -327,9 +327,9 @@ test.describe('error notices are turned off from Settings and a refused save kee
     ).toEqual([
       'Change GitHub',
       'Change Issue tracker',
+      'Change How you talk with the factory',
       'Change Slack',
       'Change Error notices',
-      'Change Coding agent session',
       'Change Who the factory answers',
     ])
     await expect(row(page).locator('b')).toHaveText('On')

@@ -4,7 +4,7 @@
 
 ### One-line Summary
 
-Install one executable, connect a repository to its tracker and Slack, and update the factory by replacing the executable.
+Install one executable, connect a repository to its tracker, choose whether the owner talks with the factory through Slack, their coding agent session, or both, and update the factory by replacing the executable.
 
 ### Background
 
@@ -23,6 +23,7 @@ So that I can delegate a sprint of issues without building or maintaining the fa
 ### Use Cases
 
 1. The owner installs the binary, runs it in a repository, connects the tracker and Slack, and starts the factory. The lead proposes a sprint in Slack; the owner approves it; issues run in parallel and merge as they pass.
+2. An owner who has no Slack app for the factory runs the binary in a repository, connects the tracker, and chooses their coding agent session as the only way they talk with the factory. Setup finishes without asking for any Slack credential, the factory starts without reporting Slack as missing, and the sprint proposal waits for them in the session's status line, where they read and approve it (source: GH-140).
 
 ## Functional Requirements
 
@@ -33,13 +34,18 @@ All requirements below are `desired-future`.
 - [ ] **Install and enable**
   - AC-001: Given a supported machine, when the owner installs Oven Spring, then one executable is all that is installed, and running it needs no other runtime than the agent CLIs, `git` and the tools the target repository itself needs.
   - AC-002: When the owner starts Oven Spring in a repository for the first time, then the dashboard opens on its setup; the repository gains only the factory's configuration and the files the owner chooses to commit. The factory's skills exist only in the worktrees the factory creates and never enter a commit.
-  - AC-059: Once started, the owner works with the factory only through Slack and the dashboard, and, once they turn it on, through Oven Spring's MCP server and status line in their own Claude Code or Codex session (AC-092 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements)); the terminal is used only to install, start and stop it.
-  - AC-060: During setup, and whenever a prerequisite is missing (the GitHub, tracker or Slack connection), the dashboard shows what is missing and how to fix it. Agent CLIs are set up by the owner, who uses them already; one that cannot run stops the factory with the CLI's own error, as any launch failure does (AC-034).
+  - AC-059: Once started, the owner works with the factory only through the dashboard and the ways they chose to talk with it (AC-098): Slack, Oven Spring's MCP server and status line in their own Claude Code or Codex session ([Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements)), or both; the terminal is used only to install, start and stop it.
+  - AC-060: During setup, and whenever a prerequisite is missing (the GitHub or tracker connection, and the Slack connection when the owner chose Slack), the dashboard shows what is missing and how to fix it. Agent CLIs are set up by the owner, who uses them already; one that cannot run stops the factory with the CLI's own error, as any launch failure does (AC-034).
   - AC-065: During setup the owner chooses the agent CLI every role starts on; none is chosen beforehand.
   - AC-066: Setup settles how the product runs before the factory starts: the lead finds the commands in the repository and the factory starts the product once with them; the owner keeps them, changes them (checked the same way), or records that there is nothing to run. With nothing to run, agents check with tests only and a merge request offers no preview.
 
+- [ ] **Choose how the owner talks with the factory** (source: GH-140 and the owner's answer on it)
+  - AC-098: At setup the owner chooses how they talk with the factory: through Slack, through their coding agent session, or through both. Settings shows the same choice, with Slack and the session presented as equal ways to talk with the factory, and the owner changes it there. Setup and Settings accept a choice only when at least one of the two is chosen. Setup asks for the Slack credentials, channel and owners only when Slack is chosen.
+  - AC-099: With only the coding agent session chosen, the factory starts and runs without Slack: it does not report Slack as a missing prerequisite or show the factory on hold for it, and every request that waits on the owner reaches the session ([Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements), AC-029). What only Slack offers stays in Slack, so this owner goes without it (see Future / Out of Scope): among it, error notices reach only an owner who chose Slack, and in every choice the events page still lists every error (AC-076 and AC-077 in [Events and error notices](events-and-error-notices-prd.md#mvp-requirements)).
+  - AC-100: Settings shows the people the factory answers for each way the owner chose, not as Slack members only: in Slack, the Slack users who are owners (AC-012); in the coding agent session, no named person: while the session is chosen, whoever responds through Oven Spring's MCP server for this repository is taken as the owner, because the server cannot tell who responds, and an approval given there is recorded only as given through MCP (AC-032 and AC-097 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements)).
+
 - [ ] **Tracker, Slack, and credentials**
-  - AC-012: The owner can set the tracker (Linear or GitHub Issues) and its credentials, the Slack credentials and channel, and the Slack users who are owners: in Slack the factory responds only to them and counts only their approvals. Approvals through MCP count as AC-032 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements) describes (source: the owner's answer on GH-108).
+  - AC-012: The owner can set the tracker (Linear or GitHub Issues) and its credentials, and, when they chose Slack (AC-098), the Slack credentials and channel, and the Slack users who are owners: in Slack the factory responds only to them and counts only their approvals. Approvals through MCP count as AC-032 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements) describes (source: the owner's answer on GH-108).
   - AC-013: Credentials are stored outside the repository, and settings stored in the repository contain no credential.
 
 - [ ] **Update the executable**
@@ -52,6 +58,19 @@ All requirements below are `desired-future`.
 |---|---|---|
 | Jira and other trackers | future | Linear is required and GitHub Issues is enough as the second; Jira fits poorly. |
 | Windows as a host | out-of-scope | The guard hooks, worktree processes and agent CLIs are targeted at macOS and Linux first. |
+| Bringing what only Slack offers to an owner who uses only the coding agent session: pausing and resuming the factory, talking with the lead about any subject, error notices, and reminders in a request's thread | out-of-scope | "The scope is making it configurable. Filling the gaps with Slack is not in scope for this issue." (owner's answer on GH-140) |
+
+## Success Criteria
+
+### Qualitative Metrics
+
+1. The owner can set up and use Oven Spring with only their coding agent session, with Slack, or with both, and Settings presents these as equal choices (source: GH-140).
+
+## Technical Considerations
+
+### Constraints
+
+- The coding agent session works only in Claude Code and Codex (AC-093 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements)); an owner whose own CLI is another one talks with the factory through Slack.
 
 ## Appendix
 

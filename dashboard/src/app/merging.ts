@@ -10,6 +10,6 @@ export const MERGERS: ReadonlyArray<Choice<'factory' | 'owner'>> = [
   {
     value: 'owner',
     label: 'You',
-    hint: 'The factory tells you in Slack when a pull request is ready.',
+    hint: 'The factory tells you when a pull request is ready.',
   },
 ]

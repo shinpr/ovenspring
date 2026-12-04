@@ -268,7 +268,7 @@ deliver_error_notices (each waiting notice, in order):
 
 ### Selected Design
 
-1. **One attempt per notice.** `deliver_error_notices` walks `Errors::waiting` in order. While notices are off, a waiting M-13/M-14 gets `error-notice {outcome: "dropped"}`, as today, and a waiting M-08 is still attempted. Every other waiting notice is attempted once:
+1. **One attempt per notice.** `deliver_error_notices` walks `Errors::waiting` in order. While Slack is not among the owner's chosen ways, this rule comes first: every waiting notice, M-08 included, gets `error-notice {outcome: "not-due"}`, unattempted, and no ✅ is added (`docs/design/talk-with-the-factory-design.md`; `docs/design/events-and-error-notices-design.md`, Delivery); the rest of this step applies while Slack is chosen. While notices are off, a waiting M-13/M-14 gets `error-notice {outcome: "dropped"}`, as today, and a waiting M-08 is still attempted. Every other waiting notice is attempted once:
    - `Ok(message)` appends `error-notice {failure: {key, since}, phase, outcome: "told", at: <message ts as RFC 3339>}`. For a start, the returned `MessageRef` is first written to `error-starts.json` (step 3).
    - `Err(e)` appends `error-notice {failure: {key, since}, phase, outcome: "failed", at: <now>}`. It then logs `channel-error {notice: "<key>@<since>/<phase>", error: <e masked and cut>}`. The pass goes on to the next notice.
 
@@ -283,10 +283,11 @@ deliver_error_notices (each waiting notice, in order):
 5. **Threaded post.** `Slack::post_notice` builds today's body without metadata. When `n.thread` is `Some(t)` and `t.channel == self.channel`, it adds `"thread_ts": t.ts`, with no `reply_broadcast`. It then posts through `post`, as today. A start in another channel means the owner moved the factory. The clear then goes top-level in the channel the owner now reads. A pass can read a configuration naming another channel before the daemon's loop rebuilds the services for it (`daemon_cmd.rs`, `run`). `deliver_error_notices` then attempts nothing that pass: while the channel in force differs from the one the services were built for (`services_channel`), every notice waits, unattempted, and the next pass, on the rebuilt services, delivers it. So no notice spends its one attempt through the adapter of a channel the configuration has left. The remainder of a text longer than one piece follows in the thread of the message just posted, as today. Error notices are one piece.
 6. **The ✅.** After a cleared notice's attempt, whatever its outcome, and before its outcome line is recorded, when its start has a message `t` (step 3), `deliver_error_notices` calls `channel.mark_ended(&t)` once. `Err(e)` logs `channel-error {notice: "<key>@<since>/cleared", error: <e masked and cut>}`. Nothing else is recorded, and the clear's outcome line is not changed. A dropped clear (notices off) makes no call. `Slack::mark_ended` calls `reactions.add` with `channel: m.channel`, `timestamp: m.ts` and `name: "white_check_mark"` through `call`. Any not-ok answer is `Err("Slack reactions.add: <error>")`. `Unconnected::mark_ended` returns its "not connected" `Err`. `RecordingChannel` records the call.
 7. **Manifest.** `app_manifest` adds `"reactions:write"`.
-8. **Events told state.** In `events.rs`, `told` maps each `error-notice` outcome to `told {at}`, `failed` or `dropped`. A told record wins over the others, as today. `Notices::of` returns `NoticeState::Failed` for `failed`. `NoticeState` gains `Failed` (serialized `{"state": "failed"}`). `EventLine` `toldWords` words the states:
+8. **Events told state.** In `events.rs`, `told` maps each `error-notice` outcome to `told {at}`, `failed`, `dropped` or `not-due` (`docs/design/talk-with-the-factory-design.md`, Error notice outcome). A told record wins over the others, as today. `Notices::of` returns `NoticeState::Failed` for `failed`. `NoticeState` gains `Failed` (serialized `{"state": "failed"}`). `EventLine` `toldWords` words the states:
    - `failed`: "Not told: Slack did not confirm the message.";
    - `waiting`: "Not told yet.";
-   - `told` and `off`: unchanged.
+   - `told` and `off`: unchanged;
+   - `notDue` (a line written, or a notice settled, while Slack was not chosen): no told line.
 
    "Did not confirm" is true both of a refusal and of a lost answer.
 9. **Documents.**
@@ -399,8 +400,8 @@ reactions.add: POST {channel: <start channel>, timestamp: <start ts>, name: "whi
 | start `message` | `post_notice` → `error-starts.json` → `Notice.thread` | new | `MessageRef` as serde JSON: `{"channel","ts","permalink"}`; `ts` is Slack's `"<seconds>.<micro>"` string as returned | Read as `BTreeMap<String, MessageRef>`; no entry gives no thread | Never converted to a time |
 | `thread.ts` | `Notice.thread` → `chat.postMessage.thread_ts`, `reactions.add.timestamp` | preserved | Slack ts string | Passed verbatim | |
 | `thread.channel` | `Notice.thread` → `post_notice` channel check; → `reactions.add.channel` | preserved | Slack channel id | Equality with the configured channel | |
-| `outcome` | delivery → `error-notice` → `Errors::apply`, `events.rs` | transformed | `"told"` \| `"failed"` \| `"dropped"` | Any value removes the waiting notice; `events.rs` maps `failed` to `Failed` | |
-| `NoticeState` | `events.rs` → API → dashboard | transformed | `{"state":"told","at"}` \| `{"state":"waiting"}` \| `{"state":"failed"}` \| `{"state":"off"}` | ts-rs union; `toldWords` switch is exhaustive | |
+| `outcome` | delivery → `error-notice` → `Errors::apply`, `events.rs` | transformed | `"told"` \| `"failed"` \| `"dropped"` \| `"not-due"` | Any value removes the waiting notice; `events.rs` maps `failed` to `Failed` and `not-due` to `NotDue` (`docs/design/talk-with-the-factory-design.md`) | |
+| `NoticeState` | `events.rs` → API → dashboard | transformed | `{"state":"told","at"}` \| `{"state":"waiting"}` \| `{"state":"failed"}` \| `{"state":"off"}` \| `{"state":"notDue"}` | ts-rs union; `toldWords` switch is exhaustive; `notDue` gives no told line | |
 | `channel-error.notice` | delivery → events.jsonl → Events list | transformed (was `marker`) | `"<key>@<since>/<phase>"` | Not parsed; vocabulary shows `error` | |
 
 ### State Transitions and Invariants

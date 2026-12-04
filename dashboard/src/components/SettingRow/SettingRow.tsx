@@ -133,6 +133,8 @@ export function SettingRow({
   }
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
+    // The last save's reasons do not hold for this one, so a repeated refusal is shown anew.
+    setReasons({})
     setSaving(true)
     try {
       const refused = (await onSave?.()) ?? {}
@@ -145,8 +147,12 @@ export function SettingRow({
       // once, as the save is refused: a later render must not take the focus from where the owner
       // types.
       flushSync(() => setReasons(refused))
+      // A refusal of a choice, which has no field of its own, focuses the choice's first control.
       if (keys.some((key) => fields.includes(key))) {
-        form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+        ;(
+          form.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+          firstControl(form.current)
+        )?.focus()
       }
     } catch {
       setReasons({ request: 'It could not be saved. Try again.' })

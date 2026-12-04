@@ -163,6 +163,12 @@ fn note(done: &str, by: &By) -> String {
     format!("{done} {}.", by.said())
 }
 
+/// How a preview pressed in Slack started, to reply in the thread of the press.
+pub(crate) struct PreviewReply {
+    at: MessageRef,
+    text: String,
+}
+
 /// Where a preview's outcome goes.
 pub(crate) enum PreviewTo {
     /// The thread of the Slack message whose Preview was pressed.
@@ -208,11 +214,14 @@ impl PreviewTo {
     fn tell(
         &self,
         store: &Store,
-        channel: &dyn ovenspring_integrations::channel::Channel,
+        channel: Option<&dyn ovenspring_integrations::channel::Channel>,
         outcome: &SessionResult,
     ) -> Result<(), String> {
         match self {
-            PreviewTo::Thread(at) => channel.reply(at, &outcome.text).map(drop).map_err(|e| e.0),
+            // A thread is told only while Slack is chosen.
+            PreviewTo::Thread(at) => channel.map_or(Ok(()), |channel| {
+                channel.reply(at, &outcome.text).map(drop).map_err(|e| e.0)
+            }),
             PreviewTo::Session { name, .. } => {
                 crate::session::write_result(store, name, outcome).map_err(|e| e.to_string())
             }
@@ -496,8 +505,12 @@ impl Daemon {
     }
 
     /// Posts the decision with its conclusion and points; its details, from the first heading on,
-    /// follow as a reply in its thread, where the owner opens them when a point needs them.
+    /// follow as a reply in its thread, where the owner opens them when a point needs them. While
+    /// Slack is not chosen the decision stays unsent; the session lists it from its record.
     fn send_decision(&self, mut d: DecisionRecord) -> Result<(), DaemonError> {
+        let Some(channel) = &self.services.channel else {
+            return Ok(());
+        };
         let (summary, details) = split_details(&d.text);
         let request = DecisionRequest {
             id: d.id.clone(),
@@ -508,7 +521,7 @@ impl Daemon {
             text: summary.to_owned(),
             preview: self.config.app.start.is_some(),
         };
-        match self.services.channel.post_decision(&request) {
+        match channel.post_decision(&request) {
             Ok(m) => {
                 d.status = DecisionStatus::Pending;
                 d.message = Some(m.clone());
@@ -517,13 +530,13 @@ impl Daemon {
                 // returned after them.
                 let posted = self.event(&posted_line(&d));
                 if !details.is_empty()
-                    && let Err(e) = self.services.channel.reply(&m, details)
+                    && let Err(e) = channel.reply(&m, details)
                 {
                     self.event(&json!({"event": "channel-error", "decision": d.id, "error": e.0}))?;
                 }
                 let attached = match documents(&self.store, &d) {
                     Ok(files) if files.is_empty() => Ok(()),
-                    Ok(files) => self.services.channel.attach(&m, &files).map_err(|e| e.0),
+                    Ok(files) => channel.attach(&m, &files).map_err(|e| e.0),
                     Err(e) => Err(e.to_string()),
                 };
                 if let Err(e) = attached {
@@ -685,7 +698,8 @@ impl Daemon {
             // A new head makes an earlier merge request's basis stale.
             old.status = DecisionStatus::Superseded;
             if let Some(m) = &old.message
-                && let Err(e) = self.services.channel.mark_resolved(
+                && let Some(channel) = &self.services.channel
+                && let Err(e) = channel.mark_resolved(
                     m,
                     "The branch changed after this was asked; a new request follows.",
                 )
@@ -758,6 +772,10 @@ impl Daemon {
     /// Tells the owner what a design-phase step's preparation says they should know or prepare;
     /// the step works on without waiting.
     pub(crate) fn tell_owner(&self, key: &str, message: &str) -> Result<(), DaemonError> {
+        // Without Slack nothing is told, so nothing is recorded.
+        let Some(channel) = &self.services.channel else {
+            return Ok(());
+        };
         let record = self.record_of(key)?;
         let notice = Notice {
             kind: NoticeKind::Preparation,
@@ -768,7 +786,7 @@ impl Daemon {
             thread: None,
             origin: self.origin(Subject::Issue(key.into())),
         };
-        if let Err(e) = self.services.channel.post_notice(&notice) {
+        if let Err(e) = channel.post_notice(&notice) {
             self.event(&json!({"event": "channel-error", "issue": key, "error": e.0}))?;
         }
         self.event(&json!({"event": "told", "issue": key}))
@@ -796,6 +814,10 @@ impl Daemon {
         if ready.get(key).is_some_and(|n| n.since == ready_since) {
             return Ok(());
         }
+        // Without Slack the session lists the wait from the issue's record.
+        let Some(channel) = &self.services.channel else {
+            return Ok(());
+        };
         let notice = Notice {
             kind: NoticeKind::ReadyToMerge,
             issue: Some(key.into()),
@@ -808,7 +830,7 @@ impl Daemon {
             }),
             origin: self.origin(Subject::Issue(key.into())),
         };
-        match self.services.channel.post_notice(&notice) {
+        match channel.post_notice(&notice) {
             Ok(message) => {
                 ready.insert(
                     key.to_owned(),
@@ -829,7 +851,13 @@ impl Daemon {
         // The channel hands each event over once: every one is taken in, and the first failure is
         // reported after the rest.
         let mut first_error = None;
-        for event in self.services.channel.events() {
+        let events = self
+            .services
+            .channel
+            .as_ref()
+            .map(|channel| channel.events())
+            .unwrap_or_default();
+        for event in events {
             let taken = self.take_channel_event(event);
             if let Err(e) = taken {
                 first_error.get_or_insert(e);
@@ -921,10 +949,8 @@ impl Daemon {
     pub(crate) fn supersede(&self, d: &mut DecisionRecord) -> Result<(), DaemonError> {
         d.status = DecisionStatus::Superseded;
         if let Some(m) = &d.message
-            && let Err(e) = self
-                .services
-                .channel
-                .mark_resolved(m, "Settled another way; nothing is needed here.")
+            && let Some(channel) = &self.services.channel
+            && let Err(e) = channel.mark_resolved(m, "Settled another way; nothing is needed here.")
         {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
@@ -936,7 +962,9 @@ impl Daemon {
     }
 
     pub(crate) fn is_owner(&self, user: &str) -> bool {
-        self.config.slack.owners.iter().any(|u| u == user)
+        self.config
+            .chosen_slack()
+            .is_some_and(|slack| slack.owners.iter().any(|u| u == user))
     }
 
     /// The origin a message the owner may discuss carries: this factory and its subject. None
@@ -963,7 +991,8 @@ impl Daemon {
         d.answer = Some(answer);
         self.save_decision(&d)?;
         if let Some(m) = &d.message
-            && let Err(e) = self.services.channel.mark_resolved(m, note)
+            && let Some(channel) = &self.services.channel
+            && let Err(e) = channel.mark_resolved(m, note)
         {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
@@ -976,10 +1005,12 @@ impl Daemon {
 
     /// Tells someone who is not an owner, privately, why their press did nothing.
     fn refuse_press(&self, user: &str, on: &str) -> Result<(), DaemonError> {
-        if let Err(e) = self.services.channel.tell(
-            user,
-            "Only the owners set in Oven Spring's settings can answer this.",
-        ) {
+        if let Some(channel) = &self.services.channel
+            && let Err(e) = channel.tell(
+                user,
+                "Only the owners set in Oven Spring's settings can answer this.",
+            )
+        {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
         self.event(&json!({"event": "ignored-action", "on": on, "user": user}))
@@ -1189,7 +1220,7 @@ impl Daemon {
                 settled: false,
                 text,
             };
-            if let Err(e) = to.tell(&self.store, self.services.channel.as_ref(), &outcome) {
+            if let Err(e) = to.tell(&self.store, self.services.channel.as_deref(), &outcome) {
                 self.event(&json!({"event": "channel-error", "error": e}))?;
             }
             // The dashboard's line wraps the reason, so the event carries the reason alone.
@@ -1205,7 +1236,7 @@ impl Daemon {
         }
         self.event(&event)?;
         let store = self.store.clone();
-        let channel = Arc::clone(&self.services.channel);
+        let replies = self.preview_replies.0.clone();
         let one_at_a_time = Arc::clone(&self.previews);
         let key = key.to_owned();
         std::thread::spawn(move || {
@@ -1231,14 +1262,35 @@ impl Daemon {
                     ),
                 },
             };
-            let outcome = SessionResult {
-                settled: started,
-                text,
-            };
-            if let Err(e) = to.tell(&store, channel.as_ref(), &outcome) {
-                eprintln!("ovenspring: {e}");
+            match to {
+                // The pass replies through the channel in force once the app answers, which the
+                // owner may have removed while it started.
+                PreviewTo::Thread(at) => {
+                    let _daemon_gone = replies.send(PreviewReply { at, text });
+                }
+                PreviewTo::Session { .. } => {
+                    let outcome = SessionResult {
+                        settled: started,
+                        text,
+                    };
+                    if let Err(e) = to.tell(&store, None, &outcome) {
+                        eprintln!("ovenspring: {e}");
+                    }
+                }
             }
         });
+        Ok(())
+    }
+
+    /// Replies in each pressed Preview's thread with how its app started, while Slack is chosen.
+    pub(crate) fn tell_preview_replies(&self) -> Result<(), DaemonError> {
+        while let Ok(reply) = self.preview_replies.1.try_recv() {
+            if let Some(channel) = &self.services.channel
+                && let Err(e) = channel.reply(&reply.at, &reply.text)
+            {
+                self.event(&json!({"event": "channel-error", "error": e.0}))?;
+            }
+        }
         Ok(())
     }
 
@@ -1367,7 +1419,8 @@ impl Daemon {
         };
         self.pause_announced = self.halt_file().exists();
         if let Some(m) = at
-            && let Err(e) = self.services.channel.reply(m, &answer)
+            && let Some(channel) = &self.services.channel
+            && let Err(e) = channel.reply(m, &answer)
         {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
@@ -1380,6 +1433,9 @@ impl Daemon {
     /// up for, a clock set back does not cover a due time again, and a refused reply waits for the
     /// next due time.
     pub fn remind_owner(&mut self, now: jiff::Timestamp) -> Result<(), DaemonError> {
+        let Some(channel) = self.services.channel.clone() else {
+            return Ok(());
+        };
         let pending: Vec<DecisionRecord> = self
             .decisions()?
             .into_iter()
@@ -1403,7 +1459,7 @@ impl Daemon {
             if !reminder_due(delivered, now, last_check, self.timing.remind) {
                 continue;
             }
-            match self.services.channel.reply(&message, REMINDER) {
+            match channel.reply(&message, REMINDER) {
                 Ok(_) => reminded += 1,
                 Err(e) => self.event(
                     &json!({"event": "channel-error", "thread": message.ts, "error": e.0}),
@@ -1420,10 +1476,14 @@ impl Daemon {
     /// are confirmed in their thread instead.
     pub(crate) fn announce_pause(&mut self) -> Result<(), DaemonError> {
         let halted = self.halt_file().exists();
-        if !halted || self.pause_announced {
-            self.pause_announced = halted;
-            return Ok(());
-        }
+        // Without Slack there is no one to post to; the dashboard shows the pause.
+        let channel = match &self.services.channel {
+            Some(channel) if halted && !self.pause_announced => Arc::clone(channel),
+            _ => {
+                self.pause_announced = halted;
+                return Ok(());
+            }
+        };
         let halt = self.halt_file();
         let reason = std::fs::read_to_string(&halt).map_err(StoreError::io(&halt))?;
         let notice = Notice {
@@ -1435,7 +1495,7 @@ impl Daemon {
             thread: None,
             origin: None,
         };
-        match self.services.channel.post_notice(&notice) {
+        match channel.post_notice(&notice) {
             Ok(_) => {
                 self.pause_announced = true;
                 Ok(())

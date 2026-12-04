@@ -1,15 +1,19 @@
 import { type FormEvent, useState } from 'react'
+import type { Way } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import { controlClass, Field } from '../../components/Field/Field.tsx'
+import { reach } from '../../lib/ways.ts'
 import styles from './Setup.module.css'
 
 interface Props {
+  /** The ways saved at Connect. */
+  ways: readonly Way[] | null
   /** Saves the goal; resolves to why it was refused, or undefined when saved. */
   onStart: (text: string) => Promise<string | undefined>
 }
 
 /** Set the goal: the owner's intent, and what starts the factory. */
-export function GoalStepView({ onStart }: Props) {
+export function GoalStepView({ ways, onStart }: Props) {
   const [text, setText] = useState('')
   const [error, setError] = useState<string | undefined>()
   const [saving, setSaving] = useState(false)
@@ -31,8 +35,9 @@ export function GoalStepView({ onStart }: Props) {
       <div className={styles['intro']}>
         <h2 className={styles['stepTitle']}>Set the goal</h2>
         <p className={styles['text']}>
-          Where the product is heading. When you start, the lead proposes the first sprint toward it
-          in Slack. Nothing is worked on until you approve it there.
+          The goal says where the product is heading. When you start, the lead proposes the first
+          sprint toward it, and the proposal reaches you{reach(ways)}. Nothing is worked on until
+          you approve it.
         </p>
       </div>
       <form

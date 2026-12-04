@@ -11,7 +11,7 @@ export const settings: Settings = {
     agreements: { path: '.ovenspring/agreements' },
     knowledge: { path: '.ovenspring/knowledge' },
     notices: { errors: true },
-    owner_session: { mcp: false },
+    owner: { ways: ['slack'] },
     agents: { permissions: 'auto', mcp: ['context7'] },
     roles: {
       lead: { cli: 'claude', model: 'claude-opus-5-5', effort: 'high' },

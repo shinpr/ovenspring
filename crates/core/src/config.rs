@@ -1,9 +1,12 @@
 //! The repository's factory configuration, `.ovenspring/config.toml`.
 //!
-//! Every field has a default except `tracker`, `slack` and each role's `cli`: no agent is assumed.
+//! Every field has a default except `tracker`, `owner.ways` and each role's `cli`: no agent and no
+//! way to talk with the owner is assumed. `[slack]` is required while Slack is chosen. A file
+//! without `[owner]`, written before the choice existed, means Slack, plus the session when its
+//! `[owner_session] mcp` is true; it is read so, and its next save writes `[owner]` instead.
 //! Unknown keys are errors, so a misspelled setting is reported instead of silently ignored.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -31,7 +34,10 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub roles: Roles,
     pub tracker: TrackerConfig,
-    pub slack: SlackConfig,
+    /// Kept while Slack is not chosen, so choosing it again reuses the connection; in force only
+    /// while Slack is chosen (`Config::chosen_slack`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slack: Option<SlackConfig>,
     #[serde(default)]
     pub app: AppConfig,
     #[serde(default)]
@@ -46,8 +52,10 @@ pub struct Config {
     pub knowledge: KnowledgeConfig,
     #[serde(default)]
     pub notices: NoticesConfig,
+    /// Always set once read: a file written before the choice existed is read with the ways it
+    /// meant.
     #[serde(default)]
-    pub owner_session: OwnerSessionConfig,
+    pub owner: OwnerConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -384,14 +392,30 @@ impl Default for NoticesConfig {
     }
 }
 
-/// The owner's own coding agent session, through `ovenspring mcp` and `ovenspring status-line`.
+/// A way the owner talks with the factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum Way {
+    Slack,
+    /// The owner's own coding agent session, through `ovenspring mcp` and `ovenspring
+    /// status-line`. Choosing it is what makes an approval given there count.
+    Session,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
 #[serde(deny_unknown_fields)]
-pub struct OwnerSessionConfig {
-    /// Requests are read, answered and approved through Oven Spring's MCP server. Off until the
-    /// owner turns it on: turning it on is what makes an approval given there count.
+pub struct OwnerConfig {
+    /// One or both; empty only in a file the check refuses.
     #[serde(default)]
-    pub mcp: bool,
+    pub ways: BTreeSet<Way>,
+}
+
+/// How a file written before `[owner]` existed recorded the session.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyOwnerSession {
+    #[serde(default)]
+    mcp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
@@ -483,12 +507,56 @@ pub enum ConfigError {
 
 impl Config {
     pub fn parse(text: &str, path: &str) -> Result<Config, ConfigError> {
-        let config: Config = toml::from_str(text).map_err(|e| ConfigError::Parse {
-            path: path.into(),
-            message: e.to_string(),
-        })?;
+        let config = Config::from_text(text, path)?;
         config.check_shape(path)?;
         Ok(config)
+    }
+
+    /// The configuration `text` holds. A file without `[owner]` chooses Slack, plus the session
+    /// when `[owner_session] mcp` is true; that table is read only then, and a file with both is
+    /// refused as having an unknown key.
+    fn from_text(text: &str, path: &str) -> Result<Config, ConfigError> {
+        let refused = |mut e: toml::de::Error| {
+            // Errors keep their place in `text`, also for the table the legacy reading removes.
+            e.set_input(Some(text));
+            ConfigError::Parse {
+                path: path.into(),
+                message: e.to_string(),
+            }
+        };
+        let mut document = toml::de::DeTable::parse(text).map_err(refused)?;
+        let legacy = !document.get_ref().contains_key("owner");
+        let session = match legacy
+            .then(|| document.get_mut().remove("owner_session"))
+            .flatten()
+        {
+            Some(table) => {
+                LegacyOwnerSession::deserialize(toml::de::ValueDeserializer::from(table))
+                    .map_err(refused)?
+                    .mcp
+            }
+            None => false,
+        };
+        let mut config =
+            Config::deserialize(toml::de::Deserializer::from(document)).map_err(refused)?;
+        if legacy {
+            config.owner.ways = BTreeSet::from([Way::Slack]);
+            if session {
+                config.owner.ways.insert(Way::Session);
+            }
+        }
+        Ok(config)
+    }
+
+    /// Whether the owner talks with the factory through `way`.
+    pub fn chooses(&self, way: Way) -> bool {
+        self.owner.ways.contains(&way)
+    }
+
+    /// The Slack details, while Slack is chosen: the only way Slack details are read, so kept
+    /// details are never used after Slack is removed.
+    pub fn chosen_slack(&self) -> Option<&SlackConfig> {
+        self.slack.as_ref().filter(|_| self.chooses(Way::Slack))
     }
 
     /// Reads `.ovenspring/config.toml` under `repo` and checks it against the repository.
@@ -509,10 +577,7 @@ impl Config {
             path: shown.clone(),
             source,
         })?;
-        toml::from_str(&text).map_err(|e| ConfigError::Parse {
-            path: shown,
-            message: e.to_string(),
-        })
+        Config::from_text(&text, &shown)
     }
 
     /// Checks a configuration built in code (setup) the way `load` checks the file.
@@ -563,31 +628,20 @@ impl Config {
         {
             return Err(invalid("tracker.team", "Enter the Linear team key.".into()));
         }
-        if !is_slack_id(&self.slack.channel, &['C', 'G']) {
+        if self.owner.ways.is_empty() {
             return Err(invalid(
-                "slack.channel",
-                format!(
-                    "{} is not a channel ID; channel IDs start with C, such as C0123456789.",
-                    self.slack.channel
-                ),
+                "owner.ways",
+                "Choose Slack, your coding agent session, or both.".into(),
             ));
         }
-        if self.slack.owners.is_empty() {
-            return Err(invalid(
-                "slack.owners",
-                "Enter at least one Slack member ID.".into(),
-            ));
-        }
-        if let Some(bad) = self
-            .slack
-            .owners
-            .iter()
-            .find(|id| !is_slack_id(id, &['U', 'W']))
-        {
-            return Err(invalid(
-                "slack.owners",
-                format!("{bad} is not a member ID; member IDs start with U, such as U0123456789."),
-            ));
+        if self.chooses(Way::Slack) {
+            let Some(slack) = &self.slack else {
+                return Err(invalid(
+                    "slack.channel",
+                    "Enter the Slack channel ID.".into(),
+                ));
+            };
+            check_slack(slack, &invalid)?;
         }
         for (category, held) in &self.held {
             if let Approval::Named(name) = category {
@@ -680,6 +734,35 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// The Slack details' shape; checked only while Slack is chosen.
+fn check_slack(
+    slack: &SlackConfig,
+    invalid: &dyn Fn(&str, String) -> ConfigError,
+) -> Result<(), ConfigError> {
+    if !is_slack_id(&slack.channel, &['C', 'G']) {
+        return Err(invalid(
+            "slack.channel",
+            format!(
+                "{} is not a channel ID; channel IDs start with C, such as C0123456789.",
+                slack.channel
+            ),
+        ));
+    }
+    if slack.owners.is_empty() {
+        return Err(invalid(
+            "slack.owners",
+            "Enter at least one Slack member ID.".into(),
+        ));
+    }
+    if let Some(bad) = slack.owners.iter().find(|id| !is_slack_id(id, &['U', 'W'])) {
+        return Err(invalid(
+            "slack.owners",
+            format!("{bad} is not a member ID; member IDs start with U, such as U0123456789."),
+        ));
+    }
+    Ok(())
 }
 
 fn is_slack_id(id: &str, prefixes: &[char]) -> bool {
@@ -1008,6 +1091,125 @@ owners = ["U0123456789"]
             );
             assert_eq!((cli.name(), cli.skill_dirs()), (label, dirs));
         }
+    }
+
+    /// `MINIMAL` without `[slack]`, choosing `ways`.
+    fn choosing(ways: &str) -> String {
+        let without_slack = MINIMAL.replace(
+            "[slack]\nchannel = \"C0123456789\"\nowners = [\"U0123456789\"]\n",
+            "",
+        );
+        format!("{without_slack}[owner]\nways = {ways}\n")
+    }
+
+    #[test]
+    fn a_file_written_before_the_choice_existed_chooses_slack_and_the_session_it_had_on() {
+        let slack = BTreeSet::from([Way::Slack]);
+        let both = BTreeSet::from([Way::Slack, Way::Session]);
+        for (text, ways) in [
+            (MINIMAL.to_owned(), &slack),
+            (format!("{MINIMAL}[owner_session]\nmcp = false\n"), &slack),
+            (format!("{MINIMAL}[owner_session]\nmcp = true\n"), &both),
+        ] {
+            let config = Config::parse(&text, "config.toml").unwrap();
+
+            assert_eq!(&config.owner.ways, ways, "{text}");
+            assert_eq!(
+                config.chosen_slack().map(|s| s.channel.as_str()),
+                Some("C0123456789"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_files_session_table_is_still_checked_and_a_file_with_both_tables_is_refused() {
+        let misspelled = format!("{MINIMAL}[owner_session]\nmpc = true\n");
+        let err = Config::parse(&misspelled, "config.toml")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("mpc"), "{err}");
+        assert!(err.contains("line"), "the place in the file is kept: {err}");
+
+        let both = format!("{}[owner_session]\nmcp = true\n", choosing("[\"session\"]"));
+        let err = Config::parse(&both, "config.toml").unwrap_err().to_string();
+        assert!(err.contains("owner_session"), "{err}");
+    }
+
+    #[test]
+    fn a_session_only_file_needs_no_slack_details() {
+        let config = Config::parse(&choosing("[\"session\"]"), "config.toml").unwrap();
+
+        assert_eq!(config.owner.ways, BTreeSet::from([Way::Session]));
+        assert!(config.chooses(Way::Session) && !config.chooses(Way::Slack));
+        assert_eq!(config.slack, None);
+        assert_eq!(config.chosen_slack(), None);
+    }
+
+    #[test]
+    fn slack_details_kept_while_slack_is_not_chosen_are_not_checked_or_chosen() {
+        let text = MINIMAL.replace("channel = \"C0123456789\"", "channel = \"not-a-channel\"")
+            + "[owner]\nways = [\"session\"]\n";
+
+        let config = Config::parse(&text, "config.toml").unwrap();
+
+        assert_eq!(
+            config.slack.as_ref().map(|s| s.channel.as_str()),
+            Some("not-a-channel")
+        );
+        assert_eq!(config.chosen_slack(), None);
+    }
+
+    #[test]
+    fn choosing_no_way_is_refused() {
+        for ways in ["ways = []", ""] {
+            let text = format!("{MINIMAL}[owner]\n{ways}\n");
+            let err = Config::parse(&text, "config.toml").unwrap_err().to_string();
+            assert!(err.contains("owner.ways"), "{err}");
+            assert!(
+                err.contains("Choose Slack, your coding agent session, or both."),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn slack_chosen_without_its_details_is_refused_and_with_them_is_checked() {
+        let err = Config::parse(&choosing("[\"slack\", \"session\"]"), "config.toml")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("slack.channel"), "{err}");
+        assert!(err.contains("Enter the Slack channel ID."), "{err}");
+
+        let text = MINIMAL.replace("owners = [\"U0123456789\"]", "owners = []")
+            + "[owner]\nways = [\"slack\"]\n";
+        let err = Config::parse(&text, "config.toml").unwrap_err().to_string();
+        assert!(err.contains("slack.owners"), "{err}");
+    }
+
+    #[test]
+    fn an_old_file_is_written_back_in_the_new_form() {
+        let old = Config::parse(
+            &format!("{MINIMAL}[owner_session]\nmcp = true\n"),
+            "config.toml",
+        )
+        .unwrap();
+
+        let written = old.to_toml().unwrap();
+
+        assert!(!written.contains("owner_session"), "{written}");
+        assert!(
+            written.contains("[owner]\nways = [\"slack\", \"session\"]"),
+            "{written}"
+        );
+        assert_eq!(Config::parse(&written, "config.toml").unwrap(), old);
+        let session_only = Config::parse(&choosing("[\"session\"]"), "config.toml").unwrap();
+        let written = session_only.to_toml().unwrap();
+        assert!(!written.contains("[slack]"), "{written}");
+        assert_eq!(
+            Config::parse(&written, "config.toml").unwrap(),
+            session_only
+        );
     }
 
     #[test]

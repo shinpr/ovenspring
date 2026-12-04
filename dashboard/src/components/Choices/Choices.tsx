@@ -16,23 +16,52 @@ interface GroupProps {
   /** What follows the choices inside the group, such as a warning about the chosen one. */
   after?: ReactNode
   hint?: ReactNode
+  /** Why the choice was refused, under the choices. */
+  error?: string | undefined
 }
 
+/** The group's hint and error describe the fieldset, so they are heard as the group is entered. */
 function Group({
   legend,
   legendHidden = false,
   after,
   hint,
+  error,
   children,
 }: GroupProps & { children: ReactNode }) {
+  const id = useId()
+  const described = [
+    hint === undefined ? '' : `${id}-hint`,
+    error === undefined ? '' : `${id}-error`,
+  ]
+    .filter(Boolean)
+    .join(' ')
   return (
-    <fieldset className={styles['group']}>
+    <fieldset
+      className={styles['group']}
+      aria-describedby={described === '' ? undefined : described}
+    >
       <legend className={legendHidden ? styles['hidden'] : styles['legend']}>{legend}</legend>
-      {hint !== undefined && <p className={styles['hint']}>{hint}</p>}
+      {hint !== undefined && (
+        <p className={styles['hint']} id={`${id}-hint`}>
+          {hint}
+        </p>
+      )}
       <div className={styles['choices']}>{children}</div>
+      {error !== undefined && (
+        <p className={styles['error']} id={`${id}-error`}>
+          {error}
+        </p>
+      )}
       {after}
     </fieldset>
   )
+}
+
+/** What a chosen option asks for, directly beneath it. */
+function More({ shown, children }: { shown: boolean; children: ReactNode }) {
+  const empty = children === undefined || children === null || children === false
+  return shown && !empty ? <div className={styles['more']}>{children}</div> : null
 }
 
 /**
@@ -81,40 +110,46 @@ export function RadioGroup<T extends string>({
             />
             <Label label={o.label} hint={o.hint} id={`${name}-${o.value}`} />
           </label>
-          {value === o.value && o.more !== undefined && (
-            <div className={styles['more']}>{o.more}</div>
-          )}
+          <More shown={value === o.value}>{o.more}</More>
         </Fragment>
       ))}
     </Group>
   )
 }
 
-interface CheckProps extends GroupProps {
-  values: readonly string[]
-  options: ReadonlyArray<Choice<string>>
-  onChange: (values: string[]) => void
+interface CheckProps<T extends string> extends GroupProps {
+  values: readonly T[]
+  options: ReadonlyArray<Choice<T>>
+  onChange: (values: T[]) => void
 }
 
 /** Any number of choices, under their legend. */
-export function CheckGroup({ values, options, onChange, ...group }: CheckProps) {
+export function CheckGroup<T extends string>({
+  values,
+  options,
+  onChange,
+  ...group
+}: CheckProps<T>) {
   const name = useId()
   return (
     <Group {...group}>
       {options.map((o) => (
-        <label key={o.value} className={styles['choice']}>
-          <input
-            type="checkbox"
-            checked={values.includes(o.value)}
-            onChange={(e) =>
-              onChange(
-                e.target.checked ? [...values, o.value] : values.filter((v) => v !== o.value)
-              )
-            }
-            aria-describedby={o.hint === undefined ? undefined : `${name}-${o.value}`}
-          />
-          <Label label={o.label} hint={o.hint} id={`${name}-${o.value}`} />
-        </label>
+        <Fragment key={o.value}>
+          <label className={styles['choice']}>
+            <input
+              type="checkbox"
+              checked={values.includes(o.value)}
+              onChange={(e) =>
+                onChange(
+                  e.target.checked ? [...values, o.value] : values.filter((v) => v !== o.value)
+                )
+              }
+              aria-describedby={o.hint === undefined ? undefined : `${name}-${o.value}`}
+            />
+            <Label label={o.label} hint={o.hint} id={`${name}-${o.value}`} />
+          </label>
+          <More shown={values.includes(o.value)}>{o.more}</More>
+        </Fragment>
       ))}
     </Group>
   )

@@ -278,7 +278,12 @@ describe('eventSentence', () => {
       'Settings changed: Error notices are now off.',
     ],
     [
-      'the coding agent session turned on, by its Settings label',
+      'a changed choice of ways, by its Settings label',
+      line('config-reloaded', { changes: [{ setting: 'owner.ways' }] }),
+      'Settings changed: How you talk with the factory was changed.',
+    ],
+    [
+      'the coding agent session turned on before the choice of ways, by its old Settings label',
       line('config-reloaded', { changes: [{ setting: 'owner_session.mcp', value: true }] }),
       'Settings changed: Coding agent session is now on.',
     ],
