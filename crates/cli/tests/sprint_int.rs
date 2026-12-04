@@ -1825,6 +1825,13 @@ fn a_sprint_closed_while_kept_only_on_this_machine_applies_its_review_there_and_
         saved
     );
     assert!(!approved.join("lead.md").exists());
+    // A check that read the validated review is accepted the first time.
+    assert_eq!(records_of(&env, "agreements-check").len(), 1);
+    assert!(
+        !env.events()
+            .iter()
+            .any(|e| e["event"] == "agreements-check-redone")
+    );
     // Nothing reached the repository: what `Env::configure` committed stays as it was.
     assert_no_agreements_pull_request(&env, &gh);
     assert_repository_as_configured(&env);
@@ -2506,11 +2513,11 @@ fn a_sprint_record_edited_to_apply_a_review_the_owner_never_closed_writes_nothin
 }
 
 /// The sprint's record is open to launches. A review edited there while its agreements check runs,
-/// to write knowledge outside its folder and an agreement no check saw, is not what the owner
-/// closes: closing the sprint applies the review as its output was validated, and nothing is
-/// written outside the folders kept on this machine.
+/// to write knowledge outside its folder and an agreement no check saw, is not what the check's
+/// pass covers: the check is filed again on the validated review, which alone is applied when the
+/// owner closes the sprint, and nothing is written outside the folders kept on this machine.
 #[test]
-fn a_review_edited_in_the_sprint_record_during_its_check_is_not_what_closing_applies_on_this_machine()
+fn a_review_edited_in_the_sprint_record_during_its_check_is_checked_again_and_not_applied_on_this_machine()
  {
     let env = Env::new();
     let mut script = Map::new();
@@ -2519,7 +2526,10 @@ fn a_review_edited_in_the_sprint_record_during_its_check_is_not_what_closing_app
     script.insert("sprint-review".into(), json!([learned_review()]));
     script.insert(
         "agreements-check".into(),
-        json!([{"output": {"findings": []}, "verdict": "pass", "wait": true}]),
+        json!([
+            {"output": {"findings": []}, "verdict": "pass", "wait": true},
+            {"output": {"findings": []}, "verdict": "pass"}
+        ]),
     );
     let (mut d, gh, channel, _) = setup(
         &env,
@@ -2551,10 +2561,27 @@ fn a_review_edited_in_the_sprint_record_during_its_check_is_not_what_closing_app
     )
     .unwrap();
 
+    // The pass of the check that read the edited review is not taken: the check is filed again,
+    // reading the validated review.
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| records_of(&env, "agreements-check").len() == 2,
+    );
+    assert!(
+        env.events()
+            .iter()
+            .any(|e| e["event"] == "agreements-check-redone" && e["sprint"] == sprint.id.as_str())
+    );
+    let read: Value = d.store().read_record("sprint.json").unwrap().unwrap();
+    assert_eq!(read["review"], learned_review()["output"]);
+
     run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
         ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
     });
 
+    assert_eq!(records_of(&env, "agreements-check").len(), 2);
     // The owner was shown the review that was applied, not the edited one.
     let shown: Vec<String> = d
         .decisions()
