@@ -105,7 +105,7 @@ An owner who does not want the factory's working agreements and knowledge in the
 | Type | Path | Description |
 |------|------|-------------|
 | Existing | `crates/core/src/config.rs` | `AgreementsConfig` gains `in_repository: bool` (serde default `true`) |
-| Existing | `crates/core/src/sprint.rs` | `SprintAction::OpenAgreementsPr` is renamed `ApplyAgreements`. `SprintState` gains `review_place` and `review_applies(in_repository)`. `SprintFact::AgreementsDropped` is added with the same transition as `AgreementsMerged` |
+| Existing | `crates/core/src/sprint.rs` | `SprintAction::OpenAgreementsPr` is renamed `ApplyAgreements`. `ReviewRecord` (the review's place and its validated review, kept in `<isolated>/sprint-review.json`) is added with `applies(in_repository)`. `SprintFact::AgreementsDropped` is added with the same transition as `AgreementsMerged` |
 | Existing | `crates/store/src/lib.rs` | `Store` gains `agreements()` and `knowledge()`: `<isolated>/agreements`, `<isolated>/knowledge` |
 | Existing | `crates/agents/src/prompt.rs` | Agreements are read from where they are kept. The Context lines, the working-agreements heading, and `continuation` depend on the mode |
 | Existing | `crates/daemon/src/lib.rs` | `launch` copies the folders into the launch directory in machine mode, and records the place for a sprint-review or agreements-check launch. `prompt_for` and the resumed branch both pass where the files are kept |
@@ -160,7 +160,7 @@ An owner who does not want the factory's working agreements and knowledge in the
 Change Target: Where the working agreements and knowledge are kept, read, and applied
 Direct Impact:
   - crates/core/src/config.rs (AgreementsConfig.in_repository)
-  - crates/core/src/sprint.rs (ApplyAgreements rename, SprintState.review_place and review_applies, SprintFact::AgreementsDropped)
+  - crates/core/src/sprint.rs (ApplyAgreements rename, ReviewRecord and applies, SprintFact::AgreementsDropped)
   - crates/store/src/lib.rs (Store::agreements, Store::knowledge under <isolated>)
   - crates/agents/src/prompt.rs (Kept, read_agreements, push_context, heading, continuation)
   - crates/daemon/src/lib.rs (kept(), launch copy, prompt_for, resumed prompt, review and check place)
@@ -173,7 +173,7 @@ Direct Impact:
 Indirect Impact:
   - dashboard/src/api/types.gen.ts (regenerated)
   - .ovenspring/config.toml gains an optional key
-  - <state>/sprint.json gains an optional field
+  - <isolated>/sprint-review.json is added
 No Ripple Effect:
   - The sprint review output schema and agreements-check judging
   - Merge gate holds (pulls.rs:held_categories)
@@ -188,7 +188,7 @@ No Ripple Effect:
 |----------|-----|--------------------|--------------------|
 | `[agreements] path` | `[agreements] path`, `in_repository` (default `true`) | No | serde default, so older files load as kept in the repository |
 | `GeneralSection { …, agreementsPath, knowledgePath }` | adds `agreementsInRepository: boolean` (required) | No | The dashboard's shared builder `general(config, change)` (`sections.tsx:74`) sets it from `config.agreements.in_repository`, so every general save sends it |
-| `SprintState` | adds `review_place: ReviewPlace` (`repository` \| `machine` \| `mixed`; serde default `repository`) and `review_applies(in_repository: bool) -> bool` | No | A sprint saved before this change was reviewed and checked in the repository, the only place then |
+| (none) | `ReviewRecord { sprint, place: ReviewPlace (`repository` \| `machine` \| `mixed`), review }` in `<isolated>/sprint-review.json`, with `applies(in_repository: bool) -> bool` | No | A sprint with no record for it was reviewed and checked in the repository, the only place then |
 | `SprintAction::OpenAgreementsPr` | `SprintAction::ApplyAgreements` | No | Internal enum, not serialized |
 | `SprintFact` | adds `AgreementsDropped` | No | A new name in `events.jsonl`; older names unchanged |
 | `prompt::read_agreements(repo, base, folder, role)` | `prompt::read_agreements(repo, base, &Kept, role)` | No | Only one caller, `prompt_for` |
@@ -209,14 +209,15 @@ launch_dir ─┘                                                               
                                                                                   │
    launch (fresh)   → copy <isolated>/{agreements,knowledge} → <launch_dir>/ ; prompt_for(Kept)
    launch (resumed) → same copy ; continuation(item, agreements, Kept)
-   launch (sprint-review) → also saves sprint.review_place = place in force
-   launch (agreements-check) → sets sprint.review_place = mixed when the place in force differs
+   launch (sprint-review) → also saves ReviewRecord.place = place in force (<isolated>/sprint-review.json)
+   launch (agreements-check) → sets ReviewRecord.place = mixed when the place in force differs
+   sprint-review output read and validated → ReviewRecord.review; PostReview fixes it in DecisionRecord.review
    the copy stays with the launch directory, as its log does; no later launch reads it
 
-apply_agreements(review), on Approved and retried by poll:
-   review_place == repository and in_repository  → worktree write → commit → push → PR (today)
-   review_place == machine and !in_repository     → write_whole under <isolated> → AgreementsMerged
-   otherwise (review_applies false)               → agreements-dropped event → AgreementsDropped
+apply_agreements(closed review from DecisionRecord.review), on Approved and retried by poll:
+   ReviewRecord.place == repository and in_repository  → worktree write → commit → push → PR (today)
+   ReviewRecord.place == machine and !in_repository     → write_whole under <isolated> → AgreementsMerged
+   otherwise (applies false)                            → agreements-dropped event → AgreementsDropped
 
 poll_agreements_pr(state, stopped), each pass while applying or stopped while applying:
    review_applies false, stopped → resume_sprint() → drop (as above)
@@ -267,9 +268,9 @@ merge_agreements / overview agreements link (every read, paused or not):
   - `kept(&self, launch_dir: &Path) -> Kept` reads `config.agreements.in_repository`. `Machine` gets `approved = store.agreements()`, `agreements = <launch_dir>/agreements`, `knowledge = <launch_dir>/knowledge`.
   - In `launch`, after `launch_dir` is made and before the prompt is built: in machine mode, copy every file under `store.agreements()` and `store.knowledge()` into the launch directory's folders, keeping relative paths. An absent source folder gives an empty copy folder. A copy error is the launch's error, handled as any failed launch.
   - Both prompt branches use `kept(&launch_dir)`: `prompt_for` and, when `resume` is set, `continuation`.
-  - When the item's step is `Step::SprintReview`, `launch` saves `sprint.review_place` as the place in force (`repository` or `machine`) before starting the process.
+  - When the item's step is `Step::SprintReview`, `launch` saves `ReviewRecord.place` as the place in force (`repository` or `machine`) before starting the process.
   - A launch whose copy or process start fails read nothing, so the place it saved is put back as it was (`restore_review_place`); only a launch that started leaves its place recorded.
-  - When the item's step is `Step::AgreementsCheck` and the place in force differs from `sprint.review_place`, `launch` saves `review_place = mixed` before starting the process. A check launched in the review's place leaves it unchanged.
+  - When the item's step is `Step::AgreementsCheck` and the place in force differs from `ReviewRecord.place`, `launch` saves `place = mixed` before starting the process. A check launched in the review's place leaves it unchanged.
   - The copies are not removed when the launch ends. They stay in the launch directory with its log; no later launch reads them, since each launch makes its own, and removing them would have the daemon delete recursively through a directory a launch can change.
 - **Dependencies**: `Store::agreements()`, `Store::knowledge()`.
 
@@ -277,30 +278,35 @@ merge_agreements / overview agreements link (every read, paused or not):
 
 - **Responsibility**: applies the review where it was prepared for, or drops it.
 - **Interface**: replaces `open_agreements_pr`; `poll_agreements_pr` calls it where it called `open_agreements_pr`.
-  - First, when `!state.review_applies(config.agreements.in_repository)`: drop (below).
-  - `review_place == machine`: build each folder whole under `<isolated>/applying/next/` (a copy of the approved folder with `write_whole` of each `review.agreements[i]` or `review.knowledge[i]`), then put each in place of `<isolated>/agreements` and `<isolated>/knowledge` by rename, and log `{"event":"agreements-applied","sprint":<id>}`, then `sprint_fact(AgreementsMerged)`.
-  - `review_place == repository`: today's body, unchanged.
+  - First, when `!record.applies(config.agreements.in_repository)`: drop (below).
+  - Either place writes the review the owner closed (`DecisionRecord.review` of the approved Review decision); with no such decision the apply fails.
+  - `place == machine`: build each folder whole under `<isolated>/applying/next/` (a copy of the approved folder with `write_whole` of each `review.agreements[i]` or `review.knowledge[i]`), then put each in place of `<isolated>/agreements` and `<isolated>/knowledge` by rename, and log `{"event":"agreements-applied","sprint":<id>}`, then `sprint_fact(AgreementsMerged)`.
+  - `place == repository`: today's body, with the closed review.
 - **Drop**: log `{"event":"agreements-dropped","sprint":<id>,"pr":<agreements_pr or absent>}`, then `sprint_fact(AgreementsDropped)`. It writes, pushes, merges, and closes nothing. An open pull request stays on GitHub as it is, for the owner to merge or close.
 - `poll_agreements_pr` makes the same check first, before its `agreements_pr` None branch, so it holds both for an apply that never opened a pull request and for one that did. When `review_applies` is false it drops instead of applying again, following, pushing, or merging. When `stopped` is also true (the sprint stopped while applying, so its stage is `Exception` or `Asking`), it calls `resume_sprint()` before the drop, as its Merged arm does before `AgreementsMerged`: the stop's `exception` item is archived, its open Recovery, Stopped and Spec decisions are superseded, and `Resume` returns the stage to `ApplyingAgreements`, from which `AgreementsDropped` ends the sprint. Otherwise it is unchanged.
 
-#### `SprintState::review_place` and `review_applies` (crates/core/src/sprint.rs)
+#### `ReviewRecord` and `applies` (crates/core/src/sprint.rs; kept by crates/daemon/src/records.rs)
 
-- **Responsibility**: the one record of which place a review's changes were prepared and checked against, and the one test of whether they apply in the place in force.
+- **Responsibility**: the daemon's one record, in the isolated directory, of which place a review's changes were prepared and checked against and of the review as its output was validated, and the one test of whether they apply in the place in force. `sprint.json` is open to launches, so neither value is taken from it.
 - **Interface**:
   ```rust
   #[derive(Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
   #[serde(rename_all = "kebab-case")]
   pub enum ReviewPlace { #[default] Repository, Machine, /* the check read the other place */ Mixed }
 
-  impl SprintState {
+  pub struct ReviewRecord { pub sprint: String, pub place: ReviewPlace, pub review: Option<SprintReviewOutput> }
+
+  impl ReviewRecord {
+      /// Sprint `id`'s record from what is kept; another sprint's record, or none, gives a fresh one.
+      pub fn of(id: &str, kept: Option<ReviewRecord>) -> ReviewRecord;
       /// Whether the review's changes apply where the files are kept now.
-      pub fn review_applies(&self, in_repository: bool) -> bool {
-          matches!((self.review_place, in_repository),
+      pub fn applies(&self, in_repository: bool) -> bool {
+          matches!((self.place, in_repository),
               (ReviewPlace::Repository, true) | (ReviewPlace::Machine, false))
       }
   }
   ```
-- **Consumers**: `apply_agreements`, `poll_agreements_pr`, `overview::merge_agreements`, and the overview's `agreements` link.
+- **Consumers**: `apply_agreements`, `poll_agreements_pr`, `overview::merge_agreements`, and the overview's `agreements` link read `place`; `post_sprint_decision` fixes `review` in the Review decision. The daemon writes `review` when it reads a validated sprint-review output in the reviewing stage.
 - `mixed` is cleared only by the next sprint-review launch (the rerun after the owner's reply), which records the place it reads. Its check then runs again and is judged by the same rule.
 
 ### Selected Design
@@ -325,9 +331,9 @@ merge_agreements / overview agreements link (every read, paused or not):
    - A failed apply follows the existing sprint operation contract (Error Handling).
 5. **Switching mid-sprint.**
    - A switch applies from the next launch, as every setting does. Nothing is copied or deleted on a switch (AC-105).
-   - The sprint-review launch records the place it read in `review_place`. A rerun after the owner's reply records it again.
-   - The agreements check judges the review's whole-file rewrites and deletions against the files in its own Context (`factory/steps/agreements-check.md`, Inputs and Judging). An agreements-check launch whose place differs from `review_place` therefore marks it `mixed`: a clean check against the other place's files is no check of this review. A clean check carries no place, so the mark is how `next` still accepts it unchanged.
-   - `review_applies(in_repository)` is true only when `review_place` names the place in force. When the review's changes are applied, or an opened pull request is followed, the daemon uses it. When it is false, the changes are dropped: nothing is written to either place, and nothing is pushed, merged, or waited on. The sprint ends and the next one is proposed.
+   - The sprint-review launch records the place it read in `ReviewRecord.place`. A rerun after the owner's reply records it again.
+   - The agreements check judges the review's whole-file rewrites and deletions against the files in its own Context (`factory/steps/agreements-check.md`, Inputs and Judging). An agreements-check launch whose place differs from `ReviewRecord.place` therefore marks it `mixed`: a clean check against the other place's files is no check of this review. A clean check carries no place, so the mark is how `next` still accepts it unchanged.
+   - `applies(in_repository)` is true only when `ReviewRecord.place` names the place in force. When the review's changes are applied, or an opened pull request is followed, the daemon uses it. When it is false, the changes are dropped: nothing is written to either place, and nothing is pushed, merged, or waited on. The sprint ends and the next one is proposed.
    - The owner's wait on the pull request (`merge_agreements`, and through it `session::requests`) and the overview's pull-request link are shown only while `review_applies` holds. They are derived on every read, so a switch made while the factory is paused hides them at once, though `pass_parts` returns before `poll_agreements_pr` runs. The drop itself waits for the factory to resume, as all sprint work does.
    - This covers every in-flight case with one rule:
      - a review prepared in one place and closed after a switch;
@@ -373,9 +379,9 @@ Added design surface:
   - **Current evidence**: AC-105, under which every launch reads from the place in force, and resumed work turns are launches.
   - **Lower-surface insufficiency**: the session's first prompt names the place in force when it began. Recording each session's place and starting it over on a switch adds state and loses the session.
   - **Subtraction result**: a turn resumed after a switch follows the other place (AC-105).
-- **Addition**: `SprintState.review_place` with `review_applies`, the drop branch, `SprintFact::AgreementsDropped`, and the `review_applies` gate on the owner's pull-request wait.
+- **Addition**: `ReviewRecord` in `<isolated>` with `applies`, the drop branch, `SprintFact::AgreementsDropped`, and the `review_applies` gate on the owner's pull-request wait.
   - **Current evidence**: AC-105, which forbids repository writes while off and requires no carry-over. AC-041 and AC-070, under which the owner approves a review whose changes were checked. The review and its check judge whole-file changes and deletions against the place their launches read (`factory/steps/agreements-check.md`, Inputs and Judging). AC-070 also asks the owner to merge or approve nothing while off.
-  - **Lower-surface insufficiency**: the setting in force at apply time says neither where the review was prepared nor where it was checked. A bool for the review's place alone lets a check of the other place pass a review that is then applied after switching back. A third value, `mixed`, records that case in the same field instead of a second field. Following an open pull request after the switch pushes and merges while off, and a wait derived from `agreements_url` alone still asks the owner to merge it, also while paused. Refusing the switch in Settings imposes a wait on the owner that AC-105 does not set.
+  - **Lower-surface insufficiency**: the setting in force at apply time says neither where the review was prepared nor where it was checked. A bool for the review's place alone lets a check of the other place pass a review that is then applied after switching back. A third value, `mixed`, records that case in the same field instead of a second field. The record sits in `<isolated>`, not `sprint.json`, because launches reach `sprint.json`: a place or review edited there would choose a write on this machine the owner never approved. Following an open pull request after the switch pushes and merges while off, and a wait derived from `agreements_url` alone still asks the owner to merge it, also while paused. Refusing the switch in Settings imposes a wait on the owner that AC-105 does not set.
   - **Subtraction result**: a switch during the sprint review either writes to the repository while off, overwrites and deletes files on the strength of a review or check of different files, or asks the owner to merge a pull request while off (AC-041, AC-070, AC-105).
 - **Addition**: the local-apply branch in `apply_agreements`.
   - **Current evidence**: AC-042 and AC-070, under which closing applies the changes on this machine, opens no pull request, and proposes the next sprint.
@@ -428,11 +434,11 @@ On Error: the launch fails as any launch whose preparation fails
 #### Machine-mode apply
 
 ```yaml
-Contract: Daemon::apply_agreements when review_place == machine and in_repository == false
+Contract: Daemon::apply_agreements when ReviewRecord.place == machine and in_repository == false
 Input:
-  Type: SprintState.review (SprintReviewOutput.agreements[], .knowledge[])
+  Type: the closed review, DecisionRecord.review (SprintReviewOutput.agreements[], .knowledge[])
   Preconditions: sprint in applying-agreements
-  Validation: review output already validated (AgreementName variants; knowledge files are .md under the folder)
+  Validation: the review the daemon kept when it validated the output (AgreementName variants; knowledge files are .md under the folder); no copy from sprint.json
 Output:
   Type: files under <isolated>/agreements and <isolated>/knowledge; SprintFact::AgreementsMerged
   Guarantees: no git branch, push, pull request, owner wait or Slack reply; agreements_pr/url stay None
@@ -458,7 +464,7 @@ Guarantees: no file written in either place; no push, merge, close, owner wait o
 | `agreements.in_repository` | config.toml → Config | preserved | `[agreements]\nin_repository = false` (TOML bool); absent = `true` | serde bool, default `true` | Read on each config reload |
 | `agreementsInRepository` | dashboard → server `general` | transformed | JSON boolean | serde bool, deny_unknown_fields | Set by `general(config, change)` from `config.agreements.in_repository` unless the change sets it; copied to `config.agreements.in_repository` |
 | `Config.agreements.in_repository` | server → dashboard (`Settings.config`, also the general save's response) | preserved | JSON `agreements.in_repository` (ts-rs) | `types.gen.ts` | Selects the radio button and whether the folder rows show |
-| `review_place` | sprint-review and agreements-check launches → `sprint.json` → apply, poll, overview | preserved | JSON string `"repository"` \| `"machine"` \| `"mixed"`; absent = `"repository"` | serde kebab-case enum, default `Repository` | Read through `review_applies(config.agreements.in_repository)` |
+| `ReviewRecord` | sprint-review and agreements-check launches (`place`), validated sprint-review output (`review`) → `<isolated>/sprint-review.json` → PostReview, apply, poll, overview | added | JSON `{sprint, place: "repository" \| "machine" \| "mixed", review}`; absent or another sprint's = place `"repository"`, no review | `ReviewRecord::of(id, kept)` | `place` read through `applies(config.agreements.in_repository)` |
 
 ### State Transitions and Invariants
 
@@ -503,7 +509,7 @@ System Invariants:
 
 ### Technical Dependencies and Implementation Order
 
-1. **Config field, Store paths, `SprintState.review_place` and `review_applies`, `AgreementsDropped`**
+1. **Config field, Store paths, `ReviewRecord` and `applies`, `AgreementsDropped`**
    - Technical Reason: everything else reads them.
    - Prerequisites / Dependent Elements: none; consumed by items 2-4.
 2. **`Kept` in prompt assembly, the launch copy and its removal, `prompt_for`**
@@ -530,10 +536,10 @@ None. The serde defaults keep every existing `config.toml` in repository mode an
 
 - **Authentication & Authorization**: The setting is saved through the existing dashboard settings endpoint and its existing access. No new entry point.
 - **Input Validation**:
-  - The review's knowledge file paths are already validated as Markdown files under the folder (`output.rs:1111-1118`), and agreement names are a closed enum. The machine-mode apply writes the review fixed in the sprint review's decision record when it is posted (`DecisionRecord.review`, in `<isolated>/decisions`), not the review in `sprint.json`, so the local write cannot leave `<isolated>/agreements` or `<isolated>/knowledge`.
+  - The review's knowledge file paths are already validated as Markdown files under the folder (`output.rs:1111-1118`), and agreement names are a closed enum. The daemon keeps the review in `ReviewRecord` (`<isolated>/sprint-review.json`) when it reads and validates the sprint-review output, fixes that copy in the Review decision when it posts it (`DecisionRecord.review`, in `<isolated>/decisions`), and the apply writes only that closed review. No step copies the review from `sprint.json`, so the validated paths are the ones written and the local write cannot leave `<isolated>/agreements` or `<isolated>/knowledge`.
   - The sprint id names folders under `<isolated>/applying`; `records::sprint` reads a `sprint.json` whose id is not one plain path component as corrupt.
   - The new setting is a boolean.
-- **Trust boundary**: the approved files sit in the isolated directory, so they have the same protection from launches as the owner's decisions and approvals (ADR-0005, ADR-0006): no launch is given the directory, the hook denies tool input naming it, and Codex's sandbox refuses writes there outside `bypass`. As `docs/design/factory-core-design.md` (Guard rules, Security Considerations) states, this stops ordinary mistakes, not a command built to hide the path; the design adds nothing beyond it. Launches are named only their copies. `sprint.json` lives in the state directory that Claude Code and OpenCode launches reach, so the daemon does not take what it writes under `<isolated>` from it: the apply installs only a review whose decision the owner closed (answered with approve), and an apply with no such decision fails as any other apply does and stops the sprint.
+- **Trust boundary**: the approved files sit in the isolated directory, so they have the same protection from launches as the owner's decisions and approvals (ADR-0005, ADR-0006): no launch is given the directory, the hook denies tool input naming it, and Codex's sandbox refuses writes there outside `bypass`. As `docs/design/factory-core-design.md` (Guard rules, Security Considerations) states, this stops ordinary mistakes, not a command built to hide the path; the design adds nothing beyond it. Launches are named only their copies. `sprint.json` lives in the state directory that Claude Code and OpenCode launches reach, so the daemon takes neither what it writes nor where it writes from it: the review comes from `ReviewRecord` through the decision the owner closed (answered with approve), an apply with no such decision fails as any other apply does and stops the sprint, and the place comes from `ReviewRecord.place`, recorded by the daemon as it launches the review and its checks, so a review checked in the repository is never applied on this machine.
 - **Sensitive Data Handling**: N/A. The files hold the same content they hold in the repository today.
 
 ## Test Boundaries
@@ -573,8 +579,8 @@ N/A. There is no database; the files are plain files under the isolated and stat
   - `Kept::Machine` reads files from a temp folder (an absent file gives `None`) and writes the absolute Context lines;
   - `continuation` carries the agreements section and the Knowledge line for each variant;
   - the existing repository-mode tests stay unchanged.
-- The sprint unit tests in `crates/core/src/sprint.rs`: `AgreementsDropped` from applying-agreements ends the sprint; `review_applies` for each `review_place` and setting; a `sprint.json` without `review_place` loads as `repository`.
-- The wait unit tests in `crates/daemon/src/overview.rs` and `crates/daemon/src/session.rs` (pattern at `session.rs:767`): with an open pull request under `merge.by = owner`, the wait and the link are present while `review_place` names the place in force. With the setting off, both are absent from the overview and from `session::requests`. These are pure reads with no halt check, so the result holds while paused.
+- The sprint unit tests in `crates/core/src/sprint.rs`: `AgreementsDropped` from applying-agreements ends the sprint; `applies` for each `place` and setting; another sprint's record, or none, gives place `repository`.
+- The wait unit tests in `crates/daemon/src/overview.rs` and `crates/daemon/src/session.rs` (pattern at `session.rs:767`): with an open pull request under `merge.by = owner`, the wait and the link are present while `ReviewRecord.place` names the place in force. With the setting off, both are absent from the overview and from `session::requests`. These are pure reads with no halt check, so the result holds while paused.
 - Dashboard: Settings stories and fixtures cover both choices, with the folder rows hidden while "Only on this machine" is chosen. Run `pnpm run check:all`.
 
 ## Verification Strategy

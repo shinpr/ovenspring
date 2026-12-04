@@ -70,7 +70,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ovenspring_core::flow::Stage;
-use ovenspring_core::sprint::{ReviewPlace, SprintStage, SprintState};
+use ovenspring_core::sprint::{SprintStage, SprintState};
 use ovenspring_daemon::overview::{self, State};
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_daemon::{Daemon, Services, prerequisites};
@@ -391,7 +391,20 @@ fn review_waiting() -> SprintState {
         failed: None,
         failure: None,
         resume: None,
-        review_place: ReviewPlace::Repository,
+    }
+}
+
+/// The decision that asks the owner to close `review_waiting`'s review, as it is posted.
+fn review_decision() -> DecisionRecord {
+    DecisionRecord {
+        sprint: Some(support::SPRINT.into()),
+        review: review_waiting().review,
+        ..decision(
+            "sprint-review",
+            DecisionKind::Review,
+            None,
+            "Approve the review?",
+        )
     }
 }
 
@@ -416,13 +429,7 @@ fn removing_slack_from_a_running_daemon_makes_no_slack_call_on_threads_recorded_
     d.store()
         .write_record("sprint.json", &review_waiting())
         .unwrap();
-    let mut review = decision(
-        "sprint-review",
-        DecisionKind::Review,
-        None,
-        "Approve the review?",
-    );
-    review.sprint = Some(support::SPRINT.into());
+    let mut review = review_decision();
     let delivered = delivered_after_now(&mut review);
     record(d.store(), &review);
     let thread = "1800000000.000500";

@@ -13,7 +13,7 @@ use ovenspring_core::gate::{Return, Wait};
 use ovenspring_core::item::{Front, Item, Status};
 use ovenspring_core::output::{Approval, SprintReviewOutput, StepOutput};
 use ovenspring_core::sprint::{
-    self, ReviewPlace, SprintAction, SprintFact, SprintStage, SprintState, SprintStep,
+    self, ReviewPlace, ReviewRecord, SprintAction, SprintFact, SprintStage, SprintState, SprintStep,
 };
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::DecisionKind;
@@ -87,6 +87,14 @@ impl Daemon {
         };
         let (next, actions) = sprint::next(&state, fact);
         let from = state.stage.clone();
+        if let SprintFact::ReviewDone(review) = fact
+            && from == SprintStage::Reviewing
+        {
+            // As validated when the daemon read the step's output, before any later launch.
+            let mut record = records::review_record(&self.store, &state.id)?;
+            record.review = Some(review.clone());
+            records::save_review_record(&self.store, &record)?;
+        }
         self.save_sprint(&next)?;
         self.event(
             &json!({"event": "sprint-fact", "sprint": next.id, "fact": fact.name(), "from": from, "to": next.stage}),
@@ -404,9 +412,10 @@ impl Daemon {
             }
             _ => None,
         };
-        // What a review closes, fixed with the decision so the apply writes what was closed.
+        // What a review closes, fixed with the decision so the apply writes what was closed. It is
+        // the review the daemon kept as validated: the sprint's own record is open to launches.
         let review = if kind == DecisionKind::Review {
-            state.review.clone()
+            records::review_record(&self.store, &state.id)?.review
         } else {
             None
         };
@@ -591,20 +600,21 @@ impl Daemon {
         &self,
         place: impl FnOnce(ReviewPlace, ReviewPlace) -> ReviewPlace,
     ) -> Result<Option<ReviewPlace>, DaemonError> {
-        let Some(mut state) = self.sprint()? else {
+        let Some(state) = self.sprint()? else {
             return Ok(None);
         };
+        let mut record = records::review_record(&self.store, &state.id)?;
         let in_force = if self.config.agreements.in_repository {
             ReviewPlace::Repository
         } else {
             ReviewPlace::Machine
         };
-        let place = place(state.review_place, in_force);
-        if place == state.review_place {
+        let place = place(record.place, in_force);
+        if place == record.place {
             return Ok(None);
         }
-        let replaced = std::mem::replace(&mut state.review_place, place);
-        self.save_sprint(&state)?;
+        let replaced = std::mem::replace(&mut record.place, place);
+        records::save_review_record(&self.store, &record)?;
         Ok(Some(replaced))
     }
 
@@ -615,24 +625,25 @@ impl Daemon {
         let Some(state) = self.sprint()? else {
             return Ok(());
         };
-        let Some(review) = &state.review else {
+        if state.review.is_none() {
             return Ok(());
-        };
-        if !self.review_applies(&state) {
+        }
+        let record = records::review_record(&self.store, &state.id)?;
+        if !self.review_applies(&state.id, &record) {
             return self.drop_agreements(&state);
         }
-        if state.review_place == ReviewPlace::Machine {
-            let review = self.closed_review(&state.id)?;
+        let review = self.closed_review(&state.id)?;
+        if record.place == ReviewPlace::Machine {
             self.apply_on_this_machine(&state.id, &review)?;
             self.event(&json!({"event": "agreements-applied", "sprint": state.id}))?;
             return self.sprint_fact(&SprintFact::AgreementsMerged);
         }
-        self.open_agreements_pr(&state, review)
+        self.open_agreements_pr(&state, &review)
     }
 
     /// The review of sprint `id` as the owner closed it, from its decision in the isolated
-    /// directory. The sprint's own record is open to launches, so what the factory writes where
-    /// they cannot reach comes only from here.
+    /// directory. The sprint's own record is open to launches, so what the factory writes comes
+    /// only from here.
     fn closed_review(&self, id: &str) -> Result<SprintReviewOutput, DaemonError> {
         self.decisions()?
             .into_iter()
@@ -654,9 +665,9 @@ impl Daemon {
     /// Whether the review's changes are applied rather than dropped: the place they were prepared
     /// and checked in is the place in force, or their apply on this machine already reached the
     /// point from which it is finished whatever the setting says now.
-    fn review_applies(&self, state: &SprintState) -> bool {
-        self.ready_to_put_in_place(&state.id).is_dir()
-            || state.review_applies(self.config.agreements.in_repository)
+    fn review_applies(&self, id: &str, record: &ReviewRecord) -> bool {
+        self.ready_to_put_in_place(id).is_dir()
+            || record.applies(self.config.agreements.in_repository)
     }
 
     /// Where sprint `id`'s review is applied on this machine: its folders are built whole under
@@ -887,7 +898,8 @@ impl Daemon {
     ) -> Result<(), DaemonError> {
         // Before anything is applied, followed, pushed or merged: the changes apply nowhere else
         // than where they were prepared and checked. A stop on them ends with them.
-        if !self.review_applies(state) {
+        let record = records::review_record(&self.store, &state.id)?;
+        if !self.review_applies(&state.id, &record) {
             if stopped {
                 self.resume_sprint()?;
             }

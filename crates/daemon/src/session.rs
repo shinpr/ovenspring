@@ -123,21 +123,23 @@ pub fn requests(store: &Store, config: &Config) -> Result<Vec<SessionWait>, Daem
         .map(|p| p.purpose.as_str());
     let preview = config.app.start.is_some();
     let agreements =
-        crate::overview::merge_agreements(sprint.as_ref(), Some(config)).map(|w| SessionWait {
-            id: None,
-            issue: w.issue,
-            ask: w.ask,
-            title: w.title,
-            delivered: w.delivered,
-            link: w.link,
-            responses: Vec::new(),
-            text: Some(
-                match config.merge.by {
-                    MergeBy::Owner => AGREEMENTS_MERGE,
-                    MergeBy::Factory => AGREEMENTS_APPROVE,
-                }
-                .to_owned(),
-            ),
+        crate::overview::merge_agreements(store, sprint.as_ref(), Some(config))?.map(|w| {
+            SessionWait {
+                id: None,
+                issue: w.issue,
+                ask: w.ask,
+                title: w.title,
+                delivered: w.delivered,
+                link: w.link,
+                responses: Vec::new(),
+                text: Some(
+                    match config.merge.by {
+                        MergeBy::Owner => AGREEMENTS_MERGE,
+                        MergeBy::Factory => AGREEMENTS_APPROVE,
+                    }
+                    .to_owned(),
+                ),
+            }
         });
     let waits = crate::overview::waits(&open, &issues, &ready, purpose)
         .into_iter()
@@ -785,7 +787,6 @@ mod tests {
                     failed: None,
                     failure: None,
                     resume: None,
-                    review_place: ovenspring_core::sprint::ReviewPlace::Repository,
                 },
             )
             .unwrap();

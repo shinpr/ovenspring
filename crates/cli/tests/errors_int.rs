@@ -1835,7 +1835,7 @@ fn assert_empty_and_unreadable(dash: &Dashboard) {
 /// Two issues, one merged in the ended sprint and one of the running sprint, both sprints, and the
 /// launch of an item of ACME-2.
 fn seed_events_records(store: &ovenspring_store::Store) {
-    use ovenspring_core::sprint::{ReviewPlace, SprintStage, SprintState};
+    use ovenspring_core::sprint::{SprintStage, SprintState};
     let sprint = |id: &str, purpose: &str| SprintState {
         id: id.into(),
         stage: SprintStage::Running,
@@ -1855,7 +1855,6 @@ fn seed_events_records(store: &ovenspring_store::Store) {
         failed: None,
         failure: None,
         resume: None,
-        review_place: ReviewPlace::Repository,
     };
     store
         .write_record(

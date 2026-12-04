@@ -2408,7 +2408,7 @@ mod tests {
         /// Ends the issue's work in its sprint, as its release does: the sprint is recorded, and
         /// the record leaves `issues/` for that sprint's history.
         fn release(&self) {
-            use ovenspring_core::sprint::{ReviewPlace, SprintStage, SprintState};
+            use ovenspring_core::sprint::{SprintStage, SprintState};
             let record = records::issue(&self.store, "ACME-1").unwrap().unwrap();
             let sprint = record.sprint.clone().unwrap();
             let ended = SprintState {
@@ -2425,7 +2425,6 @@ mod tests {
                 failed: None,
                 failure: None,
                 resume: None,
-                review_place: ReviewPlace::Repository,
             };
             self.store
                 .write_record(&Store::sprint_record(&sprint), &ended)

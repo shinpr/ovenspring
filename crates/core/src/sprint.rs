@@ -71,10 +71,6 @@ pub struct SprintState {
     pub failure: Option<String>,
     /// The stage the sprint stopped in; it returns there when it resumes.
     pub resume: Option<Box<SprintStage>>,
-    /// Where the review's changes were prepared and checked. A sprint saved before the files
-    /// could be kept elsewhere was reviewed in the repository.
-    #[serde(default)]
-    pub review_place: ReviewPlace,
 }
 
 /// The place the sprint review and its agreements checks read the working agreements and
@@ -90,11 +86,34 @@ pub enum ReviewPlace {
     Mixed,
 }
 
-impl SprintState {
+/// What the daemon fixed about a sprint's review, kept in the isolated directory: the place the
+/// review and its agreements checks were launched to read, and the review as its output was
+/// validated. The sprint's own record is open to launches, so where the review's changes are
+/// applied and what is written there come only from here.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewRecord {
+    /// The sprint it belongs to; another sprint's record says nothing about this one.
+    pub sprint: String,
+    pub place: ReviewPlace,
+    pub review: Option<SprintReviewOutput>,
+}
+
+impl ReviewRecord {
+    /// Sprint `id`'s record, from `kept` when that is the one kept for it. Otherwise nothing of its
+    /// review launched since the record was kept, and a review launched before was read in the
+    /// repository, the only place then.
+    pub fn of(id: &str, kept: Option<ReviewRecord>) -> ReviewRecord {
+        kept.filter(|r| r.sprint == id)
+            .unwrap_or_else(|| ReviewRecord {
+                sprint: id.to_owned(),
+                ..ReviewRecord::default()
+            })
+    }
+
     /// Whether the review's changes apply where the files are kept now.
-    pub fn review_applies(&self, in_repository: bool) -> bool {
+    pub fn applies(&self, in_repository: bool) -> bool {
         matches!(
-            (self.review_place, in_repository),
+            (self.place, in_repository),
             (ReviewPlace::Repository, true) | (ReviewPlace::Machine, false)
         )
     }
@@ -219,7 +238,6 @@ pub fn begin(id: &str) -> (SprintState, Vec<SprintAction>) {
             failed: None,
             failure: None,
             resume: None,
-            review_place: ReviewPlace::Repository,
         },
         vec![SprintAction::File(SprintStep::SprintPlan)],
     )
@@ -453,7 +471,6 @@ mod tests {
             failed: None,
             failure: None,
             resume: None,
-            review_place: ReviewPlace::Repository,
         }
     }
 
@@ -572,12 +589,12 @@ mod tests {
             (ReviewPlace::Mixed, true, false),
             (ReviewPlace::Mixed, false, false),
         ] {
-            let s = SprintState {
-                review_place: place,
-                ..at(SprintStage::ApplyingAgreements)
+            let r = ReviewRecord {
+                place,
+                ..ReviewRecord::of("s1", None)
             };
             assert_eq!(
-                s.review_applies(in_repository),
+                r.applies(in_repository),
                 applies,
                 "{place:?}, in_repository = {in_repository}"
             );
@@ -585,19 +602,20 @@ mod tests {
     }
 
     #[test]
-    fn a_sprint_saved_without_its_review_place_was_reviewed_in_the_repository() {
-        let mut json = serde_json::to_value(at(SprintStage::ApplyingAgreements)).unwrap();
-        json.as_object_mut().unwrap().remove("review_place");
-        let s: SprintState = serde_json::from_value(json).unwrap();
-        assert_eq!(s.review_place, ReviewPlace::Repository);
-        let machine = SprintState {
-            review_place: ReviewPlace::Machine,
-            ..at(SprintStage::ApplyingAgreements)
+    fn a_review_record_kept_for_another_sprint_says_nothing_about_this_one() {
+        let earlier = ReviewRecord {
+            sprint: "s0".into(),
+            place: ReviewPlace::Machine,
+            review: None,
         };
+
+        let fresh = ReviewRecord::of("s1", Some(earlier.clone()));
+
         assert_eq!(
-            serde_json::to_value(&machine).unwrap()["review_place"],
-            "machine"
+            (fresh.sprint.as_str(), fresh.place),
+            ("s1", ReviewPlace::Repository)
         );
+        assert_eq!(ReviewRecord::of("s0", Some(earlier.clone())), earlier);
     }
 
     #[test]

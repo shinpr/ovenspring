@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use ovenspring_core::flow::Stage;
-use ovenspring_core::sprint::SprintStage;
+use ovenspring_core::sprint::{ReviewPlace, SprintStage};
 use ovenspring_daemon::Daemon;
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_integrations::channel::slack::Slack;
@@ -1934,6 +1934,13 @@ fn approve_all_but_the_review(channel: Arc<RecordingChannel>) -> impl FnMut(&Dae
 }
 
 /// A review that changes the common agreement and one knowledge file.
+/// Where the daemon recorded the current sprint's review and its checks as launched to read.
+fn review_place(d: &Daemon) -> ReviewPlace {
+    let id = d.sprint().unwrap().unwrap().id;
+    let kept = d.store().read_isolated("sprint-review.json").unwrap();
+    ovenspring_core::sprint::ReviewRecord::of(&id, kept).place
+}
+
 fn learned_review() -> Value {
     let mut learned = review(true);
     learned["output"]["knowledge"] = json!([{"file": "checkout/saved-addresses.md",
@@ -2073,10 +2080,7 @@ fn a_review_prepared_on_this_machine_and_closed_after_switching_to_the_repositor
         },
     );
     let sprint = d.sprint().unwrap().unwrap();
-    assert_eq!(
-        sprint.review_place,
-        ovenspring_core::sprint::ReviewPlace::Machine
-    );
+    assert_eq!(review_place(&d), ReviewPlace::Machine);
 
     keep_in_repository(&env, true);
     run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
@@ -2112,10 +2116,7 @@ fn a_review_whose_check_read_the_other_place_is_dropped_even_after_switching_bac
         |_| !records_of(&env, "sprint-review").is_empty(),
     );
     let sprint = d.sprint().unwrap().unwrap();
-    assert_eq!(
-        sprint.review_place,
-        ovenspring_core::sprint::ReviewPlace::Repository
-    );
+    assert_eq!(review_place(&d), ReviewPlace::Repository);
 
     // The review runs on, launched in the repository; its check launches on this machine.
     keep_in_repository(&env, false);
@@ -2146,12 +2147,7 @@ fn a_review_whose_check_read_the_other_place_is_dropped_even_after_switching_bac
         launch_dir_of(&env, &checks[0]).join("knowledge")
     );
     assert!(check_copy.starts_with(env.state().join("launches")));
-    let checked: ovenspring_core::sprint::SprintState =
-        d.store().read_record("sprint.json").unwrap().unwrap();
-    assert_eq!(
-        checked.review_place,
-        ovenspring_core::sprint::ReviewPlace::Mixed
-    );
+    assert_eq!(review_place(&d), ReviewPlace::Mixed);
 
     keep_in_repository(&env, true);
     run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
@@ -2360,12 +2356,7 @@ fn an_agreements_check_that_failed_to_launch_on_this_machine_leaves_the_review_t
     );
     std::fs::set_permissions(&knowledge, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(records_of(&env, "agreements-check").len(), 0);
-    let failed: ovenspring_core::sprint::SprintState =
-        d.store().read_record("sprint.json").unwrap().unwrap();
-    assert_eq!(
-        failed.review_place,
-        ovenspring_core::sprint::ReviewPlace::Repository
-    );
+    assert_eq!(review_place(&d), ReviewPlace::Repository);
 
     keep_in_repository(&env, true);
     run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
@@ -2510,6 +2501,107 @@ fn a_sprint_record_edited_to_apply_a_review_the_owner_never_closed_writes_nothin
             .iter()
             .any(|e| e["event"] == "agreements-applied")
     );
+    assert_no_agreements_pull_request(&env, &gh);
+    d.stop_launches();
+}
+
+/// The sprint's record is open to launches. A review edited there while its agreements check runs,
+/// to write knowledge outside its folder and an agreement no check saw, is not what the owner
+/// closes: closing the sprint applies the review as its output was validated, and nothing is
+/// written outside the folders kept on this machine.
+#[test]
+fn a_review_edited_in_the_sprint_record_during_its_check_is_not_what_closing_applies_on_this_machine()
+ {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    script.insert("sprint-review".into(), json!([learned_review()]));
+    script.insert(
+        "agreements-check".into(),
+        json!([{"output": {"findings": []}, "verdict": "pass", "wait": true}]),
+    );
+    let (mut d, gh, channel, _) = setup(
+        &env,
+        "[agreements]\nin_repository = false\n",
+        &script,
+        vec![issue("ACME-120", &[])],
+    );
+    run_until(
+        &mut d,
+        60,
+        approve_all_but_the_review(channel.clone()),
+        |_| !records_of(&env, "agreements-check").is_empty(),
+    );
+    let sprint = d.sprint().unwrap().unwrap();
+    // From the built knowledge folder, five levels up leaves the isolated directory.
+    let outside = env.isolated().parent().unwrap().join("escaped.md");
+    let mut edited: Value = d.store().read_record("sprint.json").unwrap().unwrap();
+    edited["review"]["knowledge"] =
+        json!([{"file": "../../../../../escaped.md", "content": "escaped\n"}]);
+    edited["review"]["agreements"] = json!([{"file": "common.md", "content": "- Unchecked.\n"}]);
+    d.store().write_record("sprint.json", &edited).unwrap();
+    std::fs::write(
+        env.fake_bin
+            .parent()
+            .unwrap()
+            .join("release-none-agreements-check"),
+        "",
+    )
+    .unwrap();
+
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
+    });
+
+    assert!(!outside.exists(), "{}", outside.display());
+    assert_eq!(
+        std::fs::read_to_string(env.isolated().join("agreements/common.md")).unwrap(),
+        learned_review()["output"]["agreements"][0]["content"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(env.isolated().join("knowledge/checkout/saved-addresses.md"))
+            .unwrap(),
+        learned_review()["output"]["knowledge"][0]["content"]
+    );
+    assert_no_agreements_pull_request(&env, &gh);
+    d.stop_launches();
+}
+
+/// The sprint's record is open to launches. A review prepared and checked in the repository,
+/// whose record is edited to say it was reviewed on this machine before the owner turns keeping
+/// the files in the repository off and closes the sprint, is applied in neither place.
+#[test]
+fn a_repository_review_whose_sprint_record_claims_this_machine_writes_nothing_there() {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    script.insert("sprint-review".into(), json!([learned_review()]));
+    let (mut d, gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
+    run_until(
+        &mut d,
+        60,
+        approve_all_but_the_review(channel.clone()),
+        |d| {
+            d.sprint()
+                .unwrap()
+                .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+        },
+    );
+    let sprint = d.sprint().unwrap().unwrap();
+    let mut edited: Value = d.store().read_record("sprint.json").unwrap().unwrap();
+    edited["review_place"] = json!("machine");
+    d.store().write_record("sprint.json", &edited).unwrap();
+
+    keep_in_repository(&env, false);
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
+    });
+
+    let dropped = after_the_switch(&env, false, |e| e["event"] == "agreements-dropped");
+    assert_eq!(env.events()[dropped]["sprint"], sprint.id.as_str());
+    assert_nothing_kept_on_this_machine(&env);
     assert_no_agreements_pull_request(&env, &gh);
     d.stop_launches();
 }

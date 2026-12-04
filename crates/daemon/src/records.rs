@@ -7,7 +7,7 @@ use std::fs;
 use ovenspring_core::config::{Cli, Permissions, Role};
 use ovenspring_core::flow::Stage;
 use ovenspring_core::phase::Phase;
-use ovenspring_core::sprint::SprintState;
+use ovenspring_core::sprint::{ReviewRecord, SprintState};
 use ovenspring_core::step::Step;
 use ovenspring_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,9 @@ use crate::owner::{DecisionRecord, READY_NOTICES, ReadyNotices};
 use ovenspring_integrations::http::Unanswered;
 
 pub(crate) const SPRINT: &str = "sprint.json";
+
+/// The current sprint's `ReviewRecord`, in the isolated directory.
+const SPRINT_REVIEW: &str = "sprint-review.json";
 
 pub(crate) const LAUNCHES: &str = "launches.jsonl";
 
@@ -320,6 +323,16 @@ pub fn sprint(store: &Store) -> Result<Option<SprintState>, DaemonError> {
         }
     }
     Ok(record)
+}
+
+/// What the daemon fixed about sprint `id`'s review.
+pub(crate) fn review_record(store: &Store, id: &str) -> Result<ReviewRecord, DaemonError> {
+    Ok(ReviewRecord::of(id, store.read_isolated(SPRINT_REVIEW)?))
+}
+
+pub(crate) fn save_review_record(store: &Store, record: &ReviewRecord) -> Result<(), DaemonError> {
+    store.write_isolated(SPRINT_REVIEW, record)?;
+    Ok(())
 }
 
 /// The issue's working record: one the factory works on or holds. It is saved under its own key,

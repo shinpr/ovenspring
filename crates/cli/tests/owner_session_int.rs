@@ -65,7 +65,7 @@ use std::time::{Duration, Instant};
 use ovenspring_core::config::Config;
 use ovenspring_core::flow::{Approve, Cause, Stage};
 use ovenspring_core::output::Approval;
-use ovenspring_core::sprint::{ReviewPlace, SprintStage, SprintState};
+use ovenspring_core::sprint::{SprintStage, SprintState};
 use ovenspring_core::step::Step;
 use ovenspring_daemon::app::READY_WAIT;
 use ovenspring_daemon::download::{Scope, download};
@@ -1290,7 +1290,6 @@ fn review_waiting() -> SprintState {
         failed: None,
         failure: None,
         resume: None,
-        review_place: ReviewPlace::Repository,
     }
 }
 
