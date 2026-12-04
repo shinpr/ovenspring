@@ -129,7 +129,7 @@ function told(o: Overview): ReactNode {
   )
 }
 
-/** The working agreements' pull request: what it waits on the owner for, if anything. */
+/** Applying the working agreements: what it waits on the owner for, if anything. */
 function agreements(o: Overview): Said {
   const ask = o.decisions.find((d) => d.issue === null)?.ask
   if (ask === 'approve-on-github') {
@@ -148,16 +148,20 @@ function agreements(o: Overview): Said {
         'Merge the working agreements and knowledge on GitHub. The next sprint is proposed once they are merged.',
     }
   }
+  if (o.agreements === null) {
+    return {
+      title: 'Applying the working agreements',
+      tone: 'plain',
+      lines: 'The next sprint is proposed once they are in place. Nothing is needed from you.',
+    }
+  }
   return {
     title: 'Merging the working agreements',
     tone: 'plain',
     lines: (
       <>
         They merge once their checks pass, and the next sprint is proposed then. Nothing is needed
-        from you.{' '}
-        {o.agreements !== null && (
-          <ExternalLink href={o.agreements}>See the pull request</ExternalLink>
-        )}
+        from you. <ExternalLink href={o.agreements}>See the pull request</ExternalLink>
       </>
     ),
   }

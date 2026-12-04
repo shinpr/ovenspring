@@ -134,7 +134,7 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
   }
   /**
    * A settings save: refused as `refuse` says, else the settings, with a saved Error notices
-   * choice and saved ways kept so the settings answered from then on carry them.
+   * choice, saved ways and where the agreements are kept so the settings answered from then on carry them.
    */
   const saveSettings = (path: string, body: unknown): Parameters<Route['fulfill']>[0] => {
     const refused = f.refuse[path.replace('/settings/', '')]
@@ -144,6 +144,14 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     if (path === '/settings/notices' && typeof body === 'object' && body !== null) {
       const errors = 'errors' in body && body.errors === true
       f.settings = { ...f.settings, config: { ...f.settings.config, notices: { errors } } }
+    }
+    if (path === '/settings/general' && typeof body === 'object' && body !== null) {
+      const in_repository = 'agreementsInRepository' in body && body.agreementsInRepository === true
+      const { config } = f.settings
+      f.settings = {
+        ...f.settings,
+        config: { ...config, agreements: { ...config.agreements, in_repository } },
+      }
     }
     if (path === '/settings/ways') {
       const saved = waysOf(body)

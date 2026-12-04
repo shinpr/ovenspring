@@ -19,7 +19,13 @@ export type AgreementsConfig = {
 /**
  * Relative to the repository's root.
  */
-path: string, };
+path: string, 
+/**
+ * Whether both the working agreements and the knowledge are kept in the repository, at
+ * `path` and `[knowledge] path`; when false, only on this machine, under the isolated
+ * directory.
+ */
+in_repository: boolean, };
 
 /**
  * Every refused or failed call answers this: why, by the field or section it concerns, or by
@@ -248,6 +254,11 @@ agreementsPath: string,
  * The folder the factory keeps its knowledge in, relative to the repository's root.
  */
 knowledgePath: string, 
+/**
+ * Whether the working agreements and knowledge are kept in the repository, at the two
+ * folders above; when false, only on this machine. The folders are kept either way.
+ */
+agreementsInRepository: boolean, 
 /**
  * Empty to keep the token already held, or to use the signed-in `gh`.
  */

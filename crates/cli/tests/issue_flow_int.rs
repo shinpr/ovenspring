@@ -3831,6 +3831,7 @@ fn the_owner_sees_the_check_of_a_change_request_correction_in_the_merge_phase() 
                 failed: None,
                 failure: None,
                 resume: None,
+                review_place: ovenspring_core::sprint::ReviewPlace::Repository,
             },
         )
         .unwrap();
@@ -5097,6 +5098,7 @@ fn a_question_is_reminded_by_the_tick_while_the_factory_is_paused() {
                 failed: None,
                 failure: None,
                 resume: None,
+                review_place: ovenspring_core::sprint::ReviewPlace::Repository,
             },
         )
         .unwrap();

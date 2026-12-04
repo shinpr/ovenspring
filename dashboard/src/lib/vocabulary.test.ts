@@ -333,6 +333,31 @@ describe('eventSentence', () => {
       "Merged the working agreements' pull request.",
     ],
     [
+      'the working agreements taking effect, in either place',
+      line('sprint-fact', { fact: 'AgreementsMerged' }),
+      'The working agreements and knowledge took effect.',
+    ],
+    [
+      'the working agreements dropped as a sprint fact',
+      line('sprint-fact', { fact: 'AgreementsDropped' }),
+      'The working agreements and knowledge changes were not applied: where they are kept changed after the review.',
+    ],
+    [
+      'a review dropped with no pull request',
+      line('agreements-dropped', { sprint: '20261127-0902' }),
+      "Left the review's working agreements and knowledge changes unapplied, since where they are kept changed.",
+    ],
+    [
+      'a review dropped with its pull request left open',
+      line('agreements-dropped', { sprint: '20261127-0902', pr: 212 }),
+      "Left the review's working agreements and knowledge changes unapplied, since where they are kept changed. Pull request #212 stays open for you to merge or close.",
+    ],
+    [
+      'a failed apply of the working agreements',
+      line('agreements-error', { error: 'disk full' }),
+      'Applying the working agreements failed: disk full. It is tried again.',
+    ],
+    [
       'a review round with findings',
       line('review-round-ended', { issue: 'ACME-142', round: 1, findings: 3 }),
       'Review round 1 ended with 3 findings.',

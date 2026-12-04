@@ -70,7 +70,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ovenspring_core::flow::Stage;
-use ovenspring_core::sprint::{SprintStage, SprintState};
+use ovenspring_core::sprint::{ReviewPlace, SprintStage, SprintState};
 use ovenspring_daemon::overview::{self, State};
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_daemon::{Daemon, Services, prerequisites};
@@ -391,6 +391,7 @@ fn review_waiting() -> SprintState {
         failed: None,
         failure: None,
         resume: None,
+        review_place: ReviewPlace::Repository,
     }
 }
 

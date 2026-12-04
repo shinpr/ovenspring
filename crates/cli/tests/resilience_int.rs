@@ -1478,7 +1478,7 @@ fn replacing_a_refused_connection_while_paused_clears_now_and_the_error_waits_fo
 
 #[test]
 fn the_sprint_s_failing_operations_are_recorded_with_its_id() {
-    use ovenspring_core::sprint::{SprintStage, SprintState};
+    use ovenspring_core::sprint::{ReviewPlace, SprintStage, SprintState};
     const SPRINT: &str = "20261127-0900";
     let env = Env::new();
     env.configure("");
@@ -1504,6 +1504,7 @@ fn the_sprint_s_failing_operations_are_recorded_with_its_id() {
                 failed: None,
                 failure: None,
                 resume: None,
+                review_place: ReviewPlace::Repository,
             },
         )
         .unwrap();

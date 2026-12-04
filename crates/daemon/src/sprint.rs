@@ -11,9 +11,9 @@ use ovenspring_core::config::MergeBy;
 use ovenspring_core::flow::{Fact, Stage};
 use ovenspring_core::gate::{Return, Wait};
 use ovenspring_core::item::{Front, Item, Status};
-use ovenspring_core::output::{Approval, StepOutput};
+use ovenspring_core::output::{Approval, SprintReviewOutput, StepOutput};
 use ovenspring_core::sprint::{
-    self, SprintAction, SprintFact, SprintStage, SprintState, SprintStep,
+    self, ReviewPlace, SprintAction, SprintFact, SprintStage, SprintState, SprintStep,
 };
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::DecisionKind;
@@ -108,9 +108,9 @@ impl Daemon {
                 SprintAction::PostWaiting => self.post_waiting()?,
                 SprintAction::PostReview => self.post_sprint_decision(DecisionKind::Review)?,
                 SprintAction::StartIssues => self.start_sprint_issues()?,
-                SprintAction::OpenAgreementsPr => {
+                SprintAction::ApplyAgreements => {
                     // A failure here is retried by `poll_agreements`; the sprint stays applying.
-                    if let Err(e) = self.open_agreements_pr() {
+                    if let Err(e) = self.apply_agreements() {
                         self.event(&json!({"event": "agreements-error", "error": e.to_string()}))?;
                     }
                 }
@@ -547,15 +547,90 @@ impl Daemon {
         Ok(())
     }
 
-    /// Writes the review's agreements and knowledge on a branch from the base and opens their pull
-    /// request.
-    fn open_agreements_pr(&mut self) -> Result<(), DaemonError> {
+    /// Records where the sprint review being launched reads the working agreements and knowledge,
+    /// so its changes are applied only there.
+    pub(crate) fn record_review_place(&self) -> Result<(), DaemonError> {
+        self.update_review_place(|_, in_force| in_force)
+    }
+
+    /// Records that the review's agreements check being launched reads the other place than the
+    /// review, when it does: it judges the review's whole-file changes against the files it reads,
+    /// so it checks the review in neither place.
+    pub(crate) fn record_check_place(&self) -> Result<(), DaemonError> {
+        self.update_review_place(|review, in_force| {
+            if review == in_force {
+                review
+            } else {
+                ReviewPlace::Mixed
+            }
+        })
+    }
+
+    /// Saves the sprint's review place as `place` gives it from the recorded one and the place
+    /// in force.
+    fn update_review_place(
+        &self,
+        place: impl FnOnce(ReviewPlace, ReviewPlace) -> ReviewPlace,
+    ) -> Result<(), DaemonError> {
+        let Some(mut state) = self.sprint()? else {
+            return Ok(());
+        };
+        let in_force = if self.config.agreements.in_repository {
+            ReviewPlace::Repository
+        } else {
+            ReviewPlace::Machine
+        };
+        let place = place(state.review_place, in_force);
+        if place == state.review_place {
+            return Ok(());
+        }
+        state.review_place = place;
+        self.save_sprint(&state)
+    }
+
+    /// Applies the review's agreements and knowledge where the review was prepared and checked:
+    /// on this machine at once, or in the repository through a pull request. Where they are kept
+    /// now is not that place, the changes are dropped.
+    fn apply_agreements(&mut self) -> Result<(), DaemonError> {
         let Some(state) = self.sprint()? else {
             return Ok(());
         };
         let Some(review) = &state.review else {
             return Ok(());
         };
+        if !state.review_applies(self.config.agreements.in_repository) {
+            return self.drop_agreements(&state);
+        }
+        if state.review_place == ReviewPlace::Machine {
+            for a in &review.agreements {
+                write_whole(&self.store.agreements().join(a.file.as_str()), &a.content)?;
+            }
+            for k in &review.knowledge {
+                write_whole(&self.store.knowledge().join(&k.file), &k.content)?;
+            }
+            self.event(&json!({"event": "agreements-applied", "sprint": state.id}))?;
+            return self.sprint_fact(&SprintFact::AgreementsMerged);
+        }
+        self.open_agreements_pr(&state, review)
+    }
+
+    /// Leaves the review's changes unapplied in either place and ends the sprint. A pull request
+    /// already open stays on GitHub as it is, for the owner to merge or close.
+    fn drop_agreements(&mut self, state: &SprintState) -> Result<(), DaemonError> {
+        self.event(&match state.agreements_pr {
+            Some(pr) => json!({"event": "agreements-dropped", "sprint": state.id, "pr": pr}),
+            None => json!({"event": "agreements-dropped", "sprint": state.id}),
+        })?;
+        self.sprint_fact(&SprintFact::AgreementsDropped)
+    }
+
+    /// Writes the review's agreements and knowledge on a branch from the base and opens their pull
+    /// request.
+    fn open_agreements_pr(
+        &mut self,
+        state: &SprintState,
+        review: &SprintReviewOutput,
+    ) -> Result<(), DaemonError> {
         let key = format!("agreements-{}", state.id);
         let base = self.config.repo.base_branch.clone();
         let worktree = crate::worktree::ensure(&self.paths.repo, &self.store, &key, &base)?;
@@ -708,12 +783,20 @@ impl Daemon {
         state: &SprintState,
         stopped: bool,
     ) -> Result<(), DaemonError> {
+        // Before anything is applied, followed, pushed or merged: the changes apply nowhere else
+        // than where they were prepared and checked. A stop on them ends with them.
+        if !state.review_applies(self.config.agreements.in_repository) {
+            if stopped {
+                self.resume_sprint()?;
+            }
+            return self.drop_agreements(state);
+        }
         let Some(pr) = state.agreements_pr else {
             // Opening the pull request failed earlier: try again.
             return if stopped {
                 Ok(())
             } else {
-                self.open_agreements_pr()
+                self.apply_agreements()
             };
         };
         let Some(gh) = self.services.github.clone() else {

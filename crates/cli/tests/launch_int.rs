@@ -498,6 +498,11 @@ fn env_with_skills(skills: &[&str]) -> Env {
 }
 
 fn in_process_daemon(env: &Env) -> ovenspring_daemon::Daemon {
+    daemon_on(env, Arc::new(RecordingChannel::default()))
+}
+
+/// An in-process daemon talking with the owner through `channel`.
+fn daemon_on(env: &Env, channel: Arc<RecordingChannel>) -> ovenspring_daemon::Daemon {
     support::daemon(
         env,
         support::services(
@@ -506,7 +511,7 @@ fn in_process_daemon(env: &Env) -> ovenspring_daemon::Daemon {
                 requiring_test(),
                 Box::new(|_| vec![("test".to_owned(), CheckState::Success)]),
             )),
-            Arc::new(RecordingChannel::default()),
+            channel,
             Arc::new(RecordingTracker::default()),
         ),
     )
@@ -1001,4 +1006,118 @@ fn requirements_item(store: &Store) -> ovenspring_core::item::Item {
         .collect();
     assert_eq!(items.len(), 1, "{items:?}");
     store.read_item(&items[0]).unwrap()
+}
+
+// =============================================================================================
+// GH-148: a resumed work turn reads the working agreements and knowledge from where they are kept
+// =============================================================================================
+//
+// Test skeleton (GH-148). Governing design: `docs/design/agreements-on-this-machine-design.md`
+// (Acceptance Criteria, Kept only on this machine, bullet 2; Test Boundaries, Integration
+// Verification Points, the resumed work turn; Selected Design item 3). PRD:
+// `docs/prd/sprint-management-prd.md` AC-105. The rest of this feature's integration skeletons
+// are in `crates/cli/tests/sprint_int.rs` (GH-148 section).
+//
+/// A work turn resumed after the owner turned keeping the files in the repository off reads the
+/// agreements kept on this machine and is named its own copy of the knowledge, though the session
+/// it continues was prepared with the repository's.
+#[test]
+fn a_work_turn_resumed_after_the_files_move_to_this_machine_reads_them_from_its_own_launch_copy() {
+    let env = Env::new();
+    let here = "- Name the owner's words you rely on.\n";
+    let saved = "# Saved addresses come from the account service\n";
+    let isolated = env.isolated();
+    std::fs::create_dir_all(isolated.join("agreements")).unwrap();
+    std::fs::write(isolated.join("agreements/common.md"), here).unwrap();
+    std::fs::create_dir_all(isolated.join("knowledge/checkout")).unwrap();
+    std::fs::write(
+        isolated.join("knowledge/checkout/saved-addresses.md"),
+        saved,
+    )
+    .unwrap();
+    env.configure("");
+    env.script_agents(&json!({
+        "prepare:requirements@ACME-123": [{"output": {"message": "Which payment service do you use?", "question": true}}],
+        "requirements@ACME-123": [{"hang": true}]
+    }));
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon_on(&env, channel.clone());
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    let question = |d: &ovenspring_daemon::Daemon| {
+        d.decisions().unwrap().into_iter().find(|x| {
+            x.kind == ovenspring_integrations::channel::DecisionKind::Spec
+                && x.status == ovenspring_daemon::owner::DecisionStatus::Pending
+        })
+    };
+    run_until(&mut d, 30, |_| {}, |d| question(d).is_some());
+    let asked = question(&d).unwrap();
+
+    let path = env.repo.join(".ovenspring/config.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!("{text}\n[agreements]\nin_repository = false\n"),
+    )
+    .unwrap();
+    d.tick().unwrap();
+    // Reloaded before the answer that lets the work turn launch.
+    assert!(
+        env.events().iter().any(|e| e["event"] == "config-reloaded"),
+        "{:?}",
+        env.events()
+    );
+    channel.push_event(channel.reply_to(&asked.id, "Stripe.", "U0123456789"));
+    run_until(&mut d, 30, |_| {}, |_| env.records().len() == 2);
+
+    let records = env.records();
+    let prepared = records[0]["prompt"].as_str().unwrap();
+    assert!(
+        prepared.contains("- Knowledge: `.ovenspring/knowledge` in the worktree"),
+        "{prepared}"
+    );
+    let argv: Vec<&str> = records[1]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(
+        argv.windows(2).any(|w| w == ["--resume", "fake-session"]),
+        "{argv:?}"
+    );
+    let turn = records[1]["prompt"].as_str().unwrap();
+    assert!(turn.starts_with("# Your work turn"), "{turn}");
+    assert!(
+        turn.contains(&format!(
+            "What the team learned about its own work, as applied on this machine.\n\n{here}"
+        )),
+        "{turn}"
+    );
+    assert!(turn.contains(
+        "The working agreements and knowledge in force for this turn are above; where they differ from earlier in this session, these govern."
+    ), "{turn}");
+    let knowledge = PathBuf::from(
+        turn.lines()
+            .find_map(|l| l.strip_prefix("- Knowledge: "))
+            .unwrap()
+            .trim_matches('`'),
+    );
+    let launch = records[1]["env"]["OVENSPRING_LAUNCH"].as_str().unwrap();
+    let own = knowledge.parent().unwrap();
+    assert_eq!(own.parent().unwrap(), env.state().join("launches"));
+    assert!(
+        own.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with(&format!("{launch}.")),
+        "{}",
+        knowledge.display()
+    );
+    assert_eq!(
+        std::fs::read_to_string(knowledge.join("checkout/saved-addresses.md")).unwrap(),
+        saved
+    );
+    d.stop_launches();
 }

@@ -155,6 +155,16 @@ impl Store {
         &self.isolated
     }
 
+    /// The approved working agreements while they are kept only on this machine.
+    pub fn agreements(&self) -> PathBuf {
+        self.isolated.join("agreements")
+    }
+
+    /// The approved knowledge while it is kept only on this machine.
+    pub fn knowledge(&self) -> PathBuf {
+        self.isolated.join("knowledge")
+    }
+
     /// Writes `value` as JSON to `<isolated>/<rel>`, atomically.
     pub fn write_isolated(
         &self,

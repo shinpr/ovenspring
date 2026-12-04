@@ -187,7 +187,17 @@ fn start(
     issues: Vec<TrackerIssue>,
     channel: Arc<dyn Channel>,
 ) -> (Daemon, Arc<FakeGitHub>, Arc<RecordingTracker>) {
-    let gh = Arc::new(always_passing(env, requiring_test()));
+    start_with(env, always_passing(env, requiring_test()), issues, channel)
+}
+
+/// `start` with `gh` as GitHub.
+fn start_with(
+    env: &Env,
+    gh: FakeGitHub,
+    issues: Vec<TrackerIssue>,
+    channel: Arc<dyn Channel>,
+) -> (Daemon, Arc<FakeGitHub>, Arc<RecordingTracker>) {
+    let gh = Arc::new(gh);
     let tracker = Arc::new(RecordingTracker::default());
     *tracker.issues.lock().unwrap() = issues;
     let d = daemon(
@@ -1616,4 +1626,690 @@ fn a_start_check_the_daemon_stopped_during_runs_again_on_the_next_start() {
         ),
         "{check:?}"
     );
+}
+
+// =============================================================================================
+// GH-148: the working agreements and knowledge kept only on this machine
+// =============================================================================================
+//
+// Test skeleton (GH-148). Governing design: `docs/design/agreements-on-this-machine-design.md`
+// (Acceptance Criteria; Test Boundaries, Integration Verification Points; Verification Strategy,
+// Early Verification Point and Output Comparison). PRD: `docs/prd/sprint-management-prd.md`
+// AC-105, AC-042, AC-070, AC-041, AC-015; `docs/prd/owner-decisions-in-slack-prd.md` AC-068.
+//
+// Each test below is added, with its imports, setup and assertions, in the earliest task where
+// its boundary runs (design, Technical Dependencies and Implementation Order): test 1 after
+// item 3 (it is the Early Verification Point; if the next launch's copy does not hold what the
+// apply wrote, the work returns to Selected Design item 2 before the switch rule and the UI);
+// tests 2-5 after item 4. Those not yet runnable stay as comments.
+//
+// Harness contract for every test here (design, Test Boundaries, Mock Boundary Decisions):
+// - Real: `.ovenspring/config.toml` read through `Config` (the setting is written there with
+//   `env.configure`, `[agreements]\nin_repository = false\n`, and a switch mid-run is a rewrite
+//   followed by `Daemon::tick`, which reloads it before the halt check, also while paused), the
+//   store and its
+//   isolated directory (`ovenspring_store::isolated_of(&env.state())`, or `Store::agreements()` /
+//   `Store::knowledge()` once they exist), git and `env.origin`, `Daemon::tick`, `events.jsonl`,
+//   `sprint.json` / `sprints/<id>.json`, and the launch directories under `<state>/launches/`.
+// - Substitutes only outside the claimed boundary: GitHub = `FakeGitHub` (its `calls()` show
+//   every open, push-driven check read and merge), the owner = `RecordingChannel` with the
+//   `owner(.., approve)` helper (or the Slack stub only where a test needs Slack's pause command),
+//   the tracker = `RecordingTracker`, agents = the scripted `fake-agent` whose records carry each
+//   launch's prompt (`env.records()`).
+// - Do not write `<isolated>/agreements` or `<isolated>/knowledge` from the test after the sprint
+//   starts, and do not call `apply_agreements` / `poll_agreements_pr` directly: the proof is that
+//   the daemon's close of the sprint wrote them and later launches read them. Seeding a file
+//   before the daemon starts is allowed (test 1, `lead.md`).
+// - "No owner wait" below means all of: `sprint.agreements_pr` and `.agreements_url` are None,
+//   no `agreements-pr` event, no channel reply containing "working agreements and knowledge" with
+//   a `/pull/` address, and `ovenspring_daemon::overview::of_repo(d.store(), &env.repo)` has
+//   `agreements == None` and no `merge-on-github` decision.
+//
+// Existing proof kept, passing unchanged (design, Verification Strategy): the repository-mode
+// tests in this file at `owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agreements_pr_merged`,
+// `the_agreements_reply_asks_the_owner_to_approve_only_when_github_requires_it`,
+// `an_agreements_file_the_review_leaves_empty_is_deleted`,
+// `a_sprint_ending_without_an_agreements_pull_request_reports_no_cleanup_error`,
+// `agreements_and_knowledge_are_read_and_written_in_the_folders_the_owner_set`,
+// `an_agreements_pull_request_that_failed_to_open_is_opened_on_a_later_poll` and
+// `a_failed_check_on_the_agreements_reaches_the_lead_and_the_next_sprint_starts_once_resolved`;
+// `crates/agents/tests/agreements.rs` `agreements_come_from_their_folder_on_the_base_branch_not_the_working_tree`;
+// `crates/cli/tests/base_bring_in_int.rs` 625-790; `crates/cli/tests/merge_gate_int.rs` 284.
+// Together they prove "While the setting is on, ... exactly as today" (design AC, Kept in the
+// repository); no new test repeats it.
+//
+// Companion skeletons for this feature in the same lane: `crates/cli/tests/launch_int.rs`
+// (GH-148 section: a resumed work turn after the switch) and `crates/cli/tests/dashboard_int.rs`
+// (GH-148 note above `what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from_settings`).
+//
+// Proof owned elsewhere (unit tests beside the code, design Test Boundaries; not repeated here
+// beyond the one representative case each test names): `Config` default and a file without the
+// key (config.rs); `Kept::Machine` reading (absent file gives None), the absolute Context lines,
+// the heading wording, and `continuation` per variant (prompt.rs, `crates/agents/tests/agreements.rs`);
+// `AgreementsDropped` from applying-agreements ends the sprint, `review_applies` for each
+// `review_place` and setting, a `sprint.json` without `review_place` loading as `repository`
+// (core sprint.rs); `merge_agreements`, the overview `agreements` link and `session::requests`
+// per `review_place` and setting (overview.rs, session.rs); vocabulary sentences
+// (`vocabulary.test.ts`).
+//
+/// The `- Knowledge:` folder a prompt names.
+fn knowledge_in(prompt: &str) -> std::path::PathBuf {
+    let line = prompt
+        .lines()
+        .find_map(|l| l.strip_prefix("- Knowledge: "))
+        .unwrap();
+    std::path::PathBuf::from(line.trim_matches('`'))
+}
+
+/// The records of the launches whose step is `step`, oldest first.
+fn records_of(env: &Env, step: &str) -> Vec<serde_json::Value> {
+    env.records()
+        .into_iter()
+        .filter(|r| {
+            r["prompt"]
+                .as_str()
+                .is_some_and(|p| p.contains(&format!("# Step: {step}\n")))
+        })
+        .collect()
+}
+
+/// The prompts of the launches whose step is `step`, oldest first.
+fn prompts_of(env: &Env, step: &str) -> Vec<String> {
+    records_of(env, step)
+        .into_iter()
+        .map(|r| r["prompt"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The directory of the first attempt of the launch `record` was made by, from the launch name
+/// the agent was started with.
+fn launch_dir_of(env: &Env, record: &serde_json::Value) -> std::path::PathBuf {
+    let name = record["env"]["OVENSPRING_LAUNCH"].as_str().unwrap();
+    env.state().join("launches").join(format!("{name}.1"))
+}
+
+/// The sprint the last `sprint-begun` followed.
+fn ended_sprint(env: &Env) -> Option<String> {
+    env.events()
+        .into_iter()
+        .rev()
+        .find(|e| e["event"] == "sprint-begun" && e.get("after").is_some())
+        .map(|e| e["after"].as_str().unwrap().to_owned())
+}
+
+/// No agreements branch on origin, and no agreements pull request opened or any pull request
+/// merged.
+fn assert_no_agreements_pull_request(env: &Env, gh: &FakeGitHub) {
+    assert_eq!(
+        git(
+            &env.origin,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/ovenspring/agreements-*"
+            ],
+        ),
+        ""
+    );
+    let calls = gh.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("open_pull ovenspring/agreements-") || c.starts_with("merge ")),
+        "{calls:?}"
+    );
+}
+
+/// What `Env::configure` committed stays as it was, in the checkout and on both branches of
+/// origin, and no knowledge the review wrote reached any of them.
+fn assert_repository_as_configured(env: &Env) {
+    let configured = "# Working agreements\n- Name the precedent a design follows.\n";
+    assert_eq!(
+        std::fs::read_to_string(env.repo.join(".ovenspring/agreements/common.md")).unwrap(),
+        configured
+    );
+    for branch in ["main", "develop"] {
+        assert_eq!(
+            git(
+                &env.origin,
+                &[
+                    "show",
+                    &format!("{branch}:.ovenspring/agreements/common.md")
+                ]
+            ),
+            configured.trim_end(),
+            "{branch}"
+        );
+        assert_eq!(
+            git(
+                &env.origin,
+                &[
+                    "ls-tree",
+                    "-r",
+                    "--name-only",
+                    branch,
+                    ".ovenspring/knowledge/checkout"
+                ]
+            ),
+            "",
+            "{branch}"
+        );
+    }
+    assert!(!env.repo.join(".ovenspring/knowledge/checkout").exists());
+}
+
+/// The owner is shown no agreements pull request to merge: none recorded for `sprint`, no reply
+/// pointing to one, and none waiting in the overview.
+fn assert_no_owner_wait(env: &Env, d: &Daemon, channel: &RecordingChannel, sprint: &str) {
+    let ended: ovenspring_core::sprint::SprintState = d
+        .store()
+        .read_record(&ovenspring_store::Store::sprint_record(sprint))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.agreements_pr, None);
+    assert_eq!(ended.agreements_url, None);
+    assert!(!env.events().iter().any(|e| e["event"] == "agreements-pr"));
+    assert!(!channel.sent().iter().any(|s| matches!(s,
+        Sent::Reply { text, .. } if text.contains("working agreements and knowledge") && text.contains("/pull/"))));
+    assert_no_pull_request_waits(env, d);
+}
+
+/// Neither the overview nor the owner's session shows an agreements pull request waiting on the
+/// owner.
+fn assert_no_pull_request_waits(env: &Env, d: &Daemon) {
+    let overview = ovenspring_daemon::overview::of_repo(d.store(), &env.repo).unwrap();
+    assert_eq!(overview.agreements, None);
+    assert!(
+        !overview
+            .decisions
+            .iter()
+            .any(|w| w.ask == ovenspring_daemon::overview::Ask::MergeOnGithub)
+    );
+    let config = ovenspring_core::config::Config::load(&env.repo).unwrap();
+    let requests = ovenspring_daemon::session::requests(d.store(), &config).unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|w| w.link.as_deref().is_some_and(|l| l.contains("/pull/"))),
+        "{requests:?}"
+    );
+}
+
+/// Closing a sprint while the files are kept only on this machine writes the
+/// review there, reaches neither the repository nor GitHub, and the next launch reads it through
+/// its own copy.
+#[test]
+fn a_sprint_closed_while_kept_only_on_this_machine_applies_its_review_there_and_the_next_launch_reads_it()
+ {
+    let env = Env::new();
+    let seeded = "- Plan the smallest sprint that reaches the purpose.\n";
+    let approved = env.isolated().join("agreements");
+    std::fs::create_dir_all(&approved).unwrap();
+    std::fs::write(approved.join("lead.md"), seeded).unwrap();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    script["sprint-plan"].as_array_mut().unwrap()[1] = json!({"hang": true});
+    let mut learned = review(true);
+    learned["output"]["agreements"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"file": "lead.md", "content": ""}));
+    let saved = "# Saved addresses come from the account service\n";
+    learned["output"]["knowledge"] =
+        json!([{"file": "checkout/saved-addresses.md", "content": saved}]);
+    script.insert("sprint-review".into(), json!([learned]));
+    let (mut d, gh, channel, _) = setup(
+        &env,
+        "[agreements]\nin_repository = false\n",
+        &script,
+        vec![issue("ACME-120", &[])],
+    );
+
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        prompts_of(&env, "sprint-plan").len() == 2
+    });
+
+    let plans = prompts_of(&env, "sprint-plan");
+    assert!(
+        plans[0].contains(&format!(
+            "What the team learned about its own work, as applied on this machine.\n\n{seeded}"
+        )),
+        "{}",
+        plans[0]
+    );
+    // Applied on this machine, deleting the file the review emptied.
+    assert_eq!(
+        std::fs::read_to_string(approved.join("common.md")).unwrap(),
+        review(true)["output"]["agreements"][0]["content"]
+    );
+    let knowledge = env.isolated().join("knowledge");
+    assert_eq!(
+        std::fs::read_to_string(knowledge.join("checkout/saved-addresses.md")).unwrap(),
+        saved
+    );
+    assert!(!approved.join("lead.md").exists());
+    // Nothing reached the repository: what `Env::configure` committed stays as it was.
+    assert_no_agreements_pull_request(&env, &gh);
+    assert_repository_as_configured(&env);
+    let ended = ended_sprint(&env).unwrap();
+    assert_no_owner_wait(&env, &d, &channel, &ended);
+    assert!(
+        env.events()
+            .iter()
+            .any(|e| e["event"] == "agreements-applied" && e["sprint"] == ended.as_str())
+    );
+    // The next sprint's launch reads the review through its own copy, which it holds while it
+    // runs; the ended review's copy went with its launch.
+    assert!(plans[1].contains("- Run migrations in the e2e lane."));
+    assert!(!plans[1].contains(seeded.trim_end()));
+    let own = launch_dir_of(&env, &records_of(&env, "sprint-plan")[1]);
+    assert_eq!(
+        knowledge_in(&plans[1]),
+        own.join("knowledge"),
+        "{}",
+        plans[1]
+    );
+    assert_eq!(
+        std::fs::read_to_string(own.join("knowledge/checkout/saved-addresses.md")).unwrap(),
+        saved
+    );
+    assert_eq!(
+        std::fs::read_to_string(own.join("agreements/common.md")).unwrap(),
+        review(true)["output"]["agreements"][0]["content"]
+    );
+    assert!(!own.join("agreements/lead.md").exists());
+    let review_record = &records_of(&env, "sprint-review")[0];
+    let review_copy = knowledge_in(review_record["prompt"].as_str().unwrap());
+    assert_eq!(
+        review_copy,
+        launch_dir_of(&env, review_record).join("knowledge")
+    );
+    assert!(!review_copy.exists());
+    d.stop_launches();
+}
+
+/// Rewrites the settings file so the files are kept in the repository or only on this machine,
+/// as a save from Settings does; the next pass reloads it.
+fn keep_in_repository(env: &Env, in_repository: bool) {
+    let path = env.repo.join(".ovenspring/config.toml");
+    let only_here = "\n[agreements]\nin_repository = false\n";
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace(only_here, "");
+    let text = if in_repository {
+        text
+    } else {
+        format!("{text}{only_here}")
+    };
+    std::fs::write(path, text).unwrap();
+}
+
+/// The index of the first event `pred` holds for, which a pass made after the daemon reloaded
+/// the settings switched to keep the files in the repository or not, as `in_repository` says.
+fn after_the_switch(env: &Env, in_repository: bool, pred: impl Fn(&Value) -> bool) -> usize {
+    let at = event_index(env, pred).unwrap();
+    let switch = json!({"setting": "agreements.in_repository", "value": in_repository});
+    let reloaded = env
+        .events()
+        .iter()
+        .rposition(|e| {
+            e["event"] == "config-reloaded"
+                && e["changes"].as_array().is_some_and(|c| c.contains(&switch))
+        })
+        .unwrap_or_else(|| panic!("no reload of {switch}: {:?}", env.events()));
+    assert!(reloaded < at, "{:?}", env.events());
+    at
+}
+
+/// Nothing was written where the files are kept on this machine.
+fn assert_nothing_kept_on_this_machine(env: &Env) {
+    for folder in ["agreements", "knowledge"] {
+        let dir = env.isolated().join(folder);
+        assert!(
+            std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_none()),
+            "{}",
+            dir.display()
+        );
+    }
+}
+
+/// The owner pauses the factory with Slack's `!pause`, taken in on the next pass.
+fn pause_from_slack(d: &mut Daemon, channel: &RecordingChannel) {
+    channel.push_event(ChannelEvent::Command {
+        name: "pause".into(),
+        args: String::new(),
+        user: OWNER.into(),
+        at: Some(ovenspring_integrations::channel::MessageRef {
+            channel: "C0123456789".into(),
+            ts: "1.0".into(),
+            permalink: None,
+        }),
+    });
+    d.tick().unwrap();
+    assert!(d.halt_file().exists());
+}
+
+/// Plays the owner who approves every decision but the sprint review.
+fn approve_all_but_the_review(channel: Arc<RecordingChannel>) -> impl FnMut(&Daemon) {
+    let seen = Mutex::new(BTreeSet::new());
+    move |d: &Daemon| {
+        for x in d.decisions().unwrap() {
+            if x.status == DecisionStatus::Pending
+                && x.kind != DecisionKind::Review
+                && seen.lock().unwrap().insert(x.id.clone())
+            {
+                channel.push_event(approve(&x));
+            }
+        }
+    }
+}
+
+/// A review that changes the common agreement and one knowledge file.
+fn learned_review() -> Value {
+    let mut learned = review(true);
+    learned["output"]["knowledge"] = json!([{"file": "checkout/saved-addresses.md",
+        "content": "# Saved addresses come from the account service\n"}]);
+    learned
+}
+
+/// An agreements pull request open, waiting on the owner's merge, when the owner turns keeping the
+/// files in the repository off: it waits on nobody from then on, also while paused, and once the
+/// factory runs the review is dropped and the next sprint proposed, the pull request left as it is.
+#[test]
+fn an_agreements_pull_request_open_when_the_files_move_to_this_machine_is_left_unmerged_and_the_next_sprint_is_proposed()
+ {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    prepare(&env, "[merge]\nby = \"owner\"\n", &script);
+    let fixture = GitHttp::serve(&env.origin);
+    git(&env.repo, &["remote", "set-url", "origin", &fixture.url]);
+    let mut gh = always_passing(&env, requiring_test());
+    fixture.url.clone_into(&mut gh.remote);
+    let channel = Arc::new(RecordingChannel::default());
+    let (mut d, gh, _) = start_with(&env, gh, vec![issue("ACME-120", &[])], channel.clone());
+    run_until(&mut d, 60, owner(channel.clone(), approve), |d| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.agreements_pr.is_some())
+    });
+    let receive_packs = || {
+        fixture
+            .accepted()
+            .iter()
+            .filter(|s| *s == "git-receive-pack")
+            .count()
+    };
+    let sprint = d.sprint().unwrap().unwrap();
+    let pr = sprint.agreements_pr.unwrap();
+    let branch = git(
+        &env.origin,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/ovenspring/agreements-*",
+        ],
+    );
+    let head = git(&env.origin, &["rev-parse", &branch]);
+    let pull_replies = || {
+        channel
+            .sent()
+            .iter()
+            .filter(|s| matches!(s, Sent::Reply { text, .. } if text.contains("/pull/")))
+            .count()
+    };
+    let replied = pull_replies();
+    let opened = |env: &Env| {
+        env.events()
+            .iter()
+            .filter(|e| e["event"] == "agreements-pr")
+            .count()
+    };
+    assert_eq!(opened(&env), 1);
+    pause_from_slack(&mut d, &channel);
+    let before_switch = receive_packs();
+    assert!(before_switch > 0, "{:?}", fixture.accepted());
+
+    keep_in_repository(&env, false);
+    d.tick().unwrap();
+
+    // While paused, before the drop runs, nothing about the pull request waits on the owner.
+    let paused = d.sprint().unwrap().unwrap();
+    assert_eq!(paused.stage, SprintStage::ApplyingAgreements);
+    assert_eq!(paused.agreements_pr, Some(pr));
+    assert_no_pull_request_waits(&env, &d);
+
+    d.resume(None).unwrap();
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| ended_sprint(&env).as_deref() == Some(sprint.id.as_str()),
+    );
+
+    let dropped = after_the_switch(&env, false, |e| e["event"] == "agreements-dropped");
+    assert_eq!(
+        env.events()[dropped]["pr"],
+        pr,
+        "{:?}",
+        env.events()[dropped]
+    );
+    assert_eq!(env.events()[dropped]["sprint"], sprint.id.as_str());
+    let calls = gh.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with(&format!("merge {pr} ")) || c.starts_with("close_pull ")),
+        "{calls:?}"
+    );
+    assert_eq!(git(&env.origin, &["rev-parse", &branch]), head);
+    assert_eq!(receive_packs(), before_switch, "{:?}", fixture.accepted());
+    assert_nothing_kept_on_this_machine(&env);
+    assert_eq!(opened(&env), 1);
+    assert_eq!(pull_replies(), replied);
+    let ended: ovenspring_core::sprint::SprintState = d
+        .store()
+        .read_record(&ovenspring_store::Store::sprint_record(&sprint.id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.agreements_pr, Some(pr));
+    d.stop_launches();
+}
+
+/// A review prepared and checked while the files are kept only on this machine, closed after the
+/// owner turns keeping them in the repository back on, is applied in neither place.
+#[test]
+fn a_review_prepared_on_this_machine_and_closed_after_switching_to_the_repository_is_applied_nowhere()
+ {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    script.insert("sprint-review".into(), json!([learned_review()]));
+    let (mut d, gh, channel, _) = setup(
+        &env,
+        "[agreements]\nin_repository = false\n",
+        &script,
+        vec![issue("ACME-120", &[])],
+    );
+    run_until(
+        &mut d,
+        60,
+        approve_all_but_the_review(channel.clone()),
+        |d| {
+            d.sprint()
+                .unwrap()
+                .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+        },
+    );
+    let sprint = d.sprint().unwrap().unwrap();
+    assert_eq!(
+        sprint.review_place,
+        ovenspring_core::sprint::ReviewPlace::Machine
+    );
+
+    keep_in_repository(&env, true);
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
+    });
+
+    let dropped = after_the_switch(&env, true, |e| e["event"] == "agreements-dropped");
+    assert_eq!(env.events()[dropped]["sprint"], sprint.id.as_str());
+    assert_eq!(env.events()[dropped].get("pr"), None);
+    assert_nothing_kept_on_this_machine(&env);
+    assert_no_agreements_pull_request(&env, &gh);
+    assert_no_owner_wait(&env, &d, &channel, &sprint.id);
+    d.stop_launches();
+}
+
+/// A review launched while the files are kept in the repository whose agreements check read them
+/// on this machine is checked nowhere: switching back before the owner closes the sprint does not
+/// make it apply.
+#[test]
+fn a_review_whose_check_read_the_other_place_is_dropped_even_after_switching_back() {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    let mut waiting = review(true);
+    waiting["wait"] = json!(true);
+    script.insert("sprint-review".into(), json!([waiting]));
+    let (mut d, gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
+    run_until(
+        &mut d,
+        60,
+        approve_all_but_the_review(channel.clone()),
+        |_| !records_of(&env, "sprint-review").is_empty(),
+    );
+    let sprint = d.sprint().unwrap().unwrap();
+    assert_eq!(
+        sprint.review_place,
+        ovenspring_core::sprint::ReviewPlace::Repository
+    );
+
+    // The review runs on, launched in the repository; its check launches on this machine.
+    keep_in_repository(&env, false);
+    d.tick().unwrap();
+    std::fs::write(
+        env.fake_bin
+            .parent()
+            .unwrap()
+            .join("release-none-sprint-review"),
+        "",
+    )
+    .unwrap();
+    run_until(
+        &mut d,
+        60,
+        approve_all_but_the_review(channel.clone()),
+        |d| {
+            d.sprint()
+                .unwrap()
+                .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+        },
+    );
+    let checks = records_of(&env, "agreements-check");
+    assert_eq!(checks.len(), 1);
+    let check_copy = knowledge_in(checks[0]["prompt"].as_str().unwrap());
+    assert_eq!(
+        check_copy,
+        launch_dir_of(&env, &checks[0]).join("knowledge")
+    );
+    assert!(check_copy.starts_with(env.state().join("launches")));
+    let checked: ovenspring_core::sprint::SprintState =
+        d.store().read_record("sprint.json").unwrap().unwrap();
+    assert_eq!(
+        checked.review_place,
+        ovenspring_core::sprint::ReviewPlace::Mixed
+    );
+
+    keep_in_repository(&env, true);
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
+    });
+
+    let dropped = after_the_switch(&env, true, |e| e["event"] == "agreements-dropped");
+    assert_eq!(env.events()[dropped]["sprint"], sprint.id.as_str());
+    assert_no_agreements_pull_request(&env, &gh);
+    assert_nothing_kept_on_this_machine(&env);
+    assert_no_owner_wait(&env, &d, &channel, &sprint.id);
+    d.stop_launches();
+}
+
+/// A sprint stopped on its agreements pull request's failed checks, its recovery waiting on the
+/// owner, is released and ends when the owner turns keeping the files in the repository off: the
+/// recovery is no longer asked, the pull request is not merged, and the next sprint is proposed.
+#[test]
+fn a_sprint_stopped_on_its_agreements_pull_request_is_released_and_ends_when_the_files_move_to_this_machine()
+ {
+    let (env, mut d, gh, _fixture, _channel, _fixed) = agreements_failing_their_check();
+    let stopped = d.sprint().unwrap().unwrap();
+    assert_eq!(
+        stopped.stage,
+        SprintStage::Asking {
+            what: Asked::Recovery
+        }
+    );
+    let pr = stopped.agreements_pr.unwrap();
+    let recovery = d
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.kind == DecisionKind::Recovery && x.issue.is_none())
+        .unwrap();
+    assert!(
+        matches!(
+            recovery.status,
+            DecisionStatus::Unsent | DecisionStatus::Pending
+        ),
+        "{:?}",
+        recovery.status
+    );
+
+    keep_in_repository(&env, false);
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |_| {
+            ended_sprint(&env).as_deref() == Some(stopped.id.as_str())
+                && prompts_of(&env, "sprint-plan").len() == 2
+        },
+    );
+
+    let resumed = after_the_switch(&env, false, |e| {
+        e["event"] == "resumed" && e["sprint"] == stopped.id.as_str()
+    });
+    let dropped = event_index(&env, |e| e["event"] == "agreements-dropped").unwrap();
+    assert!(resumed < dropped, "{:?}", env.events());
+    assert_eq!(env.events()[dropped]["pr"], pr);
+    let decision = d
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == recovery.id)
+        .unwrap();
+    assert_eq!(decision.status, DecisionStatus::Superseded);
+    let store = d.store();
+    assert!(
+        !store
+            .active_items()
+            .unwrap()
+            .iter()
+            .map(|p| store.read_item(p).unwrap())
+            .any(|i| i.front.step == Step::Exception
+                && i.front.sprint.as_deref() == Some(stopped.id.as_str())),
+        "the stop's exception item is archived"
+    );
+    assert!(
+        !gh.calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("merge {pr} "))),
+        "{:?}",
+        gh.calls()
+    );
+    assert_nothing_kept_on_this_machine(&env);
+    d.stop_launches();
 }

@@ -47,8 +47,8 @@ use std::time::{Duration, Instant};
 use ovenspring_agents::assets;
 use ovenspring_agents::backend::{self, CodexUserConfig, Failure, Launch};
 use ovenspring_agents::guard::GuardRules;
-use ovenspring_agents::prompt::{self, PromptContext};
-use ovenspring_core::config::{Cli, Config};
+use ovenspring_agents::prompt::{self, Agreements, Kept, PromptContext};
+use ovenspring_core::config::{Cli, Config, Role};
 use ovenspring_core::item::{Item, Status};
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::Channel;
@@ -132,6 +132,11 @@ impl Default for Timing {
 
 /// How many times a launch that failed on an overloaded provider runs again.
 pub const RETRIES: u32 = 3;
+
+/// The folders in a launch's directory holding its copy of the working agreements and knowledge
+/// kept only on this machine.
+const LAUNCH_AGREEMENTS: &str = "agreements";
+const LAUNCH_KNOWLEDGE: &str = "knowledge";
 
 /// Where the daemon finds what it runs and where it writes.
 #[derive(Clone)]
@@ -562,22 +567,25 @@ impl Daemon {
     fn record_stopped(&self, item: &str, launch: &Launched) -> Result<(), DaemonError> {
         let (_, outcome) = self.read_end(launch);
         let (usage, cost_usd) = spent(&outcome);
-        records::append_launch(
-            &self.store,
-            &records::LaunchLine::End(records::LaunchEnd {
-                at: jiff::Timestamp::now().to_string(),
-                item: item.to_owned(),
-                ended: true,
-                code: None,
-                attempt: launch.attempt,
-                failure: Some("stopped: the factory ended the launch".into()),
-                error_kind: None,
-                session: outcome.session,
-                usage,
-                model: outcome.model,
-                cost_usd,
-            }),
-        )
+        self.record_end(records::LaunchEnd {
+            at: jiff::Timestamp::now().to_string(),
+            item: item.to_owned(),
+            ended: true,
+            code: None,
+            attempt: launch.attempt,
+            failure: Some("stopped: the factory ended the launch".into()),
+            error_kind: None,
+            session: outcome.session,
+            usage,
+            model: outcome.model,
+            cost_usd,
+        })
+    }
+
+    /// Records how a launch ended, however it ended, and removes the copies it read.
+    fn record_end(&self, end: records::LaunchEnd) -> Result<(), DaemonError> {
+        self.remove_launch_copies(&end.item, end.attempt)?;
+        records::append_launch(&self.store, &records::LaunchLine::End(end))
     }
 
     /// One pass: settle finished launches, turn finished items into facts, take in the owner's
@@ -829,13 +837,86 @@ impl Daemon {
 
     /// The directory a launch's files go in, made when missing.
     fn launch_dir(&self, name: &str, attempt: u32) -> Result<PathBuf, DaemonError> {
-        let dir = self
-            .store
-            .root()
-            .join("launches")
-            .join(format!("{name}.{attempt}"));
+        let dir = self.launch_dir_path(name, attempt);
         fs::create_dir_all(&dir).map_err(StoreError::io(&dir))?;
         Ok(dir)
+    }
+
+    fn launch_dir_path(&self, name: &str, attempt: u32) -> PathBuf {
+        self.store
+            .root()
+            .join("launches")
+            .join(format!("{name}.{attempt}"))
+    }
+
+    /// Where the launch in `launch_dir` finds the working agreements and knowledge. Kept only on
+    /// this machine, the approved files sit in the isolated directory, which no launch is given,
+    /// so each launch reads its own copy of them.
+    fn kept<'a>(&'a self, launch_dir: &Path) -> Kept<'a> {
+        if self.config.agreements.in_repository {
+            Kept::Repository {
+                agreements: &self.config.agreements.path,
+                knowledge: &self.config.knowledge.path,
+            }
+        } else {
+            Kept::Machine {
+                approved: self.store.agreements(),
+                agreements: launch_dir.join(LAUNCH_AGREEMENTS),
+                knowledge: launch_dir.join(LAUNCH_KNOWLEDGE),
+            }
+        }
+    }
+
+    /// Readies what a `step` launch in `launch_dir` reads where the files are kept: a sprint
+    /// review or its agreements check records the place it reads, so the review's changes are
+    /// applied only where both read; kept only on this machine, the approved files are copied
+    /// into the launch's own folders, so an edit a launch makes reaches only what it reads itself.
+    /// A folder not there yet gives an empty copy.
+    fn stage_kept(&self, step: Step, launch_dir: &Path) -> Result<(), DaemonError> {
+        if step == Step::SprintReview {
+            self.record_review_place()?;
+        } else if step == Step::AgreementsCheck {
+            self.record_check_place()?;
+        }
+        let Kept::Machine {
+            agreements,
+            knowledge,
+            ..
+        } = self.kept(launch_dir)
+        else {
+            return Ok(());
+        };
+        for (from, to) in [
+            (self.store.agreements(), agreements),
+            (self.store.knowledge(), knowledge),
+        ] {
+            copy_tree(&from, &to).map_err(|e| {
+                DaemonError::Launch(format!(
+                    "copying {} into {}: {e}",
+                    from.display(),
+                    to.display()
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Removes the copies an ended launch read, whichever way it ended; a failure is recorded and
+    /// changes nothing else, since no later launch reads them.
+    fn remove_launch_copies(&self, item: &str, attempt: u32) -> Result<(), DaemonError> {
+        let dir = self.launch_dir_path(item, attempt);
+        for name in [LAUNCH_AGREEMENTS, LAUNCH_KNOWLEDGE] {
+            let path = dir.join(name);
+            match fs::remove_dir_all(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    self.event(&json!({"event": "cleanup-error", "item": item,
+                        "error": format!("deleting {}: {e}", path.display())}))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn launch(&mut self, path: &Path, item: &Item) -> Result<(), DaemonError> {
@@ -858,14 +939,10 @@ impl Daemon {
         let log = launch_dir.with_extension(format!("{attempt}.log"));
 
         // A work turn continues the session that prepared it or asked the owner: the next turn
-        // names its item; everything else the session already holds.
+        // names its item and where the working agreements and knowledge are kept now; everything
+        // else the session already holds.
         let resume = item.front.resume.clone();
-        let prompt_text = match &resume {
-            Some(_) => prompt::continuation(path),
-            None => self.prompt_for(path, item, &cwd)?,
-        };
-
-        let launch = Launch {
+        let mut launch = Launch {
             item_name: name.clone(),
             attempt,
             cli: role.cli,
@@ -889,13 +966,20 @@ impl Daemon {
             opencode_v2: backend::opencode_v2(role.cli, &self.path_with_ovenspring()),
             selected_skills: role.skills.clone(),
             unselected_skills,
-            prompt: prompt_text,
+            prompt: String::new(),
             resume: resume.clone(),
+        };
+        launch.prompt = match &resume {
+            Some(_) => self.continuation_for(path, item, &launch.launch_dir)?,
+            None => self.prompt_for(path, item, &launch)?,
         };
         let spec = backend::command(&launch, &self.codex_user);
         spec.write_files()?;
 
-        let started = self.start_process(path, &spec, &log)?;
+        let started = self
+            .stage_kept(item.front.step, &launch.launch_dir)
+            .and_then(|()| self.start_process(path, &spec, &log))
+            .or_else(|e| self.remove_launch_copies(&name, attempt).and(Err(e)))?;
         let pid = started.id();
         self.watch(name.clone(), started);
 
@@ -956,9 +1040,34 @@ impl Daemon {
         Ok((phase, sprint))
     }
 
-    /// The prompt for `item`, from this version's factory files and the agreements on the base
-    /// branch.
-    fn prompt_for(&self, path: &Path, item: &Item, cwd: &Path) -> Result<String, DaemonError> {
+    /// The working agreements a `role` launch works by, read where `kept` says they are.
+    fn agreements_for(&self, kept: &Kept<'_>, role: Role) -> Result<Agreements, DaemonError> {
+        prompt::read_agreements(&self.paths.repo, &self.config.repo.base_branch, kept, role)
+            .map_err(|e| DaemonError::Launch(e.to_string()))
+    }
+
+    /// The next turn of `item`'s resumed session, naming where the working agreements and
+    /// knowledge are kept now.
+    fn continuation_for(
+        &self,
+        path: &Path,
+        item: &Item,
+        launch_dir: &Path,
+    ) -> Result<String, DaemonError> {
+        let kept = self.kept(launch_dir);
+        let agreements = self.agreements_for(&kept, item.front.to)?;
+        Ok(prompt::continuation(
+            path,
+            &agreements,
+            &kept,
+            item.front.step,
+        ))
+    }
+
+    /// The prompt for `item`, from this version's factory files and the agreements where they are
+    /// kept.
+    fn prompt_for(&self, path: &Path, item: &Item, launch: &Launch) -> Result<String, DaemonError> {
+        let kept = self.kept(&launch.launch_dir);
         let role = self.config.roles.get(item.front.to);
         let goal = Some(self.goal()?)
             .filter(|g| !g.is_empty())
@@ -972,23 +1081,16 @@ impl Daemon {
             step: item.front.step,
             prepare: item.front.prepare,
             item: path,
-            worktree: cwd,
+            worktree: &launch.cwd,
             issue: item.front.issue.as_deref(),
             product_goal: &goal,
             sprint_purpose: purpose.as_deref(),
             now: &now,
-            agreements: prompt::read_agreements(
-                &self.paths.repo,
-                &self.config.repo.base_branch,
-                &self.config.agreements.path,
-                item.front.to,
-            )
-            .map_err(|e| DaemonError::Launch(e.to_string()))?,
+            agreements: self.agreements_for(&kept, item.front.to)?,
             repo_skills: &role.skills,
             append: &role.append,
             person_reviews: &self.config.person_reviews,
-            agreements_folder: &self.config.agreements.path,
-            knowledge: &self.config.knowledge.path,
+            kept: &kept,
         })
         .map_err(|e| DaemonError::Launch(e.to_string()))
     }
@@ -1036,22 +1138,19 @@ impl Daemon {
         });
         let failure = backend::classify(exit.success, &outcome, recorded.as_ref(), &tail);
         let (usage, cost_usd) = spent(&outcome);
-        records::append_launch(
-            &self.store,
-            &records::LaunchLine::End(records::LaunchEnd {
-                at: jiff::Timestamp::now().to_string(),
-                item: exit.item.clone(),
-                ended: true,
-                code: exit.code,
-                attempt: run.launch.attempt,
-                failure: failure.as_ref().map(failure_text),
-                error_kind: recorded.as_ref().map(|r| r.kind.clone()),
-                session: outcome.session.clone(),
-                usage,
-                model: outcome.model.clone(),
-                cost_usd,
-            }),
-        )?;
+        self.record_end(records::LaunchEnd {
+            at: jiff::Timestamp::now().to_string(),
+            item: exit.item.clone(),
+            ended: true,
+            code: exit.code,
+            attempt: run.launch.attempt,
+            failure: failure.as_ref().map(failure_text),
+            error_kind: recorded.as_ref().map(|r| r.kind.clone()),
+            session: outcome.session.clone(),
+            usage,
+            model: outcome.model.clone(),
+            cost_usd,
+        })?;
         if failure.is_none() {
             self.cli_ran(&run)?;
         }
@@ -1249,6 +1348,27 @@ fn spawn(
         stdin.write_all(input.as_bytes())?;
     }
     Ok(child)
+}
+
+/// Copies every file under `from` to the same relative path under `to`, which is made even when
+/// `from` is absent.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    let entries = match fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// The repository's git directory, where commits made in any of its worktrees are stored.

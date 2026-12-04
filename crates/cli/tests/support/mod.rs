@@ -614,6 +614,7 @@ impl Env {
             failed: None,
             failure: None,
             resume: None,
+            review_place: ovenspring_core::sprint::ReviewPlace::Repository,
         };
         ovenspring_store::Store::open(self.state())
             .unwrap()

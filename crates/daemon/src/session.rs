@@ -754,6 +754,17 @@ mod tests {
         need_approval: bool,
         opened: bool,
     ) -> Vec<SessionWait> {
+        applying_agreements_kept(merge_by, need_approval, opened, true)
+    }
+
+    /// The owner's requests while the sprint applies a review prepared in the repository, with
+    /// the files now kept there or not.
+    fn applying_agreements_kept(
+        merge_by: &str,
+        need_approval: bool,
+        opened: bool,
+        in_repository: bool,
+    ) -> Vec<SessionWait> {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path().join("state")).unwrap();
         store
@@ -773,6 +784,7 @@ mod tests {
                     failed: None,
                     failure: None,
                     resume: None,
+                    review_place: ovenspring_core::sprint::ReviewPlace::Repository,
                 },
             )
             .unwrap();
@@ -780,7 +792,7 @@ mod tests {
             "[roles.lead]\ncli = \"codex\"\n[roles.executor]\ncli = \"codex\"\n\
              [roles.reviewer]\ncli = \"codex\"\n[roles.analyzer]\ncli = \"codex\"\n\
              [tracker]\nkind = \"github\"\n[owner]\nways = [\"session\"]\n\
-             [merge]\nby = \"{merge_by}\"\n"
+             [merge]\nby = \"{merge_by}\"\n[agreements]\nin_repository = {in_repository}\n"
         );
         let config = Config::parse(&text, "config.toml").unwrap();
         requests(&store, &config).unwrap()
@@ -819,6 +831,12 @@ mod tests {
                 "merge.by = {merge_by}"
             );
         }
+    }
+
+    #[test]
+    fn the_agreements_pull_request_waits_on_nobody_once_the_files_are_kept_only_on_this_machine() {
+        assert_eq!(applying_agreements_kept("owner", false, true, false), []);
+        assert_eq!(applying_agreements_kept("factory", true, true, false), []);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use std::sync::Arc;
 use ovenspring_core::config::{Cli, Config, MergeBy, Role, TrackerKind};
 use ovenspring_core::flow::{Cause, Stage};
 use ovenspring_core::output::{Review, SprintPlanOutput};
-use ovenspring_core::sprint::{SprintStage, SprintState};
+use ovenspring_core::sprint::{ReviewPlace, SprintStage, SprintState};
 use ovenspring_daemon::issues::IssueRecord;
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_daemon::records;
@@ -250,6 +250,7 @@ fn write_overview_records(store: &Store) {
                 failed: None,
                 failure: None,
                 resume: None,
+                review_place: ReviewPlace::Repository,
             },
         )
         .unwrap();
@@ -458,6 +459,7 @@ fn a_sprint_decision_waiting_on_the_owner_is_titled_by_the_sprints_purpose() {
                 failed: None,
                 failure: None,
                 resume: None,
+                review_place: ReviewPlace::Repository,
             },
         )
         .unwrap();
@@ -500,6 +502,7 @@ fn applying_agreements(store: &Store, need_approval: bool) {
                 failed: None,
                 failure: None,
                 resume: None,
+                review_place: ReviewPlace::Repository,
             },
         )
         .unwrap();
@@ -640,6 +643,7 @@ fn a_sprint_not_yet_running_has_no_sprint_line_whatever_its_proposal_says() {
                     failed: None,
                     failure: None,
                     resume: None,
+                    review_place: ReviewPlace::Repository,
                 },
             )
             .unwrap();
@@ -1240,6 +1244,7 @@ fn ended_sprints_come_back_newest_first_with_their_results() {
                     failed: None,
                     failure: None,
                     resume: None,
+                    review_place: ReviewPlace::Repository,
                 },
             )
             .unwrap();
@@ -1507,7 +1512,7 @@ fn recorded_connection(dash: &Dashboard) -> Option<String> {
 fn general_with_token(token: Option<&str>) -> Value {
     json!({"baseBranch": "main", "mergeBy": "factory", "held": {}, "githubToken": token,
            "personReviews": {}, "agreementsPath": "docs/factory/agreements",
-           "knowledgePath": "docs/knowledge"})
+           "knowledgePath": "docs/knowledge", "agreementsInRepository": true})
 }
 
 #[test]
@@ -1630,7 +1635,7 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
     let general = |reviews: Value, folder: &str| {
         json!({"baseBranch": "main", "mergeBy": "factory", "held": {}, "githubToken": null,
                "personReviews": reviews, "agreementsPath": "docs/factory/agreements/",
-               "knowledgePath": folder})
+               "knowledgePath": folder, "agreementsInRepository": true})
     };
 
     let saved = dash.put(
@@ -1648,6 +1653,7 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
 
     assert_eq!(saved.status, 200, "{}", saved.body);
     let config = Config::load(&env.repo).unwrap();
+    assert!(config.agreements.in_repository);
     assert_eq!(config.agreements.path, "docs/factory/agreements");
     assert_eq!(config.knowledge.path, "docs/knowledge");
     assert_eq!(
@@ -1665,6 +1671,40 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
         wordless.json()["errors"]["person_reviews"].is_string(),
         "{}",
         wordless.body
+    );
+}
+
+#[test]
+fn keeping_the_agreements_and_knowledge_only_on_this_machine_is_saved_from_settings() {
+    let env = Env::new();
+    env.configure("");
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let mut on_this_machine = general_with_token(None);
+    on_this_machine["agreementsInRepository"] = json!(false);
+
+    let kept = dash.put("/api/v1/settings/general", &on_this_machine);
+
+    assert_eq!(kept.status, 200, "{}", kept.body);
+    assert_eq!(
+        kept.json()["config"]["agreements"]["in_repository"],
+        json!(false),
+        "{}",
+        kept.body
+    );
+    let config = Config::load(&env.repo).unwrap();
+    assert!(!config.agreements.in_repository);
+    assert_eq!(config.agreements.path, "docs/factory/agreements");
+    assert_eq!(config.knowledge.path, "docs/knowledge");
+    let text = std::fs::read_to_string(env.repo.join(".ovenspring/config.toml")).unwrap();
+    let agreements = text
+        .split("\n[")
+        .find(|table| table.starts_with("agreements]"))
+        .unwrap_or_else(|| panic!("no [agreements] in {text}"));
+    assert!(
+        agreements
+            .lines()
+            .any(|line| line == "in_repository = false"),
+        "{text}"
     );
 }
 
@@ -1836,6 +1876,7 @@ fn an_unsettled_security_round_is_served_with_the_security_review_as_its_feedbac
                 failed: None,
                 failure: None,
                 resume: None,
+                review_place: ReviewPlace::Repository,
             },
         )
         .unwrap();

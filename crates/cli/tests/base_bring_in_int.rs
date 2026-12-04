@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ovenspring_core::flow::{IssueState, Stage};
-use ovenspring_core::sprint::{SprintStage, SprintState};
+use ovenspring_core::sprint::{ReviewPlace, SprintStage, SprintState};
 use ovenspring_daemon::issues::IssueRecord;
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_integrations::channel::{Button, ChannelEvent, DecisionKind};
@@ -808,6 +808,7 @@ fn applying_agreements(store: &ovenspring_store::Store, with_review: bool) {
         failed: None,
         failure: None,
         resume: None,
+        review_place: ReviewPlace::Repository,
     };
     store.write_record("sprint.json", &sprint).unwrap();
 }

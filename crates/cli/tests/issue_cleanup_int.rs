@@ -471,6 +471,49 @@ fn an_issue_its_requirements_close_leaves_no_checkout_or_app_folder_and_keeps_it
     assert_dropped_and_released(&env, &mut f.d, &tip);
 }
 
+// While the working agreements and knowledge are kept only on this machine, each launch reads its
+// own copy of them; a launch the owner's cancel stops leaves no copy behind.
+#[test]
+fn a_launch_stopped_by_a_cancel_leaves_no_copy_of_the_agreements_and_knowledge() {
+    let env = Env::new();
+    let knowledge = env.isolated().join("knowledge");
+    std::fs::create_dir_all(&knowledge).unwrap();
+    std::fs::write(knowledge.join("payments.md"), "# Retries are idempotent\n").unwrap();
+    let mut script = Map::new();
+    script.insert(
+        "prepare:requirements@ACME-123".into(),
+        json!([{"wait": true, "output": {"message": null, "question": false}}]),
+    );
+    let mut f = factory(&env, "[agreements]\nin_repository = false\n", script);
+    f.d.begin_issue(&support::new_issue("ACME-123", "Retry payments", vec![]))
+        .unwrap();
+    run_until(
+        &mut f.d,
+        60,
+        |_| {},
+        |_| agent_waits(&env, "ACME-123", "requirements"),
+    );
+    let prompt = env.records()[0]["prompt"].as_str().unwrap().to_owned();
+    let copy = PathBuf::from(
+        prompt
+            .lines()
+            .find_map(|l| l.strip_prefix("- Knowledge: "))
+            .unwrap()
+            .trim_matches('`'),
+    );
+    assert!(copy.starts_with(env.state().join("launches")), "{prompt}");
+    assert!(copy.join("payments.md").exists());
+
+    cancel(&f.d, "ACME-123");
+    until_stage(&mut f.d, "ACME-123", &Stage::Dropped);
+
+    assert!(!copy.exists());
+    assert!(
+        knowledge.join("payments.md").exists(),
+        "the approved file stays"
+    );
+}
+
 // Case (c): the lead drops the issue its executor escalated.
 #[test]
 fn an_issue_the_lead_drops_leaves_no_checkout_or_app_folder_and_keeps_its_branch() {

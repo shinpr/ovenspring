@@ -71,6 +71,33 @@ pub struct SprintState {
     pub failure: Option<String>,
     /// The stage the sprint stopped in; it returns there when it resumes.
     pub resume: Option<Box<SprintStage>>,
+    /// Where the review's changes were prepared and checked. A sprint saved before the files
+    /// could be kept elsewhere was reviewed in the repository.
+    #[serde(default)]
+    pub review_place: ReviewPlace,
+}
+
+/// The place the sprint review and its agreements checks read the working agreements and
+/// knowledge from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewPlace {
+    #[default]
+    Repository,
+    Machine,
+    /// An agreements check read the other place than the review: no check of this review holds
+    /// in either place.
+    Mixed,
+}
+
+impl SprintState {
+    /// Whether the review's changes apply where the files are kept now.
+    pub fn review_applies(&self, in_repository: bool) -> bool {
+        matches!(
+            (self.review_place, in_repository),
+            (ReviewPlace::Repository, true) | (ReviewPlace::Machine, false)
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +115,9 @@ pub enum SprintFact {
         findings: bool,
     },
     AgreementsMerged,
+    /// The review's changes were not applied: where the files are kept is not where the review
+    /// was prepared and checked.
+    AgreementsDropped,
     /// A sprint step ended blocked or its process died.
     Stuck {
         step: Step,
@@ -120,6 +150,7 @@ impl SprintFact {
             Self::ReviewDone(..) => "ReviewDone",
             Self::CheckDone { .. } => "CheckDone",
             Self::AgreementsMerged => "AgreementsMerged",
+            Self::AgreementsDropped => "AgreementsDropped",
             Self::Stuck { .. } => "Stuck",
             Self::IssueOpened => "IssueOpened",
             Self::Stopped { .. } => "Stopped",
@@ -160,7 +191,7 @@ pub enum SprintAction {
     /// Put the plan's issues on the board.
     StartIssues,
     PostReview,
-    OpenAgreementsPr,
+    ApplyAgreements,
     /// End this sprint; the next one starts with its own proposal.
     EndSprint,
     /// Put the lead's question about what stopped the sprint to the owner.
@@ -188,6 +219,7 @@ pub fn begin(id: &str) -> (SprintState, Vec<SprintAction>) {
             failed: None,
             failure: None,
             resume: None,
+            review_place: ReviewPlace::Repository,
         },
         vec![SprintAction::File(SprintStep::SprintPlan)],
     )
@@ -251,12 +283,14 @@ pub fn next(state: &SprintState, fact: &SprintFact) -> (SprintState, Vec<SprintA
                 .is_some_and(SprintReviewOutput::changes_what_launches_read)
             {
                 s.stage = S::ApplyingAgreements;
-                vec![A::OpenAgreementsPr]
+                vec![A::ApplyAgreements]
             } else {
                 vec![A::EndSprint]
             }
         }
-        (S::ApplyingAgreements, SprintFact::AgreementsMerged) => vec![A::EndSprint],
+        (S::ApplyingAgreements, SprintFact::AgreementsMerged | SprintFact::AgreementsDropped) => {
+            vec![A::EndSprint]
+        }
         // A sprint step that could not finish goes to the lead, as a stopped operation does; the
         // step runs again when the sprint returns to its stage.
         (
@@ -419,6 +453,7 @@ mod tests {
             failed: None,
             failure: None,
             resume: None,
+            review_place: ReviewPlace::Repository,
         }
     }
 
@@ -431,7 +466,7 @@ mod tests {
                 | SprintAction::PostWaiting
                 | SprintAction::StartIssues
                 | SprintAction::PostReview
-                | SprintAction::OpenAgreementsPr
+                | SprintAction::ApplyAgreements
                 | SprintAction::EndSprint
                 | SprintAction::AskQuestion(_)
                 | SprintAction::RequestRecovery
@@ -492,7 +527,7 @@ mod tests {
             (s.stage.clone(), a),
             (
                 SprintStage::ApplyingAgreements,
-                vec![SprintAction::OpenAgreementsPr]
+                vec![SprintAction::ApplyAgreements]
             )
         );
         assert_eq!(
@@ -503,6 +538,65 @@ mod tests {
         assert_eq!(
             next(&s, &SprintFact::AgreementsMerged).1,
             vec![SprintAction::EndSprint]
+        );
+    }
+
+    #[test]
+    fn a_dropped_review_ends_the_sprint_only_while_applying() {
+        assert_eq!(
+            next(
+                &at(SprintStage::ApplyingAgreements),
+                &SprintFact::AgreementsDropped
+            )
+            .1,
+            vec![SprintAction::EndSprint]
+        );
+        assert_eq!(
+            next(
+                &at(SprintStage::AwaitingReviewApproval),
+                &SprintFact::AgreementsDropped
+            )
+            .1,
+            vec![]
+        );
+        assert_eq!(SprintFact::AgreementsDropped.name(), "AgreementsDropped");
+    }
+
+    #[test]
+    fn a_review_applies_only_where_it_was_prepared_and_checked() {
+        for (place, in_repository, applies) in [
+            (ReviewPlace::Repository, true, true),
+            (ReviewPlace::Repository, false, false),
+            (ReviewPlace::Machine, false, true),
+            (ReviewPlace::Machine, true, false),
+            (ReviewPlace::Mixed, true, false),
+            (ReviewPlace::Mixed, false, false),
+        ] {
+            let s = SprintState {
+                review_place: place,
+                ..at(SprintStage::ApplyingAgreements)
+            };
+            assert_eq!(
+                s.review_applies(in_repository),
+                applies,
+                "{place:?}, in_repository = {in_repository}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sprint_saved_without_its_review_place_was_reviewed_in_the_repository() {
+        let mut json = serde_json::to_value(at(SprintStage::ApplyingAgreements)).unwrap();
+        json.as_object_mut().unwrap().remove("review_place");
+        let s: SprintState = serde_json::from_value(json).unwrap();
+        assert_eq!(s.review_place, ReviewPlace::Repository);
+        let machine = SprintState {
+            review_place: ReviewPlace::Machine,
+            ..at(SprintStage::ApplyingAgreements)
+        };
+        assert_eq!(
+            serde_json::to_value(&machine).unwrap()["review_place"],
+            "machine"
         );
     }
 
