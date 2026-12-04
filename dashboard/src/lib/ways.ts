@@ -25,9 +25,14 @@ export function slackChosen(ways: readonly Way[] | null): boolean {
   return ways?.includes('slack') ?? false
 }
 
+/** Whether the coding agent session is one of the ways chosen; `false` while the ways are unknown. */
+export function sessionChosen(ways: readonly Way[] | null): boolean {
+  return ways?.includes('session') ?? false
+}
+
 function phrase<Both extends 'and' | 'or'>(ways: readonly Way[] | null, both: Both): Phrase<Both> {
   const slack = slackChosen(ways)
-  const session = ways?.includes('session') ?? false
+  const session = sessionChosen(ways)
   if (slack && session) {
     return ` in Slack ${both} in your coding agent session`
   }
@@ -84,7 +89,7 @@ export function decisionStatus(ways: readonly Way[] | null, waiting: Waiting): D
     return { at: 'github', pullRequest: waiting.link }
   }
   const slack = slackChosen(ways)
-  const session = ways?.includes('session') ?? false
+  const session = sessionChosen(ways)
   const delivered = waiting.delivered || waiting.link !== null
   return {
     at: 'ways',

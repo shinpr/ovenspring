@@ -602,6 +602,16 @@ impl Daemon {
     }
 
     fn tick_with_config_reload(&mut self, reload_config: bool) -> Result<(), DaemonError> {
+        let parts = self.pass_parts(reload_config);
+        // After the paused and the running path alike, so the record holds every start and clear
+        // the pass recorded, GitHub's at its end included.
+        let r = self.write_errors_now();
+        let recorded = self.settle_part("recording the errors going on", r);
+        parts.and(recorded)
+    }
+
+    /// The parts of a pass up to the halt check, and while the factory runs, those after it.
+    fn pass_parts(&mut self, reload_config: bool) -> Result<(), DaemonError> {
         self.pass += 1;
         self.errors.github_clear = false;
         while let Ok(exit) = self.exits.1.try_recv() {
@@ -716,12 +726,13 @@ impl Daemon {
         Ok(())
     }
 
-    /// Lets launches start again (`!resume`).
-    pub fn resume(&self) -> Result<(), DaemonError> {
+    /// Lets launches start again. `by` is recorded on the `resumed` line as an owner response
+    /// is (`via` for the owner's session); `None` keeps the line as Slack's `!resume` records it.
+    pub fn resume(&self, by: Option<&owner::By>) -> Result<(), DaemonError> {
         let halt = self.halt_file();
         if halt.exists() {
             fs::remove_file(&halt).map_err(StoreError::io(&halt))?;
-            self.event(&json!({"event": "resumed"}))?;
+            self.event(&owner::with_by(json!({"event": "resumed"}), by))?;
         }
         Ok(())
     }
@@ -1153,19 +1164,20 @@ impl Daemon {
         }
     }
 
-    /// Stops new launches until the owner resumes. `owner` is the Slack user who sent `!pause`,
-    /// recorded so the line can say the owner paused it; `None` when the factory paused itself.
-    /// The reason is masked as error lines are, so the `paused` line of a CLI start carries the
-    /// reason exactly as that start recorded it.
-    pub(crate) fn pause(&mut self, reason: &str, owner: Option<&str>) -> Result<(), DaemonError> {
+    /// Stops new launches until the owner resumes. `by` is the owner who paused it, recorded on
+    /// the line as an owner response is, so the line can say who paused it; `None` when the
+    /// factory paused itself. The reason is masked as error lines are, so the `paused` line of a
+    /// CLI start carries the reason exactly as that start recorded it.
+    pub(crate) fn pause(
+        &mut self,
+        reason: &str,
+        by: Option<&owner::By>,
+    ) -> Result<(), DaemonError> {
         let secrets: Vec<&str> = self.services.secrets.iter().map(String::as_str).collect();
         let reason = &download::mask(reason, &secrets);
         let halt = self.halt_file();
         fs::write(&halt, format!("{reason}\n")).map_err(StoreError::io(&halt))?;
-        let mut line = json!({"event": "paused", "reason": reason});
-        if let (Some(user), Some(fields)) = (owner, line.as_object_mut()) {
-            fields.insert("user".into(), json!(user));
-        }
+        let line = owner::with_by(json!({"event": "paused", "reason": reason}), by);
         let appended = records::append_event(&self.store, &line)?;
         self.errors.state.apply(&appended);
         Ok(())

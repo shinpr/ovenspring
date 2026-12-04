@@ -726,8 +726,9 @@ export const ConnectionsSlackOnly: Story = {
 }
 
 /**
- * Golden state 20, the session only: Slack and Error notices are gone, and Who the factory answers
- * names whoever answers in the session, with nothing to change.
+ * Golden state 20, the session only: Slack is gone; Error notices stays in its place and says what
+ * notices do in the session; Who the factory answers names whoever answers in the session, with
+ * nothing to change.
  */
 export const ConnectionsSessionOnly: Story = {
   args: { section: 'connections', settings: withWays(['session']) },
@@ -737,12 +738,26 @@ export const ConnectionsSessionOnly: Story = {
       'Change GitHub',
       'Change Issue tracker',
       'Change How you talk with the factory',
+      'Change Error notices',
     ])
     await expect(canvas.getByText('Your coding agent session')).toBeVisible()
     await expect(canvas.getByText('Who can answer and approve for you.')).toBeVisible()
     await expect(canvas.getByText(SESSION_ANSWERS)).toBeVisible()
     await expect(canvas.queryByText(/^In Slack:/)).toBeNull()
-    await expect(canvas.queryByText(/^A message in Slack/)).toBeNull()
+    await expect(
+      canvas.getByText('Your coding agent session shows each error while it lasts.')
+    ).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Error notices' }))
+    const group = canvas.getByRole('group', { name: 'Error notices' })
+    await expect(
+      within(group).getByText('Your coding agent session shows each error while it lasts.')
+    ).toBeVisible()
+    await expect(
+      within(group).getByText(
+        'Your coding agent session shows no errors. The Events page still shows every error.'
+      )
+    ).toBeVisible()
+    await expect(canvas.queryByText(/Slack/)).toBeNull()
   },
 }
 
@@ -758,6 +773,23 @@ export const ConnectionsBoth: Story = {
     await expect(canvas.getByText(SESSION_ANSWERS)).toBeVisible()
     await expect(
       canvas.getByText('Only these Slack members can approve, answer and pause in Slack.')
+    ).toBeVisible()
+    await expect(
+      canvas.getByText(
+        'A message in Slack when an error starts and when it clears. Your coding agent session shows each error while it lasts.'
+      )
+    ).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Change Error notices' }))
+    const notices = within(canvas.getByRole('group', { name: 'Error notices' }))
+    await expect(
+      notices.getByText(
+        'One message when an error starts and one when it clears, however often it repeats in between. Your coding agent session shows each error while it lasts.'
+      )
+    ).toBeVisible()
+    await expect(
+      notices.getByText(
+        'No messages about errors. Your coding agent session shows no errors. The Events page still shows every error.'
+      )
     ).toBeVisible()
 
     await userEvent.click(

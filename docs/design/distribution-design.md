@@ -159,7 +159,7 @@ dashboard setup ─▶ .ovenspring/config.toml (repository)
 | `ovenspring start` | owner | Starts the repository's daemon detached from the terminal and opens its dashboard; when it runs already, opens the dashboard. Where no browser can open, prints the address. The daemon records `{pid, url}` in `<isolated>/dashboard.json` and keeps it after it stops; the next daemon serves on that port while it is free, so the owner's address stays the same |
 | `ovenspring stop` | owner | Stops the repository's daemon after its current pass, ending the agents it runs and the issues' apps; their items run again on the next start |
 | `ovenspring mcp` | the owner's Claude Code or Codex, as the owner registered it | Serves the repository of its working directory over stdio MCP to the owner's session, connecting to its running daemon and never starting or stopping it; refuses inside a launch (`docs/design/owner-session-mcp-design.md`) |
-| `ovenspring status-line` | the owner's Claude Code status line, as the owner registered it | Prints one line saying how many requests wait on the owner in that repository (`docs/design/owner-session-mcp-design.md`) |
+| `ovenspring status-line` | the owner's Claude Code status line, as the owner registered it | Prints the owner's status for that repository: the requests that wait on them, a pause with its cause, and the errors going on while error notices are on, in at most two lines (`docs/design/owner-session-mcp-design.md`; `docs/design/session-errors-and-pause-design.md`, Status content) |
 | `ovenspring item set` | agents | Factory core design |
 | `ovenspring app run` | agents | Factory core design |
 | `ovenspring hook` | CLIs | Factory core design |

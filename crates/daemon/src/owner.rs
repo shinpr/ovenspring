@@ -13,7 +13,7 @@ use ovenspring_integrations::channel::{
     NoticeMarker, Origin, Subject,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs::File;
 use std::sync::{Arc, PoisonError};
 
@@ -152,6 +152,20 @@ impl From<By> for ByFields {
         }
     }
 }
+
+/// `line` with who gave an owner's command, stored as [`By`] is in an answer; unchanged for
+/// `None`.
+pub(crate) fn with_by(mut line: Value, by: Option<&By>) -> Value {
+    if let (Some(fields), Some(Ok(Value::Object(who)))) =
+        (line.as_object_mut(), by.map(serde_json::to_value))
+    {
+        fields.extend(who);
+    }
+    line
+}
+
+/// The reason of a pause the owner made without giving one.
+pub(crate) const OWNER_PAUSE: &str = "paused by the owner";
 
 /// What a preview refused when it was asked for says.
 fn cannot_start(key: &str, why: &str) -> String {
@@ -1228,13 +1242,10 @@ impl Daemon {
         }
         let worktree = self.worktree_of(key);
         let config = self.config.app.clone();
-        let mut event = json!({"event": "preview", "issue": key});
-        if let (Some(fields), Ok(serde_json::Value::Object(who))) =
-            (event.as_object_mut(), serde_json::to_value(by))
-        {
-            fields.extend(who);
-        }
-        self.event(&event)?;
+        self.event(&with_by(
+            json!({"event": "preview", "issue": key}),
+            Some(by),
+        ))?;
         let store = self.store.clone();
         let replies = self.preview_replies.0.clone();
         let one_at_a_time = Arc::clone(&self.previews);
@@ -1379,6 +1390,30 @@ impl Daemon {
         .map(drop)
     }
 
+    /// An owner's pause, from Slack or their session: `reason`, or [`OWNER_PAUSE`] when it is
+    /// absent or blank. The owner knows of their own pause, so no M-08 is posted for it.
+    pub(crate) fn pause_for_owner(
+        &mut self,
+        reason: Option<&str>,
+        by: &By,
+    ) -> Result<(), DaemonError> {
+        let reason = reason
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .unwrap_or(OWNER_PAUSE);
+        self.pause(reason, Some(by))?;
+        self.pause_announced = true;
+        Ok(())
+    }
+
+    /// An owner's resume, from Slack or their session, however the factory was paused; a later
+    /// pause the factory makes itself is announced again.
+    pub(crate) fn resume_for_owner(&mut self, by: Option<&By>) -> Result<(), DaemonError> {
+        self.resume(by)?;
+        self.pause_announced = false;
+        Ok(())
+    }
+
     /// `!pause [reason]` and `!resume` from an owner, confirmed in the command's thread; the
     /// channel notice is for the factory pausing itself, so an owner's own change does not post one.
     /// `!dashboard` answers with the dashboard's address, which the owner cannot otherwise find
@@ -1398,16 +1433,12 @@ impl Daemon {
         self.event(&json!({"event": "command", "command": name}))?;
         let answer = match name {
             "pause" => {
-                let reason = if args.is_empty() {
-                    "paused by the owner"
-                } else {
-                    args
-                };
-                self.pause(reason, Some(user))?;
+                self.pause_for_owner(Some(args), &By::Slack(user.to_owned()))?;
                 "Paused. Agents already at work finish their step; nothing new starts until you mention me with `!resume`.".to_owned()
             }
             "resume" => {
-                self.resume()?;
+                // Slack's `resumed` line names no owner, as it always has.
+                self.resume_for_owner(None)?;
                 "Resumed.".to_owned()
             }
             "dashboard" => match &self.paths.dashboard {

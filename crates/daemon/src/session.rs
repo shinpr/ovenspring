@@ -7,8 +7,9 @@ use ovenspring_integrations::channel::{Button, DecisionKind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::errors::ERRORS_NOW;
 use crate::overview::Ask;
-use crate::owner::{By, DecisionRecord, DecisionStatus, PreviewTo, TextAnswer};
+use crate::owner::{By, DecisionRecord, DecisionStatus, OWNER_PAUSE, PreviewTo, TextAnswer};
 use crate::{Daemon, DaemonError, records};
 use ovenspring_store::{Store, StoreError};
 
@@ -21,6 +22,11 @@ const RESULTS: &str = "session/results";
 pub const OFF: &str = "Your coding agent session is not chosen in Settings, under How you talk with the factory; nothing was done.";
 /// What an answer without text says.
 pub const NO_TEXT: &str = "An answer needs its text; nothing was done.";
+/// What a pause from the session says once the daemon has applied it.
+const PAUSED: &str =
+    "Paused. Agents already at work finish their step; nothing new starts until you resume.";
+/// What a resume from the session says once the daemon has applied it.
+const RESUMED: &str = "Resumed.";
 /// What a request file the daemon could not read is answered with.
 const UNREADABLE: &str = "Oven Spring could not read this response; nothing was done.";
 
@@ -168,13 +174,92 @@ pub fn requests(store: &Store, config: &Config) -> Result<Vec<SessionWait>, Daem
     Ok(agreements.into_iter().chain(waits).collect())
 }
 
-/// The status line for `waits` requests waiting on the owner; none when nothing waits.
-pub fn status_line(waits: usize) -> Option<String> {
-    match waits {
-        0 => None,
-        1 => Some("Oven Spring: 1 request waits for you".into()),
-        n => Some(format!("Oven Spring: {n} requests wait for you")),
+/// What the owner's status line shows, each part read on its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusParts {
+    /// The pause's reason while the factory is paused.
+    pub paused: Option<String>,
+    /// The names of the errors going on.
+    pub errors: Vec<String>,
+    /// How many requests wait on the owner.
+    pub waits: usize,
+}
+
+/// The characters of a row both CLIs show: Claude Code shows 96 columns of a 100-column
+/// terminal, and Codex as much before it clips.
+const ROW_CHARS: usize = 96;
+
+/// The status line for `parts`: at most two rows joined by "\n", none when there is nothing to
+/// show. Row 1 holds each part's fixed words before any free text, so a cut loses only the end of
+/// the error names; row 2 holds the pause's reason, unless the owner paused without one.
+pub fn status_line(parts: &StatusParts) -> Option<String> {
+    let mut shown = Vec::new();
+    if parts.paused.is_some() {
+        shown.push("paused (resume it here)".to_owned());
     }
+    match parts.waits {
+        0 => {}
+        1 => shown.push("1 request waits for you".to_owned()),
+        n => shown.push(format!("{n} requests wait for you")),
+    }
+    match parts.errors.as_slice() {
+        [] => {}
+        [name] => shown.push(format!("1 error going on: {name}")),
+        names => shown.push(format!(
+            "{} errors going on: {}",
+            names.len(),
+            names.join(", ")
+        )),
+    }
+    if shown.is_empty() {
+        return None;
+    }
+    let mut rows = vec![row(&format!("Oven Spring: {}", shown.join(" · ")))];
+    if let Some(reason) = parts
+        .paused
+        .as_deref()
+        .filter(|r| !r.trim().is_empty() && r.trim() != OWNER_PAUSE)
+    {
+        rows.push(row(&format!("Paused because {reason}")));
+    }
+    Some(rows.join("\n"))
+}
+
+/// `text` as one row: every control character, line breaks included, a space, each run of
+/// whitespace one space, and past [`ROW_CHARS`] its first characters ending in "…".
+fn row(text: &str) -> String {
+    let line = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.chars().count() <= ROW_CHARS {
+        return line;
+    }
+    line.chars()
+        .take(ROW_CHARS - 1)
+        .chain(std::iter::once('…'))
+        .collect()
+}
+
+/// The owner's status line in this repository, read only once the session may show it. A source
+/// that cannot be read leaves out only its own part. The errors come from the record the daemon
+/// writes each pass, never from `events.jsonl`, so a read takes as long however long the factory
+/// has run, and show only while error notices are on.
+pub fn status(store: &Store, config: &Config) -> Option<String> {
+    status_line(&StatusParts {
+        paused: records::pause_reason(store).ok().flatten(),
+        errors: if config.notices.errors {
+            store
+                .read_record::<Vec<String>>(ERRORS_NOW)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        },
+        waits: requests(store, config).map_or(0, |waits| waits.len()),
+    })
 }
 
 /// A document a decision asks the owner to read, as its Slack message attaches it.
@@ -231,14 +316,25 @@ pub fn approval_question(d: &DecisionRecord) -> String {
     )
 }
 
-/// A response from the session, for the daemon to apply.
+/// A request from the session, for the daemon to apply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionRequest {
-    pub decision: String,
-    pub response: Response,
-    /// The answer's text, for `answer` only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SessionRequest {
+    /// A response to an open decision.
+    Respond {
+        decision: String,
+        response: Response,
+        /// The answer's text, for `answer` only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// Pause the factory, as `!pause` does.
+    Pause {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Resume the factory, as `!resume` does.
+    Resume,
 }
 
 /// What a response came to, as the tool call returns it.
@@ -269,6 +365,14 @@ pub(crate) fn write_result(
 ) -> Result<(), DaemonError> {
     store.write_isolated(&format!("{RESULTS}/{name}.json"), result)?;
     Ok(())
+}
+
+/// A result that took effect.
+fn settled(text: impl Into<String>) -> SessionResult {
+    SessionResult {
+        settled: true,
+        text: text.into(),
+    }
 }
 
 /// A result that changed nothing, saying why.
@@ -321,8 +425,8 @@ impl Daemon {
 
     /// Applies `request`, named `name`, and returns its result; none for a preview, whose start
     /// leaves its own. The setting is read from the configuration file as the request is applied,
-    /// so a request that reaches the daemon after the owner stopped choosing the session
-    /// changes nothing.
+    /// so a request of any kind that reaches the daemon after the owner stopped choosing the
+    /// session changes nothing.
     fn apply_session_request(
         &mut self,
         name: &str,
@@ -333,28 +437,43 @@ impl Daemon {
         if !config.chooses(Way::Session) {
             return Ok(Some(refused(OFF)));
         }
-        let Some(d) = open_decision(&self.store, &request.decision)? else {
+        let (decision, response, text) = match request {
+            SessionRequest::Respond {
+                decision,
+                response,
+                text,
+            } => (decision, *response, text.as_deref()),
+            SessionRequest::Pause { reason } => {
+                self.pause_for_owner(reason.as_deref(), &By::Mcp)?;
+                return Ok(Some(settled(PAUSED)));
+            }
+            SessionRequest::Resume => {
+                self.resume_for_owner(Some(&By::Mcp))?;
+                return Ok(Some(settled(RESUMED)));
+            }
+        };
+        let Some(d) = open_decision(&self.store, decision)? else {
             let text = match records::decisions(&self.store)?
                 .into_iter()
-                .find(|d| d.id == request.decision)
+                .find(|d| d.id == *decision)
             {
                 Some(d) => format!("“{}” was already settled; nothing changed.", d.title),
-                None => not_open(&request.decision),
+                None => not_open(decision),
             };
             return Ok(Some(refused(text)));
         };
-        if !offers(&d, config.app.start.is_some()).contains(&request.response) {
-            return Ok(Some(refused(not_offered(&d, request.response))));
+        if !offers(&d, config.app.start.is_some()).contains(&response) {
+            return Ok(Some(refused(not_offered(&d, response))));
         }
-        let button = match request.response {
+        let button = match response {
             Response::Approve => Button::Approve,
             Response::Hold => Button::Hold,
             Response::Resolved => Button::Resolved,
             Response::Cancel => Button::Cancel,
-            Response::Answer => return self.answer_from_session(d, request.text.as_deref()),
+            Response::Answer => return self.answer_from_session(d, text),
             Response::Preview => {
                 let Some(key) = d.issue.clone() else {
-                    return Ok(Some(refused(not_offered(&d, request.response))));
+                    return Ok(Some(refused(not_offered(&d, response))));
                 };
                 let to = PreviewTo::Session {
                     name: name.to_owned(),
@@ -365,11 +484,8 @@ impl Daemon {
             }
         };
         Ok(Some(match self.press(&d.id, button, &By::Mcp)? {
-            Some(done) => SessionResult {
-                settled: true,
-                text: format!("{done}."),
-            },
-            None => refused(not_offered(&d, request.response)),
+            Some(done) => settled(format!("{done}.")),
+            None => refused(not_offered(&d, response)),
         }))
     }
 
@@ -393,10 +509,7 @@ impl Daemon {
                 message: None,
             },
         )?;
-        Ok(Some(SessionResult {
-            settled: true,
-            text: "Answered.".into(),
-        }))
+        Ok(Some(settled("Answered.")))
     }
 }
 
@@ -525,16 +638,110 @@ mod tests {
         );
     }
 
+    fn line(paused: Option<&str>, errors: &[&str], waits: usize) -> Option<String> {
+        status_line(&StatusParts {
+            paused: paused.map(str::to_owned),
+            errors: errors.iter().map(|e| (*e).to_owned()).collect(),
+            waits,
+        })
+    }
+
     #[test]
     fn the_status_line_counts_the_waits_and_is_blank_without_any() {
-        assert_eq!(status_line(0), None);
+        assert_eq!(line(None, &[], 0), None);
         assert_eq!(
-            status_line(1).as_deref(),
+            line(None, &[], 1).as_deref(),
             Some("Oven Spring: 1 request waits for you")
         );
         assert_eq!(
-            status_line(3).as_deref(),
+            line(None, &[], 3).as_deref(),
             Some("Oven Spring: 3 requests wait for you")
+        );
+    }
+
+    #[test]
+    fn a_pause_comes_first_with_its_reason_on_a_row_of_its_own_unless_the_owner_gave_none() {
+        let cases = [
+            (
+                line(Some("paused by the owner"), &[], 0),
+                "Oven Spring: paused (resume it here)",
+            ),
+            (
+                line(Some("lunch"), &[], 0),
+                "Oven Spring: paused (resume it here)\nPaused because lunch",
+            ),
+            (
+                line(Some("lunch"), &[], 2),
+                "Oven Spring: paused (resume it here) · 2 requests wait for you\nPaused because lunch",
+            ),
+            (
+                line(None, &["can't reach GitHub"], 0),
+                "Oven Spring: 1 error going on: can't reach GitHub",
+            ),
+            (
+                line(
+                    None,
+                    &["can't reach GitHub", "Codex stops with an error"],
+                    0,
+                ),
+                "Oven Spring: 2 errors going on: can't reach GitHub, Codex stops with an error",
+            ),
+            (
+                line(Some("lunch"), &["can't reach GitHub"], 1),
+                "Oven Spring: paused (resume it here) · 1 request waits for you · 1 error going on: can't reach …\nPaused because lunch",
+            ),
+        ];
+        for (shown, expected) in cases {
+            assert_eq!(shown.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_reason_becomes_one_row_and_each_row_is_cut_at_96_characters() {
+        assert_eq!(
+            line(
+                Some("the agent\r\nstopped:\t\u{1b}[31m  usage  limit"),
+                &[],
+                0
+            )
+            .as_deref(),
+            Some(
+                "Oven Spring: paused (resume it here)\nPaused because the agent stopped: [31m usage limit"
+            )
+        );
+        // "Paused because " is 15 characters.
+        let fits = "x".repeat(81);
+        assert_eq!(
+            line(Some(&fits), &[], 0).as_deref(),
+            Some(format!("Oven Spring: paused (resume it here)\nPaused because {fits}").as_str())
+        );
+        let over = "x".repeat(82);
+        assert_eq!(
+            line(Some(&over), &[], 0).as_deref(),
+            Some(
+                format!(
+                    "Oven Spring: paused (resume it here)\nPaused because {}…",
+                    "x".repeat(80)
+                )
+                .as_str()
+            )
+        );
+        let multibyte = format!("{}é日本", "x".repeat(79));
+        assert_eq!(
+            line(Some(&multibyte), &[], 0).as_deref(),
+            Some(
+                format!(
+                    "Oven Spring: paused (resume it here)\nPaused because {}é…",
+                    "x".repeat(79)
+                )
+                .as_str()
+            )
+        );
+        // "Oven Spring: 1 error going on: " is 31 characters.
+        let name = "n".repeat(70);
+        assert_eq!(
+            line(None, &[&name], 0).as_deref(),
+            Some(format!("Oven Spring: 1 error going on: {}…", "n".repeat(64)).as_str())
         );
     }
 

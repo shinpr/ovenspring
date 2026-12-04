@@ -33,6 +33,10 @@ fn start_id(key: ErrorKey, since: &str) -> String {
     format!("{key}@{since}")
 }
 
+/// The names of the errors going on, which the daemon writes each pass for the owner's session
+/// to read without replaying `events.jsonl`.
+pub const ERRORS_NOW: &str = "errors-now.json";
+
 /// What an earlier version kept of the services failing to answer, imported once at start.
 const UNANSWERED: &str = "services-unanswered.json";
 
@@ -75,6 +79,22 @@ impl ErrorKey {
             | ErrorKey::TrackerUnreachable
             | ErrorKey::TrackerRefused
             | ErrorKey::Filter => None,
+        }
+    }
+
+    /// The owner-facing name of the error, as the Slack start notice and the session show it;
+    /// `tracker` names the issue tracker the error concerns.
+    pub fn name(self, tracker: &str) -> String {
+        let stops = |cli: Cli| format!("{} stops with an error", cli.name());
+        match self {
+            ErrorKey::GithubUnreachable => "can't reach GitHub".to_owned(),
+            ErrorKey::TrackerUnreachable => format!("can't reach {tracker}"),
+            ErrorKey::TrackerRefused => format!("{tracker} refuses the connection"),
+            ErrorKey::Filter => "the issue filter fails".to_owned(),
+            ErrorKey::CliClaude => stops(Cli::Claude),
+            ErrorKey::CliCodex => stops(Cli::Codex),
+            ErrorKey::CliOpencode => stops(Cli::Opencode),
+            ErrorKey::CliAgy => stops(Cli::Agy),
         }
     }
 }
@@ -553,6 +573,20 @@ impl Daemon {
         Ok(())
     }
 
+    /// Records the names of the errors going on, in `ErrorKey` order, for the session's status
+    /// line; the last part of a pass, so the record holds every start and clear the pass made.
+    pub(crate) fn write_errors_now(&self) -> Result<(), DaemonError> {
+        let names: Vec<String> = self
+            .errors
+            .state
+            .open
+            .iter()
+            .map(|(key, o)| key.name(o.tracker.unwrap_or(self.config.tracker.kind).name()))
+            .collect();
+        self.store.write_record(ERRORS_NOW, &names)?;
+        Ok(())
+    }
+
     /// Builds the state from `events.jsonl`, then takes in what an earlier version recorded of
     /// the services failing to answer.
     pub(crate) fn recover_errors(&mut self) -> Result<(), DaemonError> {
@@ -771,7 +805,7 @@ impl Daemon {
             .pointer("/failure/cause")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let unreachable = |service: &str, interval: &str| {
+        let unreachable = |interval: &str| {
             let what = match text(line, "operation") {
                 Some(operation) => {
                     let operation = match text(line, "issue") {
@@ -785,17 +819,12 @@ impl Daemon {
                     local_time(&waiting.since)
                 ),
             };
-            (
-                format!("can't reach {service}"),
-                what,
-                format!("The factory tries again{interval}."),
-            )
+            (what, format!("The factory tries again{interval}."))
         };
-        let (name, what, meanwhile) = match waiting.key {
-            ErrorKey::GithubUnreachable => unreachable("GitHub", ""),
-            ErrorKey::TrackerUnreachable => unreachable(tracker, " every minute"),
+        let (what, meanwhile) = match waiting.key {
+            ErrorKey::GithubUnreachable => unreachable(""),
+            ErrorKey::TrackerUnreachable => unreachable(" every minute"),
             ErrorKey::TrackerRefused => (
-                format!("{tracker} refuses the connection"),
                 format!("{tracker} refused the connection ({cause})."),
                 "No new issue or change is read from it until it is fixed.".to_owned(),
             ),
@@ -808,7 +837,6 @@ impl Daemon {
                     .map(|o| format!(" (`{o}`)"))
                     .unwrap_or_default();
                 (
-                    "the issue filter fails".to_owned(),
                     format!("`{command}` {error} on {issue}{output}."),
                     "Issues go on as without a filter until it works.".to_owned(),
                 )
@@ -826,6 +854,7 @@ impl Daemon {
                 );
             }
         };
+        let name = waiting.key.name(tracker);
         let events_link = self
             .paths
             .dashboard
@@ -974,6 +1003,76 @@ mod tests {
             assert_eq!(name.parse::<ErrorKey>(), Ok(key));
         }
         assert!("cli-claude-x".parse::<ErrorKey>().is_err());
+    }
+
+    #[test]
+    fn every_key_has_its_owner_facing_name() {
+        let names = [
+            (ErrorKey::GithubUnreachable, "can't reach GitHub"),
+            (ErrorKey::TrackerUnreachable, "can't reach Linear"),
+            (ErrorKey::TrackerRefused, "Linear refuses the connection"),
+            (ErrorKey::CliClaude, "Claude Code stops with an error"),
+            (ErrorKey::CliCodex, "Codex stops with an error"),
+            (ErrorKey::CliOpencode, "OpenCode stops with an error"),
+            (ErrorKey::CliAgy, "Antigravity stops with an error"),
+            (ErrorKey::Filter, "the issue filter fails"),
+        ];
+        for (key, name) in names {
+            assert_eq!(key.name("Linear"), name);
+        }
+    }
+
+    fn errors_now(daemon: &Daemon) -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(daemon.store.root().join(ERRORS_NOW)).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_errors_going_on_are_recorded_by_name_in_key_order_and_as_none_once_they_clear() {
+        let (_temp, mut daemon) = daemon(true, None);
+        daemon.write_errors_now().unwrap();
+        assert_eq!(errors_now(&daemon), json!([]));
+
+        // Started in the reverse of their key order; the tracker's from its line, else the
+        // configured one (GitHub Issues).
+        let starts = [
+            json!({"failure": {"key": "filter", "since": "2026-12-04T03:00:00Z", "start": true}}),
+            json!({"failure": {"key": "cli-codex", "since": "2026-12-04T03:01:00Z", "start": true}}),
+            json!({"failure": {"key": "tracker-refused", "since": "2026-12-04T03:02:00Z",
+                               "start": true}}),
+            json!({"tracker": "linear",
+                   "failure": {"key": "tracker-unreachable", "since": "2026-12-04T03:03:00Z",
+                               "start": true}}),
+        ];
+        for line in &starts {
+            daemon.errors.state.apply(line);
+        }
+        daemon.write_errors_now().unwrap();
+        assert_eq!(
+            errors_now(&daemon),
+            json!([
+                "can't reach Linear",
+                "GitHub Issues refuses the connection",
+                "Codex stops with an error",
+                "the issue filter fails",
+            ])
+        );
+
+        for (key, since) in [
+            ("filter", "2026-12-04T03:00:00Z"),
+            ("cli-codex", "2026-12-04T03:01:00Z"),
+            ("tracker-refused", "2026-12-04T03:02:00Z"),
+            ("tracker-unreachable", "2026-12-04T03:03:00Z"),
+        ] {
+            daemon
+                .errors
+                .state
+                .apply(&json!({"event": "error-cleared", "failure": {"key": key, "since": since}}));
+        }
+        daemon.write_errors_now().unwrap();
+        assert_eq!(errors_now(&daemon), json!([]));
     }
 
     #[test]

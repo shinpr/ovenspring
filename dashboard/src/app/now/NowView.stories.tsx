@@ -378,17 +378,44 @@ export const WaitingForIssuesWithTheSessionOnly: Story = {
   },
 }
 
-/** Paused without Slack: resuming is Slack's, so no resume line. */
+/** Paused with only the session chosen: resuming is the session's, and nothing names Slack. */
 export const PausedWithTheSessionOnly: Story = {
   args: { overview: { ...paused, ways: ['session'] } },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
-      canvas.getByText(
-        /stopped with an error: .* Nothing new starts while the factory is paused\.$/
-      )
+      canvas.getByText(/stopped with an error: .* Nothing new starts until you resume\.$/)
+    ).toBeVisible()
+    await expect(
+      canvas.getByText('Resume it from your coding agent session once its cause is fixed.')
     ).toBeVisible()
     await expect(canvas.queryByText(/!resume/)).toBeNull()
+  },
+}
+
+/** Paused with only Slack chosen: resuming is Slack's, and the session is not named. */
+export const PausedWithSlackOnly: Story = {
+  args: { overview: { ...paused, ways: ['slack'] } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/^Resume with/)).toHaveTextContent(
+      `Resume with @${paused.mention} !resume in Slack once its cause is fixed.`
+    )
+    await expect(canvas.queryByText(/coding agent session/)).toBeNull()
+  },
+}
+
+/** Paused with both ways chosen: each way's resume line. */
+export const PausedWithBoth: Story = {
+  args: { overview: { ...paused, ways: ['slack', 'session'] } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/^Resume with/)).toHaveTextContent(
+      `Resume with @${paused.mention} !resume in Slack once its cause is fixed.`
+    )
+    await expect(
+      canvas.getByText('Resume it from your coding agent session once its cause is fixed.')
+    ).toBeVisible()
   },
 }
 

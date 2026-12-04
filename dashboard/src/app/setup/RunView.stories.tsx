@@ -153,12 +153,25 @@ export const AgentStoppedWithSlack: Story = {
   },
 }
 
-/** The lead's agent could not run, without Slack: the factory is paused, and nothing names Slack. */
+/** The lead's agent could not run, with only the session chosen: resuming is in the session. */
 export const AgentStoppedWithTheSessionOnly: Story = {
   args: { run: stopped, ways: ['session'] },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('The factory is paused.', { exact: true })).toBeVisible()
+    await expect(canvas.getByText(/When it can run/)).toHaveTextContent(
+      'The factory is paused. When it can run, resume from your coding agent session, and the lead reads the repository again.'
+    )
     await expect(canvas.queryByText(/!resume|Slack/)).toBeNull()
+  },
+}
+
+/** The lead's agent could not run, with both ways chosen: either way resumes it. */
+export const AgentStoppedWithBoth: Story = {
+  args: { run: stopped, ways: ['slack', 'session'] },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/When it can run/)).toHaveTextContent(
+      `The factory is paused. When it can run, resume with @${stopped.mention} !resume in Slack or from your coding agent session, and the lead reads the repository again.`
+    )
   },
 }

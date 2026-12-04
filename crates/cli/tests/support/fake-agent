@@ -11,7 +11,8 @@ issue (a `step@issue` key overrides `step` for that issue), each
 `{"change": {"path", "content"}?, "files": [{"path", "content"}]?, "git": [[args]]?, "output": {...},
 "status"?}` (a change appends to a worktree file; `files` writes files anywhere; `git` runs after
 both, as an agent stages what it wrote), or
-`{"fail": "overloaded" | "fatal"}` to exit as the CLI does on those errors, or `{"crash": true}` to exit
+`{"fail": "overloaded" | "fatal", "message"?}` to exit as the CLI does on those errors (`message`
+replacing the error's text), or `{"crash": true}` to exit
 with an error and record nothing (as a CLI does when it cannot continue a session), recording the error
 in the session where the real CLI keeps it (under `home/` next to its directory; as `agy`, on an
 `AGY_ERROR:` line in its output, exiting 3), or `{"agy_result": "invalid-model" | "unknown-conversation"}`
@@ -134,6 +135,7 @@ if prepare or os.path.exists(script_path):
                            "We're currently experiencing high demand"),
             "fatal": ("rate_limit", "Claude AI usage limit reached"),
         }[run["fail"]]
+        message = run.get("message", message)
         home = os.path.join(root, "home")
         if cli == "codex":
             session = f"fake-{time.time_ns()}"

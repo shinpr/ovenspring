@@ -28,7 +28,7 @@ use crate::daemon_cmd::lock_held;
 /// The status resource Codex's status-line provider reads every second.
 const STATUS_URI: &str = "ui://ovenspring/status";
 
-/// How often a `respond` call looks for its result.
+/// How often a call left for the daemon looks for its result.
 const RESULT_POLL: Duration = Duration::from_millis(200);
 
 /// Both revisions carry `initialize` and the server's elicitation request.
@@ -36,6 +36,7 @@ const PROTOCOL_VERSIONS: &[ProtocolVersion] =
     &[ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2025_11_25];
 
 const NOTHING_APPROVED: &str = "Nothing was approved.";
+const REASON_NOT_TEXT: &str = "`reason` must be text; the factory was not paused.";
 
 /// What an approval the CLI cannot show the form for says: where the owner can approve instead.
 fn no_form(config: &Config) -> &'static str {
@@ -46,8 +47,9 @@ fn no_form(config: &Config) -> &'static str {
     }
 }
 
-/// Prints the line Claude Code's `statusLine` shows: what waits on the owner, or an empty line
-/// whenever there is nothing to show, including when it cannot be read.
+/// Prints the rows Claude Code's `statusLine` shows: whether the factory is paused, what waits on
+/// the owner and the errors going on, or an empty line whenever there is nothing to show,
+/// including when it cannot be read.
 pub fn status_line() -> ExitCode {
     let line = crate::repository_root()
         .ok()
@@ -106,11 +108,10 @@ fn open(repo: &Path) -> Result<(Store, Config), String> {
     Ok((store, config))
 }
 
-/// The status line, or none when nothing waits or nothing may be shown.
+/// The status line, or none when there is nothing to show or nothing may be shown.
 fn status_text(repo: &Path) -> Result<Option<String>, String> {
     let (store, config) = open(repo)?;
-    let waits = session::requests(&store, &config).map_err(|e| e.to_string())?;
-    Ok(session::status_line(waits.len()))
+    Ok(session::status(&store, &config))
 }
 
 struct Server {
@@ -182,7 +183,7 @@ impl Server {
         let form = session::approval_question(&d);
         Ok((
             store,
-            SessionRequest {
+            SessionRequest::Respond {
                 decision: d.id,
                 response,
                 text,
@@ -198,7 +199,13 @@ impl Server {
         peer: &Peer<RoleServer>,
     ) -> Result<String, String> {
         let (store, request, form, no_form) = self.checked(arguments)?;
-        if request.response == Response::Approve {
+        if matches!(
+            request,
+            SessionRequest::Respond {
+                response: Response::Approve,
+                ..
+            }
+        ) {
             if !peer
                 .supported_elicitation_modes()
                 .contains(&ElicitationMode::Form)
@@ -209,16 +216,40 @@ impl Server {
                 return Err(NOTHING_APPROVED.into());
             }
         }
-        let name = session::submit(&store, &request).map_err(|e| e.to_string())?;
-        // The call returns once the daemon has applied the response, however long that takes;
-        // how long the CLI waits for it is the CLI's own setting.
-        loop {
-            match session::take_result(&store, &name) {
-                Ok(Some(result)) if result.settled => return Ok(result.text),
-                Ok(Some(result)) => return Err(result.text),
-                Ok(None) => tokio::time::sleep(RESULT_POLL).await,
-                Err(e) => return Err(e.to_string()),
-            }
+        submitted(&store, &request).await
+    }
+
+    async fn pause(&self, arguments: &JsonObject) -> Result<String, String> {
+        let (store, _) = self.open()?;
+        let reason = match arguments.get("reason") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(reason)) => Some(reason.clone()),
+            Some(_) => return Err(REASON_NOT_TEXT.into()),
+        };
+        submitted(&store, &SessionRequest::Pause { reason }).await
+    }
+
+    async fn resume(&self) -> Result<String, String> {
+        let (store, _) = self.open()?;
+        submitted(&store, &SessionRequest::Resume).await
+    }
+}
+
+/// Leaves `request` for the daemon and returns what it came to once the daemon has applied it,
+/// however long that takes; how long the CLI waits for it is the CLI's own setting.
+async fn submitted(store: &Store, request: &SessionRequest) -> Result<String, String> {
+    let name = session::submit(store, request).map_err(|e| e.to_string())?;
+    wait_for(store, &name).await
+}
+
+/// The result of the request named `name`, once the daemon has left it.
+async fn wait_for(store: &Store, name: &str) -> Result<String, String> {
+    loop {
+        match session::take_result(store, name) {
+            Ok(Some(result)) if result.settled => return Ok(result.text),
+            Ok(Some(result)) => return Err(result.text),
+            Ok(None) => tokio::time::sleep(RESULT_POLL).await,
+            Err(e) => return Err(e.to_string()),
         }
     }
 }
@@ -314,6 +345,19 @@ fn tools() -> Vec<Tool> {
                 "required": ["id", "response"],
             })),
         ),
+        Tool::new(
+            "pause",
+            "Pause the factory, as `!pause` in Slack does: agents already at work finish their step and nothing new starts until you resume. `reason` is optional. Returns once the factory is paused.",
+            object(&json!({
+                "type": "object",
+                "properties": {"reason": {"type": "string"}},
+            })),
+        ),
+        Tool::new(
+            "resume",
+            "Resume the factory, however it was paused. Returns once it has resumed.",
+            object(&json!({"type": "object", "properties": {}})),
+        ),
     ]
 }
 
@@ -359,6 +403,8 @@ impl ServerHandler for Server {
             "waiting" => self.waiting(),
             "read_request" => text_argument(&arguments, "id").and_then(|id| self.read_request(&id)),
             "respond" => self.respond(&arguments, &context.peer).await,
+            "pause" => self.pause(&arguments).await,
+            "resume" => self.resume().await,
             other => {
                 return Err(ErrorData::invalid_params(
                     format!("there is no tool {other}"),

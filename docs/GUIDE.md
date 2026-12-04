@@ -93,7 +93,7 @@ Each copy gets its own `PORT` and data folder (`OVENSPRING_DATA_DIR`), so severa
 
 When the check fails, the page shows where and the last output. Edit the commands and continue to try again.
 
-If the lead's agent fails here, the factory pauses and the page shows the CLI's error. Fix the cause (usually signing in to the CLI), then mention the bot in Slack with `!resume` ([commands](#talking-to-the-lead)), and the lead reads the repository again.
+If the lead's agent fails here, the factory pauses and the page shows the CLI's error. Fix the cause (usually signing in to the CLI), then resume: mention the bot in Slack with `!resume` ([commands](#talking-to-the-lead)), or call `resume` from [your coding agent session](#answering-from-your-coding-agent-session), in the ways you chose. The lead then reads the repository again.
 
 ### Set the goal
 
@@ -142,7 +142,7 @@ Each review keeps a note that the sprint's work read and found true, rewrites on
 
 ### What reaches you
 
-The table names each message as Slack shows it, with its buttons. A decision that waits on you, and a pull request ready for you to merge, reach you in each way you chose: [your coding agent session](#answering-from-your-coding-agent-session) lists them and takes the same answers. Paused, Preparation and Reminder messages come only in Slack.
+The table names each message as Slack shows it, with its buttons. A decision that waits on you, and a pull request ready for you to merge, reach you in each way you chose: [your coding agent session](#answering-from-your-coding-agent-session) lists them and takes the same answers. Paused messages come in Slack, and the status line in your coding agent session shows the pause and its cause. Preparation and Reminder messages come only in Slack.
 
 | Message | When | How you answer |
 |---|---|---|
@@ -155,7 +155,7 @@ The table names each message as Slack shows it, with its buttons. A decision tha
 | Ready to merge | You merge (`merge.by = "owner"`) and a pull request is ready | **Preview**, then merge on GitHub, or reply to talk it over |
 | Recovery | The way forward needs a command the agents may not run | **Approve**, **Resolved**, **Cancel issue**, or reply |
 | Stopped | An issue or the sprint stopped, and the lead could not be started to find the way forward | **Resolved** once it is fixed, or **Cancel issue** |
-| Paused | The factory paused itself | `!resume` |
+| Paused | The factory paused itself | `!resume`, or `resume` in your coding agent session |
 | Preparation | A design step found something you should know or prepare, and the work goes on | Nothing, or reply to ask or correct |
 | Sprint review | Every issue of the sprint has ended | **Close sprint**, or reply |
 | Reminder | Once an hour for items that have waited at least an hour | Follow its links |
@@ -182,8 +182,8 @@ Use the bot's name as your workspace shows it: the name on the factory's message
 
 With your coding agent session chosen under How you talk with the factory (in Connect, or in Settings under Connections), you see and answer what waits on you from your own coding agent session. Register two commands in your CLI's own configuration.
 
-- `ovenspring status-line` shows `Oven Spring: 2 requests wait for you` in the status line.
-- `ovenspring mcp` is an MCP server that lists what waits on you, shows a request in full with its documents, and responds to it as its Slack message does. An approval opens a form, and only a checked **Approve** counts.
+- `ovenspring status-line` shows in the status line what waits on you (`Oven Spring: 2 requests wait for you`), whether the factory is paused (`paused (resume it here)`, with `Paused because <reason>` on a second line unless you paused it without a reason), and, while error notices are on, the errors going on (`1 error going on: can't reach GitHub`). With nothing to show, it is empty.
+- `ovenspring mcp` is an MCP server that lists what waits on you, shows a request in full with its documents, and responds to it as its Slack message does. An approval opens a form, and only a checked **Approve** counts. Its `pause` (with an optional reason) and `resume` tools pause and resume the factory as `!pause` and `!resume` do.
 
 Each registration answers for the repository its command runs in. While Oven Spring is not running there, the status line is empty and the tools say so; neither starts it.
 
@@ -276,7 +276,7 @@ When an issue or the sprint can't go on, the lead handles it, and you hear about
 A step that fails, is blocked, or reaches a round limit you set becomes an **exception**. The lead looks for the cause, then runs the step again, sends the issue back to an earlier step, drops it, or asks you.
 
 - **The provider is overloaded.** The run is retried a few times.
-- **Any other agent CLI failure**, such as a usage limit or an expired sign-in. A failure like this usually repeats on the next run, so the factory pauses itself and says why on Now, and in Slack when you chose it. Fix the cause, then `!resume`.
+- **Any other agent CLI failure**, such as a usage limit or an expired sign-in. A failure like this usually repeats on the next run, so the factory pauses itself and says why on Now, and in each way you chose. Fix the cause, then resume with `!resume` in Slack or `resume` in your coding agent session.
 - **The way forward needs a command agents may not run.** The lead writes a recovery procedure and you decide on it in the ways you chose ([Recovery](#what-reaches-you)).
 - **You act outside the factory.** Merging or closing a pull request yourself, pushing to its branch, or repairing the environment is fine. The factory reads the current state and continues from there.
 - **You want an issue gone.** Cancel it from its page on the dashboard, or with **Cancel issue** on a question, recovery or stop about it, in Slack or your coding agent session. The factory stops its work, closes the pull request but keeps the branch, and records the cancellation on the tracker, with your words when you cancel from the dashboard.

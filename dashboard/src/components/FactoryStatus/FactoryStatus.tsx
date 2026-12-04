@@ -5,7 +5,7 @@ import { settingsPath } from '../../lib/settings.ts'
 import { clock, dayAndClock } from '../../lib/time.ts'
 import { typed } from '../../lib/typed.tsx'
 import { asSentence, TRACKER } from '../../lib/vocabulary.ts'
-import { answer, reach, slackChosen } from '../../lib/ways.ts'
+import { answer, reach, sessionChosen, slackChosen } from '../../lib/ways.ts'
 import { ExternalLink } from '../ExternalLink/ExternalLink.tsx'
 import styles from './FactoryStatus.module.css'
 
@@ -222,31 +222,41 @@ function sentence(reason: string): string {
   return asSentence(reason.charAt(0).toUpperCase() + reason.slice(1))
 }
 
+/** Paused: its cause, and how to resume in each chosen way. */
+function paused(o: Overview, reason: string | null): Said {
+  const slack = slackChosen(o.ways)
+  const session = sessionChosen(o.ways)
+  const once = reason === null ? '.' : ' once its cause is fixed.'
+  return {
+    title: 'Paused',
+    tone: 'halt',
+    lines: (
+      <>
+        <p className={styles['line']}>
+          {reason === null ? '' : `${sentence(reason)} `}
+          {slack || session
+            ? 'Nothing new starts until you resume.'
+            : 'Nothing new starts while the factory is paused.'}
+        </p>
+        {slack && (
+          <p className={styles['line']}>
+            Resume with <kbd>@{o.mention} !resume</kbd> in Slack{once}
+          </p>
+        )}
+        {session && (
+          <p className={styles['line']}>Resume it from your coding agent session{once}</p>
+        )}
+      </>
+    ),
+  }
+}
+
 /** What the factory is doing, as the first state that holds says it. */
 function said(o: Overview): Said {
   const s = o.status
   switch (s.state) {
     case 'paused':
-      return {
-        title: 'Paused',
-        tone: 'halt',
-        lines: (
-          <>
-            <p className={styles['line']}>
-              {s.reason === null ? '' : `${sentence(s.reason)} `}
-              {slackChosen(o.ways)
-                ? 'Nothing new starts until you resume.'
-                : 'Nothing new starts while the factory is paused.'}
-            </p>
-            {slackChosen(o.ways) && (
-              <p className={styles['line']}>
-                Resume with <kbd>@{o.mention} !resume</kbd> in Slack
-                {s.reason === null ? '.' : ' once its cause is fixed.'}
-              </p>
-            )}
-          </>
-        ),
-      }
+      return paused(o, s.reason)
     case 'prerequisites':
       return { title: 'Partly on hold', tone: 'halt', lines: prerequisites(o) }
     case 'unreachable':

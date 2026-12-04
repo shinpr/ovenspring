@@ -84,8 +84,10 @@ test('with only the session chosen, Connect saves no Slack and Set the goal says
 })
 
 // 2. Criteria: design AC Settings item 1 and Dashboard item 3; AC-098, AC-100; UI Spec WaysRow,
-//    S-05 Connections (rows shown only while Slack is chosen).
-test('the owner removes Slack from Settings and the Slack and Error notices rows go', async ({
+//    S-05 Connections (Slack's row shown only while Slack is chosen). Error notices stays for every
+//    choice: `docs/design/session-errors-and-pause-design.md` AC "Error notices in Settings";
+//    AC-078, AC-099, AC-102. Each per-way text is the `SettingsView` stories' proof.
+test("the owner removes Slack from Settings; Slack's row goes and Error notices stays and saves", async ({
   page,
 }) => {
   // Arrange: the settings fixture has Slack chosen.
@@ -112,7 +114,31 @@ test('the owner removes Slack from Settings and the Slack and Error notices rows
       .getByText('Your coding agent session', { exact: true })
   ).toBeVisible()
   await expect(page.getByRole('button', { name: 'Change Slack' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Change Error notices' })).toHaveCount(0)
+  const notices = page.getByRole('button', { name: 'Change Error notices' })
+  await expect(notices).toBeVisible()
+  const rows = await page.getByRole('listitem').allTextContents()
+  const at = (name: string): number => rows.findIndex((row) => row.startsWith(name))
+  expect(at('Error notices')).toBe(at('How you talk with the factory') + 1)
+  expect(at('Who the factory answers')).toBe(at('Error notices') + 1)
+  const noticesRow = page.getByRole('listitem').filter({ has: notices })
+  await expect(noticesRow.getByText('On', { exact: true })).toBeVisible()
+  await expect(noticesRow.getByText('Off', { exact: true })).toHaveCount(0)
+
+  // Act: the session-only owner turns error notices off.
+  await notices.click()
+  await page
+    .getByRole('form', { name: 'Error notices' })
+    .getByRole('radio', { name: 'Off' })
+    .check()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+
+  // Assert
+  await expect(notices).toBeFocused()
+  expect(sent.filter((r) => r.method === 'PUT').map((r) => [r.path, r.body])).toEqual([
+    ['/settings/ways', { ways: ['session'], slack: null }],
+    ['/settings/notices', { errors: false }],
+  ])
+  await expect(noticesRow.getByText('Off', { exact: true })).toBeVisible()
 })
 
 // 3. Criteria: design AC Settings item 3; AC-012, AC-060, AC-098; UI Spec WaysRow "Refused by the

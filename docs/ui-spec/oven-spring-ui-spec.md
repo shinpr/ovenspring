@@ -122,7 +122,7 @@ The Slack surface has no prototype; its messages are specified in Slack Messages
 | S-08 | S-03 at the sprint | "Sprint" in an event line | The event concerns a sprint and no issue; S-03 scrolls to that sprint |
 | S-08 | S-05 Connections | "Turn them on in Settings" (Errors now), a link in an error's what-to-do line | Slack is chosen and notices are off; the error's fix is a setting |
 | S-08 | Tracker | "Linear issue ↗" / "GitHub issue ↗" / "Tracker issue ↗" on a drop line | The drop recorded a URL |
-| S-05 Connections | S-08 | "Events" in the Error notices row's summary | Slack is chosen and notices are off |
+| S-05 Connections | S-08 | "Events" in the Error notices row's summary | Error notices are off |
 | Slack M-13 | S-08 | "See it on Events" | - |
 
 ## Vocabulary (glance layer)
@@ -253,7 +253,7 @@ With Slack chosen alone, every line reads as it does today.
 | State | Trigger | Title | Lines | Evidence |
 |-------|---------|-------|-------|----------|
 | Lost contact | The dashboard's poll fails | The dashboard lost contact with the factory | Last contact <clock>. Everything below is as it was then. If the factory stopped, run `ovenspring start` in a terminal in this repository's folder. It opens a new dashboard tab | AC-043 |
-| Paused | `HALT` exists | Paused | The cause and "Nothing new starts until you resume."; then "Resume with `@<bot name> !resume` in Slack" (after fixing the cause when there is one), the bot's name as Slack shows it (the app manifest's name until Slack has said it). Without Slack chosen: the cause and "Nothing new starts while the factory is paused.", with no resume line | AC-034, AC-037, AC-043 |
+| Paused | `HALT` exists | Paused | The cause and "Nothing new starts until you resume."; then a resume line for each chosen way, ending "once its cause is fixed." when there is a cause and "." when there is none: while Slack is chosen, "Resume with `@<bot name> !resume` in Slack", the bot's name as Slack shows it (the app manifest's name until Slack has said it); while the session is chosen, "Resume it from your coding agent session". With no way known: the cause and "Nothing new starts while the factory is paused.", with no resume line | AC-034, AC-037, AC-043 |
 | Prerequisites missing | One or more | Partly on hold | "Steps that need these wait; everything else goes on." then one item per prerequisite: what (bold), how to fix and where (muted), a link to the setting that fixes it. Slack is a prerequisite only while it is chosen, so with only the session chosen this state never names Slack | AC-060, AC-099 |
 | Service out of reach | GitHub, the tracker, or Slack while it is chosen, failing to answer | Can't reach <service> | Since <clock>; the factory tries again every 30 seconds; what waits; nothing to do unless it lasts | AC-062 |
 | Settings not applied | `.ovenspring/config.toml` cannot be used while the factory runs | Settings not applied | The key and the reason; the factory goes on with the settings it last read without an error; change it in Settings or fix the file | AC-010 to AC-012 |
@@ -384,7 +384,7 @@ Group heading "Errors now". It lists every error that has started and not cleare
 |-------|---------|---------|------------------------|----------|
 | Errors going on | One or more errors have not cleared | One item each: the error's name (`color-fail`, weight 600), then muted "since <time>, first on <KEY>. <n> times, last at <time>." ("first on <KEY>" only when the first failure concerned an issue; "<n> times, last at <time>." only when n > 1); under it, the error's what-to-do line (small) | The key → S-02 when the factory has a record of the issue (plain text otherwise, as in EventLine); a Settings link → S-05 Connections | AC-077; events prototype `OPEN` |
 | Nothing wrong | No error is open | "Nothing is wrong now." | - | events prototype |
-| Notices off | Slack is chosen and error notices are off (without Slack, error notices reach no one and the Error notices row is not shown, so the note is not shown either) | Above the items or the empty line: "Error notices are off, so Slack tells you nothing about these." and "Turn them on in Settings" (→ S-05 Connections) | Link | AC-078, AC-099; events prototype situation "Error notices turned off" |
+| Notices off | Slack is chosen and error notices are off (the note speaks of Slack's messages, so it is not shown without Slack; the session's status line then shows no errors, and the Error notices row in Connections turns them back on) | Above the items or the empty line: "Error notices are off, so Slack tells you nothing about these." and "Turn them on in Settings" (→ S-05 Connections) | Link | AC-078, AC-099; events prototype situation "Error notices turned off" |
 | Unknown | The events cannot be read | "Not known while the events cannot be read." | - | events prototype |
 
 ### Component: EventFilters
@@ -452,7 +452,7 @@ Label (bold) with one line of what it changes (muted) · the whole current value
 
 | Section | Rows |
 |---------|------|
-| Connections | GitHub (repository, acting account, "Connected when last saved"); Issue tracker (Linear team or GitHub Issues; Filter command, empty for no filter, summarized as "Issues filtered by <command>" or "No filter command"; Sub-issue depth, a whole number, 1 until set, hinted "1 takes each top issue as one piece of work. A larger number takes the sub-issues your team split it into, down to that level; anything split deeper is taken at that level. 1 or more.", summarized as "Top issues only; their sub-issues are left alone" at 1 or "Sub-issues taken down to level <N>" above it; a value that is not a whole number from 1 to 4294967295 is refused under the field with "Enter a whole number from 1 to 4294967295.", and 0 with "Enter 1 or more."); How you talk with the factory (WaysRow); Slack (channel, tokens set; what-line "Where decisions reach you in Slack, and where you talk with the lead."), Error notices (ErrorNoticesRow), both shown only while Slack is chosen; Who the factory answers (OwnersRow). In that order (talk-with-the-factory prototype `connections()`). A saved token or key shows as "Saved, ending in" its last four characters, with Replace; its field opens only on Replace, with "Keep the saved one" to go back. A saved GitHub token is replaced, not removed |
+| Connections | GitHub (repository, acting account, "Connected when last saved"); Issue tracker (Linear team or GitHub Issues; Filter command, empty for no filter, summarized as "Issues filtered by <command>" or "No filter command"; Sub-issue depth, a whole number, 1 until set, hinted "1 takes each top issue as one piece of work. A larger number takes the sub-issues your team split it into, down to that level; anything split deeper is taken at that level. 1 or more.", summarized as "Top issues only; their sub-issues are left alone" at 1 or "Sub-issues taken down to level <N>" above it; a value that is not a whole number from 1 to 4294967295 is refused under the field with "Enter a whole number from 1 to 4294967295.", and 0 with "Enter 1 or more."); How you talk with the factory (WaysRow); Slack (channel, tokens set; what-line "Where decisions reach you in Slack, and where you talk with the lead."), shown only while Slack is chosen; Error notices (ErrorNoticesRow), shown for every choice; Who the factory answers (OwnersRow). In that order (talk-with-the-factory prototype `connections()`). A saved token or key shows as "Saved, ending in" its last four characters, with Replace; its field opens only on Replace, with "Keep the saved one" to go back. A saved GitHub token is replaced, not removed |
 | Agents | Roles (RoleBlock per role); Permission mode (Auto default, Bypass with its warning); MCP servers agents may use (where each is defined; a server that reaches GitHub, the tracker or Slack warns); Working agreements folder and Knowledge folder (each a folder in the repository git tracks, `.ovenspring/agreements` and `.ovenspring/knowledge` by default; AC-070) |
 | Merging | Base branch; Who merges (the hint of "You": "The factory tells you when a pull request is ready.", in the form and in the closed row, since it reaches the owner in each chosen way, AC-027); Always held for you (fixed, no Change; what-line "Whatever you set below, these wait for your approval before the factory merges.", AC-029); Changes a person reviews (PersonReviewsRow; AC-069); Review bots; Also held when a pull request changes these files (one row per category: Schema changes, External connections, Infrastructure, CI changes, External contracts), last, so its heading groups only its rows |
 | Safety and limits | Denied commands (the always-denied list shown above the owner's); Issues at once; Round limits (review rounds, CI fixes; "no limit"); Escalation (the number, or "off"; its line under the name: "The lead asks you when the same work is sent back this many times."; the field's hint: "1 or more. Empty to turn it off."; AC-083) |
@@ -461,12 +461,15 @@ Label (bold) with one line of what it changes (muted) · the whole current value
 
 ### Component: ErrorNoticesRow
 
-A SettingRow in Connections, after Slack and before Who the factory answers, shown only while Slack is chosen, since its notices go to Slack only (AC-077, AC-099). Its saved value stays when Slack is removed and applies again when Slack is added back. Label "Error notices", what-line "A message in Slack when an error starts and when it clears." Change opens a RadioGroup with its legend "Error notices" visible:
+A SettingRow in Connections, after Slack's place and before Who the factory answers, shown for every choice of ways, since the setting governs both Slack's notices and the errors the coding agent session shows (AC-078, AC-099, AC-102). Its saved value is kept whichever ways are chosen. Label "Error notices". Change opens a RadioGroup with its legend "Error notices" visible. Each text names what notices do in each chosen way, Slack's sentence first; with both chosen, the Slack sentence, a space, then the session sentence:
 
-- **On** (default): "One message when an error starts and one when it clears, however often it repeats in between."
-- **Off**: "No messages about errors. The Events page still shows every error."
+| Text | Slack chosen | Session chosen |
+|------|--------------|----------------|
+| what-line | "A message in Slack when an error starts and when it clears." | "Your coding agent session shows each error while it lasts." |
+| **On** (default) hint | "One message when an error starts and one when it clears, however often it repeats in between." | "Your coding agent session shows each error while it lasts." |
+| **Off** hint | "No messages about errors." | "Your coding agent session shows no errors." |
 
-These two texts are the owner's own words (`sources/answers/GH-9-prototype-14.md`) and are used as written. The buttons are Save and Cancel, with "Applies at once." Saving checks no connection, so the owner can turn notices off while Slack itself fails.
+The Off hint then ends with " The Events page still shows every error." With only Slack chosen the texts are the owner's own words (`sources/answers/GH-9-prototype-14.md`), used as written. The buttons are Save and Cancel, with "Applies at once." Saving checks no connection, so the owner can turn notices off while Slack itself fails.
 
 | State | Trigger | Display | Interaction / Recovery | Evidence |
 |-------|---------|---------|------------------------|----------|
@@ -526,7 +529,8 @@ Saving a changed choice is recorded as an event: "Settings changed: How you talk
 
 The Connections rows that follow the choice:
 
-- **Slack** and **Error notices** show only while Slack is chosen. Their editors are unchanged.
+- **Slack** shows only while Slack is chosen. Its editor is unchanged.
+- **Error notices** shows for every choice; its texts follow the chosen ways (see ErrorNoticesRow).
 - **Who the factory answers**: see OwnersRow.
 
 ### Component: OwnersRow
@@ -636,7 +640,7 @@ A block is checked by connecting with its values (debounced while typing, at onc
 | Started | The check answered | "It runs with these commands" chosen, with ✓ "Started on port <n> and answered after <duration>", the three commands editable; "There is nothing to run" | Continue saves them; an edit is checked again by starting it, the button reading "Checking…" | AC-066 |
 | Did not start | The check failed, or the lead could not tell how it starts | "It runs with these commands" chosen, with ✗, where it failed and the last output (or the lead's reading); the commands editable (empty when the lead found none) | Continue starts it again with the commands as they stand | AC-066 |
 | Nothing to run | The lead found nothing to run | "There is nothing to run" chosen, with the lead's reading quoted and what it means (tests only, no preview); "It runs with these commands" to enter them | Continue records it | AC-066 |
-| The lead's agent stopped | Its launch failed | "The lead's agent stopped with an error." and the agent's own error as it wrote it; the factory is paused; while Slack is chosen, resume with `@<bot name> !resume` in Slack, and the lead reads the repository again. Without Slack: "The factory is paused." alone | Slack, while chosen | AC-034, AC-037, AC-060 |
+| The lead's agent stopped | Its launch failed | "The lead's agent stopped with an error." and the agent's own error as it wrote it; the factory is paused; when it can run, resume with `@<bot name> !resume` in Slack (while Slack is chosen) or from your coding agent session (while the session is chosen), and the lead reads the repository again. With no way known: "The factory is paused." alone | Each chosen way | AC-034, AC-037, AC-060 |
 
 **Set the goal.** What the goal is for and what Start does: "The goal says where the product is heading. When you start, the lead proposes the first sprint toward it, and the proposal reaches you `<reach>`. Nothing is worked on until you approve it." (`<reach>` as in FactoryStatus, from the ways saved at Connect; prototype `goal()`); Goal (textarea, with an example); Start, which saves it and opens Now. An empty goal shows "Enter the goal."
 

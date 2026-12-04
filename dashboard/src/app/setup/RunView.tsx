@@ -9,7 +9,7 @@ import {
   runRequest,
 } from '../../components/RunChoice/RunChoice.tsx'
 import { seconds } from '../../lib/time.ts'
-import { slackChosen } from '../../lib/ways.ts'
+import { sessionChosen, slackChosen } from '../../lib/ways.ts'
 import styles from './Setup.module.css'
 
 interface Props {
@@ -41,7 +41,7 @@ function Body({ run, ways, onSave }: Props) {
     return <Decide key={JSON.stringify(run.found)} run={run} found={run.found} onSave={onSave} />
   }
   if (run.found === null && run.stopped !== null) {
-    return <Stopped reason={run.stopped} mention={slackChosen(ways) ? run.mention : null} />
+    return <Stopped reason={run.stopped} mention={run.mention} ways={ways} />
   }
   return <Finding run={run} />
 }
@@ -120,10 +120,20 @@ function Finding({ run }: { run: SetupRun }) {
 }
 
 /**
- * The lead's agent failed to run: its own error, and how the factory goes on. Resuming is Slack's,
- * so the line says how only while Slack is chosen (`mention` given).
+ * The lead's agent failed to run: its own error, and how the factory goes on. The factory resumes
+ * in each chosen way, so the line names each of them.
  */
-function Stopped({ reason, mention }: { reason: string; mention: string | null }) {
+function Stopped({
+  reason,
+  mention,
+  ways,
+}: {
+  reason: string
+  mention: string
+  ways: readonly Way[] | null
+}) {
+  const slack = slackChosen(ways)
+  const session = sessionChosen(ways)
   return (
     <div role="status">
       <p className={styles['text']}>
@@ -135,13 +145,20 @@ function Stopped({ reason, mention }: { reason: string; mention: string | null }
       </p>
       <pre className={styles['out']}>{reason}</pre>
       <p className={styles['small']}>
-        {mention === null ? (
-          'The factory is paused.'
-        ) : (
+        {slack || session ? (
           <>
-            The factory is paused. When it can run, resume with <kbd>@{mention} !resume</kbd> in
-            Slack, and the lead reads the repository again.
+            The factory is paused. When it can run, resume
+            {slack && (
+              <>
+                {' '}
+                with <kbd>@{mention} !resume</kbd> in Slack
+              </>
+            )}
+            {slack && session && ' or'}
+            {session && ' from your coding agent session'}, and the lead reads the repository again.
           </>
+        ) : (
+          'The factory is paused.'
         )}
       </p>
     </div>
