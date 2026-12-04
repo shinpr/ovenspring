@@ -5,13 +5,24 @@ import { EditingProvider } from '../../components/SettingRow/SettingRow.tsx'
 import { SETTINGS_SECTIONS, type SettingsPage } from '../../lib/settings.ts'
 import appStyles from '../App.module.css'
 import styles from './Settings.module.css'
-import { Agents, Connections, Merging, Product, Safety, type Save } from './sections.tsx'
+import {
+  Agents,
+  Connections,
+  Merging,
+  Product,
+  Safety,
+  type Save,
+  type SlackApp,
+} from './sections.tsx'
 
 interface Props {
   section: SettingsPage
   settings: Settings
   skills: Skills
   save: Save
+  /** The version that runs; undefined while it is unknown. */
+  version: string | undefined
+  slackApp: SlackApp
 }
 
 const ROWS = {
@@ -29,14 +40,15 @@ const INTRO: Partial<Record<SettingsPage, ReactNode>> = {
     "GitHub's required checks and approvals still apply. These settings add what only you approve.",
   product: (
     <>
-      Each issue runs its own copy of the product, for agents to check their changes and for Slack's
-      Preview button. Each copy gets its own port (<code>$PORT</code>) and data folder.
+      Each issue runs its own copy of the product, for agents to check their changes and for the
+      preview you can start before approving a merge. Each copy gets its own port (
+      <code>$PORT</code>) and data folder.
     </>
   ),
 }
 
 /** The settings by what the owner comes to change, one section at a time. */
-export function SettingsView({ section, settings, skills, save }: Props) {
+export function SettingsView({ section, settings, skills, save, version, slackApp }: Props) {
   const [editing, setEditing] = useState<string | undefined>()
   const [discarded, setDiscarded] = useState<string | undefined>()
   const shown = useRef(section)
@@ -98,7 +110,13 @@ export function SettingsView({ section, settings, skills, save }: Props) {
                   },
                 }}
               >
-                <Rows settings={settings} skills={skills} save={save} />
+                <Rows
+                  settings={settings}
+                  skills={skills}
+                  save={save}
+                  version={version}
+                  slackApp={slackApp}
+                />
               </EditingProvider>
             </ul>
           </section>

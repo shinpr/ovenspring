@@ -1,7 +1,7 @@
 // The rows of each Settings section. Every row saves the configuration section it belongs to,
 // built from the settings as saved with this row's change.
 
-import { Fragment, useState } from 'react'
+import { Fragment, type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
 import type { SettingsBodies } from '../../api/client.ts'
 import type {
@@ -13,6 +13,9 @@ import type {
   Settings,
   SettingsSection,
   Skills,
+  SlackConfig,
+  Way,
+  WaysSection,
 } from '../../api/types.gen.ts'
 import { AgentsSettings } from '../../components/AgentsSettings/AgentsSettings.tsx'
 import { RadioGroup } from '../../components/Choices/Choices.tsx'
@@ -25,6 +28,19 @@ import {
   runRequest,
 } from '../../components/RunChoice/RunChoice.tsx'
 import { type Reasons, SettingRow } from '../../components/SettingRow/SettingRow.tsx'
+import { NONE_CHOSEN, WaysChoice } from '../../components/WaysChoice/WaysChoice.tsx'
+import {
+  type CheckSetup,
+  NO_SLACK,
+  ResultLine,
+  SLACK_NEEDED,
+  type SlackField,
+  SlackPart,
+  type SlackValues,
+  slackCheck,
+  slackOf,
+  useChecks,
+} from '../setup/SlackPart.tsx'
 import { LinesSetting } from './LinesSetting.tsx'
 import { PersonReviewsRow } from './PersonReviewsRow.tsx'
 import { SecretSetting } from './SecretSetting.tsx'
@@ -35,10 +51,20 @@ export type Save = <S extends SettingsSection>(
   body: SettingsBodies[S]
 ) => Promise<Reasons>
 
+/** What adding Slack with no saved connection asks for, as Setup's Connect does. */
+export interface SlackApp {
+  /** The Slack app manifest, as the owner pastes it. */
+  manifest: string
+  check: CheckSetup
+}
+
 export interface SectionProps {
   settings: Settings
   skills: Skills
   save: Save
+  /** The version that runs, for the guide's link; undefined while it is unknown. */
+  version: string | undefined
+  slackApp: SlackApp
 }
 
 /** The `general` section as saved, with `change` applied. */
@@ -252,9 +278,111 @@ function TrackerRow({ settings, save }: SectionProps) {
   )
 }
 
-function SlackRow({ settings, save }: SectionProps) {
-  const saved = settings.config.slack
-  const [channel, setChannel] = useState(saved.channel)
+/** Slack's details, while Slack is chosen. */
+function chosenSlack(config: Config): SlackConfig | undefined {
+  return config.owner.ways.includes('slack') ? (config.slack ?? undefined) : undefined
+}
+
+interface SlackFieldsProps {
+  settings: Settings
+  channel: string
+  onChannel: (value: string) => void
+  bot: string
+  onBot: (value: string) => void
+  app: string
+  onApp: (value: string) => void
+  reasons: Reasons
+}
+
+/** Slack's channel and tokens, as the Slack row edits them; a saved token is replaced on request. */
+function SlackFields({
+  settings,
+  channel,
+  onChannel,
+  bot,
+  onBot,
+  app,
+  onApp,
+  reasons,
+}: SlackFieldsProps) {
+  return (
+    <>
+      <Field
+        label="Channel ID"
+        hint="At the bottom of the channel's details (starts with C). Invite the app to the channel first."
+        error={reasons['slack.channel']}
+      >
+        {(control) => (
+          <input
+            {...control}
+            className={controlClass}
+            value={channel}
+            onChange={(e) => onChannel(e.target.value)}
+          />
+        )}
+      </Field>
+      <SecretSetting
+        label="Bot token"
+        help={
+          <>
+            Slack app → OAuth &amp; Permissions → Bot User OAuth Token (<code>xoxb-</code>).
+          </>
+        }
+        saved={savedEnding(settings, 'slack-bot-token')}
+        value={bot}
+        onChange={onBot}
+        error={reasons['bot_token']}
+      />
+      <SecretSetting
+        label="App-level token"
+        help={
+          <>
+            Slack app → Basic Information → App-Level Tokens, with <code>connections:write</code> (
+            <code>xapp-</code>).
+          </>
+        }
+        saved={savedEnding(settings, 'slack-app-token')}
+        value={app}
+        onChange={onApp}
+        error={reasons['app_token']}
+      />
+    </>
+  )
+}
+
+/** The Slack members the factory answers, one per line. */
+function MembersField({
+  text,
+  onChange,
+  error,
+}: {
+  text: string
+  onChange: (text: string) => void
+  error: string | undefined
+}) {
+  return (
+    <Field
+      label="Slack member IDs, one per line"
+      hint="In Slack, open a person's profile → ⋯ → Copy member ID (starts with U). If you remove yourself, the factory stops answering you and your approvals stop counting."
+      error={error}
+    >
+      {(control) => (
+        <textarea
+          {...control}
+          className={monoControlClass}
+          rows={3}
+          value={text}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+    </Field>
+  )
+}
+
+const lines = (text: string): string[] => text.split('\n').filter((l) => l.trim() !== '')
+
+function SlackRow({ settings, save, slack }: SectionProps & { slack: SlackConfig }) {
+  const [channel, setChannel] = useState(slack.channel)
   const [bot, setBot] = useState('')
   const [app, setApp] = useState('')
   return (
@@ -262,11 +390,11 @@ function SlackRow({ settings, save }: SectionProps) {
       name="Slack"
       checks
       applies="Checked before saving."
-      what="Where every decision reaches you and where you talk with the lead."
+      what="Where decisions reach you in Slack, and where you talk with the lead."
       summary={
         <>
           <div className={styles['line']}>
-            Channel <code>{saved.channel}</code>
+            Channel <code>{slack.channel}</code>
           </div>
           <div className={styles['line']}>
             {savedEnding(settings, 'slack-bot-token') !== undefined &&
@@ -278,14 +406,14 @@ function SlackRow({ settings, save }: SectionProps) {
         </>
       }
       onOpen={() => {
-        setChannel(saved.channel)
+        setChannel(slack.channel)
         setBot('')
         setApp('')
       }}
       onSave={() =>
         save('slack', {
           channel,
-          owners: saved.owners,
+          owners: slack.owners,
           botToken: bot === '' ? null : bot,
           appToken: app === '' ? null : app,
         })
@@ -293,88 +421,69 @@ function SlackRow({ settings, save }: SectionProps) {
       fields={['slack.channel']}
     >
       {(reasons) => (
-        <>
-          <Field
-            label="Channel ID"
-            hint="At the bottom of the channel's details (starts with C). Invite the app to the channel first."
-            error={reasons['slack.channel']}
-          >
-            {(control) => (
-              <input
-                {...control}
-                className={controlClass}
-                value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-              />
-            )}
-          </Field>
-          <SecretSetting
-            label="Bot token"
-            help={
-              <>
-                Slack app → OAuth &amp; Permissions → Bot User OAuth Token (<code>xoxb-</code>).
-              </>
-            }
-            saved={savedEnding(settings, 'slack-bot-token')}
-            value={bot}
-            onChange={setBot}
-          />
-          <SecretSetting
-            label="App-level token"
-            help={
-              <>
-                Slack app → Basic Information → App-Level Tokens, with{' '}
-                <code>connections:write</code> (<code>xapp-</code>).
-              </>
-            }
-            saved={savedEnding(settings, 'slack-app-token')}
-            value={app}
-            onChange={setApp}
-          />
-        </>
+        <SlackFields
+          settings={settings}
+          channel={channel}
+          onChannel={setChannel}
+          bot={bot}
+          onBot={setBot}
+          app={app}
+          onApp={setApp}
+          reasons={reasons}
+        />
       )}
     </SettingRow>
   )
 }
 
-function OwnersRow({ settings, save }: SectionProps) {
-  const saved = settings.config.slack
-  const [text, setText] = useState(saved.owners.join('\n'))
-  const owners = text.split('\n').filter((o) => o.trim() !== '')
-  return (
+/** Who may answer in the coding agent session, which cannot tell one person from another. */
+const SESSION_ANSWERS =
+  "In your coding agent session: whoever answers through Oven Spring's MCP server in this repository. It cannot tell who that is, so an approval there is recorded as given through MCP."
+
+function OwnersRow({ settings, save, slack }: SectionProps & { slack: SlackConfig | undefined }) {
+  const [text, setText] = useState('')
+  const session = settings.config.owner.ways.includes('session')
+  const summary = (
+    <>
+      {slack !== undefined && (
+        <div className={styles['line']}>
+          In Slack:{' '}
+          {slack.owners.map((o, i) => (
+            <Fragment key={o}>
+              {i > 0 && ', '}
+              <code>{o}</code>
+            </Fragment>
+          ))}
+        </div>
+      )}
+      {session && <div className={styles['line']}>{SESSION_ANSWERS}</div>}
+    </>
+  )
+  // The session has no one to set, so the row changes only Slack's members.
+  return slack === undefined ? (
+    <SettingRow
+      name="Who the factory answers"
+      what="Who can answer and approve for you."
+      summary={summary}
+    />
+  ) : (
     <SettingRow
       name="Who the factory answers"
       applies="Applies at once."
-      what="Only these Slack members can approve, answer and pause."
-      summary={saved.owners.map((o) => (
-        <div key={o} className={styles['line']}>
-          <code>{o}</code>
-        </div>
-      ))}
-      mono
-      onOpen={() => setText(saved.owners.join('\n'))}
+      what="Only these Slack members can approve, answer and pause in Slack."
+      summary={summary}
+      onOpen={() => setText(slack.owners.join('\n'))}
       onSave={() =>
-        save('slack', { channel: saved.channel, owners, botToken: null, appToken: null })
+        save('slack', {
+          channel: slack.channel,
+          owners: lines(text),
+          botToken: null,
+          appToken: null,
+        })
       }
       fields={['slack.owners']}
     >
-      {(reasons) => (
-        <Field
-          label="Slack member IDs, one per line"
-          hint="In Slack, open a person's profile → ⋯ → Copy member ID (starts with U). If you remove yourself, the factory stops answering you and your approvals stop counting."
-          error={reasons['slack.owners']}
-        >
-          {(control) => (
-            <textarea
-              {...control}
-              className={monoControlClass}
-              rows={3}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-            />
-          )}
-        </Field>
-      )}
+      {(reasons) => <MembersField text={text} onChange={setText} error={reasons['slack.owners']} />}
     </SettingRow>
   )
 }
@@ -426,39 +535,202 @@ function ErrorNoticesRow({ settings, save }: SectionProps) {
   )
 }
 
-function OwnerSessionRow({ settings, save }: SectionProps) {
-  const saved = settings.config.owner_session.mcp
-  const [mcp, setMcp] = useState(saved)
+/** The `ways` section's field keys a refusal names, by Slack's value. */
+const WAYS_FIELD: Record<SlackField, string> = {
+  botToken: 'bot_token',
+  appToken: 'app_token',
+  channel: 'slack.channel',
+  owner: 'slack.owners',
+}
+
+/** The ways being chosen, and Slack's details when they add it. */
+interface WaysDraft {
+  ways: Way[]
+  /** Slack's four values, when it is added with no saved connection. */
+  entered: SlackValues
+  /** The saved connection's channel, tokens and members, when it is added back. */
+  channel: string
+  bot: string
+  app: string
+  members: string
+}
+
+function waysDraft(config: Config): WaysDraft {
+  return {
+    ways: [...config.owner.ways],
+    entered: NO_SLACK,
+    channel: config.slack?.channel ?? '',
+    bot: '',
+    app: '',
+    members: config.slack?.owners.join('\n') ?? '',
+  }
+}
+
+/** What adding Slack asks for: nothing while Slack stays as saved. */
+type Adding = 'no' | 'kept' | 'new'
+
+function addingOf(config: Config, draft: WaysDraft): Adding {
+  if (!draft.ways.includes('slack') || config.owner.ways.includes('slack')) {
+    return 'no'
+  }
+  return config.slack === undefined || config.slack === null ? 'new' : 'kept'
+}
+
+/** The `ways` section the draft saves, or why it cannot be sent. */
+function waysBody(config: Config, draft: WaysDraft): { body: WaysSection } | { refused: Reasons } {
+  if (draft.ways.length === 0) {
+    return { refused: { 'owner.ways': NONE_CHOSEN } }
+  }
+  switch (addingOf(config, draft)) {
+    case 'no':
+      return { body: { ways: draft.ways, slack: null } }
+    case 'kept':
+      return {
+        body: {
+          ways: draft.ways,
+          slack: {
+            channel: draft.channel.trim(),
+            owners: lines(draft.members),
+            botToken: draft.bot === '' ? null : draft.bot,
+            appToken: draft.app === '' ? null : draft.app,
+          },
+        },
+      }
+    case 'new': {
+      const empty = SLACK_NEEDED.filter(([f]) => draft.entered[f].trim() === '')
+      if (empty.length > 0) {
+        return { refused: Object.fromEntries(empty.map(([f, why]) => [WAYS_FIELD[f], why])) }
+      }
+      const slack = slackOf(draft.entered)
+      return {
+        body: {
+          ways: draft.ways,
+          slack: {
+            channel: slack.channel,
+            owners: [slack.owner],
+            botToken: slack.botToken,
+            appToken: slack.appToken,
+          },
+        },
+      }
+    }
+  }
+}
+
+interface WaysEditorProps {
+  settings: Settings
+  version: string | undefined
+  slackApp: SlackApp
+  draft: WaysDraft
+  change: (change: Partial<WaysDraft>) => void
+  reasons: Reasons
+}
+
+/** WaysChoice with what adding Slack asks for beneath Slack. */
+function WaysEditor({ settings, version, slackApp, draft, change, reasons }: WaysEditorProps) {
+  const adding = addingOf(settings.config, draft)
+  const checks = useChecks(
+    { slack: adding === 'new' ? slackCheck(draft.entered) : null },
+    slackApp.check
+  )
+  let slack: ReactNode = null
+  if (adding === 'kept') {
+    slack = (
+      <>
+        <p className={styles['kept']}>
+          The Slack connection you used before is kept, with its members. It is checked again when
+          you save.
+        </p>
+        <SlackFields
+          settings={settings}
+          channel={draft.channel}
+          onChannel={(channel) => change({ channel })}
+          bot={draft.bot}
+          onBot={(bot) => change({ bot })}
+          app={draft.app}
+          onApp={(app) => change({ app })}
+          reasons={reasons}
+        />
+        <MembersField
+          text={draft.members}
+          onChange={(members) => change({ members })}
+          error={reasons['slack.owners']}
+        />
+      </>
+    )
+  } else if (adding === 'new') {
+    slack = (
+      <SlackPart
+        manifest={slackApp.manifest}
+        values={draft.entered}
+        onChange={(name, value) => change({ entered: { ...draft.entered, [name]: value } })}
+        errors={Object.fromEntries(
+          SLACK_NEEDED.flatMap(([f]) => {
+            const why = reasons[WAYS_FIELD[f]]
+            return why === undefined ? [] : [[f, why]]
+          })
+        )}
+        onLeave={() => checks.settle('slack')}
+        result={
+          <ResultLine
+            result={checks.current('slack')}
+            refused={undefined}
+            onAgain={() => checks.again('slack')}
+          />
+        }
+      />
+    )
+  }
+  return (
+    <WaysChoice
+      ways={draft.ways}
+      onChange={(ways) => change({ ways })}
+      error={reasons['owner.ways']}
+      version={version}
+      slack={slack}
+    />
+  )
+}
+
+function WaysRow({ settings, save, version, slackApp }: SectionProps) {
+  const saved = settings.config.owner.ways
+  const [draft, setDraft] = useState(() => waysDraft(settings.config))
+  const checks = addingOf(settings.config, draft) !== 'no'
   return (
     <SettingRow
-      name="Coding agent session"
-      applies="Applies at once."
-      what="Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours."
-      summary={<b>{saved ? 'On' : 'Off'}</b>}
-      onOpen={() => setMcp(saved)}
-      onSave={() => save('owner-session', { mcp })}
+      name="How you talk with the factory"
+      what="Every decision that is yours reaches you in each way you choose."
+      summary={
+        <>
+          {saved.includes('slack') && (
+            <div className={styles['line']}>
+              <b>Slack</b>
+            </div>
+          )}
+          {saved.includes('session') && (
+            <div className={styles['line']}>
+              <b>Your coding agent session</b>, in Claude Code or Codex
+            </div>
+          )}
+        </>
+      }
+      checks={checks}
+      applies={checks ? 'Checked before saving. Applies at once.' : 'Applies at once.'}
+      onOpen={() => setDraft(waysDraft(settings.config))}
+      onSave={async () => {
+        const sent = waysBody(settings.config, draft)
+        return 'body' in sent ? save('ways', sent.body) : sent.refused
+      }}
+      fields={['owner.ways', ...Object.values(WAYS_FIELD)]}
     >
-      {() => (
-        <RadioGroup
-          legend="Coding agent session"
-          value={mcp ? 'on' : 'off'}
-          options={[
-            {
-              value: 'on',
-              label: <b>On</b>,
-              hint: 'Set up your CLI as the guide shows.',
-            },
-            {
-              value: 'off',
-              label: (
-                <>
-                  <b>Off</b> (default)
-                </>
-              ),
-              hint: 'You answer requests in Slack only.',
-            },
-          ]}
-          onChange={(value) => setMcp(value === 'on')}
+      {(reasons) => (
+        <WaysEditor
+          settings={settings}
+          version={version}
+          slackApp={slackApp}
+          draft={draft}
+          change={(change) => setDraft((d) => ({ ...d, ...change }))}
+          reasons={reasons}
         />
       )}
     </SettingRow>
@@ -466,14 +738,15 @@ function OwnerSessionRow({ settings, save }: SectionProps) {
 }
 
 export function Connections(props: SectionProps) {
+  const slack = chosenSlack(props.settings.config)
   return (
     <>
       <GitHubRow {...props} />
       <TrackerRow {...props} />
-      <SlackRow {...props} />
-      <ErrorNoticesRow {...props} />
-      <OwnerSessionRow {...props} />
-      <OwnersRow {...props} />
+      <WaysRow {...props} />
+      {slack !== undefined && <SlackRow {...props} slack={slack} />}
+      {slack !== undefined && <ErrorNoticesRow {...props} />}
+      <OwnersRow {...props} slack={slack} />
     </>
   )
 }
@@ -681,7 +954,7 @@ export function Merging(props: SectionProps) {
             </>
           ) : (
             <>
-              <b>You</b>. The factory tells you in Slack when a pull request is ready.
+              <b>You</b>. The factory tells you when a pull request is ready.
             </>
           )
         }
@@ -702,7 +975,7 @@ export function Merging(props: SectionProps) {
               {
                 value: 'owner',
                 label: <b>You</b>,
-                hint: 'The factory tells you in Slack when a pull request is ready.',
+                hint: 'The factory tells you when a pull request is ready.',
               },
             ]}
             onChange={setMergeBy}
@@ -711,7 +984,7 @@ export function Merging(props: SectionProps) {
       </SettingRow>
       <SettingRow
         name="Always held for you"
-        what="Whatever you set below, these wait for your approval in Slack before the factory merges."
+        what="Whatever you set below, these wait for your approval before the factory merges."
         summary={
           <>
             <div className={styles['line']}>
@@ -983,7 +1256,7 @@ export function Product({ settings, save }: SectionProps) {
           <>
             <b>Nothing to run.</b>{' '}
             <span className={styles['muted']}>
-              Agents check their changes with the tests only, and Slack offers no preview.
+              Agents check their changes with the tests only, and there is no preview.
             </span>
           </>
         ) : (

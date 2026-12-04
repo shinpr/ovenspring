@@ -23,6 +23,7 @@ use std::sync::Arc;
 use ovenspring_core::flow::Stage;
 use ovenspring_core::item::Status;
 use ovenspring_daemon::issues::IssueRecord;
+use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_server::Context;
 use ovenspring_server::setup::{GitHubConnection, SlackSetup, TrackerSetup};
 use ovenspring_store::Store;
@@ -216,8 +217,11 @@ impl ovenspring_server::SetupChecks for NoChecks {
     fn tracker(&self, _: &Path, _: &TrackerSetup, _: Option<&str>) -> Result<String, String> {
         Err("unused".into())
     }
-    fn slack(&self, _: &SlackSetup) -> Result<String, String> {
-        Err("unused".into())
+    fn slack(&self, _: &SlackSetup) -> Result<String, SlackRefusal> {
+        Err(SlackRefusal {
+            part: SlackPart::BotToken,
+            why: "unused".into(),
+        })
     }
     fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
         Err("unused".into())

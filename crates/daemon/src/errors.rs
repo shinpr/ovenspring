@@ -465,12 +465,10 @@ impl Daemon {
         } else {
             note.insert("since".into(), json!(jiff::Timestamp::now().to_string()));
             note.insert("start".into(), json!(true));
-            // An agent CLI's error pauses the factory, and the owner hears of a pause in any case.
-            let notice = match key.cli() {
-                Some(_) => "pause",
-                None => self.notice_state(),
-            };
-            note.insert("notice".into(), json!(notice));
+            note.insert(
+                "notice".into(),
+                json!(self.notice_state(key.cli().is_some())),
+            );
             if let Some(reason) = failure.reason {
                 note.insert("reason".into(), json!(reason));
             }
@@ -494,7 +492,7 @@ impl Daemon {
         };
         let mut line = json!({
             "event": "error-cleared",
-            "failure": {"key": key.to_string(), "since": o.since, "notice": self.notice_state()},
+            "failure": {"key": key.to_string(), "since": o.since, "notice": self.notice_state(false)},
             "count": o.count,
         });
         if let (Some(obj), Some(fields)) = (line.as_object_mut(), clear.as_object()) {
@@ -503,9 +501,15 @@ impl Daemon {
         self.record_error_line(&line)
     }
 
-    /// Whether a transition recorded now waits for its notice.
-    fn notice_state(&self) -> &'static str {
-        if self.config.notices.errors {
+    /// Whether a transition recorded now waits for its notice; `pauses` when the transition
+    /// pauses the factory. Without Slack no notice is due, whatever the other rules say. An agent
+    /// CLI's error pauses the factory, and the owner hears of a pause even with notices off.
+    fn notice_state(&self, pauses: bool) -> &'static str {
+        if self.services.channel.is_none() {
+            "not-due"
+        } else if pauses {
+            "pause"
+        } else if self.config.notices.errors {
             "waiting"
         } else {
             "off"
@@ -581,7 +585,7 @@ impl Daemon {
                 "failure": {
                     "key": key.to_string(), "since": f.since,
                     "cause": unanswered_cause(f.why, None), "via": via,
-                    "start": true, "notice": self.notice_state(), "imported": true,
+                    "start": true, "notice": self.notice_state(false), "imported": true,
                 },
             });
             self.record_error_line(&line)?;
@@ -592,13 +596,15 @@ impl Daemon {
     }
 
     /// Attempts each waiting notice once, in the order it was recorded, or drops it while notices
-    /// are off. A notice Slack did not confirm is recorded `failed` and not posted again; the
+    /// are off, or settles it unattempted as not due while Slack is not chosen. A notice Slack did not confirm is recorded `failed` and not posted again; the
     /// notices after it are still attempted. A clear goes in the thread of its start's message, as
     /// `ERROR_STARTS` keeps it, and that message then shows the error ended.
     pub(crate) fn deliver_error_notices(&mut self) -> Result<(), DaemonError> {
         // The configuration names a channel the services were not built for: the notices wait,
         // unattempted, for the services of the channel in force.
-        if self.services_channel != self.config.slack.channel {
+        if self.services_channel.as_deref()
+            != self.config.chosen_slack().map(|s| s.channel.as_str())
+        {
             return Ok(());
         }
         let mut starts: ErrorStarts = self.store.read_isolated(ERROR_STARTS)?.unwrap_or_default();
@@ -606,6 +612,14 @@ impl Daemon {
         for waiting in self.errors.state.waiting.clone() {
             let id = start_id(waiting.key, &waiting.since);
             let failure = json!({"key": waiting.key.to_string(), "since": waiting.since});
+            let Some(channel) = self.services.channel.clone() else {
+                self.record_notice(&json!({
+                    "event": "error-notice", "failure": failure,
+                    "phase": waiting.phase, "outcome": "not-due",
+                    "at": jiff::Timestamp::now().to_string(),
+                }))?;
+                continue;
+            };
             if !self.config.notices.errors && !waiting.pauses() {
                 self.record_notice(&json!({
                     "event": "error-notice", "failure": failure,
@@ -618,14 +632,9 @@ impl Daemon {
                 Phase::Started => None,
                 Phase::Cleared => starts.get(&id).cloned(),
             };
-            let posted = self
-                .services
-                .channel
-                .post_notice(&self.notice_of(&waiting, thread.clone()));
+            let posted = channel.post_notice(&self.notice_of(&waiting, thread.clone()));
             // The start shows its error ended once its clear was attempted, told or not.
-            let ended = thread
-                .as_ref()
-                .map(|start| self.services.channel.mark_ended(start));
+            let ended = thread.as_ref().map(|start| channel.mark_ended(start));
             // Kept before the outcome line, whose append may fail; its own failure is reported
             // after that line, so the notice is not attempted again.
             let mut keeping = Ok(());
@@ -849,6 +858,104 @@ fn local_time(time: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::sync::Arc;
+
+    use ovenspring_integrations::channel::{Channel, Unconnected};
+
+    /// A daemon on a fresh state directory, with `ways` chosen, Error notices `notices`, and
+    /// `channel` as the services' channel (none exactly when Slack is not chosen).
+    fn daemon(notices: bool, channel: Option<Arc<dyn Channel>>) -> (tempfile::TempDir, Daemon) {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = match channel {
+            Some(_) => {
+                "[owner]\nways = [\"slack\"]\n[slack]\nchannel = \"C0123456789\"\nowners = [\"U0123456789\"]\n"
+            }
+            None => "[owner]\nways = [\"session\"]\n",
+        };
+        let text = format!(
+            "[roles.lead]\ncli = \"codex\"\n[roles.executor]\ncli = \"codex\"\n\
+             [roles.reviewer]\ncli = \"codex\"\n[roles.analyzer]\ncli = \"codex\"\n\
+             [tracker]\nkind = \"github\"\n[notices]\nerrors = {notices}\n{owner}"
+        );
+        let daemon = Daemon::new(crate::Parts {
+            paths: crate::Paths {
+                repo: temp.path().join("repo"),
+                ovenspring: "ovenspring".into(),
+                agent_path: Vec::new(),
+                home: temp.path().join("home"),
+                codex_home: temp.path().join("codex"),
+                dashboard: None,
+            },
+            factory: None,
+            config: ovenspring_core::config::Config::parse(&text, "config.toml").unwrap(),
+            store: Store::open(temp.path().join("state")).unwrap(),
+            codex_user: ovenspring_agents::backend::CodexUserConfig::default(),
+            services: crate::Services {
+                github: None,
+                channel,
+                tracker: None,
+                secrets: Vec::new(),
+            },
+            timing: crate::Timing::default(),
+            delete_folder: Arc::new(|_: &std::path::Path| Ok(())),
+        });
+        (temp, daemon)
+    }
+
+    #[test]
+    fn without_slack_no_notice_is_due_before_the_pause_and_notices_rules() {
+        let unconnected = || Some(Arc::new(Unconnected) as Arc<dyn Channel>);
+        let cases = [
+            (None, true, true, "not-due"),
+            (None, true, false, "not-due"),
+            (None, false, true, "not-due"),
+            (None, false, false, "not-due"),
+            (unconnected(), true, true, "pause"),
+            (unconnected(), false, true, "pause"),
+            (unconnected(), true, false, "waiting"),
+            (unconnected(), false, false, "off"),
+        ];
+        for (channel, notices, pauses, expected) in cases {
+            let slack = channel.is_some();
+            let (_temp, daemon) = daemon(notices, channel);
+            assert_eq!(
+                daemon.notice_state(pauses),
+                expected,
+                "slack {slack}, notices {notices}, pauses {pauses}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_slack_a_waiting_notice_is_settled_not_due_unattempted_whatever_notices_say() {
+        for notices in [true, false] {
+            let (_temp, mut daemon) = daemon(notices, None);
+            daemon.errors.state.apply(&json!({
+                "event": "service-unreachable",
+                "failure": {"key": "github-unreachable", "since": "2026-12-04T03:00:00Z",
+                            "start": true, "notice": "waiting", "cause": "no answer"},
+            }));
+            assert_eq!(daemon.errors.state.waiting.len(), 1);
+
+            daemon.deliver_error_notices().unwrap();
+
+            assert!(daemon.errors.state.waiting.is_empty(), "notices {notices}");
+            let events = std::fs::read_to_string(daemon.store.root().join("events.jsonl")).unwrap();
+            let lines: Vec<Value> = events
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(lines.len(), 1, "notices {notices}: {events}");
+            assert_eq!(lines[0]["event"], "error-notice");
+            assert_eq!(lines[0]["phase"], "started");
+            assert_eq!(lines[0]["outcome"], "not-due");
+            assert_eq!(
+                lines[0]["failure"],
+                json!({"key": "github-unreachable", "since": "2026-12-04T03:00:00Z"})
+            );
+        }
+    }
 
     #[test]
     fn every_key_reads_back_from_its_name() {

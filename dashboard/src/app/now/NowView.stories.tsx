@@ -323,3 +323,186 @@ export const BlockedByGitHub: Story = {
     await expect(within(row).getByText('Blocked by GitHub')).toBeVisible()
   },
 }
+
+const sessionOnly = { ...working, ways: ['session' as const] }
+const between = { sprint: null, decisions: [], issues: [] }
+
+/** Golden state 22: proposing, with only the session chosen. */
+export const ProposingWithTheSessionOnly: Story = {
+  args: {
+    overview: { ...sessionOnly, ...between, status: { ...working.status, state: 'proposing' } },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      canvas.getByText(/The proposal will reach you in your coding agent session\.$/)
+    ).toBeVisible()
+    await expect(canvas.queryByText(/Slack/)).toBeNull()
+  },
+}
+
+/** Golden state 22: the proposal waits, with only the session chosen. */
+export const ProposalWaitsWithTheSessionOnly: Story = {
+  args: {
+    overview: {
+      ...sessionOnly,
+      ...between,
+      status: { ...working.status, state: 'proposal-with-owner' },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent('Waiting for you')
+    await expect(
+      canvas.getByText('No sprint runs until you answer the proposal in your coding agent session.')
+    ).toBeVisible()
+  },
+}
+
+/** Golden state 22: waiting for an issue, with only the session chosen: no word of Slack. */
+export const WaitingForIssuesWithTheSessionOnly: Story = {
+  args: {
+    overview: {
+      ...sessionOnly,
+      ...between,
+      status: { ...working.status, state: 'waiting-for-issues' },
+      toldWaiting: { at: '2026-11-21T15:44:00Z', link: 'https://acme.slack.test/archives/C01/p9' },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      canvas.getByText(/^None of the 9 open issues on Linear moves the product toward the goal\.$/)
+    ).toBeVisible()
+    await expect(canvas.queryByText(/Slack/)).toBeNull()
+  },
+}
+
+/** Paused without Slack: resuming is Slack's, so no resume line. */
+export const PausedWithTheSessionOnly: Story = {
+  args: { overview: { ...paused, ways: ['session'] } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      canvas.getByText(
+        /stopped with an error: .* Nothing new starts while the factory is paused\.$/
+      )
+    ).toBeVisible()
+    await expect(canvas.queryByText(/!resume/)).toBeNull()
+  },
+}
+
+const MESSAGE = 'https://acme.slack.test/archives/C01/p1'
+/** One decision with a message link, one delivered without a link, one not delivered. */
+const threeWaits = [
+  {
+    issue: 'ACME-142',
+    ask: 'approve-prototype' as const,
+    title: 'Results page for attribute search',
+    link: MESSAGE,
+    delivered: true,
+  },
+  {
+    issue: 'ACME-143',
+    ask: 'approve-design' as const,
+    title: 'Attribute index',
+    link: null,
+    delivered: true,
+  },
+  {
+    issue: 'ACME-144',
+    ask: 'answer-question' as const,
+    title: 'Filter chips',
+    link: null,
+    delivered: false,
+  },
+]
+
+/** The Waiting for you row of an issue, by its key. */
+function waitRow(canvasElement: HTMLElement, key: string) {
+  const yours = within(canvasElement).getByRole('region', { name: 'Waiting for you' })
+  const row = within(yours).getByRole('link', { name: key }).closest('li')
+  if (row === null) {
+    throw new Error(`no row for ${key}`)
+  }
+  return row
+}
+
+/** The row's status, as a sighted owner reads it. */
+function statusText(row: HTMLElement) {
+  return (row.textContent ?? '').replace(/ \(opens in a new tab\)/g, '')
+}
+
+/** Golden state 23: one decision waiting, with Slack only, each with and without a message link. */
+export const DecisionsWithSlackOnly: Story = {
+  args: { overview: { ...working, decisions: threeWaits, ways: ['slack'] } },
+  play: async ({ canvasElement }) => {
+    const linked = waitRow(canvasElement, 'ACME-142')
+    await expect(within(linked).getByRole('link', { name: /Approve prototype/ })).toHaveAttribute(
+      'href',
+      MESSAGE
+    )
+    await expect(
+      within(waitRow(canvasElement, 'ACME-143')).queryByRole('link', { name: /Approve design/ })
+    ).toBeNull()
+    await expect(waitRow(canvasElement, 'ACME-143')).toHaveTextContent(
+      /● Approve design · in Slack$/
+    )
+    await expect(waitRow(canvasElement, 'ACME-144')).toHaveTextContent(
+      /Answer a question · not in Slack yet$/
+    )
+  },
+}
+
+/** Golden state 23: one decision waiting, with both ways chosen. */
+export const DecisionsWithBoth: Story = {
+  args: { overview: { ...working, decisions: threeWaits, ways: ['slack', 'session'] } },
+  play: async ({ canvasElement }) => {
+    const linked = waitRow(canvasElement, 'ACME-142')
+    await expect(within(linked).getByRole('link', { name: /Approve prototype/ })).toHaveAttribute(
+      'href',
+      MESSAGE
+    )
+    await expect(linked).toHaveTextContent(/ · or in your coding agent session$/)
+    await expect(waitRow(canvasElement, 'ACME-143')).toHaveTextContent(
+      /● Approve design · in Slack or in your coding agent session$/
+    )
+    await expect(waitRow(canvasElement, 'ACME-144')).toHaveTextContent(
+      /● Answer a question · in your coding agent session$/
+    )
+  },
+}
+
+/** Golden state 23: one decision waiting, with only the session chosen; a message asked in Slack
+ * before keeps its link, apart from the action. */
+export const DecisionsWithTheSessionOnly: Story = {
+  args: { overview: { ...working, decisions: threeWaits, ways: ['session'] } },
+  play: async ({ canvasElement }) => {
+    const linked = waitRow(canvasElement, 'ACME-142')
+    await expect(within(linked).queryByRole('link', { name: /Approve prototype/ })).toBeNull()
+    await expect(within(linked).getByRole('link', { name: /Slack message/ })).toHaveAttribute(
+      'href',
+      MESSAGE
+    )
+    await expect(statusText(linked)).toMatch(
+      /● Approve prototype · in your coding agent session · Slack message ↗$/
+    )
+    await expect(waitRow(canvasElement, 'ACME-143')).toHaveTextContent(
+      /● Approve design · in your coding agent session$/
+    )
+    await expect(waitRow(canvasElement, 'ACME-144')).toHaveTextContent(
+      /● Answer a question · in your coding agent session$/
+    )
+  },
+}
+
+/** The configuration cannot be used: no way is named, and a recorded message keeps its link. */
+export const DecisionsWhileTheWaysAreUnknown: Story = {
+  args: { overview: { ...working, decisions: threeWaits, ways: null } },
+  play: async ({ canvasElement }) => {
+    const linked = waitRow(canvasElement, 'ACME-142')
+    await expect(statusText(linked)).toMatch(/● Approve prototype · Slack message ↗$/)
+    await expect(waitRow(canvasElement, 'ACME-143')).toHaveTextContent(/● Approve design$/)
+    await expect(waitRow(canvasElement, 'ACME-144')).toHaveTextContent(/● Answer a question$/)
+  },
+}

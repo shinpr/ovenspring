@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import type { IssueRow, Waiting } from '../../api/types.gen.ts'
+import type { IssueRow, Waiting, Way } from '../../api/types.gen.ts'
 import { duration, when } from '../../lib/time.ts'
 import {
   ASK,
@@ -11,6 +11,7 @@ import {
   PHASE,
   problemWords,
 } from '../../lib/vocabulary.ts'
+import { answer, answeredIn, decisionStatus } from '../../lib/ways.ts'
 import { ExternalLink } from '../ExternalLink/ExternalLink.tsx'
 import styles from './Glance.module.css'
 
@@ -63,22 +64,62 @@ function Row({ issueKey, title, phase = '', status, meta = '' }: RowProps) {
   )
 }
 
-/** One decision the owner has: the action opens where they take it. */
-export function DecisionRow({ waiting }: { waiting: Waiting }) {
-  const where =
-    waiting.ask === 'merge-on-github' || waiting.ask === 'approve-on-github'
-      ? 'on GitHub'
-      : 'in Slack'
-  const status =
-    waiting.link === null ? (
-      <span className={styles['muted']}>{ASK[waiting.ask]} · not in Slack yet</span>
-    ) : (
-      <ExternalLink className={styles['yours']} href={waiting.link} place={where}>
-        <span aria-hidden="true">● </span>
-        {ASK[waiting.ask]}
-      </ExternalLink>
+/** One decision the owner has: the action opens where they take it, and where else they answer. */
+export function DecisionRow({ waiting, ways }: { waiting: Waiting; ways: readonly Way[] | null }) {
+  const action = ASK[waiting.ask]
+  const at = decisionStatus(ways, waiting)
+  let status: ReactNode
+  if (at.at === 'github') {
+    status =
+      at.pullRequest === null ? (
+        <span className={styles['yours']}>
+          <Yours>{action}</Yours>
+        </span>
+      ) : (
+        <ExternalLink className={styles['yours']} href={at.pullRequest} place="on GitHub">
+          <Yours>{action}</Yours>
+        </ExternalLink>
+      )
+  } else if (at.unsent) {
+    status = <span className={styles['muted']}>{action} · not in Slack yet</span>
+  } else {
+    status = (
+      <>
+        {at.answerAt === null ? (
+          <span className={styles['yours']}>
+            <Yours>{action}</Yours>
+          </span>
+        ) : (
+          <ExternalLink className={styles['yours']} href={at.answerAt} place="in Slack">
+            <Yours>{action}</Yours>
+          </ExternalLink>
+        )}
+        <span className={styles['muted']}>
+          {at.answerAt === null
+            ? answer(answeredIn(at)) !== '' && ` ·${answer(answeredIn(at))}`
+            : at.inSession && ` · or${answer(['session'])}`}
+          {at.message !== null && (
+            <>
+              {' · '}
+              <ExternalLink className={styles['muted']} href={at.message}>
+                Slack message
+              </ExternalLink>
+            </>
+          )}
+        </span>
+      </>
     )
+  }
   return <Row issueKey={waiting.issue} title={waiting.title} status={status} />
+}
+
+function Yours({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <span aria-hidden="true">● </span>
+      {children}
+    </>
+  )
 }
 
 interface IssueProps {

@@ -12,7 +12,7 @@ const meta = {
       </SetupFrame>
     ),
   ],
-  args: { onStart: fn(async () => undefined) },
+  args: { ways: ['slack'], onStart: fn(async () => undefined) },
 } satisfies Meta<typeof GoalStepView>
 
 export default meta
@@ -22,6 +22,9 @@ type Story = StoryObj<typeof meta>
 export const SetTheGoal: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
+    await expect(canvas.getByText(/^The goal says/)).toHaveTextContent(
+      /the proposal reaches you in Slack\. Nothing is worked on until you approve it\.$/
+    )
     await userEvent.click(canvas.getByRole('button', { name: 'Start' }))
     await expect(canvas.getByRole('textbox', { name: 'Goal' })).toHaveAccessibleDescription(
       /Enter the goal/
@@ -33,5 +36,16 @@ export const SetTheGoal: Story = {
     )
     await userEvent.click(canvas.getByRole('button', { name: 'Start' }))
     await expect(args.onStart).toHaveBeenCalledWith('Shoppers find the right product.')
+  },
+}
+
+/** The intro names where the proposal reaches the owner, from the ways saved at Connect. */
+export const ProposalReachesTheSession: Story = {
+  args: { ways: ['session'] },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/^The goal says/)).toHaveTextContent(
+      'The goal says where the product is heading. When you start, the lead proposes the first sprint toward it, and the proposal reaches you in your coding agent session. Nothing is worked on until you approve it.'
+    )
   },
 }

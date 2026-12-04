@@ -27,6 +27,7 @@ const meta = {
     origin: 'acme/storefront',
     onCheck: fn(async (block: SetupCheck) => passing(block)),
     onSave: fn(async () => undefined),
+    version: '0.7.1',
   },
 } satisfies Meta<typeof ConnectView>
 
@@ -36,13 +37,20 @@ type Story = StoryObj<typeof meta>
 type Canvas = ReturnType<typeof within>
 
 async function fillSlack(canvas: Canvas): Promise<void> {
+  await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
   await userEvent.type(canvas.getByLabelText('Bot token'), 'xoxb-0001')
   await userEvent.type(canvas.getByLabelText('App-level token'), 'xapp-0001')
   await userEvent.type(canvas.getByRole('textbox', { name: 'Channel ID' }), 'C0123456789')
   await userEvent.type(canvas.getByRole('textbox', { name: 'Your Slack member ID' }), 'U0123456789')
 }
 
-/** Golden state 8 (Connect part): GitHub and GitHub Issues pass on their own; Continue lists the rest. */
+const WAYS_ERROR = 'Choose Slack, your coding agent session, or both.'
+
+/**
+ * Golden states 8 (Connect part) and 18: GitHub and GitHub Issues pass on their own; Continue with
+ * no way chosen shows WaysChoice's error and lists the rest, with focus on the list. Checking Slack
+ * replaces the ways entry by Slack's empty fields.
+ */
 export const FirstStart: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
@@ -51,14 +59,101 @@ export const FirstStart: Story = {
     )
     await expect(await canvas.findByText(/as kai/, {}, { timeout: 3000 })).toBeVisible()
     await expect(canvas.getByText('This repository, 9 open issues.')).toBeVisible()
+    await expect(canvas.queryByLabelText('Bot token')).toBeNull()
     await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
     await expect(canvas.getByRole('alert')).toHaveFocus()
     const missing = within(canvas.getByRole('alert'))
+    await expect(missing.getAllByRole('link').map((l) => l.textContent)).toEqual([
+      'How you talk with the factory: choose Slack, your coding agent session, or both.',
+      'Agents: choose the agent.',
+    ])
+    const ways = canvas.getByRole('group', { name: 'How you talk with the factory' })
+    await expect(ways).toHaveAccessibleDescription(
+      `Choose one or both. Your decisions reach you in each, and you can answer in either. ${WAYS_ERROR}`
+    )
+    await userEvent.click(missing.getByRole('link', { name: /^How you talk with the factory/ }))
+    await expect(canvas.getByRole('checkbox', { name: 'Slack' })).toHaveFocus()
+    await userEvent.keyboard(' ')
+    await expect(canvas.getByRole('checkbox', { name: 'Slack' })).toHaveFocus()
+    await expect(missing.queryByText(/^How you talk with the factory/)).toBeNull()
     await expect(missing.getByText('Slack: Enter the bot token.')).toBeVisible()
-    await expect(missing.getByText('Agents: choose the agent.')).toBeVisible()
+    await expect(canvas.getByLabelText('Bot token')).toHaveAccessibleDescription(
+      expect.stringContaining('Enter the bot token.')
+    )
     await userEvent.type(canvas.getByLabelText('Bot token'), 'xoxb-0001')
     await expect(missing.queryByText('Slack: Enter the bot token.')).toBeNull()
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await expect(missing.queryByText(/^Slack:/)).toBeNull()
     await expect(args.onSave).not.toHaveBeenCalled()
+  },
+}
+
+/**
+ * Golden state 19: Slack and the session both chosen, Slack's fields filled and connected, and the
+ * registration line linking the guide of the version that runs; both ways are saved.
+ */
+export const BothChosen: Story = {
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await fillSlack(canvas)
+    await userEvent.tab()
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Your coding agent session' }))
+    await expect(await canvas.findByText(/Connected to #acme-factory/)).toBeVisible()
+    await expect(
+      canvas.getByText(/^Register Oven Spring’s MCP server and status line in your CLI\./)
+    ).toHaveTextContent(
+      'Register Oven Spring’s MCP server and status line in your CLI. See Answering from your coding agent session ↗ (opens in a new tab).'
+    )
+    await expect(
+      canvas.getByRole('link', { name: /Answering from your coding agent session/ })
+    ).toHaveAttribute(
+      'href',
+      'https://github.com/shinpr/ovenspring/blob/v0.7.1/docs/GUIDE.md#answering-from-your-coding-agent-session'
+    )
+    await userEvent.click(canvas.getByRole('radio', { name: 'Claude Code' }))
+    await waitFor(() => expect(canvas.getByText(/as kai/)).toBeVisible())
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(args.onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ways: ['slack', 'session'],
+          slack: {
+            botToken: 'xoxb-0001',
+            appToken: 'xapp-0001',
+            channel: 'C0123456789',
+            owner: 'U0123456789',
+          },
+        })
+      )
+    )
+  },
+}
+
+/**
+ * The session alone: nothing of Slack is asked for, checked or saved; while the running version is
+ * unknown, the guide is named without a link.
+ */
+export const SessionOnly: Story = {
+  args: { version: undefined },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Your coding agent session' }))
+    await expect(canvas.getByText(/^Register Oven Spring’s MCP server/)).toHaveTextContent(
+      'Register Oven Spring’s MCP server and status line in your CLI. See Answering from your coding agent session.'
+    )
+    await expect(canvas.queryByRole('link', { name: /Answering from/ })).toBeNull()
+    await expect(canvas.queryByLabelText('Bot token')).toBeNull()
+    await userEvent.click(canvas.getByRole('radio', { name: 'Codex' }))
+    await waitFor(() => expect(canvas.getByText(/as kai/)).toBeVisible())
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(args.onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ ways: ['session'], slack: null })
+      )
+    )
+    await expect(args.onCheck).not.toHaveBeenCalledWith(
+      expect.objectContaining({ section: 'slack' })
+    )
   },
 }
 
@@ -81,6 +176,7 @@ export const Filled: Story = {
     await expect(args.onSave).toHaveBeenCalledWith({
       cli: 'codex',
       tracker: { kind: 'github' },
+      ways: ['slack'],
       slack: {
         botToken: 'xoxb-0001',
         appToken: 'xapp-0001',
@@ -118,6 +214,7 @@ export const SlackRefused: Story = {
 export const ShowToken: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
     const token = canvas.getByLabelText('Bot token')
     await userEvent.type(token, 'xoxb-0001')
     await expect(token).toHaveAttribute('type', 'password')

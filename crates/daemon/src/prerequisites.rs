@@ -74,23 +74,26 @@ impl Daemon {
                 setting: Some("tracker".into()),
             });
         }
-        if !self.services.channel.connected() {
-            missing.push(Missing {
-                what: "Slack is not connected.".into(),
-                fix: "Decisions wait, unsent, until it is. Enter the Slack tokens in Settings."
-                    .into(),
-                setting: Some("slack".into()),
-            });
-        } else if let Some(e) = self.services.channel.trouble() {
-            missing.push(Missing {
-                what: "Your answers and presses in Slack do not reach the factory.".into(),
-                fix: format!(
-                    "Decisions you answer there wait until they do. Check the app-level token and that Socket Mode is on in the Slack app ({e})."
-                ),
-                setting: Some("slack".into()),
-            });
+        // Slack is a prerequisite only while it is chosen.
+        if let Some(channel) = &self.services.channel {
+            if !channel.connected() {
+                missing.push(Missing {
+                    what: "Slack is not connected.".into(),
+                    fix: "Decisions wait, unsent, until it is. Enter the Slack tokens in Settings."
+                        .into(),
+                    setting: Some("slack".into()),
+                });
+            } else if let Some(e) = channel.trouble() {
+                missing.push(Missing {
+                    what: "Your answers and presses in Slack do not reach the factory.".into(),
+                    fix: format!(
+                        "Decisions you answer there wait until they do. Check the app-level token and that Socket Mode is on in the Slack app ({e})."
+                    ),
+                    setting: Some("slack".into()),
+                });
+            }
         }
-        if let Some(name) = self.services.channel.mention()
+        if let Some(name) = self.services.channel.as_ref().and_then(|c| c.mention())
             && self.store.read_record::<String>(MENTION)?.as_ref() != Some(&name)
         {
             self.store.write_record(MENTION, &name)?;

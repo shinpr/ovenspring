@@ -863,6 +863,8 @@ const SETTING: Record<string, string> = {
   held: 'Always held for you',
   person_reviews: 'Changes a person reviews',
   'review.bots': 'Review bots',
+  'owner.ways': 'How you talk with the factory',
+  // Recorded before the choice of ways replaced this switch.
   'owner_session.mcp': 'Coding agent session',
   'guard.deny': 'Denied commands',
   app: 'Commands',

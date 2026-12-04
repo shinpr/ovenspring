@@ -327,8 +327,11 @@ impl Daemon {
     }
 
     /// Tells the owner that no open issue serves the goal, in the lead's words, so the wait is not
-    /// silent.
+    /// silent. Without Slack nothing is told.
     fn post_waiting(&self) -> Result<(), DaemonError> {
+        let Some(channel) = &self.services.channel else {
+            return crate::records::set_told_waiting(&self.store, None);
+        };
         let Some((sprint, plan)) = self.sprint()?.and_then(|s| Some((s.id, s.plan?))) else {
             return Ok(());
         };
@@ -341,7 +344,7 @@ impl Daemon {
             thread: None,
             origin: self.origin(ovenspring_integrations::channel::Subject::Sprint(sprint)),
         };
-        match self.services.channel.post_notice(&notice) {
+        match channel.post_notice(&notice) {
             Ok(message) => crate::records::set_told_waiting(
                 &self.store,
                 Some(&crate::records::Told {
@@ -648,7 +651,8 @@ impl Daemon {
             .rev()
             .find(|d| d.kind == DecisionKind::Review && d.sprint.as_deref() == Some(sprint))
             .and_then(|d| d.message);
-        let Some(m) = thread else {
+        // Without Slack the session lists the pull request (`session::requests`).
+        let (Some(m), Some(channel)) = (thread, &self.services.channel) else {
             return Ok(());
         };
         // The owner's part comes first, or the pull request waits on them unnoticed. The address
@@ -676,7 +680,7 @@ impl Daemon {
             ts: m.ts,
             permalink: m.permalink,
         };
-        if let Err(e) = self.services.channel.reply(&at, &note) {
+        if let Err(e) = channel.reply(&at, &note) {
             self.event(&json!({"event": "channel-error", "error": e.0}))?;
         }
         Ok(())

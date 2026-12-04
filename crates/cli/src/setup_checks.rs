@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use ovenspring_integrations::channel::slack::Slack;
+use ovenspring_integrations::channel::slack::{Slack, SlackRefusal};
 use ovenspring_integrations::github::{self, GitHub as _, GitHubApi, RepoId};
 use ovenspring_integrations::http::Ureq;
 use ovenspring_integrations::tracker::Tracker as _;
@@ -70,7 +70,7 @@ impl SetupChecks for Checks {
         }
     }
 
-    fn slack(&self, slack: &SlackSetup) -> Result<String, String> {
+    fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal> {
         Slack::new(
             Ureq::new(),
             slack.bot_token.trim().to_owned(),

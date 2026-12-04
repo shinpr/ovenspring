@@ -5,10 +5,12 @@ import { usePoll } from '../../api/usePoll.ts'
 import { Contact } from '../../components/Contact/Contact.tsx'
 import { saveFile } from '../../lib/download.ts'
 import { RunDrawer } from '../RunDrawer.tsx'
+import { useShell } from '../Shell.tsx'
 import { IssueView } from './IssueView.tsx'
 
 export function IssuePage() {
   const { key = '' } = useParams()
+  const { overview } = useShell()
   const [params] = useSearchParams()
   const sprint = params.get('sprint') ?? undefined
   const { data, answeredAt, failed } = usePoll(`issue:${key}:${sprint ?? ''}`, async () => {
@@ -26,6 +28,7 @@ export function IssuePage() {
       {contact}
       <IssueView
         issue={data.issue}
+        ways={overview.data?.ways ?? null}
         runs={data.runs}
         now={new Date()}
         onOpenRun={setRun}

@@ -29,6 +29,7 @@ use ovenspring_core::sprint::{SprintStage, SprintState};
 use ovenspring_daemon::issues::IssueRecord;
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_daemon::records;
+use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_integrations::channel::{DecisionKind, MessageRef};
 use ovenspring_server::Context;
 use ovenspring_server::setup::{
@@ -59,8 +60,12 @@ impl SetupChecks for Checks {
     fn tracker(&self, _: &Path, _: &TrackerSetup, _: Option<&str>) -> Result<String, String> {
         self.answer("tracker", "Team ACME, 14 open issues.")
     }
-    fn slack(&self, _: &SlackSetup) -> Result<String, String> {
+    fn slack(&self, _: &SlackSetup) -> Result<String, SlackRefusal> {
         self.answer("slack", "Connected to channel C0123456789, as Kai Moreno.")
+            .map_err(|why| SlackRefusal {
+                part: SlackPart::BotToken,
+                why,
+            })
     }
     fn github(&self, repo: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
         self.answer("github", "Signed in as kai.")
@@ -649,6 +654,7 @@ fn setup_request() -> Value {
     json!({
         "cli": "codex",
         "tracker": {"kind": "linear", "team": "ACME", "apiKey": "lin_api_fixture0001"},
+        "ways": ["slack"],
         "slack": {"botToken": "xoxb-fixture-0001", "appToken": "xapp-fixture-0001", "channel": "C0123456789", "owner": "U0123456789"},
         "repo": {"baseBranch": "main", "mergeBy": "owner"},
         "github": {"token": null}
@@ -676,13 +682,13 @@ fn assert_connected(env: &Env, dash: &Dashboard) {
             config.tracker.kind,
             config.tracker.team.as_deref(),
             config.merge.by,
-            config.slack.owners.clone()
+            config.chosen_slack().map(|slack| slack.owners.clone())
         ),
         (
             TrackerKind::Linear,
             Some("ACME"),
             MergeBy::Owner,
-            vec!["U0123456789".to_owned()]
+            Some(vec!["U0123456789".to_owned()])
         )
     );
     assert!(
@@ -697,6 +703,11 @@ fn assert_connected(env: &Env, dash: &Dashboard) {
     assert!(
         !text.contains("fixture"),
         "no token in the repository: {text}"
+    );
+    // A file without `[owner]` also loads as Slack-only, so the choice is read from the text.
+    assert!(
+        text.contains("[owner]\nways = [\"slack\"]\n"),
+        "the Slack-only choice is written: {text}"
     );
     let held = std::fs::read_to_string(&dash.credentials).unwrap();
     assert!(
@@ -1399,8 +1410,10 @@ fn credentials_saved_through_settings_are_write_only_and_stay_out_of_config_toml
     assert_eq!(saved.status, 200, "{}", saved.body);
     let config = Config::load(&env.repo).unwrap();
     assert_eq!(
-        (config.slack.channel.as_str(), config.slack.owners.len()),
-        ("C0987654321", 2)
+        config
+            .chosen_slack()
+            .map(|slack| (slack.channel.as_str(), slack.owners.len())),
+        Some(("C0987654321", 2))
     );
     let text = std::fs::read_to_string(env.repo.join(".ovenspring/config.toml")).unwrap();
     assert!(!text.contains("fixture"), "{text}");

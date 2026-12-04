@@ -458,7 +458,7 @@ fn no_filter_poll_preserves_tracker_snapshots_and_publication_event() {
         &env,
         ovenspring_daemon::Services {
             github: None,
-            channel: Arc::new(RecordingChannel::default()),
+            channel: Some(Arc::new(RecordingChannel::default())),
             tracker: Some(support::linear(tracker)),
             secrets: Vec::new(),
         },
@@ -640,7 +640,7 @@ fn services(
 ) -> ovenspring_daemon::Services {
     ovenspring_daemon::Services {
         github: None,
-        channel,
+        channel: Some(channel),
         tracker: Some(support::linear(tracker)),
         secrets,
     }

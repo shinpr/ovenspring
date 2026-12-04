@@ -385,16 +385,16 @@ fn pending_or_withheld(store: &Store) -> PendingConnections {
 }
 
 struct ActiveServices {
-    channel: Arc<dyn Channel>,
-    channel_target: String,
+    channel: Option<Arc<dyn Channel>>,
+    channel_target: Option<String>,
     tracker: Option<ConnectedTracker>,
     secrets: Vec<String>,
 }
 
 impl ActiveServices {
-    fn from(services: &Services, channel_target: String) -> Self {
+    fn from(services: &Services, channel_target: Option<String>) -> Self {
         Self {
-            channel: Arc::clone(&services.channel),
+            channel: services.channel.clone(),
             channel_target,
             tracker: services.tracker.clone(),
             secrets: services.secrets.clone(),
@@ -402,14 +402,20 @@ impl ActiveServices {
     }
 }
 
-fn services_for(repo: &Path, store: &Store, snapshot: ServiceSnapshot<'_>) -> (Services, String) {
+/// The services for `snapshot`, with the Slack channel their listener uses: none while Slack is
+/// not chosen, whatever a pending Slack save says, since an unchosen channel is never used.
+fn services_for(
+    repo: &Path,
+    store: &Store,
+    snapshot: ServiceSnapshot<'_>,
+) -> (Services, Option<String>) {
     let connections = snapshot.connections;
     let pending = snapshot.pending;
     let previous = snapshot.previous;
     let (github, gh_token) = github_api(repo, connections.github.as_deref());
     let mut secrets: Vec<_> = [
-        &connections.slack.bot_token,
-        &connections.slack.app_token,
+        &connections.slack_tokens.bot,
+        &connections.slack_tokens.app,
         &connections.tracker.api_key,
         &connections.github,
         &gh_token,
@@ -427,28 +433,29 @@ fn services_for(repo: &Path, store: &Store, snapshot: ServiceSnapshot<'_>) -> (S
             }
         }
     }
-    let channel_target = if pending.slack() {
-        previous.map_or_else(
-            || connections.slack.channel.clone(),
-            |active| active.channel_target.clone(),
-        )
-    } else {
-        connections.slack.channel.clone()
-    };
+    let (channel, channel_target): (Option<Arc<dyn Channel>>, _) =
+        match (&connections.slack_channel, previous) {
+            // The kept tokens build no client for a Slack the owner did not choose.
+            (None, _) => (None, None),
+            (Some(_), Some(active)) if pending.slack() => {
+                (active.channel.clone(), active.channel_target.clone())
+            }
+            (Some(configured), None) if pending.slack() => {
+                (Some(Arc::new(Unconnected)), Some(configured.clone()))
+            }
+            (Some(configured), _) => (
+                Some(channel_for(
+                    configured,
+                    &connections.slack_tokens,
+                    ovenspring_daemon::records::last_activity(store),
+                )),
+                Some(configured.clone()),
+            ),
+        };
     (
         Services {
             github: github.clone().map(|g| g as Arc<dyn GitHub>),
-            channel: if pending.slack() {
-                previous.map_or_else(
-                    || Arc::new(Unconnected) as Arc<dyn Channel>,
-                    |active| Arc::clone(&active.channel),
-                )
-            } else {
-                channel_for(
-                    &connections.slack,
-                    ovenspring_daemon::records::last_activity(store),
-                )
-            },
+            channel,
             tracker: if pending.tracker() {
                 previous.and_then(|active| active.tracker.clone())
             } else {
@@ -468,10 +475,9 @@ struct ServiceSnapshot<'a> {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct SlackConnection {
-    channel: String,
-    bot_token: Option<String>,
-    app_token: Option<String>,
+struct SlackTokens {
+    bot: Option<String>,
+    app: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -483,17 +489,20 @@ struct TrackerConnection {
 
 #[derive(Clone, PartialEq, Eq)]
 struct ConnectionInputs {
-    slack: SlackConnection,
+    /// The chosen Slack channel; none while Slack is not chosen.
+    slack_channel: Option<String>,
+    /// Read whether or not Slack is chosen, so the daemon keeps masking held tokens.
+    slack_tokens: SlackTokens,
     tracker: TrackerConnection,
     github: Option<String>,
 }
 
 fn connection_inputs(config: &Config, held: &Credentials) -> ConnectionInputs {
     ConnectionInputs {
-        slack: SlackConnection {
-            channel: config.slack.channel.clone(),
-            bot_token: held.slack.bot_token.clone(),
-            app_token: held.slack.app_token.clone(),
+        slack_channel: config.chosen_slack().map(|slack| slack.channel.clone()),
+        slack_tokens: SlackTokens {
+            bot: held.slack.bot_token.clone(),
+            app: held.slack.app_token.clone(),
         },
         tracker: TrackerConnection {
             kind: config.tracker.kind,
@@ -545,12 +554,15 @@ fn tracker_client(
 
 /// Slack with the stored tokens; without them, decisions wait, recorded as unsent, and the
 /// dashboard names the missing connection.
-fn channel_for(connection: &SlackConnection, last_activity: Option<i64>) -> Arc<dyn Channel> {
-    let (Some(bot), Some(app)) = (connection.bot_token.clone(), connection.app_token.clone())
-    else {
+fn channel_for(
+    channel: &str,
+    tokens: &SlackTokens,
+    last_activity: Option<i64>,
+) -> Arc<dyn Channel> {
+    let (Some(bot), Some(app)) = (tokens.bot.clone(), tokens.app.clone()) else {
         return Arc::new(Unconnected);
     };
-    let slack = Slack::new(Ureq::new(), bot, connection.channel.clone());
+    let slack = Slack::new(Ureq::new(), bot, channel.to_owned());
     if let Some(t) = last_activity {
         slack.catch_up_from(t);
     }
@@ -622,10 +634,66 @@ team = "ACME"
 [slack]
 channel = "C0123456789"
 owners = ["U0123456789"]
+[owner]
+ways = ["slack"]
 "#,
             "config.toml",
         )
         .unwrap()
+    }
+
+    fn slack_channel(config: &Config) -> Option<&str> {
+        config.chosen_slack().map(|slack| slack.channel.as_str())
+    }
+
+    #[test]
+    fn with_only_the_session_chosen_the_services_have_no_slack_channel_and_still_mask_its_tokens() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let store = Store::open(temp.path().join("state")).unwrap();
+        let mut config = config();
+        config.owner.ways = [ovenspring_core::config::Way::Session].into();
+        let mut held = Credentials::default();
+        held.slack.bot_token = Some("xoxb-kept-value".into());
+        held.slack.app_token = Some("xapp-kept-value".into());
+        let inputs = connection_inputs(&config, &held);
+        let previous = ActiveServices {
+            channel: Some(Arc::new(Unconnected)),
+            channel_target: Some("C0123456789".into()),
+            tracker: None,
+            secrets: vec![],
+        };
+        let pending_slack = PendingConnections::all();
+
+        for (pending, previous) in [
+            (PendingConnections::default(), None),
+            (pending_slack, Some(&previous)),
+        ] {
+            let (services, channel_target) = services_for(
+                &repo,
+                &store,
+                ServiceSnapshot {
+                    connections: &inputs,
+                    pending,
+                    previous,
+                },
+            );
+
+            assert!(
+                services.channel.is_none(),
+                "no channel (pending Slack: {})",
+                pending.slack()
+            );
+            assert_eq!(channel_target, None, "pending Slack: {}", pending.slack());
+            for token in ["xoxb-kept-value", "xapp-kept-value"] {
+                assert!(
+                    services.secrets.iter().any(|s| s == token),
+                    "{token} stays masked (pending Slack: {})",
+                    pending.slack()
+                );
+            }
+        }
     }
 
     #[test]
@@ -668,26 +736,29 @@ owners = ["U0123456789"]
 
         held.linear.api_key = Some("new-linear".into());
         held.slack.bot_token = Some("new-slack".into());
-        settings.slack.channel = "C9999999999".into();
+        settings.slack.as_mut().unwrap().channel = "C9999999999".into();
         settings.tracker.team = Some("NEW".into());
         fs::write(file, settings.to_toml().unwrap()).unwrap();
         fs::write(&credentials, "[slack").unwrap();
         assert!(factory.refresh(&repo, &credentials).is_err());
-        assert_eq!(factory.daemon.config().slack.channel, "C0123456789");
+        assert_eq!(slack_channel(factory.daemon.config()), Some("C0123456789"));
 
         ovenspring_store::credentials::write(&credentials, &held).unwrap();
         factory.refresh(&repo, &credentials).unwrap();
 
-        assert_eq!(factory.daemon.config().slack.channel, "C9999999999");
+        assert_eq!(slack_channel(factory.daemon.config()), Some("C9999999999"));
         assert!(!Arc::ptr_eq(
             &tracker_before,
             &factory.active.tracker.unwrap().client
         ));
-        assert_eq!(factory.active.channel_target, "C9999999999");
+        assert_eq!(
+            factory.active.channel_target.as_deref(),
+            Some("C9999999999")
+        );
         let applied = factory.inputs;
         assert!(
-            applied.slack.channel == "C9999999999"
-                && applied.slack.bot_token.as_deref() == Some("new-slack")
+            applied.slack_channel.as_deref() == Some("C9999999999")
+                && applied.slack_tokens.bot.as_deref() == Some("new-slack")
         );
         assert!(
             applied.tracker.team.as_deref() == Some("NEW")
@@ -711,8 +782,8 @@ owners = ["U0123456789"]
             )),
         };
         let previous = ActiveServices {
-            channel: Arc::clone(&previous_channel),
-            channel_target: "C0123456789".into(),
+            channel: Some(Arc::clone(&previous_channel)),
+            channel_target: Some("C0123456789".into()),
             tracker: Some(previous_tracker.clone()),
             secrets: vec![
                 "xoxb-old-value".into(),
@@ -721,7 +792,7 @@ owners = ["U0123456789"]
             ],
         };
         let mut config = config();
-        config.slack.channel = "C9999999999".into();
+        config.slack.as_mut().unwrap().channel = "C9999999999".into();
         config.tracker.team = Some("TEAM-NEW".into());
         let mut held = Credentials::default();
         held.slack.bot_token = Some("xoxb-new-value".into());
@@ -739,8 +810,11 @@ owners = ["U0123456789"]
             },
         );
 
-        assert!(Arc::ptr_eq(&services.channel, &previous_channel));
-        assert_eq!(channel_target, "C0123456789");
+        assert!(Arc::ptr_eq(
+            services.channel.as_ref().unwrap(),
+            &previous_channel
+        ));
+        assert_eq!(channel_target.as_deref(), Some("C0123456789"));
         let current_tracker = services.tracker.unwrap();
         assert!(Arc::ptr_eq(
             &current_tracker.client,
@@ -774,7 +848,7 @@ owners = ["U0123456789"]
                 previous: None,
             },
         );
-        assert!(!restart_services.channel.connected());
+        assert!(!restart_services.channel.unwrap().connected());
         assert!(restart_services.tracker.is_none());
     }
 

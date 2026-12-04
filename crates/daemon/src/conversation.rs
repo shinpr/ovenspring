@@ -319,8 +319,12 @@ impl Daemon {
     }
 
     /// Sends each turn Slack has not confirmed, and records what it confirmed. A turn that does
-    /// not arrive is sent again on a later pass; the failure is logged.
+    /// not arrive is sent again on a later pass; the failure is logged. While Slack is not chosen
+    /// the turns stay undelivered, to be sent if it is chosen again.
     fn deliver(&self, c: &mut Conversation) -> Result<(), DaemonError> {
+        let Some(channel) = &self.services.channel else {
+            return self.save_conversation(c);
+        };
         let thread = MessageRef {
             channel: c.channel.clone(),
             ts: c.thread.clone(),
@@ -328,7 +332,7 @@ impl Daemon {
         };
         let mut failed = None;
         for turn in c.turns.iter_mut().filter(|t| t.undelivered) {
-            match self.services.channel.reply(&thread, &turn.text) {
+            match channel.reply(&thread, &turn.text) {
                 Ok(_) => turn.undelivered = false,
                 Err(e) => {
                     failed = Some(e.0);

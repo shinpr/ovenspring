@@ -12,6 +12,7 @@ import type {
   SetupState,
   SetupStep,
   VersionState,
+  Way,
 } from '../src/api/types.gen.ts'
 import { EVENTS, type EventsFixture, eventsPage } from '../src/fixtures/events.ts'
 import { ended, inReview, running, runs } from '../src/fixtures/issue.ts'
@@ -55,6 +56,12 @@ export interface Sent {
   body: unknown
 }
 
+/** The ways a save sends, as the server reads them. */
+function waysOf(body: unknown): Way[] {
+  const sent = typeof body === 'object' && body !== null && 'ways' in body ? body.ways : []
+  return Array.isArray(sent) ? sent.filter((w): w is Way => w === 'slack' || w === 'session') : []
+}
+
 /** Waits as long as `delay` holds the request back, by its path with its query or by its path. */
 async function delayed(delay: Fixtures['delay'], path: string, search: string): Promise<void> {
   const wait = delay[`${path}${search}`] ?? delay[path] ?? 0
@@ -88,12 +95,15 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
   }
   let goal = f.overview?.goal ?? ''
   let step = f.step
+  // As the server reads them once Connect has saved a configuration.
+  let ways: Way[] | null = step === 'connect' ? null : [...f.settings.config.owner.ways]
   const setup = (): SetupState => ({
     step,
     repository: 'storefront',
     origin: 'acme/storefront',
     error: f.configError,
     slackManifest: '{}',
+    ways,
     run: step === 'run' ? started : null,
   })
   const NEXT: Record<string, SetupStep> = { '/setup': 'run', '/setup/run': 'goal', '/goal': 'done' }
@@ -124,7 +134,7 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
   }
   /**
    * A settings save: refused as `refuse` says, else the settings, with a saved Error notices
-   * choice kept so the settings answered from then on carry it.
+   * choice and saved ways kept so the settings answered from then on carry them.
    */
   const saveSettings = (path: string, body: unknown): Parameters<Route['fulfill']>[0] => {
     const refused = f.refuse[path.replace('/settings/', '')]
@@ -135,12 +145,19 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
       const errors = 'errors' in body && body.errors === true
       f.settings = { ...f.settings, config: { ...f.settings.config, notices: { errors } } }
     }
+    if (path === '/settings/ways') {
+      const saved = waysOf(body)
+      f.settings = { ...f.settings, config: { ...f.settings.config, owner: { ways: saved } } }
+    }
     return { json: f.settings }
   }
   const write = async (route: Route, path: string, body: unknown): Promise<void> => {
     const next = NEXT[path]
     if (next !== undefined && step !== 'done') {
       step = next
+    }
+    if (path === '/setup') {
+      ways = waysOf(body)
     }
     if (path === '/setup' || path === '/setup/run') {
       await route.fulfill({ json: setup() })

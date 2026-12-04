@@ -55,7 +55,7 @@ export function NowView({ overview, now, lostAt, onFollow }: Props) {
       <div className={styles['groups']}>
         <GlanceSection title="Waiting for you" count={decisions.length}>
           {decisions.map((d) => (
-            <DecisionRow key={`${d.issue ?? ''}${d.ask}`} waiting={d} />
+            <DecisionRow key={`${d.issue ?? ''}${d.ask}`} waiting={d} ways={overview.ways} />
           ))}
         </GlanceSection>
         {sprint !== null && (

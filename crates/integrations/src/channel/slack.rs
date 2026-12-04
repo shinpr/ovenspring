@@ -365,6 +365,23 @@ pub fn app_manifest() -> Value {
     })
 }
 
+/// Why [`Slack::check_setup`] refused, with the value it refused, so a form can show the reason
+/// at the field that holds that value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackRefusal {
+    pub part: SlackPart,
+    pub why: String,
+}
+
+/// The value a Slack check refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlackPart {
+    BotToken,
+    AppToken,
+    Channel,
+    Member,
+}
+
 /// The factory's side of Slack.
 pub struct Slack<T> {
     transport: T,
@@ -445,25 +462,32 @@ impl<T: Transport> Slack<T> {
     /// Setup's check: the bot token works, the bot can read the channel, the
     /// owner is a member of the workspace, and the app-level token opens Socket Mode. Answers what
     /// it found, or why it failed, in one sentence each for the owner.
-    pub fn check_setup(&self, app_token: &str, owner: &str) -> Result<String, String> {
+    pub fn check_setup(&self, app_token: &str, owner: &str) -> Result<String, SlackRefusal> {
         self.call("auth.test", &[], Some(json!({})))
-            .map_err(|e| format!("Slack refused the bot token ({}).", e.0))?;
+            .map_err(|e| SlackRefusal {
+                part: SlackPart::BotToken,
+                why: format!("Slack refused the bot token ({}).", e.0),
+            })?;
         let channel = self.channel.clone();
         self.call(
             "conversations.history",
             &[("channel", &channel), ("limit", "1")],
             None,
         )
-        .map_err(|e| {
-            if e.0.ends_with("not_in_channel") {
+        .map_err(|e| SlackRefusal {
+            part: SlackPart::Channel,
+            why: if e.0.ends_with("not_in_channel") {
                 format!("The app is not in channel {channel}; invite it there.")
             } else {
                 format!("The bot cannot read channel {channel} ({}).", e.0)
-            }
+            },
         })?;
         let user = self
             .call("users.info", &[("user", owner)], None)
-            .map_err(|e| format!("Slack has no member {owner} ({}).", e.0))?;
+            .map_err(|e| SlackRefusal {
+                part: SlackPart::Member,
+                why: format!("Slack has no member {owner} ({}).", e.0),
+            })?;
         let name = ["/user/real_name", "/user/name"]
             .iter()
             .find_map(|p| {
@@ -480,15 +504,22 @@ impl<T: Transport> Slack<T> {
             body: Some(json!({})),
             raw: None,
         };
+        let app_token_refused = |why: String| SlackRefusal {
+            part: SlackPart::AppToken,
+            why,
+        };
         let opened = self
             .transport
             .send(&request)
             .and_then(|r| check(&request, r))
             .map_err(|e| e.to_string())
-            .and_then(|r| serde_json::from_str::<Value>(&r.body).map_err(|e| e.to_string()))?;
+            .and_then(|r| serde_json::from_str::<Value>(&r.body).map_err(|e| e.to_string()))
+            .map_err(app_token_refused)?;
         if opened.get("ok").and_then(Value::as_bool) != Some(true) {
             let why = str_at(&opened, "error").unwrap_or("unexpected answer");
-            return Err(format!("Slack refused the app-level token ({why})."));
+            return Err(app_token_refused(format!(
+                "Slack refused the app-level token ({why})."
+            )));
         }
         Ok(format!("Connected to channel {channel}, as {name}."))
     }

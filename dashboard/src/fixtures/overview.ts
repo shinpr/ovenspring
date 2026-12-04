@@ -96,6 +96,7 @@ export const working: Overview = {
   lastSprintEndedAt: '2026-11-20T15:40:00Z',
   toldWaiting: null,
   agreements: null,
+  ways: ['slack'],
 }
 
 /** The lead has a problem with one issue; the rest goes on. */

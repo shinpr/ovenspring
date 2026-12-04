@@ -9,7 +9,7 @@ import styles from './RoleEditor.module.css'
 
 /** What each role does, as its row says it. */
 const DOES: Record<Role, string> = {
-  lead: 'Proposes sprints, plans each issue, writes the documents, judges findings and talks with you in Slack.',
+  lead: 'Proposes sprints, plans each issue, writes the documents, judges findings and talks with you.',
   executor:
     'Writes test skeletons and code, runs the quality checks, fixes CI failures and conflicts.',
   reviewer: 'Reviews documents, code, security, and what a sprint review changes.',

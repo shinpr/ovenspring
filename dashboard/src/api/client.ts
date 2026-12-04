@@ -17,7 +17,6 @@ import type {
   Limits,
   NoticesConfig,
   Overview,
-  OwnerSessionConfig,
   ReviewConfig,
   RoleSection,
   RunRequest,
@@ -31,6 +30,7 @@ import type {
   SlackSection,
   TrackerSection,
   VersionState,
+  WaysSection,
 } from './types.gen.ts'
 
 export interface SettingsBodies {
@@ -44,7 +44,7 @@ export interface SettingsBodies {
   guard: GuardConfig
   review: ReviewConfig
   notices: NoticesConfig
-  'owner-session': OwnerSessionConfig
+  ways: WaysSection
 }
 
 export class ApiError extends Error {

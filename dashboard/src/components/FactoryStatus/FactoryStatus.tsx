@@ -5,6 +5,7 @@ import { settingsPath } from '../../lib/settings.ts'
 import { clock, dayAndClock } from '../../lib/time.ts'
 import { typed } from '../../lib/typed.tsx'
 import { asSentence, TRACKER } from '../../lib/vocabulary.ts'
+import { answer, reach, slackChosen } from '../../lib/ways.ts'
 import { ExternalLink } from '../ExternalLink/ExternalLink.tsx'
 import styles from './FactoryStatus.module.css'
 
@@ -49,12 +50,17 @@ function outOfReach(service: Service, tracker: TrackerKind | null) {
   }
 }
 
+/** Which part of the sprint review is under way, before "The review then reaches you". */
 const PART = {
-  facts: "The analyzer is collecting the sprint's facts. The review then reaches you in Slack.",
-  review: 'The lead is judging each key result. The review then reaches you in Slack.',
-  agreements:
-    'A reviewer is checking the proposed working agreements. The review then reaches you in Slack.',
+  facts: "The analyzer is collecting the sprint's facts.",
+  review: 'The lead is judging each key result.',
+  agreements: 'A reviewer is checking the proposed working agreements.',
 } as const
+
+function reviewing(o: Overview, part: keyof typeof PART | null): string {
+  const reaches = `reaches you${reach(o.ways)}.`
+  return `Every issue has ended. ${part === null ? `The review ${reaches}` : `${PART[part]} The review then ${reaches}`}`
+}
 
 /** What the link under a missing prerequisite says, by the setting that fixes it. */
 const FIX_LINK: Record<string, string> = {
@@ -104,7 +110,8 @@ function working(o: Overview): Said {
   }
 }
 
-/** Where the lead said what is missing: a link to its message, with when it was sent. */
+/** Where the lead said what is missing: a link to its message, with when it was sent. Only
+ * Slack carries it, so without Slack the sentence ends before it. */
 function told(o: Overview): ReactNode {
   const t = o.toldWaiting
   const words = 'the lead told you in Slack what is missing'
@@ -226,13 +233,17 @@ function said(o: Overview): Said {
         lines: (
           <>
             <p className={styles['line']}>
-              {s.reason === null ? '' : `${sentence(s.reason)} `}Nothing new starts until you
-              resume.
+              {s.reason === null ? '' : `${sentence(s.reason)} `}
+              {slackChosen(o.ways)
+                ? 'Nothing new starts until you resume.'
+                : 'Nothing new starts while the factory is paused.'}
             </p>
-            <p className={styles['line']}>
-              Resume with <kbd>@{o.mention} !resume</kbd> in Slack
-              {s.reason === null ? '.' : ' once its cause is fixed.'}
-            </p>
+            {slackChosen(o.ways) && (
+              <p className={styles['line']}>
+                Resume with <kbd>@{o.mention} !resume</kbd> in Slack
+                {s.reason === null ? '.' : ' once its cause is fixed.'}
+              </p>
+            )}
           </>
         ),
       }
@@ -259,7 +270,7 @@ function said(o: Overview): Said {
         title:
           o.lastSprintEndedAt === null ? 'Proposing the first sprint' : 'Proposing the next sprint',
         tone: 'plain',
-        lines: `The lead is choosing issues from the goal and the ${openIssues(o)} ${where(o.tracker)}. The proposal will reach you in Slack.`,
+        lines: `The lead is choosing issues from the goal and the ${openIssues(o)} ${where(o.tracker)}. The proposal will reach you${reach(o.ways)}.`,
       }
     case 'waiting-for-issues':
       return {
@@ -269,9 +280,9 @@ function said(o: Overview): Said {
           <>
             <p className={styles['line']}>
               {o.openIssues === 0
-                ? `No issue is open ${where(o.tracker)};`
-                : `None of the ${openIssues(o)} ${where(o.tracker)} moves the product toward the goal;`}{' '}
-              {told(o)}
+                ? `No issue is open ${where(o.tracker)}`
+                : `None of the ${openIssues(o)} ${where(o.tracker)} moves the product toward the goal`}
+              {slackChosen(o.ways) ? <>; {told(o)}</> : '.'}
             </p>
             <p className={styles['line']}>
               A new sprint is proposed as soon as an issue opens {where(o.tracker)}.
@@ -283,32 +294,31 @@ function said(o: Overview): Said {
       return {
         title: 'Waiting for you',
         tone: 'yours',
-        lines: 'No sprint runs until you answer the proposal in Slack.',
+        lines: `No sprint runs until you answer the proposal${answer(o.ways)}.`,
       }
     case 'sprint-problem':
       return {
         title: 'The lead is handling a problem with the sprint',
         tone: 'plain',
-        lines: 'Nothing new starts until it is past. You are asked in Slack if the lead needs you.',
+        lines: `Nothing new starts until it is past. You are asked${answer(o.ways)} if the lead needs you.`,
       }
     case 'sprint-with-owner':
       return {
         title: 'Waiting for you',
         tone: 'yours',
-        lines: 'The sprint goes on when you answer in Slack.',
+        lines: `The sprint goes on when you answer${answer(o.ways)}.`,
       }
     case 'reviewing':
       return {
         title: 'Reviewing the sprint',
         tone: 'plain',
-        lines: `Every issue has ended. ${s.reviewPart === null ? 'The review reaches you in Slack.' : PART[s.reviewPart]}`,
+        lines: reviewing(o, s.reviewPart),
       }
     case 'review-with-owner':
       return {
         title: 'Waiting for you',
         tone: 'yours',
-        lines:
-          'Read the sprint review in Slack. Reply with what you think of the result, or close the sprint.',
+        lines: `Read the sprint review${answer(o.ways)}. Reply with what you think of the result, or close the sprint.`,
       }
     case 'applying-agreements':
       return agreements(o)

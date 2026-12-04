@@ -194,7 +194,7 @@ fn start(
         env,
         ovenspring_daemon::Services {
             github: Some(gh.clone()),
-            channel,
+            channel: Some(channel),
             tracker: Some(support::linear(tracker.clone())),
             secrets: Vec::new(),
         },
@@ -861,7 +861,7 @@ fn the_agreements_reply_asks_the_owner_to_approve_only_when_github_requires_it()
             &env,
             ovenspring_daemon::Services {
                 github: Some(gh.clone()),
-                channel: channel.clone(),
+                channel: Some(channel.clone()),
                 tracker: Some(support::linear(tracker)),
                 secrets: Vec::new(),
             },
@@ -1038,7 +1038,7 @@ fn no_sprint_is_proposed_while_no_tracker_is_connected() {
         &env,
         ovenspring_daemon::Services {
             github: Some(gh),
-            channel: Arc::new(RecordingChannel::default()),
+            channel: Some(Arc::new(RecordingChannel::default())),
             tracker: None,
             secrets: Vec::new(),
         },
@@ -1063,7 +1063,7 @@ fn no_sprint_is_proposed_while_github_is_not_connected() {
         &env,
         ovenspring_daemon::Services {
             github: None,
-            channel: Arc::new(RecordingChannel::default()),
+            channel: Some(Arc::new(RecordingChannel::default())),
             tracker: Some(support::linear(tracker)),
             secrets: Vec::new(),
         },
@@ -1375,7 +1375,7 @@ fn agreements_failing_their_check() -> (
         &env,
         ovenspring_daemon::Services {
             github: Some(gh.clone()),
-            channel: channel.clone(),
+            channel: Some(channel.clone()),
             tracker: Some(support::linear(tracker)),
             secrets: Vec::new(),
         },

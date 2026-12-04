@@ -1,13 +1,24 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
-import type { Config, Settings } from '../../api/types.gen.ts'
+import type { Config, Settings, SlackConfig, Way } from '../../api/types.gen.ts'
+import { NONE_CHOSEN } from '../../components/WaysChoice/WaysChoice.tsx'
 import { settings, skills } from '../../fixtures/settings.ts'
 import { SettingsView } from './SettingsView.tsx'
 import type { Save } from './sections.tsx'
 
 const meta = {
   component: SettingsView,
-  args: { section: 'agents', settings, skills, save: fn(async () => ({})) },
+  args: {
+    section: 'agents',
+    settings,
+    skills,
+    save: fn(async () => ({})),
+    version: '0.7.1',
+    slackApp: {
+      manifest: '{\n  "display_information": { "name": "Oven Spring" }\n}',
+      check: fn(async () => 'Connected to #acme-factory as Oven Spring.'),
+    },
+  },
 } satisfies Meta<typeof SettingsView>
 
 export default meta
@@ -667,19 +678,243 @@ export const ErrorNotices: Story = {
   },
 }
 
-/**
- * Connections with the Coding agent session row open: Off is saved until the owner turns it on, and
- * saving On writes only the owner-session section.
- */
-export const OwnerSession: Story = {
+function withWays(
+  ways: Way[],
+  slack: SlackConfig | null = settings.config.slack ?? null
+): Settings {
+  return { ...settings, config: { ...settings.config, owner: { ways }, slack } }
+}
+
+/** The Connections rows' Change buttons, in order. */
+const changes = (canvas: ReturnType<typeof within>): Array<string | null> =>
+  canvas
+    .getAllByRole('button', { name: /^Change / })
+    .map((b: HTMLElement) => b.getAttribute('aria-label'))
+
+const SESSION_ANSWERS =
+  "In your coding agent session: whoever answers through Oven Spring's MCP server in this repository. It cannot tell who that is, so an approval there is recorded as given through MCP."
+
+/** Golden state 20, Slack only: every row, with Slack's members as the people answered. */
+export const ConnectionsSlackOnly: Story = {
   args: { section: 'connections' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(changes(canvas)).toEqual([
+      'Change GitHub',
+      'Change Issue tracker',
+      'Change How you talk with the factory',
+      'Change Slack',
+      'Change Error notices',
+      'Change Who the factory answers',
+    ])
+    const ways = canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+    const waysRow = within(ways.closest('li') ?? canvasElement)
+    await expect(
+      waysRow.getByText('Every decision that is yours reaches you in each way you choose.')
+    ).toBeVisible()
+    await expect(waysRow.getByText('Slack', { selector: 'b' })).toBeVisible()
+    await expect(waysRow.queryByText(/Your coding agent session/)).toBeNull()
+    await expect(
+      canvas.getByText('Where decisions reach you in Slack, and where you talk with the lead.')
+    ).toBeVisible()
+    await expect(
+      canvas.getByText('Only these Slack members can approve, answer and pause in Slack.')
+    ).toBeVisible()
+    await expect(canvas.getByText(/^In Slack:/)).toHaveTextContent('In Slack: U0123456789')
+    await expect(canvas.queryByText(SESSION_ANSWERS)).toBeNull()
+  },
+}
+
+/**
+ * Golden state 20, the session only: Slack and Error notices are gone, and Who the factory answers
+ * names whoever answers in the session, with nothing to change.
+ */
+export const ConnectionsSessionOnly: Story = {
+  args: { section: 'connections', settings: withWays(['session']) },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(changes(canvas)).toEqual([
+      'Change GitHub',
+      'Change Issue tracker',
+      'Change How you talk with the factory',
+    ])
+    await expect(canvas.getByText(/^Your coding agent session/).parentElement).toHaveTextContent(
+      'Your coding agent session, in Claude Code or Codex'
+    )
+    await expect(canvas.getByText('Who can answer and approve for you.')).toBeVisible()
+    await expect(canvas.getByText(SESSION_ANSWERS)).toBeVisible()
+    await expect(canvas.queryByText(/^In Slack:/)).toBeNull()
+    await expect(canvas.queryByText(/^A message in Slack/)).toBeNull()
+  },
+}
+
+/**
+ * Golden state 20, both: one summary line per way and both kinds of people answered. Saving with
+ * neither way checked is refused at the choice; taking Slack away saves only the ways.
+ */
+export const ConnectionsBoth: Story = {
+  args: { section: 'connections', settings: withWays(['slack', 'session']) },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
-    await userEvent.click(canvas.getByRole('button', { name: 'Change Coding agent session' }))
-    const group = canvas.getByRole('group', { name: 'Coding agent session' })
-    await expect(within(group).getByRole('radio', { name: 'Off (default)' })).toHaveFocus()
-    await userEvent.click(within(group).getByRole('radio', { name: 'On' }))
+    await expect(canvas.getByText(/^In Slack:/)).toBeVisible()
+    await expect(canvas.getByText(SESSION_ANSWERS)).toBeVisible()
+    await expect(
+      canvas.getByText('Only these Slack members can approve, answer and pause in Slack.')
+    ).toBeVisible()
+
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+    )
+    const slack = canvas.getByRole('checkbox', { name: 'Slack' })
+    await expect(slack).toHaveFocus()
+    await expect(slack).toBeChecked()
+    await userEvent.click(slack)
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Your coding agent session' }))
     await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
-    await expect(args.save).toHaveBeenCalledWith('owner-session', { mcp: true })
+    await expect(args.save).not.toHaveBeenCalled()
+    await expect(
+      canvas.getByRole('group', { name: 'How you talk with the factory' })
+    ).toHaveAccessibleDescription(expect.stringContaining(NONE_CHOSEN))
+    await expect(canvas.getByRole('checkbox', { name: 'Slack' })).toHaveFocus()
+
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Your coding agent session' }))
+    await expect(canvas.getByText('Applies at once.')).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).toHaveBeenCalledWith('ways', { ways: ['session'], slack: null })
+    await waitFor(() =>
+      expect(
+        canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+      ).toHaveFocus()
+    )
+  },
+}
+
+/**
+ * Golden state 21, adding Slack with no saved connection: Slack's how-to and four fields, checked
+ * as they are entered; Check and save names each empty field, then saves them with both ways.
+ */
+export const AddSlackNew: Story = {
+  args: {
+    section: 'connections',
+    settings: {
+      ...withWays(['session'], null),
+      held: settings.held.filter((h) => !h.credential.startsWith('slack-')),
+    },
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+    )
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await expect(canvas.getByText('Create the app once:')).toBeVisible()
+    await expect(canvas.getByText('Checked before saving. Applies at once.')).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).not.toHaveBeenCalled()
+    await expect(canvas.getByLabelText('Bot token')).toHaveFocus()
+    for (const [label, why] of [
+      ['Bot token', 'Enter the bot token.'],
+      ['App-level token', 'Enter the app-level token.'],
+      ['Channel ID', 'Enter the channel ID.'],
+      ['Your Slack member ID', 'Enter your Slack member ID.'],
+    ] as const) {
+      await expect(canvas.getByLabelText(label)).toHaveAccessibleDescription(
+        expect.stringContaining(why)
+      )
+    }
+    await userEvent.type(canvas.getByLabelText('Bot token'), 'xoxb-0002')
+    await userEvent.type(canvas.getByLabelText('App-level token'), 'xapp-0002')
+    await userEvent.type(canvas.getByLabelText('Channel ID'), 'C0123456789')
+    await userEvent.type(canvas.getByLabelText('Your Slack member ID'), 'U0123456789')
+    await userEvent.tab()
+    await expect(await canvas.findByText(/Connected to #acme-factory/)).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenCalledWith('ways', {
+      ways: ['slack', 'session'],
+      slack: {
+        channel: 'C0123456789',
+        owners: ['U0123456789'],
+        botToken: 'xoxb-0002',
+        appToken: 'xapp-0002',
+      },
+    })
+  },
+}
+
+/**
+ * Golden state 21, adding Slack back with the connection kept: its saved tokens with Replace, its
+ * channel and its members; the check refuses the saved bot token, whose field opens with the
+ * reason, the draft kept.
+ */
+export const AddSlackBackRefusedToken: Story = {
+  args: {
+    section: 'connections',
+    settings: withWays(['session']),
+    save: fn<Save>(async () => ({ bot_token: 'Slack refused the bot token (invalid_auth).' })),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+    )
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await expect(
+      canvas.getByText(
+        'The Slack connection you used before is kept, with its members. It is checked again when you save.'
+      )
+    ).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Replace Bot token' })).toBeVisible()
+    await expect(canvas.getByText(/Saved, ending in Q7mT\./)).toBeVisible()
+    await expect(canvas.getByText(/Saved, ending in c2Vb\./)).toBeVisible()
+    await expect(canvas.getByLabelText('Channel ID')).toHaveValue('C0123456789')
+    await expect(canvas.getByLabelText('Slack member IDs, one per line')).toHaveValue('U0123456789')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenCalledWith('ways', {
+      ways: ['slack', 'session'],
+      slack: { channel: 'C0123456789', owners: ['U0123456789'], botToken: null, appToken: null },
+    })
+    const bot = await canvas.findByLabelText('Bot token')
+    await expect(bot).toHaveFocus()
+    await expect(bot).toHaveAccessibleDescription(
+      expect.stringContaining('Slack refused the bot token (invalid_auth).')
+    )
+    await expect(canvas.getByRole('checkbox', { name: 'Slack' })).toBeChecked()
+    await expect(canvas.getByRole('button', { name: 'Check and save' })).toBeVisible()
+  },
+}
+
+/**
+ * Golden state 21, adding Slack back refused because Slack has no saved member: the reason shows
+ * under the members field shown with the kept connection, where it is corrected and saved.
+ */
+export const AddSlackBackNoMember: Story = {
+  args: {
+    section: 'connections',
+    settings: withWays(['session']),
+    save: fn<Save>(async (_section, body) =>
+      JSON.stringify(body).includes('U0123456789')
+        ? { 'slack.owners': 'Slack has no member U0123456789 (user_not_found).' }
+        : {}
+    ),
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+    )
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    const members = await canvas.findByLabelText('Slack member IDs, one per line')
+    await expect(members).toHaveFocus()
+    await expect(members).toHaveAccessibleDescription(
+      expect.stringContaining('Slack has no member U0123456789 (user_not_found).')
+    )
+    await userEvent.clear(members)
+    await userEvent.type(members, 'U0987654321')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenLastCalledWith('ways', {
+      ways: ['slack', 'session'],
+      slack: { channel: 'C0123456789', owners: ['U0987654321'], botToken: null, appToken: null },
+    })
   },
 }

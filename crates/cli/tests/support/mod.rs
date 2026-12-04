@@ -13,6 +13,7 @@ pub mod dashboard;
 pub mod fake_github;
 pub mod git_http;
 pub mod http;
+pub mod owner_session;
 pub mod recording;
 pub mod scripts;
 pub mod slack_stub;
@@ -522,7 +523,7 @@ pub fn services(
 ) -> ovenspring_daemon::Services {
     ovenspring_daemon::Services {
         github: Some(github),
-        channel,
+        channel: Some(channel),
         tracker: Some(linear(tracker)),
         secrets: Vec::new(),
     }

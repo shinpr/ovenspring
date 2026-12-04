@@ -65,7 +65,7 @@ fn on_slack(
 ) -> ovenspring_daemon::Services {
     ovenspring_daemon::Services {
         github: Some(github.clone()),
-        channel: slack.channel(),
+        channel: Some(slack.channel()),
         tracker: tracker.map(support::linear),
         secrets: Vec::new(),
     }
@@ -1433,7 +1433,7 @@ fn a_credential_in_the_filters_output_never_reaches_events_once_replaced_while_t
     let channel = Arc::new(RecordingChannel::default());
     let services = |secret: &str| ovenspring_daemon::Services {
         github: None,
-        channel: channel.clone(),
+        channel: Some(channel.clone()),
         tracker: Some(support::linear(tracker.clone())),
         secrets: vec![secret.to_owned()],
     };
@@ -2172,7 +2172,7 @@ fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
     let mut config = ovenspring_core::config::Config::read(&env.repo).unwrap();
-    config.slack.channel = SECOND_CHANNEL.into();
+    config.slack.as_mut().unwrap().channel = SECOND_CHANNEL.into();
     std::fs::write(
         env.repo.join(".ovenspring/config.toml"),
         config.to_toml().unwrap(),
@@ -2185,7 +2185,7 @@ fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top
     assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
     // The loop's next turn sees the changed connection and rebuilds Slack before its pass.
     d.replace_services(ovenspring_daemon::Services {
-        channel: slack.channel_on(SECOND_CHANNEL),
+        channel: Some(slack.channel_on(SECOND_CHANNEL)),
         ..on_slack(&gh, &slack, None)
     });
     d.tick().unwrap();

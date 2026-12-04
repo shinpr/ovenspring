@@ -2,16 +2,17 @@
 //! repository and the credentials outside it; Run the product settles `[app]`; Set the goal is
 //! the goal's own save. Each connection and each product start is checked before it is written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ovenspring_core::config::{
-    AppConfig, CONFIG_FILE, Cli, Config, ConfigError, MergeBy, MergeConfig, RepoConfig, Roles,
-    SlackConfig, TrackerConfig, TrackerKind,
+    AppConfig, CONFIG_FILE, Cli, Config, ConfigError, MergeBy, MergeConfig, OwnerConfig,
+    RepoConfig, Roles, SlackConfig, TrackerConfig, TrackerKind, Way,
 };
 use ovenspring_core::output::RunCommandsOutput;
 use ovenspring_daemon::product_run::{self, RunCheck};
 use ovenspring_daemon::{DaemonError, history, records, worktree};
+use ovenspring_integrations::channel::slack::SlackRefusal;
 use ovenspring_store::Store;
 use ovenspring_store::credentials::{self, Credentials};
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,10 @@ use crate::Context;
 pub struct SetupRequest {
     pub cli: Cli,
     pub tracker: TrackerSetup,
-    pub slack: SlackSetup,
+    /// How the owner talks with the factory; one or both.
+    pub ways: Vec<Way>,
+    /// Present exactly when Slack is chosen.
+    pub slack: Option<SlackSetup>,
     pub repo: RepoSetup,
     pub github: GitHubSetup,
 }
@@ -118,7 +122,7 @@ pub trait SetupChecks: Send + Sync {
         tracker: &TrackerSetup,
         github: Option<&str>,
     ) -> Result<String, String>;
-    fn slack(&self, slack: &SlackSetup) -> Result<String, String>;
+    fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal>;
     fn github(
         &self,
         repo: &Path,
@@ -240,6 +244,8 @@ pub struct SetupState {
     pub error: Option<String>,
     /// The manifest the owner creates the Slack app from, as the JSON they paste.
     pub slack_manifest: String,
+    /// How the owner talks with the factory, once Connect has saved a configuration that reads.
+    pub ways: Option<BTreeSet<Way>>,
     /// Where finding how the product runs stands, while that is the step.
     pub run: Option<SetupRun>,
 }
@@ -305,6 +311,7 @@ pub(crate) fn state(context: &Context) -> Result<SetupState, DaemonError> {
             .unwrap_or_default(),
         origin: origin(context),
         error: loaded.and_then(Result::err).map(|e| e.to_string()),
+        ways: Config::read(&context.repo).ok().map(|c| c.owner.ways),
         slack_manifest: serde_json::to_string_pretty(
             &ovenspring_integrations::channel::slack::app_manifest(),
         )
@@ -364,12 +371,15 @@ pub(crate) fn check(
             owner,
         } => (
             "slack",
-            context.checks.slack(&SlackSetup {
-                bot_token: bot_token.clone(),
-                app_token: app_token.clone(),
-                channel: channel.clone(),
-                owner: owner.clone(),
-            }),
+            context
+                .checks
+                .slack(&SlackSetup {
+                    bot_token: bot_token.clone(),
+                    app_token: app_token.clone(),
+                    channel: channel.clone(),
+                    owner: owner.clone(),
+                })
+                .map_err(|refusal| refusal.why),
         ),
     };
     result
@@ -382,13 +392,24 @@ pub(crate) fn save(context: &Context, request: &SetupRequest) -> Result<SetupSta
     if context.repo.join(CONFIG_FILE).exists() {
         return Err(SetupRefused::Done);
     }
+    let misplaced_slack = match (request.ways.contains(&Way::Slack), &request.slack) {
+        (true, None) => Some("Enter the Slack details."),
+        (false, Some(_)) => Some("Slack is not chosen."),
+        (true, Some(_)) | (false, None) => None,
+    };
+    if let Some(why) = misplaced_slack {
+        return Err(SetupRefused::Invalid(BTreeMap::from([(
+            "slack".to_owned(),
+            why.to_owned(),
+        )])));
+    }
     let config = config_of(request);
     if let Err(ConfigError::Invalid { key, message, .. }) = config.check(&context.repo) {
         return Err(SetupRefused::Invalid(BTreeMap::from([(key, message)])));
     }
     let github = entered(request.github.token.as_deref());
     let connection = check_github(context, github, &request.repo.base_branch);
-    let found = [
+    let mut found = vec![
         (
             "github",
             connection
@@ -402,8 +423,13 @@ pub(crate) fn save(context: &Context, request: &SetupRequest) -> Result<SetupSta
                 .checks
                 .tracker(&context.repo, &request.tracker, github),
         ),
-        ("slack", context.checks.slack(&request.slack)),
     ];
+    if let Some(slack) = &request.slack {
+        found.push((
+            "slack",
+            context.checks.slack(slack).map_err(|refusal| refusal.why),
+        ));
+    }
     let errors: BTreeMap<String, String> = found
         .into_iter()
         .filter_map(|(section, result)| result.err().map(|why| (section.to_owned(), why)))
@@ -539,16 +565,18 @@ fn config_of(request: &SetupRequest) -> Config {
             filter: None,
             depth: 1,
         },
-        slack: SlackConfig {
-            channel: request.slack.channel.trim().to_owned(),
-            owners: vec![request.slack.owner.trim().to_owned()],
+        owner: OwnerConfig {
+            ways: request.ways.iter().copied().collect(),
         },
+        slack: request.slack.as_ref().map(|slack| SlackConfig {
+            channel: slack.channel.trim().to_owned(),
+            owners: vec![slack.owner.trim().to_owned()],
+        }),
         held: BTreeMap::new(),
         person_reviews: BTreeMap::new(),
         agreements: ovenspring_core::config::AgreementsConfig::default(),
         knowledge: ovenspring_core::config::KnowledgeConfig::default(),
         notices: ovenspring_core::config::NoticesConfig::default(),
-        owner_session: ovenspring_core::config::OwnerSessionConfig::default(),
         agents: ovenspring_core::config::AgentsConfig::default(),
         roles: Roles::all_on(request.cli),
         app: AppConfig::default(),
@@ -567,10 +595,14 @@ fn write(
     connection: &GitHubConnection,
 ) -> Result<(), String> {
     let held = Credentials {
-        slack: credentials::Slack {
-            bot_token: Some(request.slack.bot_token.trim().to_owned()),
-            app_token: Some(request.slack.app_token.trim().to_owned()),
-        },
+        slack: request
+            .slack
+            .as_ref()
+            .map(|slack| credentials::Slack {
+                bot_token: Some(slack.bot_token.trim().to_owned()),
+                app_token: Some(slack.app_token.trim().to_owned()),
+            })
+            .unwrap_or_default(),
         linear: credentials::Linear {
             api_key: match &request.tracker {
                 TrackerSetup::Linear { api_key, .. } => Some(api_key.trim().to_owned()),
@@ -603,6 +635,159 @@ mod tests {
     use crate::test_support::{RefusedChecks, configured};
     use std::net::TcpListener;
     use std::sync::Arc;
+
+    /// GitHub and the tracker pass; each Slack check is recorded and passes.
+    #[derive(Default)]
+    struct PassingChecks {
+        slack: std::sync::Mutex<Vec<SlackSetup>>,
+    }
+
+    impl SetupChecks for PassingChecks {
+        fn tracker(&self, _: &Path, _: &TrackerSetup, _: Option<&str>) -> Result<String, String> {
+            Ok("Linear team ACME".into())
+        }
+
+        fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal> {
+            self.slack.lock().unwrap().push(slack.clone());
+            Ok("Slack channel #factory".into())
+        }
+
+        fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
+            Ok(GitHubConnection {
+                account: GitHubAccount {
+                    login: "owner".into(),
+                    from_gh: false,
+                },
+                remote: "https://github.com/acme/storefront.git".into(),
+            })
+        }
+    }
+
+    /// A repository Connect has not saved yet, its services checked by `checks`.
+    fn unconfigured(temp: &Path, checks: Arc<PassingChecks>) -> Context {
+        let context = configured(temp, checks);
+        std::fs::remove_file(context.repo.join(CONFIG_FILE)).unwrap();
+        context
+    }
+
+    fn request(ways: &serde_json::Value, slack: &serde_json::Value) -> SetupRequest {
+        serde_json::from_value(serde_json::json!({
+            "cli": "claude",
+            "tracker": {"kind": "linear", "team": "ACME", "apiKey": "lin_api-key"},
+            "ways": ways,
+            "slack": slack,
+            "repo": {"baseBranch": "main", "mergeBy": "factory"},
+            "github": {"token": null},
+        }))
+        .unwrap()
+    }
+
+    fn slack_details() -> serde_json::Value {
+        serde_json::json!({"botToken": " xoxb-bot ", "appToken": " xapp-app ",
+                           "channel": " C0123456789 ", "owner": " U0123456789 "})
+    }
+
+    #[test]
+    fn connect_saved_with_only_the_session_writes_no_slack_and_checks_no_slack() {
+        let temp = tempfile::tempdir().unwrap();
+        let checks = Arc::new(PassingChecks::default());
+        let context = unconfigured(temp.path(), checks.clone());
+
+        let Ok(saved) = save(
+            &context,
+            &request(&serde_json::json!(["session"]), &serde_json::Value::Null),
+        ) else {
+            panic!("a session-only Connect should save");
+        };
+
+        let text = std::fs::read_to_string(context.repo.join(CONFIG_FILE)).unwrap();
+        assert!(text.contains("[owner]\nways = [\"session\"]"), "{text}");
+        assert!(!text.contains("[slack]"), "{text}");
+        let config = Config::read(&context.repo).unwrap();
+        assert_eq!(config.slack, None);
+        assert_eq!(
+            credentials::read(&context.credentials).unwrap().slack,
+            credentials::Slack::default()
+        );
+        assert!(checks.slack.lock().unwrap().is_empty(), "no Slack check");
+        assert_eq!(saved.ways, Some(BTreeSet::from([Way::Session])));
+    }
+
+    #[test]
+    fn connect_saved_with_slack_checks_and_writes_it_with_the_chosen_ways() {
+        let temp = tempfile::tempdir().unwrap();
+        let checks = Arc::new(PassingChecks::default());
+        let context = unconfigured(temp.path(), checks.clone());
+
+        let Ok(saved) = save(
+            &context,
+            &request(&serde_json::json!(["slack", "session"]), &slack_details()),
+        ) else {
+            panic!("a Connect with Slack should save");
+        };
+
+        let checked = checks.slack.lock().unwrap().clone();
+        assert_eq!(checked.len(), 1, "one Slack check");
+        assert_eq!(checked[0].channel, " C0123456789 ", "checked as entered");
+        let config = Config::read(&context.repo).unwrap();
+        assert_eq!(
+            config.owner.ways,
+            BTreeSet::from([Way::Slack, Way::Session])
+        );
+        assert_eq!(
+            config.chosen_slack(),
+            Some(&SlackConfig {
+                channel: "C0123456789".into(),
+                owners: vec!["U0123456789".into()],
+            })
+        );
+        assert_eq!(
+            credentials::read(&context.credentials).unwrap().slack,
+            credentials::Slack {
+                bot_token: Some("xoxb-bot".into()),
+                app_token: Some("xapp-app".into()),
+            }
+        );
+        assert_eq!(saved.ways, Some(config.owner.ways));
+    }
+
+    #[test]
+    fn connect_without_a_way_or_with_slack_details_against_the_choice_saves_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let checks = Arc::new(PassingChecks::default());
+        let context = unconfigured(temp.path(), checks.clone());
+        let one = |key: &str, why: &str| BTreeMap::from([(key.to_owned(), why.to_owned())]);
+
+        for (ways, slack, refused) in [
+            (
+                serde_json::json!([]),
+                serde_json::Value::Null,
+                one(
+                    "owner.ways",
+                    "Choose Slack, your coding agent session, or both.",
+                ),
+            ),
+            (
+                serde_json::json!(["slack"]),
+                serde_json::Value::Null,
+                one("slack", "Enter the Slack details."),
+            ),
+            (
+                serde_json::json!(["session"]),
+                slack_details(),
+                one("slack", "Slack is not chosen."),
+            ),
+        ] {
+            let Err(SetupRefused::Invalid(errors)) = save(&context, &request(&ways, &slack)) else {
+                panic!("refused as invalid");
+            };
+
+            assert_eq!(errors, refused);
+        }
+        assert!(!context.repo.join(CONFIG_FILE).exists());
+        assert!(!context.credentials.exists());
+        assert!(checks.slack.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn run_product_fails_before_contacting_origin_without_a_recorded_github_connection() {

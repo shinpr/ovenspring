@@ -11,12 +11,14 @@ interface Props {
   /** Every error going on, oldest start first; undefined while the events are not read. */
   errors: readonly ErrorNow[] | undefined
   notices: boolean
+  /** Slack is chosen: error notices go only there, so the note about them shows only then. */
+  slack: boolean
   unreadable: boolean
   now: Date
 }
 
 /** Is something wrong right now: every error started and not cleared, whatever the filters say. */
-export function ErrorsNow({ errors, notices, unreadable, now }: Props) {
+export function ErrorsNow({ errors, notices, slack, unreadable, now }: Props) {
   const today = now.toISOString()
   let body: ReactNode = null
   if (unreadable) {
@@ -53,7 +55,7 @@ export function ErrorsNow({ errors, notices, unreadable, now }: Props) {
       <h2 className={styles['heading']} id="errors-now">
         Errors now
       </h2>
-      {!notices && (
+      {slack && !notices && (
         <p className={styles['note']}>
           Error notices are off, so Slack tells you nothing about these.{' '}
           <Link to={settingsPath('notices')}>Turn them on in Settings</Link>

@@ -22,7 +22,7 @@ const meta = {
       </SetupFrame>
     ),
   ],
-  args: { run: started, onSave: fn(async () => undefined) },
+  args: { run: started, ways: ['slack'], onSave: fn(async () => undefined) },
 } satisfies Meta<typeof RunView>
 
 export default meta
@@ -139,5 +139,26 @@ export const AgentStopped: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.getByText("The lead's agent stopped with an error.")).toBeVisible()
     await expect(canvas.getByText(/401 Unauthorized/)).toBeVisible()
+  },
+}
+
+/** The lead's agent could not run, with Slack chosen: resuming is in Slack. */
+export const AgentStoppedWithSlack: Story = {
+  args: { run: stopped },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/resume with/)).toHaveTextContent(
+      `The factory is paused. When it can run, resume with @${stopped.mention} !resume in Slack, and the lead reads the repository again.`
+    )
+  },
+}
+
+/** The lead's agent could not run, without Slack: the factory is paused, and nothing names Slack. */
+export const AgentStoppedWithTheSessionOnly: Story = {
+  args: { run: stopped, ways: ['session'] },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('The factory is paused.', { exact: true })).toBeVisible()
+    await expect(canvas.queryByText(/!resume|Slack/)).toBeNull()
   },
 }

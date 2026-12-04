@@ -63,3 +63,9 @@
 .more:last-child {
   margin-bottom: 0;
 }
+
+.error {
+  margin: 4px 0 0;
+  color: var(--color-fail);
+  font-size: var(--text-small);
+}

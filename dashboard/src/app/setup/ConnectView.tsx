@@ -1,14 +1,26 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client.ts'
-import type { Cli, SetupCheck, SetupRequest } from '../../api/types.gen.ts'
+import type { Cli, SetupCheck, SetupRequest, Way } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import { RadioGroup } from '../../components/Choices/Choices.tsx'
-import { ExternalLink } from '../../components/ExternalLink/ExternalLink.tsx'
-import { controlClass, Field, SecretInput } from '../../components/Field/Field.tsx'
 import { Warning } from '../../components/Warning/Warning.tsx'
+import { NONE_CHOSEN, WaysChoice } from '../../components/WaysChoice/WaysChoice.tsx'
 import { AGY_LOADS, CLI } from '../../lib/vocabulary.ts'
 import { MERGERS } from '../merging.ts'
 import styles from './Setup.module.css'
+import {
+  type CheckSetup,
+  NO_SLACK,
+  type Result,
+  ResultLine,
+  SetupField,
+  SLACK_NEEDED,
+  SlackPart,
+  type SlackValues,
+  slackCheck,
+  slackOf,
+  useChecks,
+} from './SlackPart.tsx'
 
 interface Props {
   /** The Slack app manifest, as the owner pastes it. */
@@ -16,9 +28,11 @@ interface Props {
   /** This folder's `origin` on GitHub, as `owner/name`. */
   origin: string | null
   /** Checks one block by connecting with its values; a refusal carries the reason under the block's name. */
-  onCheck: (block: SetupCheck) => Promise<string>
+  onCheck: CheckSetup
   /** Saves the connections and the agent; a refusal carries the reasons by block or field. */
   onSave: (request: SetupRequest) => Promise<void>
+  /** The version that runs, for the guide's link; undefined while it is unknown. */
+  version: string | undefined
 }
 
 interface Values {
@@ -28,10 +42,8 @@ interface Values {
   tracker: 'github' | 'linear'
   team: string
   apiKey: string
-  botToken: string
-  appToken: string
-  channel: string
-  owner: string
+  ways: Way[]
+  slack: SlackValues
   cli: Cli | undefined
 }
 
@@ -42,39 +54,37 @@ const START: Values = {
   tracker: 'github',
   team: '',
   apiKey: '',
-  botToken: '',
-  appToken: '',
-  channel: '',
-  owner: '',
+  ways: [],
+  slack: NO_SLACK,
   cli: undefined,
 }
 
 type Block = 'github' | 'tracker' | 'slack'
-type Text = Exclude<keyof Values, 'mergeBy' | 'tracker' | 'cli'>
+type Text = 'baseBranch' | 'team' | 'apiKey'
 
 const BLOCKS: Record<Block, string> = { github: 'GitHub', tracker: 'Issues', slack: 'Slack' }
 const BLOCK_LIST: readonly Block[] = ['github', 'tracker', 'slack']
 const CLIS = ['claude', 'codex', 'opencode', 'agy'] as const
 
-/** The fields a block needs before it can be checked, with what to say when one is empty. */
-function needed(block: Block, v: Values): Array<[Text, string]> {
+/**
+ * The fields a block needs before it can be checked: each one's name, its value, and what to say
+ * when it is empty.
+ */
+function needed(block: Block, v: Values): Array<[string, string, string]> {
   switch (block) {
     case 'github':
-      return [['baseBranch', 'Enter the base branch.']]
+      return [['baseBranch', v.baseBranch, 'Enter the base branch.']]
     case 'tracker':
       return v.tracker === 'linear'
         ? [
-            ['team', 'Enter the Linear team key.'],
-            ['apiKey', 'Enter the Linear API key.'],
+            ['team', v.team, 'Enter the Linear team key.'],
+            ['apiKey', v.apiKey, 'Enter the Linear API key.'],
           ]
         : []
     case 'slack':
-      return [
-        ['botToken', 'Enter the bot token.'],
-        ['appToken', 'Enter the app-level token.'],
-        ['channel', 'Enter the channel ID.'],
-        ['owner', 'Enter your Slack member ID.'],
-      ]
+      return v.ways.includes('slack')
+        ? SLACK_NEEDED.map(([field, why]) => [field, v.slack[field], why])
+        : []
   }
 }
 
@@ -86,109 +96,19 @@ function trackerOf(v: Values): SetupRequest['tracker'] {
     : { kind: 'github' }
 }
 
-function checkOf(block: Block, v: Values): SetupCheck {
+/** A block's check, or null while a value it needs is empty, or Slack is not chosen. */
+function checkOf(block: Block, v: Values): SetupCheck | null {
+  if (needed(block, v).some(([, value]) => value.trim() === '')) {
+    return null
+  }
   switch (block) {
     case 'github':
       return { section: 'github', token: entered(v.githubToken), baseBranch: v.baseBranch.trim() }
     case 'tracker':
       return { section: 'tracker', tracker: trackerOf(v), githubToken: entered(v.githubToken) }
     case 'slack':
-      return {
-        section: 'slack',
-        botToken: v.botToken.trim(),
-        appToken: v.appToken.trim(),
-        channel: v.channel.trim(),
-        owner: v.owner.trim(),
-      }
+      return v.ways.includes('slack') ? slackCheck(v.slack) : null
   }
-}
-
-/** The values a block's check is about, or null while one it needs is empty. */
-function keyOf(block: Block, v: Values): string | null {
-  return needed(block, v).some(([f]) => v[f].trim() === '')
-    ? null
-    : JSON.stringify(checkOf(block, v))
-}
-
-interface Result {
-  key: string
-  state: 'checking' | 'ok' | 'fail'
-  text: string
-}
-
-/** How long typing pauses before a complete block is checked. */
-const SETTLE_MS = 700
-
-/**
- * Each block's check, run once its values are complete: after typing pauses, at once on leaving a
- * field, or when asked again. Only the newest check of a block counts.
- */
-function useChecks(values: Values, onCheck: Props['onCheck']) {
-  const [results, setResults] = useState<Partial<Record<Block, Result>>>({})
-  const asked = useRef<Partial<Record<Block, string | null>>>({})
-  const timers = useRef<Partial<Record<Block, number>>>({})
-  const latest = useRef(values)
-  latest.current = values
-
-  const run = useCallback(
-    (block: Block, v: Values): void => {
-      window.clearTimeout(timers.current[block])
-      const key = keyOf(block, v)
-      asked.current[block] = key
-      if (key === null) {
-        setResults((r) => ({ ...r, [block]: undefined }))
-        return
-      }
-      setResults((r) => ({ ...r, [block]: { key, state: 'checking', text: '' } }))
-      const answer = (state: Result['state'], text: string): void => {
-        if (asked.current[block] === key) {
-          setResults((r) => ({ ...r, [block]: { key, state, text } }))
-        }
-      }
-      onCheck(checkOf(block, v)).then(
-        (found) => answer('ok', found),
-        (e: unknown) =>
-          answer(
-            'fail',
-            (e instanceof ApiError ? e.errors[block] : undefined) ?? 'The check could not run.'
-          )
-      )
-    },
-    [onCheck]
-  )
-
-  // A block complete when the page opens is checked at once; one whose values change is checked
-  // once typing pauses; the others keep their result.
-  const opened = useRef<boolean>(true)
-  const keys = JSON.stringify(BLOCK_LIST.map((b) => keyOf(b, values)))
-  useEffect(() => {
-    const now: Array<string | null> = JSON.parse(keys)
-    const wait = opened.current ? 0 : SETTLE_MS
-    opened.current = false
-    BLOCK_LIST.forEach((block, i) => {
-      if (now[i] !== asked.current[block]) {
-        timers.current[block] = window.setTimeout(() => run(block, latest.current), wait)
-      }
-    })
-    return (): void => {
-      for (const block of BLOCK_LIST) {
-        window.clearTimeout(timers.current[block])
-      }
-    }
-  }, [keys, run])
-
-  /** The result about the values as they are now; none while they are being typed. */
-  const current = (block: Block): Result | undefined => {
-    const r = results[block]
-    return r !== undefined && r.key === keyOf(block, values) ? r : undefined
-  }
-  /** Checks at once when the values changed since the last check. */
-  const settle = (block: Block): void => {
-    if (keyOf(block, values) !== asked.current[block]) {
-      run(block, values)
-    }
-  }
-  return { current, settle, again: (block: Block): void => run(block, values) }
 }
 
 interface Blocker {
@@ -204,9 +124,9 @@ function blocking(
   result: Result | undefined,
   refused: string | undefined
 ): Blocker[] {
-  const empty = needed(block, v).filter(([f]) => v[f].trim() === '')
+  const empty = needed(block, v).filter(([, value]) => value.trim() === '')
   if (empty.length > 0) {
-    return empty.map(([, why]) => ({ why, pending: false }))
+    return empty.map(([, , why]) => ({ why, pending: false }))
   }
   if (refused !== undefined) {
     return [{ why: refused, pending: false }]
@@ -217,106 +137,15 @@ function blocking(
   return result.state === 'fail' ? [{ why: 'the check failed.', pending: false }] : []
 }
 
-/** Focuses the first empty field of a block, or the block's first control. */
+/** Focuses the first empty text field of a block, or the block's first control. */
 function focusIn(id: string): void {
   const controls = Array.from(
     document.getElementById(id)?.querySelectorAll<HTMLInputElement>('input') ?? []
   )
-  const empty = controls.find((c) => c.type !== 'radio' && c.value.trim() === '')
+  const empty = controls.find(
+    (c) => c.type !== 'radio' && c.type !== 'checkbox' && c.value.trim() === ''
+  )
   ;(empty ?? controls[0])?.focus()
-}
-
-interface FieldProps {
-  label: string
-  hint: ReactNode
-  /** Why it is needed, once Continue found it empty. */
-  error: string | undefined
-  value: string
-  onChange: (value: string) => void
-  onBlur: () => void
-  narrow?: boolean
-  secret?: boolean
-  optional?: boolean
-}
-
-function SetupField({
-  label,
-  optional = false,
-  hint,
-  error,
-  value,
-  onChange,
-  onBlur,
-  narrow = false,
-  secret = false,
-}: FieldProps) {
-  return (
-    <Field label={label} optional={optional} hint={hint} error={error}>
-      {(control) =>
-        secret ? (
-          <SecretInput
-            name={label}
-            value={value}
-            onChange={onChange}
-            onBlur={onBlur}
-            control={control}
-          />
-        ) : (
-          <input
-            {...control}
-            className={narrow ? `${controlClass} ${styles['narrow']}` : controlClass}
-            spellCheck={false}
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            onBlur={onBlur}
-          />
-        )
-      }
-    </Field>
-  )
-}
-
-function CheckResult({
-  result,
-  refused,
-  onAgain,
-}: {
-  result: Result | undefined
-  refused: string | undefined
-  onAgain: () => void
-}) {
-  if (result?.state === 'checking') {
-    return (
-      <p className={styles['small']}>
-        <span className={styles['accent']} aria-hidden="true">
-          ●
-        </span>{' '}
-        Checking…
-      </p>
-    )
-  }
-  const fail = refused ?? (result?.state === 'fail' ? result.text : undefined)
-  if (fail !== undefined) {
-    return (
-      <p className={styles['small']}>
-        <span className={styles['fail']} aria-hidden="true">
-          ✗
-        </span>{' '}
-        {fail}{' '}
-        <Button variant="link" onClick={onAgain}>
-          Check again
-        </Button>
-      </p>
-    )
-  }
-  return result === undefined ? null : (
-    <p className={styles['small']}>
-      <span className={styles['ok']} aria-hidden="true">
-        ✓
-      </span>{' '}
-      {result.text}
-    </p>
-  )
 }
 
 function BlockSection({
@@ -324,7 +153,7 @@ function BlockSection({
   title,
   children,
 }: {
-  block: Block | 'agents'
+  block: 'github' | 'tracker' | 'ways' | 'agents'
   title: string
   children: ReactNode
 }) {
@@ -342,50 +171,15 @@ function BlockSection({
   )
 }
 
-function SlackHowTo({ manifest }: { manifest: string }) {
-  const [copied, setCopied] = useState(false)
-  return (
-    <>
-      <p className={styles['small']}>
-        Every decision that is yours reaches you here. Create the app once:
-      </p>
-      <ol className={styles['how']}>
-        <li>
-          <ExternalLink href="https://api.slack.com/apps?new_app=1">
-            Create a Slack app
-          </ExternalLink>{' '}
-          “From a manifest”, and paste this app's manifest:{' '}
-          <Button
-            variant="link"
-            onClick={() => {
-              navigator.clipboard.writeText(manifest).then(
-                () => setCopied(true),
-                () => undefined
-              )
-            }}
-          >
-            copy the manifest
-          </Button>
-          <span aria-live="polite">{copied ? ' Copied.' : ''}</span>
-        </li>
-        <li>
-          Install it to your workspace, then copy the <b>Bot User OAuth Token</b> (OAuth &amp;
-          Permissions).
-        </li>
-        <li>
-          Under Basic Information → App-Level Tokens, create one with <code>connections:write</code>
-          .
-        </li>
-        <li>Invite the app to the channel the factory will use.</li>
-      </ol>
-    </>
-  )
-}
-
-/** Connect: GitHub, the issue tracker, Slack and the agent, each connection checked as it is entered. */
-export function ConnectView({ manifest, origin, onCheck, onSave }: Props) {
+/**
+ * Connect: GitHub, the issue tracker, how the owner talks with the factory and the agent, each
+ * connection checked as it is entered.
+ */
+export function ConnectView({ manifest, origin, onCheck, onSave, version }: Props) {
   const [values, setValues] = useState<Values>(START)
   const [attempted, setAttempted] = useState(false)
+  /** The last Continue found no way chosen; it says so until the next one. */
+  const [noWay, setNoWay] = useState(false)
   const [refused, setRefused] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   /** Continue was pressed while checks were still answering: it goes on once they pass. */
@@ -398,7 +192,15 @@ export function ConnectView({ manifest, origin, onCheck, onSave }: Props) {
       missingRef.current?.focus()
     }
   }, [focusMissing])
-  const checks = useChecks(values, onCheck)
+  const checks = useChecks(
+    {
+      github: checkOf('github', values),
+      tracker: checkOf('tracker', values),
+      slack: checkOf('slack', values),
+    },
+    onCheck
+  )
+  const slackChosen = values.ways.includes('slack')
 
   const set =
     <K extends keyof Values>(key: K) =>
@@ -409,14 +211,14 @@ export function ConnectView({ manifest, origin, onCheck, onSave }: Props) {
   /** A field a block needs: empty after Continue says so; leaving it checks the block. */
   const field = (
     block: Block,
-    f: Pick<FieldProps, 'label' | 'hint' | 'narrow' | 'secret'> & { name: Text }
+    f: { name: Text; label: string; hint: ReactNode; narrow?: boolean; secret?: boolean }
   ) => (
     <SetupField
       label={f.label}
       hint={f.hint}
       error={
         attempted && values[f.name].trim() === ''
-          ? needed(block, values).find(([n]) => n === f.name)?.[1]
+          ? needed(block, values).find(([n]) => n === f.name)?.[2]
           : undefined
       }
       value={values[f.name]}
@@ -426,27 +228,36 @@ export function ConnectView({ manifest, origin, onCheck, onSave }: Props) {
       secret={f.secret ?? false}
     />
   )
-  // The result's line is always there, so a check starting as a field is left moves nothing below.
   const result = (block: Block) => (
-    <div className={styles['status']} aria-live="polite">
-      <CheckResult
-        result={checks.current(block)}
-        refused={refused[block]}
-        onAgain={() => checks.again(block)}
-      />
-    </div>
+    <ResultLine
+      result={checks.current(block)}
+      refused={refused[block]}
+      onAgain={() => checks.again(block)}
+    />
   )
 
-  const all = BLOCK_LIST.flatMap((block) =>
+  // Slack is asked for, checked and listed only while it is chosen.
+  const asked = BLOCK_LIST.filter((block) => block !== 'slack' || slackChosen)
+  const all = asked.flatMap((block) =>
     blocking(block, values, checks.current(block), refused[block]).map((b) => ({
       ...b,
-      target: `setup-${block}`,
+      target: block === 'slack' ? 'setup-ways' : `setup-${block}`,
       why: `${BLOCKS[block]}: ${b.why}`,
     }))
   )
+  if (values.ways.length === 0) {
+    all.unshift({
+      target: 'setup-ways',
+      why: 'How you talk with the factory: choose Slack, your coding agent session, or both.',
+      pending: false,
+    })
+  }
   if (values.cli === undefined) {
     all.push({ target: 'setup-agents', why: 'Agents: choose the agent.', pending: false })
   }
+  // The ways come after GitHub and Issues, as their block does.
+  const order = ['setup-github', 'setup-tracker', 'setup-ways', 'setup-agents']
+  all.sort((x, y) => order.indexOf(x.target) - order.indexOf(y.target))
   const missing = all.filter((b) => !b.pending)
   const pending = all.length - missing.length
   const others = Object.entries(refused).filter(([k]) => !(k in BLOCKS))
@@ -457,12 +268,8 @@ export function ConnectView({ manifest, origin, onCheck, onSave }: Props) {
       await onSave({
         cli: agent,
         tracker: trackerOf(values),
-        slack: {
-          botToken: values.botToken.trim(),
-          appToken: values.appToken.trim(),
-          channel: values.channel.trim(),
-          owner: values.owner.trim(),
-        },
+        ways: values.ways,
+        slack: slackChosen ? slackOf(values.slack) : null,
         repo: { baseBranch: values.baseBranch.trim(), mergeBy: values.mergeBy },
         github: { token: entered(values.githubToken) },
       })
@@ -482,6 +289,7 @@ export function ConnectView({ manifest, origin, onCheck, onSave }: Props) {
 
   const press = (): void => {
     setAttempted(true)
+    setNoWay(values.ways.length === 0)
     for (const block of BLOCK_LIST) {
       checks.settle(block)
     }
@@ -595,41 +403,26 @@ export function ConnectView({ manifest, origin, onCheck, onSave }: Props) {
         {result('tracker')}
       </BlockSection>
 
-      <BlockSection block="slack" title="Slack">
-        <SlackHowTo manifest={manifest} />
-        {field('slack', {
-          name: 'botToken',
-          label: 'Bot token',
-          hint: (
-            <>
-              Starts with <code>xoxb-</code>.
-            </>
-          ),
-          secret: true,
-        })}
-        {field('slack', {
-          name: 'appToken',
-          label: 'App-level token',
-          hint: (
-            <>
-              Starts with <code>xapp-</code>.
-            </>
-          ),
-          secret: true,
-        })}
-        {field('slack', {
-          name: 'channel',
-          label: 'Channel ID',
-          hint: 'Channel details, at the bottom (starts with C).',
-          narrow: true,
-        })}
-        {field('slack', {
-          name: 'owner',
-          label: 'Your Slack member ID',
-          hint: 'Your profile → ⋯ → Copy member ID (starts with U). Only you can approve until you add others in Settings.',
-          narrow: true,
-        })}
-        {result('slack')}
+      <BlockSection block="ways" title="How you talk with the factory">
+        <WaysChoice
+          legendHidden
+          ways={values.ways}
+          onChange={set('ways')}
+          error={noWay ? NONE_CHOSEN : undefined}
+          version={version}
+          slack={
+            <SlackPart
+              manifest={manifest}
+              values={values.slack}
+              onChange={(name, value) => set('slack')({ ...values.slack, [name]: value })}
+              errors={Object.fromEntries(
+                attempted ? SLACK_NEEDED.filter(([name]) => values.slack[name].trim() === '') : []
+              )}
+              onLeave={() => checks.settle('slack')}
+              result={result('slack')}
+            />
+          }
+        />
       </BlockSection>
 
       <BlockSection block="agents" title="Agents">

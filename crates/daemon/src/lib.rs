@@ -80,7 +80,9 @@ pub enum DaemonError {
 /// The services only the daemon talks to.
 pub struct Services {
     pub github: Option<Arc<dyn GitHub>>,
-    pub channel: Arc<dyn Channel>,
+    /// The Slack channel, none exactly while Slack is not chosen: every Slack call site then
+    /// attempts nothing.
+    pub channel: Option<Arc<dyn Channel>>,
     pub tracker: Option<ConnectedTracker>,
     /// Credential values held by the daemon, for masking owner-command output.
     pub secrets: Vec<String>,
@@ -193,9 +195,9 @@ pub struct Daemon {
     pub(crate) store: Store,
     codex_user: CodexUserConfig,
     pub(crate) services: Services,
-    /// The Slack channel the services were built for. A configuration read since may name
-    /// another, until the caller rebuilds them.
-    pub(crate) services_channel: String,
+    /// The Slack channel the services were built for, none while Slack is not chosen. A
+    /// configuration read since may name another, until the caller rebuilds them.
+    pub(crate) services_channel: Option<String>,
     pub(crate) running: HashMap<String, Running>,
     attempts: HashMap<String, u32>,
     /// Each item's transient launch failures in a row, which `RETRIES` bounds.
@@ -304,7 +306,7 @@ impl Daemon {
     pub fn new(parts: Parts) -> Daemon {
         let pause_announced = parts.store.halt_file().exists();
         let daemon = Daemon {
-            services_channel: parts.config.slack.channel.clone(),
+            services_channel: parts.config.chosen_slack().map(|s| s.channel.clone()),
             paths: parts.paths,
             factory: parts.factory,
             config: parts.config,
@@ -357,13 +359,14 @@ impl Daemon {
     /// Replaces the services, built from the configuration in force, after the owner changed a
     /// connection or its credentials; dropping the old channel closes its Slack connection.
     pub fn replace_services(&mut self, services: Services) {
-        self.replace_services_for_channel(services, self.config.slack.channel.clone());
+        let channel = self.config.chosen_slack().map(|s| s.channel.clone());
+        self.replace_services_for_channel(services, channel);
     }
 
     /// Replaces the services and records the channel their Slack listener actually uses. A
     /// connection save that is still pending may preserve the previous listener while another
     /// settings section changes.
-    pub fn replace_services_for_channel(&mut self, services: Services, channel: String) {
+    pub fn replace_services_for_channel(&mut self, services: Services, channel: Option<String>) {
         self.services_channel = channel;
         if let Some(run) = self.filter_run.as_mut() {
             for secret in &services.secrets {
@@ -1353,7 +1356,27 @@ kind = "github"
 [slack]
 channel = "C0123456789"
 owners = ["U0123456789"]
+[owner]
+ways = ["slack"]
 "#;
+
+    #[test]
+    fn a_changed_choice_of_ways_is_one_change_and_an_old_file_saved_in_the_new_form_is_none() {
+        let both = CONFIG.replace("ways = [\"slack\"]", "ways = [\"slack\", \"session\"]");
+        let slack = Config::parse(CONFIG, "config.toml").unwrap();
+        let chosen = Config::parse(&both, "config.toml").unwrap();
+        let old = Config::parse(
+            &CONFIG.replace("[owner]\nways = [\"slack\"]", "[owner_session]\nmcp = true"),
+            "config.toml",
+        )
+        .unwrap();
+
+        assert_eq!(
+            config_changes(&slack, &chosen).unwrap(),
+            vec![json!({"setting": "owner.ways"})]
+        );
+        assert_eq!(config_changes(&old, &chosen).unwrap(), Vec::<Value>::new());
+    }
 
     #[test]
     fn config_changes_carry_boolean_and_number_values_and_only_the_path_of_a_string() {

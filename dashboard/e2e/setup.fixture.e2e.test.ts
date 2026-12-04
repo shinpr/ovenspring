@@ -9,12 +9,13 @@ test('a first start goes through Connect, Run the product and Set the goal to No
   await expect(page).toHaveURL(/\/setup$/)
   await expect(page.getByRole('heading', { level: 2 })).toHaveText('Connect')
 
+  await page.getByRole('checkbox', { name: 'Slack' }).check()
   await page.getByLabel('Bot token', { exact: true }).fill('xoxb-0001')
   await page.getByLabel('App-level token', { exact: true }).fill('xapp-0001')
   await page.getByRole('textbox', { name: 'Channel ID' }).fill('C0123456789')
   await page.getByRole('textbox', { name: 'Your Slack member ID' }).fill('U0123456789')
   await page.getByRole('radio', { name: 'Codex' }).check()
-  await expect(page.locator('#setup-slack').getByText('Connected.')).toBeVisible()
+  await expect(page.locator('#setup-ways').getByText('Connected.')).toBeVisible()
   await page.getByRole('button', { name: 'Continue' }).click()
 
   await expect(page.getByRole('heading', { level: 2 })).toHaveText('Run the product')
@@ -22,6 +23,9 @@ test('a first start goes through Connect, Run the product and Set the goal to No
   await page.getByRole('button', { name: 'Continue' }).click()
 
   await expect(page.getByRole('heading', { level: 2 })).toHaveText('Set the goal')
+  await expect(page.getByText(/^The goal says/)).toContainText(
+    'the proposal reaches you in Slack. Nothing is worked on until you approve it.'
+  )
   await page.getByRole('textbox', { name: 'Goal' }).fill('Shoppers find the right product.')
   await page.getByRole('button', { name: 'Start' }).click()
 
@@ -36,6 +40,7 @@ test('a first start goes through Connect, Run the product and Set the goal to No
       {
         cli: 'codex',
         tracker: { kind: 'github' },
+        ways: ['slack'],
         slack: {
           botToken: 'xoxb-0001',
           appToken: 'xapp-0001',

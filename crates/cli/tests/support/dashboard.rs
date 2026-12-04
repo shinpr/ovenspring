@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_server::setup::{
     GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
 };
@@ -26,8 +27,11 @@ impl SetupChecks for NoChecks {
     fn tracker(&self, _: &Path, _: &TrackerSetup, _: Option<&str>) -> Result<String, String> {
         Err("not checked".into())
     }
-    fn slack(&self, _: &SlackSetup) -> Result<String, String> {
-        Err("not checked".into())
+    fn slack(&self, _: &SlackSetup) -> Result<String, SlackRefusal> {
+        Err(SlackRefusal {
+            part: SlackPart::BotToken,
+            why: "not checked".into(),
+        })
     }
     fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
         Err("not checked".into())

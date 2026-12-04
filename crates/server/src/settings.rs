@@ -3,14 +3,15 @@
 //! for its next launch. Credentials are only ever written; they are read back as whether each is
 //! set.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ovenspring_agents::{assets, mcp};
 use ovenspring_core::config::{
     AgentsConfig, Cli, Config, ConfigError, GuardConfig, Limits, MergeBy, NoticesConfig,
-    OwnerSessionConfig, ReviewConfig, Role, TrackerKind,
+    ReviewConfig, Role, SlackConfig, TrackerKind, Way,
 };
 use ovenspring_core::output::Approval;
+use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_store::Store;
 use ovenspring_store::credentials::{self, Credentials};
 use serde::{Deserialize, Serialize};
@@ -117,6 +118,14 @@ enum PendingConnection {
     Tracker,
 }
 
+/// A connection a save changes, checked the way setup checks it before anything is written.
+#[derive(Clone, Copy)]
+enum Connection {
+    GitHub,
+    Tracker,
+    Slack,
+}
+
 /// Reads which connection settings need an owner save before they can be used after a restart.
 pub fn pending_connections(store: &Store) -> Result<PendingConnections, String> {
     store
@@ -217,7 +226,7 @@ pub enum SettingsSection {
     Guard,
     Review,
     Notices,
-    OwnerSession,
+    Ways,
 }
 
 /// `general`: the base branch, who merges, what is held by path, and GitHub's token.
@@ -276,6 +285,15 @@ pub struct SlackSection {
     app_token: Option<String>,
 }
 
+/// `ways`: how the owner talks with the factory. Slack's fields come only with a save that adds
+/// Slack, and are then applied and checked as the `slack` section's; removing Slack keeps them.
+#[derive(Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WaysSection {
+    ways: Vec<Way>,
+    slack: Option<SlackSection>,
+}
+
 fn parse<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, Refusal> {
     serde_json::from_value(body)
         .map_err(|e| Refusal::Invalid(BTreeMap::from([("request".to_owned(), e.to_string())])))
@@ -328,6 +346,52 @@ fn apply_general(config: &mut Config, general: GeneralSection) -> Option<String>
     entered(general.github_token)
 }
 
+/// Applies the Slack fields to `config`, creating `[slack]` when there is none, and the tokens
+/// entered to `held`; an empty token field keeps the token held.
+fn apply_slack(config: &mut Config, held: &mut Credentials, slack: SlackSection) {
+    config.slack = Some(SlackConfig {
+        channel: slack.channel.trim().to_owned(),
+        owners: lines(slack.owners),
+    });
+    if let Some(token) = entered(slack.bot_token) {
+        held.slack.bot_token = Some(token);
+    }
+    if let Some(token) = entered(slack.app_token) {
+        held.slack.app_token = Some(token);
+    }
+}
+
+/// Applies the `ways` section to `config`; returns whether it adds Slack, whose fields it then
+/// applies too.
+fn apply_ways(
+    config: &mut Config,
+    held: &mut Credentials,
+    section: WaysSection,
+) -> Result<bool, Refusal> {
+    let ways: BTreeSet<Way> = section.ways.into_iter().collect();
+    let adds_slack = ways.contains(&Way::Slack) && !config.chooses(Way::Slack);
+    let misplaced = match (adds_slack, section.slack) {
+        (true, Some(slack)) => {
+            apply_slack(config, held, slack);
+            None
+        }
+        (false, None) => None,
+        (true, None) => Some("Enter the Slack details."),
+        (false, Some(_)) if ways.contains(&Way::Slack) => {
+            Some("Slack is already chosen; change its details under Slack.")
+        }
+        (false, Some(_)) => Some("Slack is not chosen."),
+    };
+    if let Some(why) = misplaced {
+        return Err(Refusal::Invalid(BTreeMap::from([(
+            "slack".to_owned(),
+            why.to_owned(),
+        )])));
+    }
+    config.owner.ways = ways;
+    Ok(adds_slack)
+}
+
 /// Saves `section` from `body`, checking a changed connection before anything is written.
 pub(crate) fn save(
     context: &Context,
@@ -339,14 +403,18 @@ pub(crate) fn save(
     let mut held =
         credentials::read(&context.credentials).map_err(|e| Refusal::Failed(e.to_string()))?;
     let before = held.clone();
-    match section {
+    let changed_connection = match section {
         SettingsSection::General => {
             let general: GeneralSection = parse(body)?;
             if let Some(token) = apply_general(&mut config, general) {
                 held.github.token = Some(token);
             }
+            Some(Connection::GitHub)
         }
-        SettingsSection::Agents => config.agents = parse::<AgentsConfig>(body)?,
+        SettingsSection::Agents => {
+            config.agents = parse::<AgentsConfig>(body)?;
+            None
+        }
         SettingsSection::Roles => {
             let r: RoleSection = parse(body)?;
             let role = config.roles.get_mut(r.role);
@@ -355,6 +423,7 @@ pub(crate) fn save(
             role.effort = entered(r.effort);
             role.skills = r.skills;
             r.append.trim().clone_into(&mut role.append);
+            None
         }
         SettingsSection::Tracker => {
             let t: TrackerSection = parse(body)?;
@@ -365,24 +434,16 @@ pub(crate) fn save(
             if let Some(key) = entered(t.api_key) {
                 held.linear.api_key = Some(key);
             }
+            Some(Connection::Tracker)
         }
         SettingsSection::Slack => {
-            let s: SlackSection = parse(body)?;
-            s.channel.trim().clone_into(&mut config.slack.channel);
-            config.slack.owners = s
-                .owners
-                .iter()
-                .map(|o| o.trim().to_owned())
-                .filter(|o| !o.is_empty())
-                .collect();
-            if let Some(token) = entered(s.bot_token) {
-                held.slack.bot_token = Some(token);
-            }
-            if let Some(token) = entered(s.app_token) {
-                held.slack.app_token = Some(token);
-            }
+            apply_slack(&mut config, &mut held, parse(body)?);
+            Some(Connection::Slack)
         }
-        SettingsSection::Limits => config.limits = parse::<Limits>(body)?,
+        SettingsSection::Limits => {
+            config.limits = parse::<Limits>(body)?;
+            None
+        }
         SettingsSection::App => {
             // Commands as they are now ran before; changed ones are started once first.
             let current = config.app.start.is_some().then(|| config.app.clone());
@@ -396,30 +457,36 @@ pub(crate) fn save(
                 AppRefused::Invalid(errors) => Refusal::Invalid(errors),
                 AppRefused::Failed(e) => Refusal::Failed(e),
             })?;
+            None
         }
-        SettingsSection::Guard => config.guard.deny = lines(parse::<GuardConfig>(body)?.deny),
-        SettingsSection::Review => config.review.bots = lines(parse::<ReviewConfig>(body)?.bots),
-        SettingsSection::Notices => config.notices = parse::<NoticesConfig>(body)?,
-        SettingsSection::OwnerSession => {
-            config.owner_session = parse::<OwnerSessionConfig>(body)?;
+        SettingsSection::Guard => {
+            config.guard.deny = lines(parse::<GuardConfig>(body)?.deny);
+            None
         }
-    }
+        SettingsSection::Review => {
+            config.review.bots = lines(parse::<ReviewConfig>(body)?.bots);
+            None
+        }
+        SettingsSection::Notices => {
+            config.notices = parse::<NoticesConfig>(body)?;
+            None
+        }
+        SettingsSection::Ways => {
+            apply_ways(&mut config, &mut held, parse(body)?)?.then_some(Connection::Slack)
+        }
+    };
     if let Err(ConfigError::Invalid { key, message, .. }) = config.check(&context.repo) {
         return Err(Refusal::Invalid(BTreeMap::from([(key, message)])));
     }
-    let connection = check_connection(context, section, &config, &held)?;
-    let pending_connection = match section {
-        SettingsSection::Slack => Some(PendingConnection::Slack),
-        SettingsSection::Tracker => Some(PendingConnection::Tracker),
-        SettingsSection::General
-        | SettingsSection::Agents
-        | SettingsSection::Roles
-        | SettingsSection::Limits
-        | SettingsSection::App
-        | SettingsSection::Guard
-        | SettingsSection::Review
-        | SettingsSection::Notices
-        | SettingsSection::OwnerSession => None,
+    let connection = match changed_connection {
+        Some(changed) => check_connection(context, changed, &config, &held)?
+            .map_err(|refused| refused.filed_under(section))?,
+        None => None,
+    };
+    let pending_connection = match changed_connection {
+        Some(Connection::Slack) => Some(PendingConnection::Slack),
+        Some(Connection::Tracker) => Some(PendingConnection::Tracker),
+        Some(Connection::GitHub) | None => None,
     };
     if let Some(pair) = pending_connection {
         let changed = (held != before).then_some((&before, &held));
@@ -464,29 +531,31 @@ fn save_pair(
     verified.write(&context.store)
 }
 
-/// The general, tracker and Slack sections connect the factory to a service: they are checked the
-/// way setup checks them, so a wrong token, base branch, key or channel is refused instead of saved.
-/// Returns the GitHub connection a general save passed, for the save to record.
+/// Checks `connection` the way setup checks it, so a wrong token, base branch, key or channel is
+/// refused instead of saved. A value the check needs and the save lacks is refused under its
+/// field; the check's own reason is the inner error. Returns the GitHub connection a general save
+/// passed, for the save to record.
 fn check_connection(
     context: &Context,
-    section: SettingsSection,
+    connection: Connection,
     config: &Config,
     held: &Credentials,
-) -> Result<Option<GitHubConnection>, Refusal> {
+) -> Result<Result<Option<GitHubConnection>, CheckRefusal>, Refusal> {
     let missing = |field: &str, what: &str| {
         Refusal::Invalid(BTreeMap::from([(
             field.to_owned(),
             format!("Enter the {what}."),
         )]))
     };
-    let result = match section {
-        SettingsSection::General => crate::setup::check_github(
+    Ok(match connection {
+        Connection::GitHub => crate::setup::check_github(
             context,
             held.github.token.as_deref(),
             &config.repo.base_branch,
         )
-        .map(Some),
-        SettingsSection::Tracker => {
+        .map(Some)
+        .map_err(CheckRefusal::from),
+        Connection::Tracker => {
             let tracker = match config.tracker.kind {
                 TrackerKind::Linear => TrackerSetup::Linear {
                     team: config.tracker.team.clone().unwrap_or_default(),
@@ -502,8 +571,13 @@ fn check_connection(
                 .checks
                 .tracker(&context.repo, &tracker, held.github.token.as_deref())
                 .map(|_| None)
+                .map_err(CheckRefusal::from)
         }
-        SettingsSection::Slack => {
+        Connection::Slack => {
+            let details = config
+                .slack
+                .as_ref()
+                .ok_or_else(|| missing("slack.channel", "Slack channel ID"))?;
             let slack = SlackSetup {
                 bot_token: held
                     .slack
@@ -515,21 +589,57 @@ fn check_connection(
                     .app_token
                     .clone()
                     .ok_or_else(|| missing("app_token", "app-level token"))?,
-                channel: config.slack.channel.clone(),
-                owner: config.slack.owners.first().cloned().unwrap_or_default(),
+                channel: details.channel.clone(),
+                owner: details.owners.first().cloned().unwrap_or_default(),
             };
-            context.checks.slack(&slack).map(|_| None)
+            context
+                .checks
+                .slack(&slack)
+                .map(|_| None)
+                .map_err(|SlackRefusal { part, why }| CheckRefusal {
+                    slack_part: Some(part),
+                    why,
+                })
         }
-        SettingsSection::Agents
-        | SettingsSection::Roles
-        | SettingsSection::Limits
-        | SettingsSection::App
-        | SettingsSection::Guard
-        | SettingsSection::Review
-        | SettingsSection::Notices
-        | SettingsSection::OwnerSession => return Ok(None),
-    };
-    result.map_err(|why| Refusal::Invalid(BTreeMap::from([(section.name().to_owned(), why)])))
+    })
+}
+
+/// Why a connection check refused, and the value it refused when the check was Slack's.
+struct CheckRefusal {
+    slack_part: Option<SlackPart>,
+    why: String,
+}
+
+impl CheckRefusal {
+    /// The refusal as `section`'s save answers it. The ways section has no Slack editor of its
+    /// own, so its row opens the field of the value Slack refused; every other section shows the
+    /// reason under its own name.
+    fn filed_under(self, section: SettingsSection) -> Refusal {
+        let field = match (section, self.slack_part) {
+            (SettingsSection::Ways, Some(part)) => slack_field(part),
+            _ => section.name(),
+        };
+        Refusal::Invalid(BTreeMap::from([(field.to_owned(), self.why)]))
+    }
+}
+
+impl From<String> for CheckRefusal {
+    fn from(why: String) -> Self {
+        CheckRefusal {
+            slack_part: None,
+            why,
+        }
+    }
+}
+
+/// The settings field that holds the value a Slack check refused.
+fn slack_field(part: SlackPart) -> &'static str {
+    match part {
+        SlackPart::BotToken => "bot_token",
+        SlackPart::AppToken => "app_token",
+        SlackPart::Channel => "slack.channel",
+        SlackPart::Member => "slack.owners",
+    }
 }
 
 impl SettingsSection {
@@ -546,7 +656,7 @@ impl SettingsSection {
             SettingsSection::Guard => "guard",
             SettingsSection::Review => "review",
             SettingsSection::Notices => "notices",
-            SettingsSection::OwnerSession => "owner-session",
+            SettingsSection::Ways => "ways",
         }
     }
 }
@@ -573,7 +683,7 @@ mod tests {
             Ok("connected".into())
         }
 
-        fn slack(&self, _slack: &SlackSetup) -> Result<String, String> {
+        fn slack(&self, _slack: &SlackSetup) -> Result<String, SlackRefusal> {
             Ok("connected".into())
         }
 
@@ -733,30 +843,229 @@ mod tests {
         );
     }
 
+    /// Every Slack check it is asked for, answered as passed.
+    #[derive(Default)]
+    struct RecordedSlackChecks(std::sync::Mutex<Vec<SlackSetup>>);
+
+    impl SetupChecks for RecordedSlackChecks {
+        fn tracker(&self, _: &Path, _: &TrackerSetup, _: Option<&str>) -> Result<String, String> {
+            Err("the tracker is not checked here".into())
+        }
+
+        fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal> {
+            self.0.lock().unwrap().push(slack.clone());
+            Ok("connected".into())
+        }
+
+        fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
+            Err("GitHub is not checked here".into())
+        }
+    }
+
+    fn hold_slack_tokens(context: &crate::Context, bot: &str, app: &str) -> Credentials {
+        let mut held = Credentials::default();
+        held.slack.bot_token = Some(bot.into());
+        held.slack.app_token = Some(app.into());
+        credentials::write(&context.credentials, &held).unwrap();
+        held
+    }
+
+    /// Rewrites the configuration with only the session chosen and no `[slack]`.
+    fn session_only(context: &crate::Context) -> Config {
+        let mut config = Config::read(&context.repo).unwrap();
+        config.owner.ways = BTreeSet::from([Way::Session]);
+        config.slack = None;
+        crate::setup::write_config(&context.repo, &config).unwrap();
+        config
+    }
+
+    fn invalid(result: Result<Settings, Refusal>) -> BTreeMap<String, String> {
+        match result {
+            Err(Refusal::Invalid(errors)) => errors,
+            Err(Refusal::Failed(e) | Refusal::Unconfigured(e)) => panic!("refused otherwise: {e}"),
+            Ok(_) => panic!("saved"),
+        }
+    }
+
     #[test]
-    fn owner_session_settings_save_only_the_owner_session_section() {
+    fn removing_slack_writes_only_the_ways_and_keeps_slack_its_tokens_and_notices() {
         let temp = tempfile::tempdir().unwrap();
         let context = configured(temp.path(), Arc::new(RefusedChecks));
+        let held = hold_slack_tokens(&context, "xoxb-kept", "xapp-kept");
+        let Ok(_) = save(
+            &context,
+            SettingsSection::Notices,
+            serde_json::json!({"errors": false}),
+        ) else {
+            panic!("the notices save should succeed");
+        };
         let before = Config::read(&context.repo).unwrap();
-        assert!(!before.owner_session.mcp, "off until the owner turns it on");
 
         let saved = save(
             &context,
-            SettingsSection::OwnerSession,
-            serde_json::json!({"mcp": true}),
+            SettingsSection::Ways,
+            serde_json::json!({"ways": ["session"], "slack": null}),
         )
-        .unwrap_or_else(|_| panic!("the owner-session save should not depend on a connection"));
+        .unwrap_or_else(|_| panic!("removing Slack should check no connection"));
 
-        assert!(saved.config.owner_session.mcp);
+        let session = BTreeSet::from([Way::Session]);
+        assert_eq!(saved.config.owner.ways, session);
         let stored = Config::read(&context.repo).unwrap();
-        assert!(stored.owner_session.mcp);
         assert_eq!(
             Config {
-                owner_session: before.owner_session.clone(),
-                ..stored
+                owner: before.owner.clone(),
+                ..stored.clone()
             },
             before,
-            "only [owner_session] changes"
+            "only [owner] changes; [slack] and [notices] are kept"
+        );
+        assert_eq!(stored.owner.ways, session);
+        assert_eq!(credentials::read(&context.credentials).unwrap(), held);
+        assert_eq!(
+            pending_connections(&context.store).unwrap(),
+            PendingConnections::default()
+        );
+    }
+
+    #[test]
+    fn adding_slack_applies_its_fields_and_checks_them_with_the_kept_or_entered_tokens() {
+        let temp = tempfile::tempdir().unwrap();
+        let checks = Arc::new(RecordedSlackChecks::default());
+        let context = configured(temp.path(), checks.clone());
+        hold_slack_tokens(&context, "xoxb-kept", "xapp-kept");
+        session_only(&context);
+
+        let saved = save(
+            &context,
+            SettingsSection::Ways,
+            serde_json::json!({"ways": ["slack", "session"], "slack": {
+                "channel": " C0222222222 ", "owners": [" U0222222222 ", ""],
+                "botToken": "", "appToken": " xapp-entered "}}),
+        )
+        .unwrap_or_else(|_| panic!("adding Slack with a passing check should save"));
+
+        let checked = checks.0.lock().unwrap().clone();
+        assert_eq!(checked.len(), 1, "one Slack check");
+        let [slack] = &checked[..] else {
+            unreachable!()
+        };
+        assert_eq!(
+            (
+                slack.bot_token.as_str(),
+                slack.app_token.as_str(),
+                slack.channel.as_str(),
+                slack.owner.as_str()
+            ),
+            ("xoxb-kept", "xapp-entered", "C0222222222", "U0222222222")
+        );
+        let stored = Config::read(&context.repo).unwrap();
+        assert_eq!(stored, saved.config);
+        assert_eq!(
+            stored.owner.ways,
+            BTreeSet::from([Way::Slack, Way::Session])
+        );
+        assert_eq!(
+            stored.chosen_slack(),
+            Some(&SlackConfig {
+                channel: "C0222222222".into(),
+                owners: vec!["U0222222222".into()],
+            })
+        );
+        let held = credentials::read(&context.credentials).unwrap();
+        assert_eq!(
+            (
+                held.slack.bot_token.as_deref(),
+                held.slack.app_token.as_deref()
+            ),
+            (Some("xoxb-kept"), Some("xapp-entered"))
+        );
+    }
+
+    #[test]
+    fn adding_slack_saves_its_tokens_as_a_pending_pair() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(RecordedSlackChecks::default()));
+        let old = hold_slack_tokens(&context, "xoxb-old-pair", "xapp-old-pair");
+        let before = session_only(&context);
+        std::fs::create_dir(context.repo.join(".ovenspring/config.toml.saving")).unwrap();
+
+        let failed = save(
+            &context,
+            SettingsSection::Ways,
+            serde_json::json!({"ways": ["slack"], "slack": {
+                "channel": "C0222222222", "owners": ["U0222222222"],
+                "botToken": "xoxb-new-pair", "appToken": "xapp-new-pair"}}),
+        );
+
+        assert!(matches!(failed, Err(Refusal::Failed(_))));
+        assert_eq!(Config::read(&context.repo).unwrap(), before);
+        assert_eq!(
+            credentials::read(&context.credentials).unwrap(),
+            old,
+            "the pair Slack was connected with is restored"
+        );
+        assert!(!pending_connections(&context.store).unwrap().slack());
+    }
+
+    #[test]
+    fn a_ways_save_refused_by_the_slack_check_or_its_rules_saves_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(RefusedChecks));
+        let held = hold_slack_tokens(&context, "xoxb-kept", "xapp-kept");
+        let slack = serde_json::json!({"channel": "C0222222222", "owners": ["U0222222222"],
+                                       "botToken": null, "appToken": null});
+        let refusal = |ways: serde_json::Value, slack: &serde_json::Value| {
+            invalid(save(
+                &context,
+                SettingsSection::Ways,
+                serde_json::json!({"ways": ways, "slack": slack}),
+            ))
+        };
+        let one = |key: &str, why: &str| BTreeMap::from([(key.to_owned(), why.to_owned())]);
+        let slack_chosen = Config::read(&context.repo).unwrap();
+
+        assert_eq!(
+            refusal(serde_json::json!([]), &serde_json::Value::Null),
+            one(
+                "owner.ways",
+                "Choose Slack, your coding agent session, or both."
+            )
+        );
+        assert_eq!(
+            refusal(serde_json::json!(["slack", "session"]), &slack),
+            one(
+                "slack",
+                "Slack is already chosen; change its details under Slack."
+            )
+        );
+        assert_eq!(
+            refusal(serde_json::json!(["session"]), &slack),
+            one("slack", "Slack is not chosen.")
+        );
+        assert_eq!(
+            invalid(save(&context, SettingsSection::Slack, slack.clone())),
+            one("slack", "Slack refused"),
+            "the slack section keeps filing a check refusal under its own name"
+        );
+        assert_eq!(Config::read(&context.repo).unwrap(), slack_chosen);
+
+        let session_chosen = session_only(&context);
+        assert_eq!(
+            refusal(serde_json::json!(["slack"]), &serde_json::Value::Null),
+            one("slack", "Enter the Slack details.")
+        );
+        let replacing = serde_json::json!({"channel": "C0222222222", "owners": ["U0222222222"],
+                                           "botToken": "xoxb-refused", "appToken": "xapp-refused"});
+        assert_eq!(
+            refusal(serde_json::json!(["slack"]), &replacing),
+            one("app_token", "Slack refused"),
+            "a check refusal is filed under the field of the value Slack refused"
+        );
+        assert_eq!(Config::read(&context.repo).unwrap(), session_chosen);
+        assert_eq!(credentials::read(&context.credentials).unwrap(), held);
+        assert_eq!(
+            pending_connections(&context.store).unwrap(),
+            PendingConnections::default()
         );
     }
 

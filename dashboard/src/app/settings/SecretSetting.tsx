@@ -33,6 +33,15 @@ function withHelp(help: ReactNode, state: string): ReactNode {
  */
 export function SecretSetting({ label, help, saved, value, onChange, error }: Props) {
   const [replacing, setReplacing] = useState(false)
+  // A refusal opens the field as Replace does, in the render that shows it, so the refusal's
+  // focus lands on the field where the new one is entered.
+  const [refused, setRefused] = useState(error)
+  if (error !== refused) {
+    setRefused(error)
+    if (error !== undefined) {
+      setReplacing(true)
+    }
+  }
   const input = useRef<HTMLInputElement>(null)
   const replace = useRef<HTMLButtonElement>(null)
   // Focus follows the owner's own switch, not the form opening.

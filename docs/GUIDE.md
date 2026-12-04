@@ -42,7 +42,7 @@ On a remote machine, `ovenspring start` prints the dashboard's address instead o
 
 ### Connect
 
-Connect has four blocks. GitHub, Issues and Slack are checked against the real service as you fill them in, and a ✗ shows what the service answered. After fixing something outside the page, such as inviting the Slack app to a channel, press **Check again**.
+Connect has four blocks: GitHub, Issues, How you talk with the factory, and Agents. GitHub, Issues and Slack, while you choose it, are checked against the real service as you fill them in, and a ✗ shows what the service answered. After fixing something outside the page, such as inviting the Slack app to a channel, press **Check again**.
 
 **GitHub.** The base branch (where issue branches start and merge), who merges (the factory, or you), and a token. Leave the token empty to use the token from your `gh` login (`gh auth login`).
 
@@ -60,7 +60,12 @@ Connect has four blocks. GitHub, Issues and Slack are checked against the real s
 - The factory never takes an issue away from a person. When it starts an issue on GitHub, it adds its account to the assignees and removes no one. Linear allows one assignee, so there the factory only moves the issue to the team's first started state, such as In Progress, and never sets the assignee: an issue nobody assigned stays unassigned while the factory works on it. If a person assigns themselves to an issue the lead has already put in a sprint proposal, or one the factory has started, the factory keeps working on it and their assignment stays.
 - Dependencies come from the tracker: Linear's "blocked by" relations, and GitHub's blocked-by relationships between issues. An issue waits until the issues it depends on have merged.
 
-**Slack.** Oven Spring talks to Slack over Socket Mode, so it needs no public address.
+**How you talk with the factory.** Choose Slack, your coding agent session, or both. Your decisions reach you in each, and you can answer in either. You can change the choice later in Settings, under Connections.
+
+- **Slack**: the app, its two tokens, the channel and your member ID below are asked for only while Slack is chosen.
+- **Your coding agent session**: Claude Code or Codex. Register Oven Spring's MCP server and status line in your CLI, as [Answering from your coding agent session](#answering-from-your-coding-agent-session) shows. An approval given there counts as yours.
+
+Oven Spring talks to Slack over Socket Mode, so it needs no public address.
 
 1. Copy the manifest from the setup page and create a Slack app from it (Create New App, From an app manifest).
 2. Install the app to the workspace, and copy the bot token (`xoxb-`) from OAuth & Permissions.
@@ -76,7 +81,7 @@ Connect has four blocks. GitHub, Issues and Slack are checked against the real s
 
 If the repository is a library or a command-line tool, or the product can't run on this machine (it needs credentials for a shared staging service, for example), choose **There is nothing to run**. Agents then check their work with tests only, and merge requests offer no preview.
 
-Otherwise each issue gets a separate copy of the product in its worktree. Agents check their work against it, and you open it from Slack before approving a held merge. In this step the lead reads the repository (its README, package manifests, compose files, CI workflows) and proposes three commands, and the factory starts the product once with them to make sure they work. This takes a few minutes, and closing the page doesn't stop it.
+Otherwise each issue gets a separate copy of the product in its worktree. Agents check their work against it, and you open it with **Preview** before approving a held merge. In this step the lead reads the repository (its README, package manifests, compose files, CI workflows) and proposes three commands, and the factory starts the product once with them to make sure they work. This takes a few minutes, and closing the page doesn't stop it.
 
 | Command | What it does |
 |---|---|
@@ -94,12 +99,12 @@ If the lead's agent fails here, the factory pauses and the page shows the CLI's 
 
 Write where the product is heading, in a few sentences. The lead plans every sprint from it, so describe the state you want the product or its users to reach. A list of tasks gives the lead nothing to choose by. For example: "Shop owners can run a sale without asking us: they set the discount, the dates and the products themselves, and customers see the right price everywhere."
 
-**Start** saves the goal and opens Now. Work starts when you approve the first sprint proposal in Slack. You can rewrite the goal any time from the band at the top of every dashboard screen. The next proposal uses the new text, and the running sprint carries on.
+**Start** saves the goal and opens Now. The lead then proposes the first sprint, and the proposal reaches you in each way you chose. Work starts when you approve it. You can rewrite the goal any time from the band at the top of every dashboard screen. The next proposal uses the new text, and the running sprint carries on.
 
 ## A sprint from your side
 
-1. The lead proposes a sprint in Slack: the goal it serves, one purpose, the issues it needs in dependency order, and the key results that will show whether the purpose was reached. Approve it, or reply in the thread and the lead revises it. When no open issue fits, you are told what is missing, and the lead proposes again once an issue appears.
-2. Issues run in parallel, up to three at once by default. While they run, your decisions reach you in Slack, and only the work that depends on a decision waits for it.
+1. The lead proposes a sprint, and the proposal reaches you in each way you chose: the goal it serves, one purpose, the issues it needs in dependency order, and the key results that will show whether the purpose was reached. Approve it, or reply and the lead revises it. When no open issue fits, Now shows that the factory waits for an issue, and with Slack chosen the lead tells you there what is missing. The lead proposes again once an issue appears.
+2. Issues run in parallel, up to three at once by default. While they run, your decisions reach you in each way you chose, and only the work that depends on a decision waits for it.
 3. Each issue ends in one of four ways:
    - **Merged.**
    - **Closed, already done.** The code already did what the issue asks, and the lead closed it with the evidence.
@@ -109,7 +114,7 @@ Write where the product is heading, in a few sentences. The lead plans every spr
 
 A reply about how the factory works revises the review. A reply about what to build next reaches the next proposal.
 
-**Close sprint** ends the sprint without approving the next one. It opens a pull request with the agreement and knowledge changes. Those changes are [always held](#when-the-factory-merges) for you, and closing the sprint counts as that approval. With `merge.by = "factory"`, the pull request merges once its checks pass. With `merge.by = "owner"`, the thread links it for you to merge on GitHub. The next sprint is proposed after it merges, or at once when nothing changed.
+**Close sprint** ends the sprint without approving the next one. It opens a pull request with the agreement and knowledge changes. Those changes are [always held](#when-the-factory-merges) for you, and closing the sprint counts as that approval. With `merge.by = "factory"`, the pull request merges once its checks pass. With `merge.by = "owner"`, it reaches you, linked, for you to merge on GitHub. The next sprint is proposed after it merges, or at once when nothing changed.
 
 ### Working agreements and knowledge
 
@@ -135,7 +140,9 @@ that edits a product and then searches for it must run the rebuild itself.
 
 Each review keeps a note that the sprint's work read and found true, rewrites one that proved wrong or incomplete, and drops one whose subject no longer exists.
 
-### What reaches you in Slack
+### What reaches you
+
+Each request below reaches you in each way you chose. The table names it as its Slack message, with its buttons; [your coding agent session](#answering-from-your-coding-agent-session) lists the same requests and takes the same answers.
 
 | Message | When | How you answer |
 |---|---|---|
@@ -173,7 +180,7 @@ Use the bot's name as your workspace shows it: the name on the factory's message
 
 ### Answering from your coding agent session
 
-You can also see and answer what waits on you from your own Claude Code or Codex session. Turn on **Coding agent session** in Settings, under Connections, then register two commands in your CLI's own configuration.
+With your coding agent session chosen under How you talk with the factory (in Connect, or in Settings under Connections), you see and answer what waits on you from your own Claude Code or Codex session. Register two commands in your CLI's own configuration.
 
 - `ovenspring status-line` shows `Oven Spring: 2 requests wait for you` in the status line.
 - `ovenspring mcp` is an MCP server that lists what waits on you, shows a request in full with its documents, and responds to it as its Slack message does. An approval opens a form, and only a checked **Approve** counts.
@@ -212,11 +219,11 @@ tool_timeout_sec = 3600            # a preview's respond call waits until its ap
 status_line_provider = { server = "ovenspring", tool = "waiting" }   # server: the [mcp_servers] name
 ```
 
-A response given there has the same effect as one in Slack and closes its Slack message. Factory runs never receive this server.
+A response given there has the same effect as one in Slack, and closes the request's Slack message when it has one. Factory runs never receive this server.
 
 ### The dashboard
 
-The dashboard shows state, settings and records. Approvals and answers happen in Slack or [your coding agent session](#answering-from-your-coding-agent-session), and where one waits, the dashboard links to its message. On the dashboard itself you rewrite the goal, change settings and cancel issues.
+The dashboard shows state, settings and records. Approvals and answers happen in the ways you chose, Slack or [your coding agent session](#answering-from-your-coding-agent-session), and where one waits with a Slack message, the dashboard links to it. On the dashboard itself you rewrite the goal, change settings and cancel issues.
 
 - **Now**: whether the factory is working or paused and why, what waits on you, how far the sprint has come, and what each issue is doing.
 - **Issue**: the issue's outcome and non-goals, where it is in Requirements, Design, Build, Review and Merge, every review finding with how it was answered, its runs and their cost, and **Cancel issue…**.
@@ -260,7 +267,7 @@ With `merge.by = "factory"`, the gate merges one pull request at a time, and onl
 
 **Changes a person reviews** cover what paths can't name. Under Merging in Settings, give each kind a name and a description in your words, for example the name `payments` and the description `changes to how prices, discounts or refunds are calculated`. The design and the code review judge which kinds a change falls under, and such a change waits for your approval of its commit as a held one does.
 
-With `merge.by = "owner"`, the factory never merges. It tells you in Slack when a pull request is ready, naming each change a person reviews that it falls under, and continues once you merge it on GitHub.
+With `merge.by = "owner"`, the factory never merges. It tells you when a pull request is ready, in each way you chose, naming each change a person reviews that it falls under, and continues once you merge it on GitHub.
 
 ## When something goes wrong
 
@@ -269,10 +276,10 @@ When an issue or the sprint can't go on, the lead handles it, and you hear about
 A step that fails, is blocked, or reaches a round limit you set becomes an **exception**. The lead looks for the cause, then runs the step again, sends the issue back to an earlier step, drops it, or asks you.
 
 - **The provider is overloaded.** The run is retried a few times.
-- **Any other agent CLI failure**, such as a usage limit or an expired sign-in. A failure like this usually repeats on the next run, so the factory pauses itself and tells you why in Slack. Fix the cause, then `!resume`.
-- **The way forward needs a command agents may not run.** The lead writes a recovery procedure and you decide on it in Slack ([Recovery](#what-reaches-you-in-slack)).
+- **Any other agent CLI failure**, such as a usage limit or an expired sign-in. A failure like this usually repeats on the next run, so the factory pauses itself and says why on Now, and in Slack when you chose it. Fix the cause, then `!resume`.
+- **The way forward needs a command agents may not run.** The lead writes a recovery procedure and you decide on it in the ways you chose ([Recovery](#what-reaches-you)).
 - **You act outside the factory.** Merging or closing a pull request yourself, pushing to its branch, or repairing the environment is fine. The factory reads the current state and continues from there.
-- **You want an issue gone.** Cancel it from its page on the dashboard, or with **Cancel issue** on a question, recovery or stop about it in Slack. The factory stops its work, closes the pull request but keeps the branch, and records the cancellation on the tracker, with your words when you cancel from the dashboard.
+- **You want an issue gone.** Cancel it from its page on the dashboard, or with **Cancel issue** on a question, recovery or stop about it, in Slack or your coding agent session. The factory stops its work, closes the pull request but keeps the branch, and records the cancellation on the tracker, with your words when you cancel from the dashboard.
 - **The same work keeps being sent back.** There is no limit by default. Under Safety and limits in Settings, **Round limits** sets how many rounds of reviews or CI fixes can run before the next one becomes an exception. To be asked yourself, set **Escalation**. At 3, when a review, a CI failure or the lead would send the same document, task or finished change back a third time, the lead asks you how to proceed and the issue waits for your answer. Corrections you or other people ask for don't count. After you answer, all of the issue's counts start again from zero.
 
 `ovenspring stop` ends the agents at work and the issues' running copies of the product. On the next `ovenspring start`, the steps that were running run again, and an implementation step first checks whether its work is already done.
@@ -394,7 +401,10 @@ kind = "linear"                    # linear | github
 team = "ACME"
 filter = "./.ovenspring/filter-issue.sh"
 
-[slack]
+[owner]
+ways = ["slack", "session"]        # slack, session, or both
+
+[slack]                            # required only while Slack is chosen
 channel = "C0123456789"
 owners = ["U0123456789"]
 
@@ -421,9 +431,6 @@ path = ".ovenspring/agreements"
 
 [knowledge]
 path = ".ovenspring/knowledge"
-
-[owner_session]
-mcp = false                        # true to answer from your coding agent session
 ```
 
 ### Choosing agents for each role

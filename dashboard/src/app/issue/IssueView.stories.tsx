@@ -9,6 +9,7 @@ const meta = {
   component: IssueView,
   args: {
     issue: inReview,
+    ways: ['slack'],
     runs,
     now: NOW,
     onOpenRun: fn(),
@@ -89,6 +90,84 @@ export const WaitingForYou: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.getByText('Waiting for you: Approve merge')).toBeVisible()
     await expect(canvas.getByRole('link', { name: /Answer in Slack/ })).toBeVisible()
+  },
+}
+
+const waitingIssue = (link: string | null, delivered: boolean) => ({
+  ...inReview,
+  now: { ...inReview.now, section: 'you' as const, activity: null, next: null, since: null },
+  decision: {
+    issue: inReview.key,
+    ask: 'approve-merge' as const,
+    title: inReview.title,
+    link,
+    delivered,
+  },
+})
+const MESSAGE = 'https://acme.slack.test/archives/C01/p2'
+
+/** The Now line as a sighted owner reads it. */
+function nowLine(canvasElement: HTMLElement) {
+  const line = within(canvasElement)
+    .getByText(/^Waiting for you:/)
+    .closest('p')
+  return (line?.textContent ?? '').replace(/ \(opens in a new tab\)/g, '')
+}
+
+/** Both ways chosen, the message linked: answer in Slack, or in the session. */
+export const WaitingForYouWithBoth: Story = {
+  args: { issue: waitingIssue(MESSAGE, true), ways: ['slack', 'session'] },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('link', { name: /Answer in Slack/ })).toHaveAttribute(
+      'href',
+      MESSAGE
+    )
+    await expect(nowLine(canvasElement)).toBe(
+      'Waiting for you: Approve merge Answer in Slack ↗ · or in your coding agent session'
+    )
+  },
+}
+
+/** Slack only, the message delivered without a link: answer in Slack, with nothing to open. */
+export const WaitingForYouDeliveredWithoutALink: Story = {
+  args: { issue: waitingIssue(null, true) },
+  play: async ({ canvasElement }) => {
+    await expect(nowLine(canvasElement)).toBe('Waiting for you: Approve merge Answer in Slack.')
+  },
+}
+
+/** Both ways chosen, nothing delivered to Slack yet: the session is where it is answered. */
+export const WaitingForYouUndeliveredWithBoth: Story = {
+  args: { issue: waitingIssue(null, false), ways: ['slack', 'session'] },
+  play: async ({ canvasElement }) => {
+    await expect(nowLine(canvasElement)).toBe(
+      'Waiting for you: Approve merge Answer in your coding agent session.'
+    )
+  },
+}
+
+/** Only the session chosen: answered there, with the message asked in Slack before still linked. */
+export const WaitingForYouWithTheSessionOnly: Story = {
+  args: { issue: waitingIssue(MESSAGE, true), ways: ['session'] },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(nowLine(canvasElement)).toBe(
+      'Waiting for you: Approve merge Answer in your coding agent session. · Slack message ↗'
+    )
+    await expect(canvas.getByRole('link', { name: /Slack message/ })).toHaveAttribute(
+      'href',
+      MESSAGE
+    )
+    await expect(canvas.queryByText(/Answer in Slack/)).toBeNull()
+  },
+}
+
+/** The ways are unknown: no way is named, and the recorded message keeps its link. */
+export const WaitingForYouWhileTheWaysAreUnknown: Story = {
+  args: { issue: waitingIssue(MESSAGE, true), ways: null },
+  play: async ({ canvasElement }) => {
+    await expect(nowLine(canvasElement)).toBe('Waiting for you: Approve merge Slack message ↗')
   },
 }
 

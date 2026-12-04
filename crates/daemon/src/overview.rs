@@ -2,7 +2,7 @@
 //! for the owner, and where each issue of the sprint is. Every value is a code; the dashboard
 //! words it.
 
-use ovenspring_core::config::{Config, MergeBy, TrackerKind};
+use ovenspring_core::config::{Config, MergeBy, TrackerKind, Way};
 use ovenspring_core::flow::{Cause, IssueState, Stage};
 use ovenspring_core::output::{Decision, StepOutput};
 use ovenspring_core::phase::{Activity, Following, Phase};
@@ -41,6 +41,10 @@ pub struct Overview {
     pub agreements: Option<String>,
     /// What the owner types after `@` to mention the factory in Slack.
     pub mention: String,
+    /// The ways the owner chose to talk with the factory, or `null` while the configuration file
+    /// cannot be used: the running factory may then follow an earlier choice the file no longer
+    /// shows.
+    pub ways: Option<Vec<Way>>,
 }
 
 /// The factory's one state: the first of these that holds, in this order.
@@ -271,6 +275,9 @@ pub fn overview(
     config: Option<&Config>,
 ) -> Result<Overview, DaemonError> {
     let tracker = config.map(|c| c.tracker.kind);
+    let ways = config
+        .filter(|_| config_error.is_none())
+        .map(|c| c.owner.ways.iter().copied().collect());
     let goal = records::goal(store)?;
     let sprint = records::sprint(store)?;
     let all = records::issues(store)?;
@@ -349,6 +356,7 @@ pub fn overview(
             .filter(|s| s.stage == SprintStage::ApplyingAgreements)
             .and_then(|s| s.agreements_url.clone()),
         mention: crate::prerequisites::mention(store)?,
+        ways,
     })
 }
 
@@ -397,7 +405,7 @@ fn status(
 
 /// The working agreements' pull request, when it waits on the owner: to merge it under
 /// `merge.by = owner`, or to approve it where GitHub requires a review before the factory merges.
-fn merge_agreements(
+pub(crate) fn merge_agreements(
     sprint: Option<&ovenspring_core::sprint::SprintState>,
     config: Option<&Config>,
 ) -> Option<Waiting> {
@@ -717,6 +725,82 @@ fn wait(record: &IssueRecord, all: &[IssueRecord], sprint_issues: &[IssueRecord]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository holding `config` as its settings file (none for `None`), and its state.
+    fn repo_with(config: Option<&str>) -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(text) = config {
+            let file = dir.path().join(ovenspring_core::config::CONFIG_FILE);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let store = Store::open(dir.path().join("state")).unwrap();
+        (dir, store)
+    }
+
+    const ROLES_AND_TRACKER: &str = r#"
+[roles.lead]
+cli = "codex"
+[roles.executor]
+cli = "codex"
+[roles.reviewer]
+cli = "codex"
+[roles.analyzer]
+cli = "codex"
+[tracker]
+kind = "linear"
+team = "ACME"
+"#;
+
+    #[test]
+    fn a_settings_file_that_loads_gives_the_chosen_ways() {
+        let (dir, store) = repo_with(Some(&format!(
+            "{ROLES_AND_TRACKER}[owner]\nways = [\"session\"]\n"
+        )));
+
+        let overview = of_repo(&store, dir.path()).unwrap();
+
+        assert_eq!(overview.status.config_error, None);
+        assert_eq!(overview.ways, Some(vec![Way::Session]));
+        assert_eq!(
+            serde_json::to_value(&overview).unwrap()["ways"],
+            serde_json::json!(["session"])
+        );
+    }
+
+    #[test]
+    fn a_settings_file_the_check_refuses_gives_no_ways() {
+        // The file names its ways; only the refused base branch makes it unusable.
+        let (dir, store) = repo_with(Some(&format!(
+            "{ROLES_AND_TRACKER}[repo]\nbase_branch = \"\"\n[owner]\nways = [\"session\"]\n"
+        )));
+
+        let overview = of_repo(&store, dir.path()).unwrap();
+
+        assert!(
+            overview
+                .status
+                .config_error
+                .as_deref()
+                .is_some_and(|e| e.contains("repo.base_branch")),
+            "{:?}",
+            overview.status.config_error
+        );
+        assert_eq!(overview.ways, None);
+        assert_eq!(
+            serde_json::to_value(&overview).unwrap()["ways"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn no_settings_file_gives_no_ways() {
+        let (dir, store) = repo_with(None);
+
+        let overview = of_repo(&store, dir.path()).unwrap();
+
+        assert_eq!(overview.ways, None);
+    }
 
     #[test]
     fn the_state_is_the_first_that_holds_in_order() {

@@ -36,7 +36,7 @@
 // Proof owned elsewhere (not repeated here): `session::offers` per kind, `session::status_line`
 // wording, `By` serde (old `"user"` files load as Slack; `"via":"mcp"` without `"user"`; neither
 // is corrupt), `mcp::available`/`resolve` recognition of both registration forms, and
-// `SettingsSection::OwnerSession` saving only `[owner_session]` are unit tests beside their code
+// `SettingsSection::Ways` saving only `[owner]` are unit tests beside their code
 // (design, Correctness Proof Method). The existing `export_int.rs` approval fixture keeps proving
 // that an approval file in today's shape still loads and exports unchanged.
 
@@ -54,13 +54,12 @@
 mod support;
 
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use ovenspring_core::config::Config;
@@ -73,11 +72,15 @@ use ovenspring_daemon::download::{Scope, download};
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_daemon::session::{self, Response, SessionRequest, SessionResult};
 use ovenspring_daemon::{Daemon, Services};
+use ovenspring_integrations::channel::DecisionKind;
 use ovenspring_integrations::channel::slack::Slack;
-use ovenspring_integrations::channel::{DecisionKind, MessageRef};
 use ovenspring_store::Store;
 use serde_json::{Value, json};
 use support::fake_github::FakeGitHub;
+use support::owner_session::{
+    STATUS_URI, Session, decision, hold_daemon_lock, pending_design, record, status_line,
+    status_of, tool_outcome,
+};
 use support::recording::RecordingTracker;
 use support::scripts::{
     always_passing, history_entry, implement_run, requiring_test, stage, straight,
@@ -85,65 +88,18 @@ use support::scripts::{
 use support::slack_stub::{SlackStub, deliver, press_on};
 use support::{Env, Running, daemon, run_until};
 
-const ON: &str = "\n[owner_session]\nmcp = true\n";
-const STATUS_URI: &str = "ui://ovenspring/status";
-/// How long a test waits for any one message from the server before it fails.
-const WAIT: Duration = Duration::from_secs(10);
-const OFF_SETTING: &str = "Coding agent session";
+/// Slack and the session chosen.
+const ON: &str = "\n[owner]\nways = [\"slack\", \"session\"]\n";
+/// Slack chosen, the session not.
+const SLACK_ONLY: &str = "\n[owner]\nways = [\"slack\"]\n";
+/// What `session::OFF` reads, written out so a change to it is seen here.
+const NOT_CHOSEN: &str = "Your coding agent session is not chosen in Settings, under How you talk with the factory; nothing was done.";
 const NOTHING_APPROVED: &str = "Nothing was approved.";
-const NO_FORM: &str = "This CLI cannot show the approval form; approve in Slack.";
-
-/// `state`'s `daemon.lock`, held as a running daemon holds it, for as long as the file lives.
-fn hold_daemon_lock(state: &Path) -> File {
-    std::fs::create_dir_all(state).unwrap();
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(state.join("daemon.lock"))
-        .unwrap();
-    lock.lock().unwrap();
-    lock
-}
+const NO_FORM: &str =
+    "This CLI cannot show the approval form, so nothing was approved; approve in Slack.";
 
 fn store(state: &Path) -> Store {
     Store::open(state).unwrap()
-}
-
-fn decision(id: &str, kind: DecisionKind, issue: Option<&str>, title: &str) -> DecisionRecord {
-    DecisionRecord {
-        id: id.into(),
-        kind,
-        issue: issue.map(str::to_owned),
-        sprint: None,
-        sha: None,
-        categories: Vec::new(),
-        title: title.into(),
-        text: format!("{title}\n\n## Details\nWhat the lead found."),
-        status: DecisionStatus::Pending,
-        message: Some(MessageRef {
-            channel: "C0123456789".into(),
-            ts: "1800000000.000100".into(),
-            permalink: Some(format!("https://slack.test/archives/C0123456789/p{id}")),
-        }),
-        answer: None,
-        procedure: None,
-        asked_by: None,
-        proposal: None,
-    }
-}
-
-fn record(store: &Store, d: &DecisionRecord) {
-    store
-        .write_isolated(&format!("decisions/{}.json", d.id), d)
-        .unwrap();
-}
-
-/// A Pending design approval about `issue`, recorded as the daemon records it.
-fn pending_design(store: &Store, id: &str, issue: &str) -> DecisionRecord {
-    let d = decision(id, DecisionKind::Design, Some(issue), "Approve the design?");
-    record(store, &d);
-    d
 }
 
 /// The requests the session published for the daemon: the complete JSON records, read as the
@@ -160,213 +116,6 @@ fn request_files(env: &Env) -> Vec<Value> {
                 .unwrap()
         })
         .collect()
-}
-
-/// `ovenspring status-line` run in `dir`, as Claude Code runs it: what it printed.
-fn status_line(env: &Env, dir: &Path) -> String {
-    let out = env
-        .ovenspring(&["status-line"])
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "status-line exits 0: {out:?}");
-    String::from_utf8(out.stdout).unwrap()
-}
-
-/// The owner's CLI: a JSON-RPC client over the spawned `ovenspring mcp`'s stdin and stdout.
-struct Session {
-    stdin: Option<ChildStdin>,
-    incoming: Receiver<Value>,
-    /// Messages read while waiting for another.
-    held: Vec<Value>,
-    next_id: u64,
-    child: Running,
-}
-
-impl Session {
-    /// Spawns `ovenspring mcp` in `dir` and completes the handshake on `version` with the
-    /// client's `capabilities`.
-    fn start(env: &Env, dir: &Path, version: &str, capabilities: &Value) -> Session {
-        let mut mcp = env.ovenspring(&["mcp"]);
-        mcp.current_dir(dir);
-        Session::spawn(mcp, version, capabilities)
-    }
-
-    /// As [`Session::start`], spawning `mcp`.
-    fn spawn(mut mcp: Command, version: &str, capabilities: &Value) -> Session {
-        let mut child = mcp
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take().unwrap();
-        let (send, incoming) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if send.send(serde_json::from_str(&line).unwrap()).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut session = Session {
-            stdin,
-            incoming,
-            held: Vec::new(),
-            next_id: 0,
-            child: Running(child),
-        };
-        let init = session.call(
-            "initialize",
-            &json!({"protocolVersion": version, "capabilities": capabilities,
-                   "clientInfo": {"name": "test-cli", "version": "1.0.0"}}),
-        );
-        assert_eq!(init["result"]["protocolVersion"], version, "{init}");
-        session.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        session
-    }
-
-    fn send(&mut self, message: &Value) {
-        let stdin = self.stdin.as_mut().unwrap();
-        writeln!(stdin, "{message}").unwrap();
-        stdin.flush().unwrap();
-    }
-
-    /// Sends a request and returns its id without waiting for its response.
-    fn request(&mut self, method: &str, params: &Value) -> u64 {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        id
-    }
-
-    /// The first message `matches` accepts, read within `WAIT`; others are kept for later.
-    fn wait_for(&mut self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
-        self.wait_for_within(what, WAIT, matches)
-    }
-
-    /// As [`Session::wait_for`], read within `within`.
-    fn wait_for_within(
-        &mut self,
-        what: &str,
-        within: Duration,
-        matches: impl Fn(&Value) -> bool,
-    ) -> Value {
-        if let Some(i) = self.held.iter().position(&matches) {
-            return self.held.remove(i);
-        }
-        let deadline = Instant::now() + within;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.incoming.recv_timeout(left) {
-                Ok(m) if matches(&m) => return m,
-                Ok(m) => self.held.push(m),
-                Err(RecvTimeoutError::Timeout) => panic!("no {what} within {within:?}"),
-                Err(RecvTimeoutError::Disconnected) => panic!("the server ended before {what}"),
-            }
-        }
-    }
-
-    fn response(&mut self, id: u64) -> Value {
-        self.response_within(id, WAIT)
-    }
-
-    fn response_within(&mut self, id: u64, within: Duration) -> Value {
-        self.wait_for_within(&format!("response {id}"), within, |m| {
-            m["id"] == id && m.get("method").is_none()
-        })
-    }
-
-    /// Sends `respond approve` on decision `id` and answers its form with `answer`; returns the
-    /// call's id without waiting for its result.
-    fn approve(&mut self, id: &str, answer: &Value) -> u64 {
-        let call = self.request(
-            "tools/call",
-            &json!({"name": "respond", "arguments": {"id": id, "response": "approve"}}),
-        );
-        let form = self.wait_for("elicitation/create", |m| {
-            m["method"] == "elicitation/create"
-        });
-        self.send(&json!({"jsonrpc": "2.0", "id": form["id"], "result": answer}));
-        call
-    }
-
-    fn call(&mut self, method: &str, params: &Value) -> Value {
-        let id = self.request(method, params);
-        self.response(id)
-    }
-
-    /// A tool's result: whether it is an error, and its one text.
-    fn tool(&mut self, name: &str, arguments: &Value) -> (bool, String) {
-        let id = self.request("tools/call", &json!({"name": name, "arguments": arguments}));
-        tool_outcome(&self.response(id))
-    }
-
-    /// The status resource's one content, checked against the envelope Codex decodes.
-    fn status(&mut self) -> Value {
-        let read = self.call("resources/read", &json!({"uri": STATUS_URI}));
-        status_of(&read)
-    }
-
-    /// Whether the server sent the client a request named `method` so far.
-    fn received(&mut self, method: &str) -> bool {
-        self.drain();
-        self.held.iter().any(|m| m["method"] == method)
-    }
-
-    /// Whether the request `id` has its response so far.
-    fn answered(&mut self, id: u64) -> bool {
-        self.drain();
-        self.held
-            .iter()
-            .any(|m| m["id"] == id && m.get("method").is_none())
-    }
-
-    fn drain(&mut self) {
-        while let Ok(m) = self.incoming.try_recv() {
-            self.held.push(m);
-        }
-    }
-
-    /// Ends the session as a CLI does, by closing the server's stdin, and waits for it to exit.
-    fn close(mut self) {
-        drop(self.stdin.take());
-        let deadline = Instant::now() + WAIT;
-        while Instant::now() < deadline {
-            if let Some(status) = self.child.0.try_wait().unwrap() {
-                assert!(status.success(), "ovenspring mcp exits cleanly: {status}");
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("ovenspring mcp did not end within {WAIT:?} of its stdin closing");
-    }
-}
-
-fn tool_outcome(response: &Value) -> (bool, String) {
-    let result = &response["result"];
-    let content = result["content"].as_array().unwrap();
-    assert_eq!(content.len(), 1, "{response}");
-    assert_eq!(content[0]["type"], "text", "{response}");
-    (
-        result["isError"].as_bool().unwrap(),
-        content[0]["text"].as_str().unwrap().to_owned(),
-    )
-}
-
-/// The one text of a `resources/read` result for the status, with the envelope Codex's
-/// `decode_tree` requires, parsed as JSON: `null` or a string.
-fn status_of(read: &Value) -> Value {
-    let contents = read["result"]["contents"].as_array().unwrap();
-    assert_eq!(contents.len(), 1, "{read}");
-    assert_eq!(contents[0]["uri"], STATUS_URI, "{read}");
-    assert_eq!(contents[0]["mimeType"], "application/json", "{read}");
-    let tree: Value = serde_json::from_str(contents[0]["text"].as_str().unwrap()).unwrap();
-    assert!(tree.is_null() || tree.is_string(), "{read}");
-    tree
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -438,7 +187,7 @@ fn status_resource_and_status_line_show_the_waits_in_the_envelope_codex_decodes(
 #[test]
 fn with_answering_through_mcp_off_nothing_is_read_answered_or_shown_until_it_is_saved_on() {
     let env = Env::new();
-    env.configure("");
+    env.configure(SLACK_ONLY);
     let _daemon = hold_daemon_lock(&env.state());
     let store = store(&env.state());
     let d = pending_design(&store, "d1", "ACME-1");
@@ -455,7 +204,7 @@ fn with_answering_through_mcp_off_nothing_is_read_answered_or_shown_until_it_is_
 
     for (is_error, text) in &refusals {
         assert!(*is_error, "{text}");
-        assert!(text.contains(OFF_SETTING), "names the setting: {text}");
+        assert_eq!(text, NOT_CHOSEN, "names the setting");
     }
     assert!(!session.received("elicitation/create"), "no form while off");
     assert_eq!(request_files(&env), [] as [Value; 0]);
@@ -464,7 +213,7 @@ fn with_answering_through_mcp_off_nothing_is_read_answered_or_shown_until_it_is_
 
     let config = env.repo.join(".ovenspring/config.toml");
     let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, format!("{text}{ON}")).unwrap();
+    std::fs::write(&config, text.replace(SLACK_ONLY, ON)).unwrap();
     let (is_error, waiting) = session.tool("waiting", &json!({}));
     let on = session.status();
 
@@ -740,7 +489,7 @@ ready = "http://127.0.0.1:$PORT/"
         &env,
         ovenspring_daemon::Services {
             github: Some(Arc::new(always_passing(&env, requiring_test()))),
-            channel: stub.channel(),
+            channel: Some(stub.channel()),
             tracker: Some(support::linear(Arc::new(RecordingTracker::default()))),
             secrets: Vec::new(),
         },
@@ -1023,7 +772,7 @@ fn accept() -> Value {
 fn slack_services(gh: Arc<FakeGitHub>, slack: Arc<Slack<SlackStub>>) -> Services {
     Services {
         github: Some(gh),
-        channel: slack,
+        channel: Some(slack),
         tracker: Some(support::linear(Arc::new(RecordingTracker::default()))),
         secrets: Vec::new(),
     }
@@ -1958,7 +1707,7 @@ fn a_request_that_cannot_leave_the_queue_is_not_applied() {
 fn a_request_reaching_the_daemon_after_the_setting_is_saved_off_is_refused() {
     for on_at_start in [true, false] {
         let env = Env::new();
-        env.configure(if on_at_start { ON } else { "" });
+        env.configure(if on_at_start { ON } else { SLACK_ONLY });
         let stub = SlackStub::default();
         let mut d = daemon(
             &env,
@@ -1980,7 +1729,7 @@ fn a_request_reaching_the_daemon_after_the_setting_is_saved_off_is_refused() {
         // Saved off after the daemon loaded its configuration, which still says on.
         let config = env.repo.join(".ovenspring/config.toml");
         let text = std::fs::read_to_string(&config).unwrap();
-        std::fs::write(&config, text.replace("mcp = true", "mcp = false")).unwrap();
+        std::fs::write(&config, text.replace(ON, SLACK_ONLY)).unwrap();
 
         d.tick_after_config_reload().unwrap();
         let result = session::take_result(d.store(), &name).unwrap();
@@ -1993,7 +1742,7 @@ fn a_request_reaching_the_daemon_after_the_setting_is_saved_off_is_refused() {
             }),
             "on at start: {on_at_start}"
         );
-        assert!(session::OFF.contains("off in Settings"));
+        assert_eq!(session::OFF, NOT_CHOSEN);
         assert_eq!(stored(&env, "approvals/d1.json"), Value::Null);
         assert_eq!(status_of_decision(&d, "d1"), DecisionStatus::Pending);
         assert_eq!(stub.calls("chat.update"), [] as [Value; 0]);

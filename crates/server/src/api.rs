@@ -439,6 +439,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use ovenspring_integrations::channel::slack::SlackRefusal;
+
     use crate::setup::{GitHubConnection, SetupChecks, SlackSetup, TrackerSetup};
     use crate::test_support::configured;
 
@@ -452,14 +454,10 @@ mod tests {
             Ok("checked".into())
         }
 
-        fn slack(&self, slack: &SlackSetup) -> Result<String, String> {
+        fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal> {
             if slack.channel == "C9999999999" {
-                self.slack_entered.send(()).map_err(|e| e.to_string())?;
-                self.release_slack
-                    .lock()
-                    .map_err(|e| e.to_string())?
-                    .recv()
-                    .map_err(|e| e.to_string())?;
+                self.slack_entered.send(()).unwrap();
+                self.release_slack.lock().unwrap().recv().unwrap();
             }
             Ok("checked".into())
         }
@@ -556,7 +554,10 @@ mod tests {
         assert_eq!(a.join().unwrap(), 200);
         assert_eq!(b.join().unwrap(), 200);
         let config = Config::read(&repo).unwrap();
-        assert_eq!(config.slack.channel, "C9999999999");
+        assert_eq!(
+            config.chosen_slack().map(|s| s.channel.as_str()),
+            Some("C9999999999")
+        );
         assert_eq!(
             config.tracker.kind,
             ovenspring_core::config::TrackerKind::Linear

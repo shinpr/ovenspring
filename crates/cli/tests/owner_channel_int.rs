@@ -52,7 +52,7 @@ fn slack_services(
 ) -> Services {
     Services {
         github: Some(gh),
-        channel: slack,
+        channel: Some(slack),
         tracker: Some(support::linear(tracker)),
         secrets: Vec::new(),
     }
@@ -1060,7 +1060,7 @@ fn one_owner_event_that_fails_does_not_drop_the_others_taken_in_with_it() {
         &env,
         Services {
             github: Some(Arc::new(always_passing(&env, requiring_test()))),
-            channel: channel.clone(),
+            channel: Some(channel.clone()),
             tracker: Some(support::linear(Arc::new(RecordingTracker::default()))),
             secrets: Vec::new(),
         },
