@@ -108,7 +108,7 @@ When the factory waits on an owner who is working in their own coding agent sess
 
 The session's on/off is its place in the owner's chosen ways, `[owner] ways` containing `"session"` (`Config::chooses(Way::Session)`), saved through the Settings `ways` section; a file without `[owner]` derives it from `[owner_session] mcp` (`docs/design/talk-with-the-factory-design.md`, Configuration file). "On" and "off" below mean the session chosen and not chosen.
 
-- [ ] **While** the session is not chosen, the system shall answer `waiting`, `read_request` and `respond` with a refusal that names the setting, change no record, print an empty line from `ovenspring status-line`, and return `null` as the status resource's text.
+- [ ] **While** the session is not chosen, the system shall answer `waiting`, `read_request` and `respond` (and `pause` and `resume`, docs/design/session-errors-and-pause-design.md) with a refusal that names the setting, change no record, print an empty line from `ovenspring status-line`, and return `null` as the status resource's text.
 - [ ] **If** a request file reaches the daemon while the setting is off, **then** the daemon shall leave the decision as it was and write a result saying the feature is off.
 - [ ] **If** the owner saves the setting off after a request was submitted, and after the daemon's tick loaded its configuration, **then** the daemon shall refuse that request in the same way. The daemon reads the chosen ways from `.ovenspring/config.toml` immediately before it applies each request, not from the tick's configuration.
 - [ ] **When** the owner saves a choice that adds or removes the session, the system shall write `[owner] ways` in `.ovenspring/config.toml` (`docs/design/talk-with-the-factory-design.md`, PUT settings section `ways`), and the next tool call shall follow the saved value.
@@ -120,8 +120,8 @@ The session's on/off is its place in the owner's chosen ways, `[owner] ways` con
 
 ### Status line (AC-094)
 
-- [ ] **While** the setting is on and the daemon runs with `n ≥ 1` waits from `overview::waits`, `ovenspring status-line` shall print `Oven Spring: 1 request waits for you` (n = 1) or `Oven Spring: n requests wait for you` (n > 1), and `resources/read` of `ui://ovenspring/status` shall return exactly one text content with that URI, `mimeType` `application/json`, and text equal to that line as a JSON string.
-- [ ] **When** a wait ends, wherever it was answered, the next status run shall no longer count it, and with no waits left it shall print an empty line and return `null`.
+- [ ] **While** the setting is on and the daemon runs with `n ≥ 1` waits from `overview::waits` and nothing else to show, `ovenspring status-line` shall print `Oven Spring: 1 request waits for you` (n = 1) or `Oven Spring: n requests wait for you` (n > 1), and `resources/read` of `ui://ovenspring/status` shall return exactly one text content with that URI, `mimeType` `application/json`, and text equal to that line as a JSON string. While the factory is paused or errors are going on, the command and the resource carry the rows `docs/design/session-errors-and-pause-design.md` (Status content) gives instead, in the same envelope and the same text in both CLIs.
+- [ ] **When** a wait ends, wherever it was answered, the next status run shall no longer count it. With no part left to show (no wait, no pause, no error shown, `docs/design/session-errors-and-pause-design.md`, Status content), it shall print an empty line and return `null`.
 - [ ] **While** a `respond` call waits on an elicitation form or on the daemon, the server shall still answer `resources/read` within one second.
 
 ### Read and respond (AC-095, AC-096)
@@ -281,15 +281,16 @@ The MCP process and the status command are readers in the owner's own user. Only
 ### Data Flow
 
 ```
-status-line:   repository_root → lock_held? && config.chooses(Session)? → session::requests(store) → line | ""
+status-line:   repository_root → lock_held? && config.chooses(Session)? → session::status(store, config) → rows | ""
+               (waits, pause and errors, each read on its own: docs/design/session-errors-and-pause-design.md, Status content)
 waiting:       same gate → session::requests → JSON text
 read_request:  same gate → decision open? → DecisionRecord.text + owner::documents + session::offers
 respond:       same gate → decision open && response ∈ offers
                → [approve: form mode supported? → elicitation/create, awaited until it is answered
                   → accept && approve=true]
-               → write session/requests/<pid>-<nanos>.json
+               → write session/requests/<pid>-<nanos>.json  (kind "respond"; pause / resume: docs/design/session-errors-and-pause-design.md)
 daemon tick:   take_session_responses: for each request (sorted): read → delete
-               → gate (config.toml read now, open, offered); an unreadable file gets a refusal result
+               → gate (config.toml read now; for respond also open, offered); an unreadable file gets a refusal result
                → press / answer_by_reply / start_preview with By::Mcp → write session/results/<name>.json
 respond:       poll session/results/<name>.json every 200 ms until it exists → return its text → delete it
 ```
@@ -309,19 +310,19 @@ respond:       poll session/results/<name>.json every 200 ms until it exists →
 #### `ovenspring_daemon::session` (new, daemon crate)
 
 - **Responsibility**: what the session reads and how a session response reaches the daemon. It holds the listing, the offered responses, the request and result files, and the daemon step that applies requests.
-- **Interface**: `pub fn requests(store) -> Result<Vec<SessionWait>, DaemonError>`, `pub fn offers(d: &DecisionRecord, preview: bool) -> Vec<Response>`, `pub fn status_line(waits: usize) -> Option<String>`, `pub fn submit(store, &SessionRequest) -> Result<String /*name*/, DaemonError>`, `pub fn take_result(store, name) -> Result<Option<SessionResult>, DaemonError>`, `Daemon::take_session_responses(&mut self)`.
+- **Interface**: `pub fn requests(store) -> Result<Vec<SessionWait>, DaemonError>`, `pub fn offers(d: &DecisionRecord, preview: bool) -> Vec<Response>`, `pub fn status_line(parts: &StatusParts) -> Option<String>` and `pub fn status(store, config) -> Option<String>` (docs/design/session-errors-and-pause-design.md, Main Components), `pub fn submit(store, &SessionRequest) -> Result<String /*name*/, DaemonError>`, `pub fn take_result(store, name) -> Result<Option<SessionResult>, DaemonError>`, `Daemon::take_session_responses(&mut self)`.
 - **Dependencies**: `overview::waits`, `records`, `owner` handlers, `channel::buttons`.
 
 #### `ovenspring mcp` (new, `crates/cli/src/session_cmd.rs`)
 
-- **Responsibility**: the three tools, the status resource and the approval form, as an `rmcp` `ServerHandler` served over stdio on a Tokio runtime. The SDK owns framing, initialization, envelopes, request correlation and concurrent request handling.
+- **Responsibility**: the tools (`waiting`, `read_request`, `respond`, and `pause` / `resume` from docs/design/session-errors-and-pause-design.md), the status resource and the approval form, as an `rmcp` `ServerHandler` served over stdio on a Tokio runtime. The SDK owns framing, initialization, envelopes, request correlation and concurrent request handling.
 - **Interface**: Data Contracts, MCP server.
 - **Dependencies**: `rmcp`, `tokio`, `serde_json`, `ovenspring_daemon::session`, `ovenspring_core::config::Config`, `daemon_cmd::lock_held`, `repository_root`.
 
 #### `ovenspring status-line` (new, same module)
 
-- **Responsibility**: print one line for Claude Code's `statusLine`.
-- **Interface**: no arguments. It ignores stdin, prints the line or an empty line, and always exits 0.
+- **Responsibility**: print the status content for Claude Code's `statusLine`: the rows `docs/design/session-errors-and-pause-design.md` (Status content) gives, each on its own line.
+- **Interface**: no arguments. It ignores stdin, prints the rows or an empty line, and always exits 0.
 
 #### Owner handlers (revised, `owner.rs`, `recovery.rs`)
 
@@ -332,9 +333,9 @@ respond:       poll session/results/<name>.json every 200 ms until it exists →
 The end-to-end path:
 
 1. **Gate.** Both subcommands resolve the repository with `repository_root()` from their working directory, once at start. On every request (each status run, each tool call, each resource read) they check `daemon_cmd::lock_held(repo)` and `Config::load(repo)?.chooses(Way::Session)`. If the daemon is not running, the config is unreadable, or the session is not chosen, they show nothing: an empty line or `null`. The tools refuse with the reason. `ovenspring mcp` refuses to start when `OVENSPRING_LAUNCH` is set.
-2. **Reading.** `session::requests` reads `records::decisions`, `records::issues`, `records::ready_notices` and the sprint purpose, and calls `overview::merge_agreements` and `overview::waits` (the same calls `overview` makes, chained in the same order). It returns each wait with its decision id when it has one. For a ready-to-merge wait, it returns `owner::ready_text(record, &config)`, the text the Slack notice gives; for the working agreements pull request, the line the UI Spec's FactoryStatus gives for its ask (`docs/design/talk-with-the-factory-design.md`, Session requests). `status_line(n)` makes the line. `read_request` reads the open `DecisionRecord`, `owner::documents(store, d)` (the former `document_of`, made a store-level function with the same file rules), and `session::offers(d, config.app.start.is_some())`.
+2. **Reading.** `session::requests` reads `records::decisions`, `records::issues`, `records::ready_notices` and the sprint purpose, and calls `overview::merge_agreements` and `overview::waits` (the same calls `overview` makes, chained in the same order). It returns each wait with its decision id when it has one. For a ready-to-merge wait, it returns `owner::ready_text(record, &config)`, the text the Slack notice gives; for the working agreements pull request, the line the UI Spec's FactoryStatus gives for its ask (`docs/design/talk-with-the-factory-design.md`, Session requests). `session::status` makes the status content from the waits' count, the pause and the errors (docs/design/session-errors-and-pause-design.md, Status content). `read_request` reads the open `DecisionRecord`, `owner::documents(store, d)` (the former `document_of`, made a store-level function with the same file rules), and `session::offers(d, config.app.start.is_some())`.
 3. **Responding.** A `respond` call checks the response is in `offers`. For `approve`, it requires form-mode elicitation support, sends the form, and awaits its answer. It goes on only on `accept` with `approve: true` (Data Contracts, elicitation). It writes a request file with `session::submit` and waits for the result file, with no time limit, then returns its text (Data Contracts, Request and result files). A stopped daemon makes the call wait until the daemon runs again and applies the request still in `requests/`. Nothing is built for a call the CLI ends first, or for a call that gets no result: a request already written is applied, its result file stays unread, and a call whose result is never written waits until the CLI ends it (Design Boundaries).
-4. **Applying.** `Daemon::take_session_responses` runs right after `take_channel_events`. For each request name, sorted, it reads the file and deletes it before applying it, as `take_cancel_requests` does, so a failure or a restart never applies a request twice. The tick writes the result of every response, and the preview thread writes a preview's. When the daemon ends before a result is written (it stopped while a preview thread was still in `[app].setup` or the start, since `daemon_cmd.rs` `run` joins no preview thread, or the process ended inside the tick), no result is written and the call waits until the CLI ends it; nothing is built for it (owner's answer, `sources/answers/GH-108-design-103.md`). Then the step reads the chosen ways (`chooses(Way::Session)`) from `.ovenspring/config.toml` at that moment, not from the tick's configuration. Settings saves the file by rename, so the read sees either the old or the new file whole. The step also checks the open decision and the offered response, dispatches with `By::Mcp`, and writes the result file. A request applied before an Off save took effect is ordered before that save. One read after the save is refused:
+4. **Applying.** `Daemon::take_session_responses` runs right after `take_channel_events`. For each request name, sorted, it reads the file and deletes it before applying it, as `take_cancel_requests` does, so a failure or a restart never applies a request twice. The tick writes the result of every response, and the preview thread writes a preview's. When the daemon ends before a result is written (it stopped while a preview thread was still in `[app].setup` or the start, since `daemon_cmd.rs` `run` joins no preview thread, or the process ended inside the tick), no result is written and the call waits until the CLI ends it; nothing is built for it (owner's answer, `sources/answers/GH-108-design-103.md`). Then the step reads the chosen ways (`chooses(Way::Session)`) from `.ovenspring/config.toml` at that moment, not from the tick's configuration. Settings saves the file by rename, so the read sees either the old or the new file whole. For a `respond` request the step also checks the open decision and the offered response and dispatches with `By::Mcp`; a `pause` or `resume` request has no decision and goes to the owner's pause or resume (docs/design/session-errors-and-pause-design.md, Selected Design 5-6). The step writes the result file. A request applied before an Off save took effect is ordered before that save. One read after the save is refused:
    - `approve`, `hold`, `resolved`, `cancel` → `press(id, Button, &By::Mcp)` (the body of today's `on_action` after the owner check);
    - `answer` → `answer_by_reply(d, reply_reaches(&d)?, &TextAnswer { text, by: &By::Mcp, message: None })`;
    - `preview` → `start_preview(key, &By::Mcp, PreviewTo::Session { name, decision })`. Its thread takes the preview lock and re-reads the decision. If the decision is still Pending or Unsent and the issue's working record has not ended, it calls `App::start(READY_WAIT)` as Slack's preview does and writes the address or the reason it did not start. Otherwise it starts nothing and writes `<key> has no work left to preview.` An open decision belongs to the working record's run, because every ending supersedes the key's open decisions (`issues.rs` `apply_with`, `release_owed`, `stops.rs` `resume_issue`), so the start reaches only the run the request was made for (`docs/design/issue-record-lifetime-design.md`, Selected Design §9). The `respond` call waits for this result, however long `[app].setup` and the start take (`app.rs` `launch`, `setup`).
@@ -364,7 +365,7 @@ Added design surfaces:
     - a server-initiated request matched to the tool call that sent it;
     - the form-mode capability gate.
 
-    The SDK provides each of them (Assumed Behaviors, `rmcp` rows). It also carries a tool's `_meta`, which Codex's status-line entry point needs. What the repository keeps is the handler: three tools, one resource and the approval form.
+    The SDK provides each of them (Assumed Behaviors, `rmcp` rows). It also carries a tool's `_meta`, which Codex's status-line entry point needs. What the repository keeps is the handler: the tools (`waiting`, `read_request`, `respond`, and `pause` / `resume` from docs/design/session-errors-and-pause-design.md), one resource and the approval form.
   - Lower-surface insufficiency: a hand-written server would put framing, negotiation, request correlation and the capability rules into this repository, and it would follow each MCP revision itself. The first review of this design found two of those parts wrong in the hand-written contract: the envelopes and the capability gate (finding I007). The SDK's cost was measured: 53 crates added to the binary, `cargo deny` passing without a new skip, and Tokio already linked through `ovenspring-server`. That is the lower total to maintain.
   - Subtraction result: without a server, AC-095 is unmet. Without the SDK, the protocol lifecycle above becomes code this repository owns.
 - **Addition 5: `By` (`Slack(user)` | `Mcp`) in `Answer` and `ApprovalRecord`.**
@@ -427,10 +428,12 @@ Rule:
 ```yaml
 Contract: <isolated>/session/requests/<name>.json, written by session::submit (atomic write)
 name: "<pid>-<unix nanos>" (digits and one hyphen; made by the MCP process, never from input)
-Body:
+Body: SessionRequest, tagged by "kind" (docs/design/session-errors-and-pause-design.md, Data Contracts, Session request); this design's responses are kind "respond":
+  kind: "respond"
   decision: string                      # an id read from records::decisions, never a path
   response: "approve"|"hold"|"resolved"|"cancel"|"preview"|"answer"
   text: string                          # present only for "answer"; trimmed, non-empty
+  kind "pause" / "resume" carry no decision; the decision and offered-response checks apply to "respond" only
 Consumer: Daemon::take_session_responses — isolated_names("session/requests"), sorted; reads each and deletes it before applying it (as take_cancel_requests);
   an unparseable file is logged as {"event":"session-request-invalid","name":…} and answered with a result {settled: false, text: "Oven Spring could not read this response; nothing was done."}
 Ownership: only the daemon deletes a request file.
@@ -456,7 +459,7 @@ initialize (rmcp negotiate_protocol_version):
   serverInfo: { name: "ovenspring", version: CARGO_PKG_VERSION }
 form gate: peer.supported_elicitation_modes() contains Form
   (an "elicitation" capability that is {} or has "form"; not one with only "url"; not an absent one)
-tools/list result: { tools: [ … ] }:
+tools/list result: { tools: [ … ] }, in this order (`pause` and `resume` after `respond`, their schemas in docs/design/session-errors-and-pause-design.md, Main Components, Session tools; only `waiting` carries `_meta`):
   - name: waiting
     description: "What the factory waits on you for in this repository, with each request's id and the responses it takes."
     inputSchema: { type: object, properties: {} }
@@ -476,7 +479,7 @@ tools/call result: { content: [ { type: text, text } ], isError: bool }
   read_request text: JSON { id, title, text, documents: [ { name, content } ], responses: [Response] }
 resources/list result: { resources: [ { uri: "ui://ovenspring/status", name: "status", mimeType: "application/json" } ] }
 resources/read (uri == "ui://ovenspring/status") result:
-  { contents: [ { uri: "ui://ovenspring/status", mimeType: "application/json", text: <JSON string of the line> | "null" } ] }
+  { contents: [ { uri: "ui://ovenspring/status", mimeType: "application/json", text: <JSON string of the status rows joined by "\n"> | "null" } ] }
   never an error for this URI; any other uri → JSON-RPC error -32002 (rmcp ErrorData::resource_not_found)
 elicitation/create (approve only, sent from the respond call's own task as
     peer.send_cancellable_request(ServerRequest::CustomRequest(CustomRequest::new("elicitation/create", Some(params))), PeerRequestOptions::no_options());
@@ -501,8 +504,9 @@ Refusals (isError true, nothing written): setting off; daemon not running; not a
 #### `ovenspring status-line`
 
 ```yaml
-Output: one line on stdout followed by "\n"; exit 0 in every case
-Line: "Oven Spring: 1 request waits for you" | "Oven Spring: <n> requests wait for you" | "" (nothing to show, off, not running, not a repository, unreadable state)
+Output: the status rows of docs/design/session-errors-and-pause-design.md (Status content), each followed by "\n", or one empty line; exit 0 in every case
+Line: waits only: "Oven Spring: 1 request waits for you" | "Oven Spring: <n> requests wait for you"; with a pause or errors going on, the rows Status content gives;
+  "" when no part is left (nothing to show, off, not running, not a repository, or every source unreadable)
 ```
 
 #### Config
@@ -525,7 +529,7 @@ Settings: SettingsSection::Ways ("ways"), body WaysSection { ways, slack | null 
 | by | Daemon → `Answer` / `ApprovalRecord` → export | transformed | `"user":"<id>"` or `"via":"mcp"` | `By` deserializer | Export writes the record as stored. `ApprovalRecord.permalink` stays optional: absent for an approval through MCP on an Unsent decision. The record contract in `docs/design/owner-interface-design.md` (Decisions and approvals; Data Contracts, Approval) names both shapes |
 | result text | Daemon → result file → tool result | preserved | JSON `{settled, text}` | serde | Deleted after it is read |
 | owner.ways (session) | Settings → config.toml → MCP process / daemon | transformed | TOML array containing `"session"` | `Config::load` → `chooses(Way::Session)` | The MCP process reads it on each call. The daemon reads it from the file immediately before applying each request, never from the tick's configuration |
-| status line | session::status_line → stdout / resource text | transformed | plain line / JSON string or `null` | Codex `UiTree::from_str` | Same text in both |
+| status line | session::status (docs/design/session-errors-and-pause-design.md) → stdout / resource text | transformed | plain line / JSON string or `null` | Codex `UiTree::from_str` | Same text in both |
 
 ### State Transitions and Invariants (When Applicable)
 
