@@ -168,16 +168,16 @@ fn message_event(
     Some(mention_event(sent, text, bot_user))
 }
 
-/// A message in the direct message. One that mentions the bot is read as a mention in a channel
-/// is, so an explicit mention means the same in every thread; `!name` alone is a command; other
-/// top-level text speaks to the bot as a mention does; and a plain reply in a thread is routed by
-/// its thread, as a reply in a channel is.
+/// A message in the direct message. One that starts with `!name` is a command, whatever it says
+/// after it; one that mentions the bot is read as a mention in a channel is, so an explicit
+/// mention means the same in every thread; other top-level text speaks to the bot as a mention
+/// does; and a plain reply in a thread is routed by its thread, as a reply in a channel is.
 fn direct_message_event(sent: Sent, text: &str, bot_user: &str) -> Raw {
-    if mentions(text, bot_user) {
-        return mention_event(sent, text, bot_user);
-    }
     if let Some(command) = text.trim_start().strip_prefix('!') {
         return command_event(command, sent);
+    }
+    if mentions(text, bot_user) {
+        return mention_event(sent, text, bot_user);
     }
     let Sent {
         user,
@@ -714,9 +714,8 @@ impl<T: Transport> Slack<T> {
         if let Some(id) = self.conversation.get() {
             return Ok(id.clone());
         }
-        let opened = self.call("conversations.open", &[], Some(json!({"users": member})))?;
-        let id = opened_conversation(&opened)
-            .map_err(|e| ChannelError(format!("Slack conversations.open: {e}")))?;
+        let id = open_direct_message(&self.transport, &self.api, &self.bot_token, member)
+            .map_err(|e| ChannelError(format!("Slack {e}")))?;
         Ok(self.conversation.get_or_init(|| id).clone())
     }
 
@@ -1216,19 +1215,6 @@ fn ok_answer(method: &str, body: &str) -> Result<Value, ChannelError> {
     ok_value(method, value)
 }
 
-/// The conversation `conversations.open` opened.
-fn opened_conversation(opened: &Value) -> Result<String, String> {
-    opened
-        .pointer("/channel/id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            str_at(opened, "error")
-                .unwrap_or("no conversation in its answer")
-                .to_owned()
-        })
-}
-
 /// Refuses a bot token for the direct message unless it holds every scope the direct message's
 /// manifest asks for and none of the channel's that it does not. A missing scope is told first:
 /// pasting the direct message's manifest and reinstalling comes before removing the app.
@@ -1624,15 +1610,18 @@ fn api_field(
     })
 }
 
-/// Opens the direct message with `member`; its conversation ID.
+/// Opens the direct message with `member` through the Web API at `api`; its conversation ID.
+/// The Web API side and the Socket Mode connection both open it with this, whichever needs it
+/// first, and keep it in the conversation they share.
 fn open_direct_message(
     transport: &dyn Transport,
+    api: &str,
     token: &str,
     member: &str,
 ) -> Result<String, String> {
     let request = Request {
         method: Method::Post,
-        url: format!("{API}/conversations.open"),
+        url: format!("{api}/conversations.open"),
         headers: vec![("authorization".into(), format!("Bearer {token}"))],
         body: Some(json!({"users": member})),
         raw: None,
@@ -1641,9 +1630,17 @@ fn open_direct_message(
         .send(&request)
         .and_then(|r| check(&request, r))
         .map_err(|e: HttpError| format!("conversations.open: {e}"))?;
-    let v: Value =
+    let opened: Value =
         serde_json::from_str(&response.body).map_err(|e| format!("conversations.open: {e}"))?;
-    opened_conversation(&v).map_err(|e| format!("conversations.open: {e}"))
+    if opened.get("ok").and_then(Value::as_bool) != Some(true) {
+        let why = str_at(&opened, "error").unwrap_or("unknown error");
+        return Err(format!("conversations.open: {why}"));
+    }
+    opened
+        .pointer("/channel/id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "conversations.open: no conversation in its answer".to_owned())
 }
 
 /// Where one Socket Mode connection delivers, and when it stops.
@@ -1680,7 +1677,7 @@ fn run_socket(
         Place::DirectMessage(member) => {
             let id = match conversation.get() {
                 Some(id) => id.clone(),
-                None => open_direct_message(transport, &tokens.bot, member)?,
+                None => open_direct_message(transport, API, &tokens.bot, member)?,
             };
             (conversation.get_or_init(|| id).clone(), true)
         }

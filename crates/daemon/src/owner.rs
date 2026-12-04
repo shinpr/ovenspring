@@ -749,7 +749,7 @@ impl Daemon {
         for mut old in pending {
             // A new head makes an earlier merge request's basis stale.
             old.status = DecisionStatus::Superseded;
-            if let Some(m) = &old.message
+            if let Some(m) = self.message_in_force(&old)
                 && let Some(channel) = &self.services.channel
                 && let Err(e) = channel.mark_resolved(
                     m,

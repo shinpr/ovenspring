@@ -72,10 +72,10 @@ use ovenspring_integrations::channel::slack::Slack;
 use ovenspring_integrations::channel::{
     Channel, DecisionKind, MessageRef, Notice, NoticeKind, Place, Unconnected,
 };
-use ovenspring_integrations::github::GitHub;
+use ovenspring_integrations::github::{GitHub, Permission};
 use serde_json::{Map, Value, json};
 use support::recording::RecordingTracker;
-use support::scripts::{always_passing, requiring_test, stage, straight};
+use support::scripts::{always_passing, implement_run, requiring_test, stage, straight};
 use support::slack_stub::{
     BOT, CHANNEL, SlackStub, deliver_direct, direct_message, direct_message_of, press_on,
 };
@@ -1199,5 +1199,76 @@ fn removing_slack_and_adding_it_back_with_the_same_place_moves_nothing() {
         written.values().map(Vec::len).sum::<usize>(),
         "{:?}",
         stub.requests().get(before..)
+    );
+}
+
+// 11. Criteria: design Conversations and error clears (a supersede marks a decision's message
+//     only in the place in force); AC-109.
+#[test]
+fn a_new_head_after_a_refused_move_supersedes_the_merge_request_without_touching_the_former_place()
+{
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let mut steps = straight("ACME-125");
+    steps.insert(
+        "implement@ACME-125".into(),
+        json!([implement_run("db/migrations/0002_add_index.sql")]),
+    );
+    steps.insert(
+        "review-response@ACME-125".into(),
+        json!([{"change": {"path": "db/migrations/0002_add_index.sql", "content": "create index concurrently\n"},
+                "output": {"status": "completed", "taskName": "comments", "changeSummary": "Create the index concurrently", "requiresTestReview": false,
+                           "dispositions": [{"id": "review-comment-1", "disposition": "apply", "reason": "db/migrations/0002_add_index.sql:1 locks the table"}]}}]),
+    );
+    env.script_agents(&Value::Object(steps));
+    let mut gh = always_passing(&env, requiring_test());
+    gh.permissions.insert("acme-dev".into(), Permission::Write);
+    let gh = Arc::new(gh);
+    let stub = SlackStub::default();
+    let mut d = daemon(&env, services_over(gh.clone(), stub.channel()));
+    d.begin_issue(&support::new_issue("ACME-125", "Add an index", vec![]))
+        .unwrap();
+    let merge_pending = |d: &Daemon| {
+        d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == DecisionKind::Merge && x.status == DecisionStatus::Pending)
+    };
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| stage(d, "ACME-125") == Stage::HeldForOwner && merge_pending(d).is_some(),
+    );
+    let first = merge_pending(&d).unwrap();
+    let former = first.message.clone().unwrap();
+    assert_eq!(former.place, Place::Channel(CHANNEL.into()));
+    // The move to the direct message is refused, so the request's message stays in the channel.
+    stub.fail("chat.postMessage", true);
+    switch_to(
+        &mut d,
+        &env,
+        OWNER,
+        services_over(gh.clone(), stub.direct_message_with(OWNER)),
+    );
+    d.tick().unwrap();
+    assert_eq!(decision(&d, &first.id).message, Some(former.clone()));
+    let in_channel = writes_in(&stub, CHANNEL);
+
+    let pr = d.issue("ACME-125").unwrap().unwrap().flow.pr.unwrap();
+    gh.comment(pr, "acme-dev", "Create the index concurrently.");
+    run_until(
+        &mut d,
+        60,
+        |_| {},
+        |d| decision(d, &first.id).status == DecisionStatus::Superseded,
+    );
+
+    assert_eq!(writes_in(&stub, CHANNEL), in_channel);
+    assert_eq!(
+        channel_errors_naming(&env, &former.ts),
+        [] as [Value; 0],
+        "no write was tried on the former message"
     );
 }

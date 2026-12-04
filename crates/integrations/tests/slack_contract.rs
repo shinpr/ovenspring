@@ -1784,6 +1784,17 @@ fn in_the_direct_message_a_mention_reads_as_in_a_channel_and_a_command_works_in_
             },
         ),
         (
+            "a leading command that mentions the bot later",
+            parse("!pause waiting for <@U0BOT00001>", None),
+            Raw::Command {
+                name: "pause".into(),
+                args: "waiting for <@U0BOT00001>".into(),
+                user: MEMBER.into(),
+                ts: "9.0".into(),
+                thread_ts: None,
+            },
+        ),
+        (
             "someone else mentioned first",
             parse("<@U0OTHER001> <@U0BOT00001> !pause", None),
             Raw::Mention {

@@ -263,16 +263,17 @@ pub fn run(repo: &Path) -> Result<()> {
     let mut refused = String::new();
     while !stop.load(Ordering::Relaxed) {
         if let Some(running) = &mut factory {
-            // A slow Settings check can span several passes. Keep working with the last
-            // applied settings until the writer has finished both files.
-            if let Some(Err(error)) =
-                server.try_with_connection_writes(|| running.refresh(repo, &credentials))
-            {
-                eprintln!("ovenspring: {error}");
-            }
-            if let Err(error) = running.daemon.tick_after_config_reload() {
-                eprintln!("ovenspring: {error}");
-            }
+            // The settings are applied and the pass runs under one hold of the writer lock, so
+            // no pass runs with settings a dashboard save is replacing: while a save holds it,
+            // this iteration waits, and the next one applies what the save wrote.
+            server.try_with_connection_writes(|| {
+                if let Err(error) = running.refresh(repo, &credentials) {
+                    eprintln!("ovenspring: {error}");
+                }
+                if let Err(error) = running.daemon.tick_after_config_reload() {
+                    eprintln!("ovenspring: {error}");
+                }
+            });
         } else if repo.join(CONFIG_FILE).exists()
             && let Some(result) = server
                 .try_with_connection_writes(|| RunningFactory::open(&paths, &store, &credentials))
