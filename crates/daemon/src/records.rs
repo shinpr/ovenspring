@@ -305,24 +305,29 @@ pub(crate) fn take_cancel_requests(
     Ok(out)
 }
 
-/// The current sprint. Its id names the sprint's files and folders, so a record whose id is not
-/// one plain name is corrupt: acting on it would reach other files.
+/// The current sprint, with its review as the daemon validated it. `sprint.json` is open to
+/// launches, so its copy of the review is only what they read; a sprint reviewed before the daemon
+/// kept the review keeps the copy it has. Its id names the sprint's files and folders, so a record
+/// whose id is not one plain name is corrupt: acting on it would reach other files.
 pub fn sprint(store: &Store) -> Result<Option<SprintState>, DaemonError> {
-    let record: Option<SprintState> = store.read_record(SPRINT)?;
-    if let Some(s) = &record {
-        let mut parts = std::path::Path::new(&s.id).components();
-        if !matches!(
-            (parts.next(), parts.next()),
-            (Some(std::path::Component::Normal(_)), None)
-        ) {
-            return Err(StoreError::Corrupt {
-                path: store.root().join(SPRINT).display().to_string(),
-                message: format!("its id {:?} is not a plain name", s.id),
-            }
-            .into());
+    let Some(mut s) = store.read_record::<SprintState>(SPRINT)? else {
+        return Ok(None);
+    };
+    let mut parts = std::path::Path::new(&s.id).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return Err(StoreError::Corrupt {
+            path: store.root().join(SPRINT).display().to_string(),
+            message: format!("its id {:?} is not a plain name", s.id),
         }
+        .into());
     }
-    Ok(record)
+    if let Some(review) = review_record(store, &s.id)?.review {
+        s.review = Some(review);
+    }
+    Ok(Some(s))
 }
 
 /// What the daemon fixed about sprint `id`'s review.

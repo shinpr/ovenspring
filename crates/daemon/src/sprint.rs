@@ -412,10 +412,10 @@ impl Daemon {
             }
             _ => None,
         };
-        // What a review closes, fixed with the decision so the apply writes what was closed. It is
-        // the review the daemon kept as validated: the sprint's own record is open to launches.
+        // What a review closes, fixed with the decision so the apply writes what was closed: the
+        // review whose message the owner is shown, as the daemon validated it (`records::sprint`).
         let review = if kind == DecisionKind::Review {
-            records::review_record(&self.store, &state.id)?.review
+            state.review.clone()
         } else {
             None
         };
@@ -632,7 +632,7 @@ impl Daemon {
         if !self.review_applies(&state.id, &record) {
             return self.drop_agreements(&state);
         }
-        let review = self.closed_review(&state.id)?;
+        let review = self.closed_review(&state, &record)?;
         if record.place == ReviewPlace::Machine {
             self.apply_on_this_machine(&state.id, &review)?;
             self.event(&json!({"event": "agreements-applied", "sprint": state.id}))?;
@@ -641,20 +641,32 @@ impl Daemon {
         self.open_agreements_pr(&state, &review)
     }
 
-    /// The review of sprint `id` as the owner closed it, from its decision in the isolated
+    /// The review of the sprint as the owner closed it, from its decision in the isolated
     /// directory. The sprint's own record is open to launches, so what the factory writes comes
-    /// only from here.
-    fn closed_review(&self, id: &str) -> Result<SprintReviewOutput, DaemonError> {
+    /// only from here. A decision posted before decisions carried their review closed the sprint's
+    /// review as it was then; that review was read in the repository, the only place then, and is
+    /// applied only there, through the pull request, as it was then.
+    fn closed_review(
+        &self,
+        state: &SprintState,
+        record: &ReviewRecord,
+    ) -> Result<SprintReviewOutput, DaemonError> {
+        let id = &state.id;
+        let before_reviews_were_kept = || {
+            (record.place == ReviewPlace::Repository)
+                .then(|| state.review.clone())
+                .flatten()
+        };
         self.decisions()?
             .into_iter()
             .rev()
-            .filter(|d| d.kind == DecisionKind::Review && d.sprint.as_deref() == Some(id))
+            .filter(|d| d.kind == DecisionKind::Review && d.sprint.as_deref() == Some(id.as_str()))
             .find(|d| {
                 d.answer
                     .as_ref()
                     .is_some_and(|a| a.kind == AnswerKind::Approve)
             })
-            .and_then(|d| d.review)
+            .and_then(|d| d.review.or_else(before_reviews_were_kept))
             .ok_or_else(|| {
                 DaemonError::NoRecord(format!(
                     "the sprint review the owner closed for sprint {id}"

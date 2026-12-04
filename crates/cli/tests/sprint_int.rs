@@ -2540,6 +2540,7 @@ fn a_review_edited_in_the_sprint_record_during_its_check_is_not_what_closing_app
     edited["review"]["knowledge"] =
         json!([{"file": "../../../../../escaped.md", "content": "escaped\n"}]);
     edited["review"]["agreements"] = json!([{"file": "common.md", "content": "- Unchecked.\n"}]);
+    edited["review"]["message"] = json!("Review: nothing changes.");
     d.store().write_record("sprint.json", &edited).unwrap();
     std::fs::write(
         env.fake_bin
@@ -2554,6 +2555,19 @@ fn a_review_edited_in_the_sprint_record_during_its_check_is_not_what_closing_app
         ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
     });
 
+    // The owner was shown the review that was applied, not the edited one.
+    let shown: Vec<String> = d
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.kind == DecisionKind::Review)
+        .map(|r| r.text)
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(
+        shown[0].ends_with("\n\nReview: the key result is met."),
+        "{shown:?}"
+    );
     assert!(!outside.exists(), "{}", outside.display());
     assert_eq!(
         std::fs::read_to_string(env.isolated().join("agreements/common.md")).unwrap(),
@@ -2604,6 +2618,111 @@ fn a_repository_review_whose_sprint_record_claims_this_machine_writes_nothing_th
     assert_nothing_kept_on_this_machine(&env);
     assert_no_agreements_pull_request(&env, &gh);
     d.stop_launches();
+}
+
+/// A sprint whose review was validated and posted for closing before the upgrade kept the review
+/// in the isolated directory: neither its record there nor its decision holds the review. Kept in
+/// the repository, closing it opens the agreements pull request with that review, as before.
+#[test]
+fn a_review_posted_for_closing_before_the_upgrade_merges_its_agreements_when_closed() {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    let (mut d, _gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
+    run_until(
+        &mut d,
+        60,
+        approve_all_but_the_review(channel.clone()),
+        |d| {
+            d.sprint()
+                .unwrap()
+                .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+        },
+    );
+    let sprint = d.sprint().unwrap().unwrap();
+    std::fs::remove_file(env.isolated().join("sprint-review.json")).unwrap();
+    for decision in d.decisions().unwrap() {
+        let path = env
+            .isolated()
+            .join(format!("decisions/{}.json", decision.id));
+        let mut kept: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        kept.as_object_mut().unwrap().remove("review");
+        std::fs::write(&path, kept.to_string()).unwrap();
+    }
+
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
+    });
+
+    assert_the_review_merged(&env);
+    d.stop_launches();
+}
+
+/// A sprint whose review was validated before the upgrade, and whose agreements check passes
+/// after it, has no review kept in the isolated directory. Kept in the repository, the owner is
+/// asked to close that review, and closing it merges it through the agreements pull request.
+#[test]
+fn a_review_checked_across_the_upgrade_is_posted_and_merges_its_agreements_when_closed() {
+    let env = Env::new();
+    let mut script = Map::new();
+    settling_sprint(&mut script);
+    sprint_steps(&mut script, true, &plan(&[]));
+    script.insert(
+        "agreements-check".into(),
+        json!([{"output": {"findings": []}, "verdict": "pass", "wait": true}]),
+    );
+    let (mut d, _gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
+    run_until(
+        &mut d,
+        60,
+        approve_all_but_the_review(channel.clone()),
+        |_| !records_of(&env, "agreements-check").is_empty(),
+    );
+    let sprint = d.sprint().unwrap().unwrap();
+    std::fs::remove_file(env.isolated().join("sprint-review.json")).unwrap();
+    std::fs::write(
+        env.fake_bin
+            .parent()
+            .unwrap()
+            .join("release-none-agreements-check"),
+        "",
+    )
+    .unwrap();
+
+    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+        ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
+    });
+
+    let shown: Vec<String> = d
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.kind == DecisionKind::Review)
+        .map(|r| r.text)
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(
+        shown[0].ends_with("\n\nReview: the key result is met."),
+        "{shown:?}"
+    );
+    assert_the_review_merged(&env);
+    d.stop_launches();
+}
+
+/// The base on origin holds the agreements `review(true)` proposes: their pull request merged.
+fn assert_the_review_merged(env: &Env) {
+    assert_eq!(
+        git(
+            &env.origin,
+            &["show", "develop:.ovenspring/agreements/common.md"]
+        ),
+        review(true)["output"]["agreements"][0]["content"]
+            .as_str()
+            .unwrap()
+            .trim_end()
+    );
 }
 
 /// A sprint record whose id is not one plain name is corrupt: the daemon does not act on it, so
