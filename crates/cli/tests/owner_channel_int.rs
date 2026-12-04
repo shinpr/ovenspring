@@ -585,8 +585,7 @@ fn preview_press_starts_the_issue_app_and_replies_with_its_local_address() {
     };
 
     deliver(&slack, &[press_on(&request, "preview", OWNER)]);
-    d.tick().unwrap();
-    assert!(wait_until(30, || replies().len() == 1), "{:?}", replies());
+    run_until(&mut d, 30, |_| {}, |_| replies().len() == 1);
     let apps = env.state().join("apps/ACME-125");
     let port = std::fs::read_to_string(apps.join("port")).unwrap();
     let port = port.trim();
@@ -608,8 +607,7 @@ fn preview_press_starts_the_issue_app_and_replies_with_its_local_address() {
     let pid = std::fs::read_to_string(apps.join("app.pid")).unwrap();
 
     deliver(&slack, &[press_on(&request, "preview", OWNER)]);
-    d.tick().unwrap();
-    assert!(wait_until(30, || replies().len() == 2), "{:?}", replies());
+    run_until(&mut d, 30, |_| {}, |_| replies().len() == 2);
     assert_eq!(replies()[1], replies()[0]);
     assert_eq!(std::fs::read_to_string(apps.join("app.pid")).unwrap(), pid);
     assert_nothing_counted(&env, &gh, "Preview approves nothing");

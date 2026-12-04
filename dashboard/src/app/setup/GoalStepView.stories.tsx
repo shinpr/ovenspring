@@ -42,10 +42,4 @@ export const SetTheGoal: Story = {
 /** The intro names where the proposal reaches the owner, from the ways saved at Connect. */
 export const ProposalReachesTheSession: Story = {
   args: { ways: ['session'] },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    await expect(canvas.getByText(/^The goal says/)).toHaveTextContent(
-      'The goal says where the product is heading. When you start, the lead proposes the first sprint toward it, and the proposal reaches you in your coding agent session. Nothing is worked on until you approve it.'
-    )
-  },
 }

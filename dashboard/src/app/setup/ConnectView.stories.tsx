@@ -13,6 +13,9 @@ const passing = (block: SetupCheck): string =>
     slack: 'Connected to #acme-factory as Oven Spring.',
   })[block.section]
 
+/** Whether a story's first Slack check has started, for a story whose first check differs. */
+const slackCheckStarted = { current: false }
+
 const meta = {
   component: ConnectView,
   decorators: [
@@ -271,5 +274,47 @@ export const ContinueWaitsForChecks: Story = {
     await waitFor(() =>
       expect(args.onSave).toHaveBeenCalledWith(expect.objectContaining({ cli: 'opencode' }))
     )
+  },
+}
+
+/** How long the first Slack check below takes to answer: past the second one's answer. */
+const SLOW_CHECK_MS = 2500
+/** Longer than Connect waits for typing to pause, so unchoosing Slack settles. */
+const SETTLED_MS = 1000
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Slack unchosen while its check runs and chosen again with the same values: the check made after
+ * choosing it again decides, and the earlier one's later refusal is not shown.
+ */
+export const SlackChosenAgainDuringItsCheck: Story = {
+  args: {
+    onCheck: fn((block: SetupCheck) => {
+      const first = block.section === 'slack' && !slackCheckStarted.current
+      if (block.section === 'slack') {
+        slackCheckStarted.current = true
+      }
+      return first
+        ? pause(SLOW_CHECK_MS).then(() => {
+            throw new ApiError(400, { slack: 'Slack refused the bot token (invalid_auth).' })
+          })
+        : Promise.resolve(passing(block))
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    slackCheckStarted.current = false
+    const canvas = within(canvasElement)
+    await fillSlack(canvas)
+    await userEvent.tab()
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await pause(SETTLED_MS)
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await expect(
+      await canvas.findByText(/Connected to #acme-factory/, {}, { timeout: 3000 })
+    ).toBeVisible()
+    await pause(SLOW_CHECK_MS)
+    await expect(canvas.queryByText(/invalid_auth/)).toBeNull()
+    await expect(canvas.getByText(/Connected to #acme-factory/)).toBeVisible()
   },
 }

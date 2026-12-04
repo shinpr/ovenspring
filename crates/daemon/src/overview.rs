@@ -405,11 +405,13 @@ fn status(
 
 /// The working agreements' pull request, when it waits on the owner: to merge it under
 /// `merge.by = owner`, or to approve it where GitHub requires a review before the factory merges.
+/// Nothing waits on the owner until the pull request is open; opening it is the factory's.
 pub(crate) fn merge_agreements(
     sprint: Option<&ovenspring_core::sprint::SprintState>,
     config: Option<&Config>,
 ) -> Option<Waiting> {
     let s = sprint.filter(|s| s.stage == SprintStage::ApplyingAgreements)?;
+    let link = s.agreements_url.clone()?;
     let ask = match config?.merge.by {
         MergeBy::Owner => Ask::MergeOnGithub,
         MergeBy::Factory if s.agreements_need_approval => Ask::ApproveOnGithub,
@@ -419,8 +421,8 @@ pub(crate) fn merge_agreements(
         issue: None,
         ask,
         title: "Working agreements and knowledge".into(),
-        link: s.agreements_url.clone(),
-        delivered: s.agreements_url.is_some(),
+        link: Some(link),
+        delivered: true,
     })
 }
 

@@ -566,11 +566,14 @@ function waysDraft(config: Config): WaysDraft {
   }
 }
 
-/** What adding Slack asks for: nothing while Slack stays as saved. */
+/**
+ * What adding Slack asks for: nothing while Slack stays as saved. Slack chosen in a file with no
+ * Slack details is added as one with no saved connection, so its details are entered here.
+ */
 type Adding = 'no' | 'kept' | 'new'
 
 function addingOf(config: Config, draft: WaysDraft): Adding {
-  if (!draft.ways.includes('slack') || config.owner.ways.includes('slack')) {
+  if (!draft.ways.includes('slack') || chosenSlack(config) !== undefined) {
     return 'no'
   }
   return config.slack === undefined || config.slack === null ? 'new' : 'kept'

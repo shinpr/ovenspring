@@ -362,14 +362,15 @@ fn apply_slack(config: &mut Config, held: &mut Credentials, slack: SlackSection)
 }
 
 /// Applies the `ways` section to `config`; returns whether it adds Slack, whose fields it then
-/// applies too.
+/// applies too. Slack chosen in a file with no `[slack]` is added the same way, so its details are
+/// entered here.
 fn apply_ways(
     config: &mut Config,
     held: &mut Credentials,
     section: WaysSection,
 ) -> Result<bool, Refusal> {
     let ways: BTreeSet<Way> = section.ways.into_iter().collect();
-    let adds_slack = ways.contains(&Way::Slack) && !config.chooses(Way::Slack);
+    let adds_slack = ways.contains(&Way::Slack) && config.chosen_slack().is_none();
     let misplaced = match (adds_slack, section.slack) {
         (true, Some(slack)) => {
             apply_slack(config, held, slack);
@@ -979,6 +980,35 @@ mod tests {
             ),
             (Some("xoxb-kept"), Some("xapp-entered"))
         );
+    }
+
+    #[test]
+    fn slack_chosen_with_no_slack_details_takes_them_from_a_ways_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = configured(temp.path(), Arc::new(RecordedSlackChecks::default()));
+        hold_slack_tokens(&context, "xoxb-kept", "xapp-kept");
+        let mut config = Config::read(&context.repo).unwrap();
+        config.owner.ways = BTreeSet::from([Way::Slack]);
+        config.slack = None;
+        crate::setup::write_config(&context.repo, &config).unwrap();
+
+        let saved = save(
+            &context,
+            SettingsSection::Ways,
+            serde_json::json!({"ways": ["slack"], "slack": {
+                "channel": "C0222222222", "owners": ["U0222222222"],
+                "botToken": "xoxb-entered", "appToken": "xapp-entered"}}),
+        )
+        .unwrap_or_else(|_| panic!("entering the missing Slack details should save"));
+
+        assert_eq!(
+            saved.config.chosen_slack(),
+            Some(&SlackConfig {
+                channel: "C0222222222".into(),
+                owners: vec!["U0222222222".into()],
+            })
+        );
+        assert_eq!(saved.problem, None);
     }
 
     #[test]

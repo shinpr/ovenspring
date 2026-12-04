@@ -842,6 +842,38 @@ export const AddSlackNew: Story = {
 }
 
 /**
+ * Slack chosen in a file with no Slack details: the ways editor asks for them as when Slack is
+ * added with no saved connection, so the owner keeps Slack and enters them there.
+ */
+export const SlackChosenWithoutDetails: Story = {
+  args: {
+    section: 'connections',
+    settings: { ...withWays(['slack'], null), problem: 'slack.channel: enter the channel ID' },
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Change How you talk with the factory' })
+    )
+    await expect(canvas.getByRole('checkbox', { name: 'Slack' })).toBeChecked()
+    await userEvent.type(canvas.getByLabelText('Bot token'), 'xoxb-0002')
+    await userEvent.type(canvas.getByLabelText('App-level token'), 'xapp-0002')
+    await userEvent.type(canvas.getByLabelText('Channel ID'), 'C0123456789')
+    await userEvent.type(canvas.getByLabelText('Your Slack member ID'), 'U0123456789')
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(args.save).toHaveBeenCalledWith('ways', {
+      ways: ['slack'],
+      slack: {
+        channel: 'C0123456789',
+        owners: ['U0123456789'],
+        botToken: 'xoxb-0002',
+        appToken: 'xapp-0002',
+      },
+    })
+  },
+}
+
+/**
  * Golden state 21, adding Slack back with the connection kept: its saved tokens with Replace, its
  * channel and its members; the check refuses the saved bot token, whose field opens with the
  * reason, the draft kept.
@@ -880,6 +912,16 @@ export const AddSlackBackRefusedToken: Story = {
     )
     await expect(canvas.getByRole('checkbox', { name: 'Slack' })).toBeChecked()
     await expect(canvas.getByRole('button', { name: 'Check and save' })).toBeVisible()
+
+    // Kept again and refused for the same reason, the field opens again where it is replaced.
+    await userEvent.click(canvas.getByRole('button', { name: 'Keep the saved one' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Check and save' }))
+    await expect(await canvas.findByLabelText('Bot token')).toHaveFocus()
+
+    // Shown again with the refusal standing, the field is open.
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
+    await expect(canvas.getByLabelText('Bot token')).toHaveAttribute('type', 'password')
   },
 }
 

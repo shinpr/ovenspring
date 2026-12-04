@@ -436,21 +436,20 @@ fn services_for(
     let (channel, channel_target): (Option<Arc<dyn Channel>>, _) =
         match (&connections.slack_channel, previous) {
             // The kept tokens build no client for a Slack the owner did not choose.
-            (None, _) => (None, None),
+            (None, _) => {
+                note_slack_unchosen(store);
+                (None, None)
+            }
             (Some(_), Some(active)) if pending.slack() => {
                 (active.channel.clone(), active.channel_target.clone())
             }
             (Some(configured), None) if pending.slack() => {
                 (Some(Arc::new(Unconnected)), Some(configured.clone()))
             }
-            (Some(configured), _) => (
-                Some(channel_for(
-                    configured,
-                    &connections.slack_tokens,
-                    ovenspring_daemon::records::last_activity(store),
-                )),
-                Some(configured.clone()),
-            ),
+            (Some(configured), _) => {
+                let channel = channel_for(configured, &connections.slack_tokens, store);
+                (Some(channel), Some(configured.clone()))
+            }
         };
     (
         Services {
@@ -554,17 +553,49 @@ fn tracker_client(
 
 /// Slack with the stored tokens; without them, decisions wait, recorded as unsent, and the
 /// dashboard names the missing connection.
-fn channel_for(
-    channel: &str,
-    tokens: &SlackTokens,
-    last_activity: Option<i64>,
-) -> Arc<dyn Channel> {
+/// Recorded while Slack is not chosen, and removed once a listener starts with Slack chosen again.
+const SLACK_UNCHOSEN: &str = "slack-unchosen.json";
+
+/// Records that Slack is not chosen, so the next listener does not read what was sent meanwhile.
+fn note_slack_unchosen(store: &Store) {
+    if let Err(e) = store.write_record(
+        SLACK_UNCHOSEN,
+        &serde_json::json!({"since_unix_microseconds": unix_now_microseconds()}),
+    ) {
+        eprintln!("ovenspring: {e}");
+    }
+}
+
+/// Where a new Slack listener starts reading what the channel received before it connected: after
+/// the factory's last record while Slack stayed chosen, and only after now when Slack is chosen
+/// again, since a message sent while Slack was not chosen answers and commands nothing.
+fn catch_up_start(store: &Store) -> Option<i64> {
+    match store.read_record::<serde_json::Value>(SLACK_UNCHOSEN) {
+        Ok(None) => ovenspring_daemon::records::last_activity(store),
+        unchosen => {
+            if let Err(e) = unchosen.and_then(|_| store.remove_record(SLACK_UNCHOSEN)) {
+                eprintln!("ovenspring: {e}");
+            }
+            Some(unix_now_microseconds())
+        }
+    }
+}
+
+fn unix_now_microseconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_micros()).unwrap_or(i64::MAX)
+        })
+}
+
+fn channel_for(channel: &str, tokens: &SlackTokens, store: &Store) -> Arc<dyn Channel> {
     let (Some(bot), Some(app)) = (tokens.bot.clone(), tokens.app.clone()) else {
         return Arc::new(Unconnected);
     };
     let slack = Slack::new(Ureq::new(), bot, channel.to_owned());
-    if let Some(t) = last_activity {
-        slack.catch_up_from(t);
+    if let Some(start) = catch_up_start(store) {
+        slack.catch_up_from(start);
     }
     slack.listen(Arc::new(Ureq::new()), app);
     Arc::new(slack)
@@ -694,6 +725,42 @@ ways = ["slack"]
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_slack_listener_after_slack_is_chosen_again_reads_only_what_came_after() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let store = Store::open(temp.path().join("state")).unwrap();
+        ovenspring_daemon::records::event(&store, &serde_json::json!({"event": "resumed"}))
+            .unwrap();
+        let last_record = ovenspring_daemon::records::last_activity(&store).unwrap();
+        let mut config = config();
+        config.owner.ways = [ovenspring_core::config::Way::Session].into();
+        let inputs = connection_inputs(&config, &Credentials::default());
+        services_for(
+            &repo,
+            &store,
+            ServiceSnapshot {
+                connections: &inputs,
+                pending: PendingConnections::default(),
+                previous: None,
+            },
+        );
+        let chosen_again = unix_now_microseconds();
+
+        let first = catch_up_start(&store).unwrap();
+        let next = catch_up_start(&store).unwrap();
+
+        assert!(
+            first >= chosen_again,
+            "the first listener reads nothing sent while Slack was not chosen"
+        );
+        assert_eq!(
+            next, last_record,
+            "while Slack stays chosen, a listener reads from the factory's last record"
+        );
     }
 
     #[test]

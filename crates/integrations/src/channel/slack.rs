@@ -450,13 +450,20 @@ impl<T: Transport> Slack<T> {
         .ok_or_else(|| ChannelError(format!("users.info: no name for {id}")))
     }
 
-    /// Where to read what the channel received while the factory was not running, as a Unix
-    /// time: the first connection reads the messages and replies after it.
-    pub fn catch_up_from(&self, unix_seconds: i64) {
+    /// Where to read what the channel received before this client connected, as a Unix time in
+    /// microseconds, Slack's own precision: the first connection reads the messages and replies
+    /// after it.
+    pub fn catch_up_from(&self, unix_microseconds: i64) {
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| format!("{unix_seconds}.000000"));
+            .get_or_insert_with(|| {
+                format!(
+                    "{}.{:06}",
+                    unix_microseconds.div_euclid(1_000_000),
+                    unix_microseconds.rem_euclid(1_000_000)
+                )
+            });
     }
 
     /// Setup's check: the bot token works, the bot can read the channel, the

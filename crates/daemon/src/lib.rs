@@ -234,6 +234,8 @@ pub struct Daemon {
     pub(crate) config_text: Option<String>,
     /// Held while a preview starts its app.
     pub(crate) previews: Arc<std::sync::Mutex<()>>,
+    /// How the previews pressed in Slack started, from the threads that started them.
+    pub(crate) preview_replies: (Sender<owner::PreviewReply>, Receiver<owner::PreviewReply>),
     /// Failures in a row of one operation, by what owns it (`stops`).
     pub(crate) failures: HashMap<(stops::Owner, String), stops::InARow>,
     /// The passes begun so far, so an operation tried twice in one pass fails once (`stops`).
@@ -335,6 +337,7 @@ impl Daemon {
             last_prerequisites: None,
             config_text: None,
             previews: Arc::default(),
+            preview_replies: channel(),
             failures: HashMap::new(),
             pass: 0,
             recoveries: channel(),
@@ -623,6 +626,8 @@ impl Daemon {
         self.settle_part("finishing what the owner's messages started", r)?;
         let r = self.take_channel_events();
         self.settle_part("taking in the owner's messages", r)?;
+        let r = self.tell_preview_replies();
+        self.settle_part("telling the owner how their previews started", r)?;
         let r = self.take_session_responses();
         self.settle_part("taking in the owner's responses from their session", r)?;
         let r = self.take_cancels();

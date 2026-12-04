@@ -142,7 +142,7 @@ Each review keeps a note that the sprint's work read and found true, rewrites on
 
 ### What reaches you
 
-Each request below reaches you in each way you chose. The table names it as its Slack message, with its buttons; [your coding agent session](#answering-from-your-coding-agent-session) lists the same requests and takes the same answers.
+The table names each message as Slack shows it, with its buttons. A decision that waits on you, and a pull request ready for you to merge, reach you in each way you chose: [your coding agent session](#answering-from-your-coding-agent-session) lists them and takes the same answers. Paused, Preparation and Reminder messages come only in Slack.
 
 | Message | When | How you answer |
 |---|---|---|

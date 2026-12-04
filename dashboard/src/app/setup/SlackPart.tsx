@@ -36,6 +36,8 @@ export function useChecks(
 ) {
   const [results, setResults] = useState<Readonly<Record<string, Result | undefined>>>({})
   const asked = useRef<Record<string, string | null>>({})
+  // Each run of a check, so only the newest answers even when an earlier one had the same values.
+  const attempts = useRef<Record<string, number>>({})
   const timers = useRef<Record<string, number>>({})
   const latest = useRef(checks)
   latest.current = checks
@@ -45,13 +47,15 @@ export function useChecks(
       window.clearTimeout(timers.current[block])
       const key = keyOf(check)
       asked.current[block] = key
+      const attempt = (attempts.current[block] ?? 0) + 1
+      attempts.current[block] = attempt
       if (check === null || key === null) {
         setResults((r) => ({ ...r, [block]: undefined }))
         return
       }
       setResults((r) => ({ ...r, [block]: { key, state: 'checking', text: '' } }))
       const answer = (state: Result['state'], text: string): void => {
-        if (asked.current[block] === key) {
+        if (attempts.current[block] === attempt) {
           setResults((r) => ({ ...r, [block]: { key, state, text } }))
         }
       }

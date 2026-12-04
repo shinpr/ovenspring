@@ -163,6 +163,12 @@ fn note(done: &str, by: &By) -> String {
     format!("{done} {}.", by.said())
 }
 
+/// How a preview pressed in Slack started, to reply in the thread of the press.
+pub(crate) struct PreviewReply {
+    at: MessageRef,
+    text: String,
+}
+
 /// Where a preview's outcome goes.
 pub(crate) enum PreviewTo {
     /// The thread of the Slack message whose Preview was pressed.
@@ -1230,7 +1236,7 @@ impl Daemon {
         }
         self.event(&event)?;
         let store = self.store.clone();
-        let channel = self.services.channel.clone();
+        let replies = self.preview_replies.0.clone();
         let one_at_a_time = Arc::clone(&self.previews);
         let key = key.to_owned();
         std::thread::spawn(move || {
@@ -1256,14 +1262,35 @@ impl Daemon {
                     ),
                 },
             };
-            let outcome = SessionResult {
-                settled: started,
-                text,
-            };
-            if let Err(e) = to.tell(&store, channel.as_deref(), &outcome) {
-                eprintln!("ovenspring: {e}");
+            match to {
+                // The pass replies through the channel in force once the app answers, which the
+                // owner may have removed while it started.
+                PreviewTo::Thread(at) => {
+                    let _daemon_gone = replies.send(PreviewReply { at, text });
+                }
+                PreviewTo::Session { .. } => {
+                    let outcome = SessionResult {
+                        settled: started,
+                        text,
+                    };
+                    if let Err(e) = to.tell(&store, None, &outcome) {
+                        eprintln!("ovenspring: {e}");
+                    }
+                }
             }
         });
+        Ok(())
+    }
+
+    /// Replies in each pressed Preview's thread with how its app started, while Slack is chosen.
+    pub(crate) fn tell_preview_replies(&self) -> Result<(), DaemonError> {
+        while let Ok(reply) = self.preview_replies.1.try_recv() {
+            if let Some(channel) = &self.services.channel
+                && let Err(e) = channel.reply(&reply.at, &reply.text)
+            {
+                self.event(&json!({"event": "channel-error", "error": e.0}))?;
+            }
+        }
         Ok(())
     }
 

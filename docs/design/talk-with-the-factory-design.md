@@ -509,7 +509,8 @@ State Transitions:
 System Invariants:
   - At least one way is chosen in every saved configuration
   - Slack details are used only through chosen_slack()
-  - While Slack is not chosen, the daemon's services hold no channel, so it makes no Slack call from any site and appends no channel-error
+  - While Slack is not chosen, the daemon's services hold no channel, so it makes no Slack call from any site and appends no channel-error; a preview started from Slack replies through the channel in force when it finishes
+  - A Slack listener started after Slack is chosen again, in a running daemon or at its start, reads only what the channel received from then on, so nothing sent in Slack while it was not chosen answers or commands anything
   - Every wait stays in overview::waits whatever the ways; the session lists it, and the agreements pull request while it waits on the owner, while the session is chosen
 ```
 

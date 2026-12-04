@@ -539,6 +539,14 @@ mod tests {
     }
 
     fn applying_agreements(merge_by: &str, need_approval: bool) -> Vec<SessionWait> {
+        applying_agreements_opened(merge_by, need_approval, true)
+    }
+
+    fn applying_agreements_opened(
+        merge_by: &str,
+        need_approval: bool,
+        opened: bool,
+    ) -> Vec<SessionWait> {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path().join("state")).unwrap();
         store
@@ -549,8 +557,8 @@ mod tests {
                     stage: ovenspring_core::sprint::SprintStage::ApplyingAgreements,
                     plan: None,
                     review: None,
-                    agreements_pr: Some(9),
-                    agreements_url: Some("https://github.com/acme/app/pull/9".into()),
+                    agreements_pr: opened.then_some(9),
+                    agreements_url: opened.then(|| "https://github.com/acme/app/pull/9".into()),
                     agreements_need_approval: need_approval,
                     agreements_pushed_at: None,
                     started_at: None,
@@ -609,6 +617,12 @@ mod tests {
     #[test]
     fn the_agreements_pull_request_the_factory_merges_unreviewed_waits_on_nobody() {
         assert_eq!(applying_agreements("factory", false), []);
+    }
+
+    #[test]
+    fn agreements_whose_pull_request_the_factory_has_not_opened_yet_wait_on_nobody() {
+        assert_eq!(applying_agreements_opened("owner", false, false), []);
+        assert_eq!(applying_agreements_opened("factory", true, false), []);
     }
 
     #[test]

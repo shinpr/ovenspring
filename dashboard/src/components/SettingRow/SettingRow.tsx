@@ -133,6 +133,8 @@ export function SettingRow({
   }
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
+    // The last save's reasons do not hold for this one, so a repeated refusal is shown anew.
+    setReasons({})
     setSaving(true)
     try {
       const refused = (await onSave?.()) ?? {}

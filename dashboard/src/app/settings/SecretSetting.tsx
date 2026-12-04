@@ -34,8 +34,9 @@ function withHelp(help: ReactNode, state: string): ReactNode {
 export function SecretSetting({ label, help, saved, value, onChange, error }: Props) {
   const [replacing, setReplacing] = useState(false)
   // A refusal opens the field as Replace does, in the render that shows it, so the refusal's
-  // focus lands on the field where the new one is entered.
-  const [refused, setRefused] = useState(error)
+  // focus lands on the field where the new one is entered. A field shown with a refusal already
+  // made opens too.
+  const [refused, setRefused] = useState<string | undefined>(undefined)
   if (error !== refused) {
     setRefused(error)
     if (error !== undefined) {
