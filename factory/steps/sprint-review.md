@@ -48,6 +48,6 @@ Write to the path in your item's `out` field:
   "key_results": [{ "text": "<key result>", "met": true, "evidence": "<what shows it>" }],
   "agreements": [{ "file": "common.md | lead.md | executor.md | reviewer.md | analyzer.md", "content": "<the file's full new content, or empty to delete it>" }],
   "knowledge": [{ "file": "<path under the knowledge folder, ending in .md>", "content": "<the file's full new content, or empty to delete it>" }],
-  "message": "<the review for the owner: whether the sprint reached its purpose and each key result, what merged, was held or dropped, the agreement and knowledge changes with the problem or record behind each, changes to the factory itself the owner may make, and, when either changes, that the next sprint is proposed once their pull request merges>"
+  "message": "<the review for the owner: whether the sprint reached its purpose and each key result, what merged, was held or dropped, the agreement and knowledge changes with the problem or record behind each, any change to the factory itself warranted by a problem the sprint evidence traces to its rules, roles, steps, or skills, and, when either changes, that the next sprint is proposed once their pull request merges>"
 }
 ```
