@@ -14,7 +14,7 @@ The factory tells the owner when getting unstuck needs their decision. Unrelated
 
 ### Use Cases
 
-5. An agent CLI reaches its usage limit. The factory pauses, tells the owner why in Slack, and resumes when the owner mentions the bot with `!resume`. The owner can also pause it from Slack when the work is not going as intended. Pausing and resuming are Slack's: an owner who chose only their coding agent session sees the pause and its cause on the dashboard (AC-043) and has no way to resume it from the session (see Future / Out of Scope; source: the owner's answer on GH-140).
+5. An agent CLI reaches its usage limit. The factory pauses and tells the owner why, in Slack when they chose Slack and in their coding agent session when they chose the session, and resumes when the owner mentions the bot with `!resume` or resumes it from the session. The owner can also pause it from either when the work is not going as intended (source for the session: GH-142 and the owner's answer on it).
 
 ## Functional Requirements
 
@@ -23,9 +23,9 @@ All requirements below are `desired-future`.
 ### MVP Requirements
 
 - [ ] **Pause, resume, and retry**
-  - AC-034: When the owner chose Slack, they can pause and resume the factory from Slack, and learn there why the factory paused itself.
+  - AC-034: When the owner chose Slack, they can pause and resume the factory from Slack, and learn there why the factory paused itself. When they chose their coding agent session, they can do the same in the session (AC-103 and AC-104 in [Decide and talk with the factory](owner-decisions-in-slack-prd.md#mvp-requirements)). When they chose both, they can do it in either.
   - AC-036: When a step fails, is blocked, or reaches a review or CI round limit the owner set (none by default), then it reaches the lead as an exception, and the owner hears of it only when the way out is the owner's decision.
-  - AC-037: When an agent CLI fails because its provider is overloaded, the factory retries it a bounded number of times; any other failure pauses the factory, the dashboard shows the pause and its cause (AC-043 in [Dashboard progress](dashboard-progress-prd.md#mvp-requirements)), and, when the owner chose Slack, the owner is told in Slack the cause and how to resume (AC-034). An owner who chose only their coding agent session has no way to resume (see Future / Out of Scope).
+  - AC-037: When an agent CLI fails because its provider is overloaded, the factory retries it a bounded number of times; any other failure pauses the factory, the dashboard shows the pause and its cause (AC-043 in [Dashboard progress](dashboard-progress-prd.md#mvp-requirements)), and the owner is told the cause and how to resume in each way they chose to talk with the factory (AC-034), whether error notices are on or off.
   - AC-039: When the factory restarts, steps that were running run again, and an implementation step first checks whether its done condition already holds; the factory keeps track of the pull requests it opened.
 
 - [ ] **Escalate work that keeps being sent back** (source: the owner's answers on GH-88)
@@ -40,12 +40,6 @@ All requirements below are `desired-future`.
   - AC-063: Whatever a person does outside the factory, such as merging or closing a pull request, pushing to its branch or repairing the environment, the factory reads the current state of the repository and the pull request, and continues the normal flow from there.
   - AC-064: When the way out needs a command outside what agents may run, the lead writes a recovery procedure and the owner approves it in Slack or through MCP (AC-032), asks for another, or marks the problem resolved after fixing it themselves. Only the factory runs an approved procedure, exactly as the owner saw it; agents cannot reach the procedures, the decisions or the approvals, nor Oven Spring's MCP server, through which the owner answers and approves.
   - AC-067: The owner can cancel an issue that has not ended, from its page on the dashboard, from any Slack message on which it waits for them (a question, a recovery, a stop), or from that request through MCP (AC-095). The factory stops the issue's work, closes its pull request and keeps its branch, records it canceled on the tracker, with the owner's words when they gave them on the dashboard, and the issues that depend on it reach the lead as any lost dependency does.
-
-### Future / Out of Scope
-
-| Capability | Disposition | Reason |
-|---|---|---|
-| Pausing and resuming the factory for an owner who uses only the coding agent session | out-of-scope | "The scope is making it configurable. Filling the gaps with Slack is not in scope for this issue." (owner's answer on GH-140) |
 
 ## Non-Functional Requirements
 
