@@ -256,9 +256,10 @@ agreementsPath: string,
 knowledgePath: string, 
 /**
  * Whether the working agreements and knowledge are kept in the repository, at the two
- * folders above; when false, only on this machine. The folders are kept either way.
+ * folders above; when false, only on this machine. The folders are kept either way. Left
+ * out, the place configured stays: a dashboard opened before the upgrade does not send it.
  */
-agreementsInRepository: boolean, 
+agreementsInRepository?: boolean, 
 /**
  * Empty to keep the token already held, or to use the signed-in `gh`.
  */

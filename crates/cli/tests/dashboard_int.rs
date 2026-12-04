@@ -1704,6 +1704,28 @@ fn keeping_the_agreements_and_knowledge_only_on_this_machine_is_saved_from_setti
     );
 }
 
+/// A dashboard opened before the daemon was upgraded sends the general section without
+/// `agreementsInRepository`; the save still applies, and the place configured stays.
+#[test]
+fn a_general_save_without_the_storage_choice_keeps_the_agreements_on_this_machine() {
+    let env = Env::new();
+    env.configure("[agreements]\nin_repository = false\n");
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let mut previous = general_with_token(None);
+    previous["baseBranch"] = json!("trunk");
+    previous
+        .as_object_mut()
+        .unwrap()
+        .remove("agreementsInRepository");
+
+    let saved = dash.put("/api/v1/settings/general", &previous);
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let config = Config::load(&env.repo).unwrap();
+    assert_eq!(config.repo.base_branch, "trunk");
+    assert!(!config.agreements.in_repository);
+}
+
 #[test]
 fn a_prototype_is_served_sandboxed_from_its_issue_worktree_only() {
     let env = Env::new();

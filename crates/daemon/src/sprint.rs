@@ -317,50 +317,21 @@ impl Daemon {
         let step = item.front.step;
         let fact = if item.front.status == Status::Done {
             match self.read_output(item)? {
-                Some(StepOutput::SprintPlan(p)) => Some(SprintFact::PlanDone(p)),
-                Some(StepOutput::Facts(_)) => Some(SprintFact::FactsDone),
-                Some(StepOutput::SprintReview(r)) => Some(SprintFact::ReviewDone(r)),
-                Some(StepOutput::AgreementsCheck(_)) if self.review_changed_under_check()? => None,
-                Some(StepOutput::AgreementsCheck(c)) => Some(SprintFact::CheckDone {
+                Some(StepOutput::SprintPlan(p)) => SprintFact::PlanDone(p),
+                Some(StepOutput::Facts(_)) => SprintFact::FactsDone,
+                Some(StepOutput::SprintReview(r)) => SprintFact::ReviewDone(r),
+                Some(StepOutput::AgreementsCheck(c)) => SprintFact::CheckDone {
                     findings: !c.findings.is_empty(),
-                }),
-                Some(StepOutput::Exception(e)) => Some(SprintFact::ExceptionDone(e)),
-                _ => Some(SprintFact::Stuck { step }),
+                },
+                Some(StepOutput::Exception(e)) => SprintFact::ExceptionDone(e),
+                _ => SprintFact::Stuck { step },
             }
         } else {
-            Some(SprintFact::Stuck { step })
+            SprintFact::Stuck { step }
         };
         self.store.archive_item(path)?;
         self.event(&json!({"event": "sprint-item-ended", "item": item_name(path)}))?;
-        match fact {
-            Some(fact) => self.sprint_fact(&fact),
-            None => self.check_the_validated_review_again(),
-        }
-    }
-
-    /// Whether the review in `sprint.json`, which the agreements check read, differs from the one
-    /// the daemon validated. Launches can write that file, so a check that read another review
-    /// says nothing about the one posted and applied.
-    fn review_changed_under_check(&self) -> Result<bool, DaemonError> {
-        let Some(read) = self.store.read_record::<SprintState>(records::SPRINT)? else {
-            return Ok(false);
-        };
-        if read.stage != SprintStage::CheckingAgreements {
-            return Ok(false);
-        }
-        // A sprint reviewed before the daemon kept its review has only the copy it reads.
-        let validated = records::review_record(&self.store, &read.id)?.review;
-        Ok(validated.is_some() && read.review != validated)
-    }
-
-    /// Writes the validated review back where the check reads it and files the check again.
-    fn check_the_validated_review_again(&mut self) -> Result<(), DaemonError> {
-        let Some(state) = self.sprint()? else {
-            return Ok(());
-        };
-        self.save_sprint(&state)?;
-        self.event(&json!({"event": "agreements-check-redone", "sprint": state.id, "reason": "the review it read is not the validated one"}))?;
-        self.file_sprint_step(SprintStep::AgreementsCheck)
+        self.sprint_fact(&fact)
     }
 
     /// Tells the owner that no open issue serves the goal, in the lead's words, so the wait is not

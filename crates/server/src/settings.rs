@@ -244,8 +244,11 @@ pub struct GeneralSection {
     /// The folder the factory keeps its knowledge in, relative to the repository's root.
     knowledge_path: String,
     /// Whether the working agreements and knowledge are kept in the repository, at the two
-    /// folders above; when false, only on this machine. The folders are kept either way.
-    agreements_in_repository: bool,
+    /// folders above; when false, only on this machine. The folders are kept either way. Left
+    /// out, the place configured stays: a dashboard opened before the upgrade does not send it.
+    #[serde(default)]
+    #[ts(optional)]
+    agreements_in_repository: Option<bool>,
     /// Empty to keep the token already held, or to use the signed-in `gh`.
     github_token: Option<String>,
 }
@@ -346,7 +349,9 @@ fn apply_general(config: &mut Config, general: GeneralSection) -> Option<String>
     ] {
         folder.trim().trim_end_matches('/').clone_into(path);
     }
-    config.agreements.in_repository = general.agreements_in_repository;
+    if let Some(in_repository) = general.agreements_in_repository {
+        config.agreements.in_repository = in_repository;
+    }
     entered(general.github_token)
 }
 
