@@ -1,6 +1,6 @@
 # Step: sprint-review
 
-You settle the sprint that just ended with the owner: you judge whether it reached its purpose, and change how the factory works and what it knows where the sprint showed it should. The owner reads the review and replies, or closes the sprint, which lets your agreement and knowledge changes merge.
+You settle the sprint that just ended with the owner: you judge whether it reached its purpose, and change how the factory works and what it knows where the sprint showed it should. The owner reads the review and replies, or closes the sprint, which puts your agreement and knowledge changes into effect.
 
 ## Required skills
 
@@ -48,6 +48,6 @@ Write to the path in your item's `out` field:
   "key_results": [{ "text": "<key result>", "met": true, "evidence": "<what shows it>" }],
   "agreements": [{ "file": "common.md | lead.md | executor.md | reviewer.md | analyzer.md", "content": "<the file's full new content, or empty to delete it>" }],
   "knowledge": [{ "file": "<path under the knowledge folder, ending in .md>", "content": "<the file's full new content, or empty to delete it>" }],
-  "message": "<the review for the owner: whether the sprint reached its purpose and each key result, what merged, was held or dropped, the agreement and knowledge changes with the problem or record behind each, any change to the factory itself warranted by a problem the sprint evidence traces to its rules, roles, steps, or skills, and, when either changes, that the next sprint is proposed once their pull request merges>"
+  "message": "<the review for the owner: whether the sprint reached its purpose and each key result, what merged, was held or dropped, the agreement and knowledge changes with the problem or record behind each, any change to the factory itself warranted by a problem the sprint evidence traces to its rules, roles, steps, or skills, and, when either changes, that the next sprint is proposed once they take effect>"
 }
 ```

@@ -73,6 +73,52 @@ pub struct SprintState {
     pub resume: Option<Box<SprintStage>>,
 }
 
+/// The place the sprint review and its agreements checks read the working agreements and
+/// knowledge from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewPlace {
+    #[default]
+    Repository,
+    Machine,
+    /// An agreements check read the other place than the review: no check of this review holds
+    /// in either place.
+    Mixed,
+}
+
+/// What the daemon fixed about a sprint's review, kept in the isolated directory: the place the
+/// review and its agreements checks were launched to read, and the review as its output was
+/// validated. The sprint's own record is open to launches, so where the review's changes are
+/// applied and what is written there come only from here.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewRecord {
+    /// The sprint it belongs to; another sprint's record says nothing about this one.
+    pub sprint: String,
+    pub place: ReviewPlace,
+    pub review: Option<SprintReviewOutput>,
+}
+
+impl ReviewRecord {
+    /// Sprint `id`'s record, from `kept` when that is the one kept for it. Otherwise nothing of its
+    /// review launched since the record was kept, and a review launched before was read in the
+    /// repository, the only place then.
+    pub fn of(id: &str, kept: Option<ReviewRecord>) -> ReviewRecord {
+        kept.filter(|r| r.sprint == id)
+            .unwrap_or_else(|| ReviewRecord {
+                sprint: id.to_owned(),
+                ..ReviewRecord::default()
+            })
+    }
+
+    /// Whether the review's changes apply where the files are kept now.
+    pub fn applies(&self, in_repository: bool) -> bool {
+        matches!(
+            (self.place, in_repository),
+            (ReviewPlace::Repository, true) | (ReviewPlace::Machine, false)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SprintFact {
     PlanDone(SprintPlanOutput),
@@ -88,6 +134,9 @@ pub enum SprintFact {
         findings: bool,
     },
     AgreementsMerged,
+    /// The review's changes were not applied: where the files are kept is not where the review
+    /// was prepared and checked.
+    AgreementsDropped,
     /// A sprint step ended blocked or its process died.
     Stuck {
         step: Step,
@@ -120,6 +169,7 @@ impl SprintFact {
             Self::ReviewDone(..) => "ReviewDone",
             Self::CheckDone { .. } => "CheckDone",
             Self::AgreementsMerged => "AgreementsMerged",
+            Self::AgreementsDropped => "AgreementsDropped",
             Self::Stuck { .. } => "Stuck",
             Self::IssueOpened => "IssueOpened",
             Self::Stopped { .. } => "Stopped",
@@ -160,7 +210,7 @@ pub enum SprintAction {
     /// Put the plan's issues on the board.
     StartIssues,
     PostReview,
-    OpenAgreementsPr,
+    ApplyAgreements,
     /// End this sprint; the next one starts with its own proposal.
     EndSprint,
     /// Put the lead's question about what stopped the sprint to the owner.
@@ -251,12 +301,14 @@ pub fn next(state: &SprintState, fact: &SprintFact) -> (SprintState, Vec<SprintA
                 .is_some_and(SprintReviewOutput::changes_what_launches_read)
             {
                 s.stage = S::ApplyingAgreements;
-                vec![A::OpenAgreementsPr]
+                vec![A::ApplyAgreements]
             } else {
                 vec![A::EndSprint]
             }
         }
-        (S::ApplyingAgreements, SprintFact::AgreementsMerged) => vec![A::EndSprint],
+        (S::ApplyingAgreements, SprintFact::AgreementsMerged | SprintFact::AgreementsDropped) => {
+            vec![A::EndSprint]
+        }
         // A sprint step that could not finish goes to the lead, as a stopped operation does; the
         // step runs again when the sprint returns to its stage.
         (
@@ -431,7 +483,7 @@ mod tests {
                 | SprintAction::PostWaiting
                 | SprintAction::StartIssues
                 | SprintAction::PostReview
-                | SprintAction::OpenAgreementsPr
+                | SprintAction::ApplyAgreements
                 | SprintAction::EndSprint
                 | SprintAction::AskQuestion(_)
                 | SprintAction::RequestRecovery
@@ -492,7 +544,7 @@ mod tests {
             (s.stage.clone(), a),
             (
                 SprintStage::ApplyingAgreements,
-                vec![SprintAction::OpenAgreementsPr]
+                vec![SprintAction::ApplyAgreements]
             )
         );
         assert_eq!(
@@ -504,6 +556,66 @@ mod tests {
             next(&s, &SprintFact::AgreementsMerged).1,
             vec![SprintAction::EndSprint]
         );
+    }
+
+    #[test]
+    fn a_dropped_review_ends_the_sprint_only_while_applying() {
+        assert_eq!(
+            next(
+                &at(SprintStage::ApplyingAgreements),
+                &SprintFact::AgreementsDropped
+            )
+            .1,
+            vec![SprintAction::EndSprint]
+        );
+        assert_eq!(
+            next(
+                &at(SprintStage::AwaitingReviewApproval),
+                &SprintFact::AgreementsDropped
+            )
+            .1,
+            vec![]
+        );
+        assert_eq!(SprintFact::AgreementsDropped.name(), "AgreementsDropped");
+    }
+
+    #[test]
+    fn a_review_applies_only_where_it_was_prepared_and_checked() {
+        for (place, in_repository, applies) in [
+            (ReviewPlace::Repository, true, true),
+            (ReviewPlace::Repository, false, false),
+            (ReviewPlace::Machine, false, true),
+            (ReviewPlace::Machine, true, false),
+            (ReviewPlace::Mixed, true, false),
+            (ReviewPlace::Mixed, false, false),
+        ] {
+            let r = ReviewRecord {
+                place,
+                ..ReviewRecord::of("s1", None)
+            };
+            assert_eq!(
+                r.applies(in_repository),
+                applies,
+                "{place:?}, in_repository = {in_repository}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_review_record_kept_for_another_sprint_says_nothing_about_this_one() {
+        let earlier = ReviewRecord {
+            sprint: "s0".into(),
+            place: ReviewPlace::Machine,
+            review: None,
+        };
+
+        let fresh = ReviewRecord::of("s1", Some(earlier.clone()));
+
+        assert_eq!(
+            (fresh.sprint.as_str(), fresh.place),
+            ("s1", ReviewPlace::Repository)
+        );
+        assert_eq!(ReviewRecord::of("s0", Some(earlier.clone())), earlier);
     }
 
     #[test]

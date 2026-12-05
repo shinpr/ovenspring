@@ -784,9 +784,9 @@ fn seed_agreements(env: &Env, with_review: bool) -> String {
 }
 
 /// The sprint applying the review's agreements with no pull request recorded. `with_review` keeps
-/// the review on the record, which an opening writes.
+/// the review on the record and the owner's closing of it, whose review an opening writes.
 fn applying_agreements(store: &ovenspring_store::Store, with_review: bool) {
-    let review = with_review.then(|| {
+    let review: Option<ovenspring_core::output::SprintReviewOutput> = with_review.then(|| {
         serde_json::from_value(json!({
             "key_results": [{"text": "Saved addresses fill in at checkout", "met": true, "evidence": "ACME-123 merged"}],
             "agreements": [{"file": "common.md", "content": AGREEMENT_TEXT}],
@@ -794,6 +794,36 @@ fn applying_agreements(store: &ovenspring_store::Store, with_review: bool) {
         }))
         .unwrap()
     });
+    if let Some(closed) = &review {
+        use ovenspring_daemon::owner::{Answer, AnswerKind, By, DecisionRecord, DecisionStatus};
+        let id = format!("sprint-{AGREEMENTS_SPRINT}-review-1");
+        let decision = DecisionRecord {
+            id: id.clone(),
+            kind: ovenspring_integrations::channel::DecisionKind::Review,
+            issue: None,
+            sprint: Some(AGREEMENTS_SPRINT.into()),
+            sha: None,
+            categories: Vec::new(),
+            title: "Sprint review".into(),
+            text: closed.message.clone(),
+            status: DecisionStatus::Answered,
+            message: None,
+            answer: Some(Answer {
+                kind: AnswerKind::Approve,
+                text: None,
+                by: By::Mcp,
+                at: "2026-11-27T09:00:00Z".into(),
+                message: None,
+            }),
+            procedure: None,
+            asked_by: None,
+            proposal: None,
+            review: Some(closed.clone()),
+        };
+        store
+            .write_isolated(&format!("decisions/{id}.json"), &decision)
+            .unwrap();
+    }
     let sprint = SprintState {
         id: AGREEMENTS_SPRINT.into(),
         stage: SprintStage::ApplyingAgreements,

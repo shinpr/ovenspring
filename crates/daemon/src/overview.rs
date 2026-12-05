@@ -335,7 +335,7 @@ pub fn overview(
             done: mine.iter().filter(|r| r.flow.stage.is_finished()).count(),
             total: mine.len(),
         }),
-        decisions: merge_agreements(sprint.as_ref(), config)
+        decisions: merge_agreements(store, sprint.as_ref(), config)?
             .into_iter()
             .chain(
                 waits(&pending, &all, &ready, purpose)
@@ -351,9 +351,7 @@ pub fn overview(
             .filter_map(|s| s.ended_at)
             .max(),
         told_waiting,
-        agreements: sprint
-            .as_ref()
-            .filter(|s| s.stage == SprintStage::ApplyingAgreements)
+        agreements: applying_where_reviewed(store, sprint.as_ref(), config)?
             .and_then(|s| s.agreements_url.clone()),
         mention: crate::prerequisites::mention(store)?,
         ways,
@@ -403,27 +401,47 @@ fn status(
     })
 }
 
+/// The sprint applying its review's changes where they were prepared and checked: only then is
+/// its pull request the owner's to act on. Read on every call, so a switch of where the files are
+/// kept hides it at once, also while the factory is paused. Without a readable configuration the
+/// files count as kept in the repository, their default.
+fn applying_where_reviewed<'a>(
+    store: &Store,
+    sprint: Option<&'a ovenspring_core::sprint::SprintState>,
+    config: Option<&Config>,
+) -> Result<Option<&'a ovenspring_core::sprint::SprintState>, DaemonError> {
+    let Some(s) = sprint.filter(|s| s.stage == SprintStage::ApplyingAgreements) else {
+        return Ok(None);
+    };
+    let in_repository = config.is_none_or(|c| c.agreements.in_repository);
+    let applies = records::review_record(store, &s.id)?.applies(in_repository);
+    Ok(applies.then_some(s))
+}
+
 /// The working agreements' pull request, when it waits on the owner: to merge it under
 /// `merge.by = owner`, or to approve it where GitHub requires a review before the factory merges.
 /// Nothing waits on the owner until the pull request is open; opening it is the factory's.
 pub(crate) fn merge_agreements(
+    store: &Store,
     sprint: Option<&ovenspring_core::sprint::SprintState>,
     config: Option<&Config>,
-) -> Option<Waiting> {
-    let s = sprint.filter(|s| s.stage == SprintStage::ApplyingAgreements)?;
-    let link = s.agreements_url.clone()?;
-    let ask = match config?.merge.by {
-        MergeBy::Owner => Ask::MergeOnGithub,
-        MergeBy::Factory if s.agreements_need_approval => Ask::ApproveOnGithub,
-        MergeBy::Factory => return None,
-    };
-    Some(Waiting {
-        issue: None,
-        ask,
-        title: "Working agreements and knowledge".into(),
-        link: Some(link),
-        delivered: true,
-    })
+) -> Result<Option<Waiting>, DaemonError> {
+    let applying = applying_where_reviewed(store, sprint, config)?;
+    Ok(applying.zip(config).and_then(|(s, config)| {
+        let link = s.agreements_url.clone()?;
+        let ask = match config.merge.by {
+            MergeBy::Owner => Ask::MergeOnGithub,
+            MergeBy::Factory if s.agreements_need_approval => Ask::ApproveOnGithub,
+            MergeBy::Factory => return None,
+        };
+        Some(Waiting {
+            issue: None,
+            ask,
+            title: "Working agreements and knowledge".into(),
+            link: Some(link),
+            delivered: true,
+        })
+    }))
 }
 
 fn open_issues(store: &Store) -> usize {
@@ -867,5 +885,58 @@ team = "ACME"
         assert_eq!(asking["section"], "you");
         assert_eq!(asking["problem"], serde_json::Value::Null);
         assert_eq!(asking["feedback"], serde_json::json!([]));
+    }
+
+    /// The overview while the sprint applies a review prepared in `place`, its pull request open
+    /// for the owner to merge, with the files kept in the repository or not.
+    fn applying_agreements(
+        place: ovenspring_core::sprint::ReviewPlace,
+        in_repository: bool,
+    ) -> Overview {
+        let (dir, store) = repo_with(Some(&format!(
+            "{ROLES_AND_TRACKER}[merge]\nby = \"owner\"\n[agreements]\nin_repository = {in_repository}\n"
+        )));
+        let (mut sprint, _) = ovenspring_core::sprint::begin("s1");
+        sprint.stage = SprintStage::ApplyingAgreements;
+        sprint.agreements_pr = Some(9);
+        sprint.agreements_url = Some("https://github.com/acme/app/pull/9".into());
+        store.write_record(crate::records::SPRINT, &sprint).unwrap();
+        crate::records::save_review_record(
+            &store,
+            &ovenspring_core::sprint::ReviewRecord {
+                place,
+                ..ovenspring_core::sprint::ReviewRecord::of("s1", None)
+            },
+        )
+        .unwrap();
+        of_repo(&store, dir.path()).unwrap()
+    }
+
+    #[test]
+    fn the_agreements_pull_request_waits_on_the_owner_only_where_its_review_applies() {
+        use ovenspring_core::sprint::ReviewPlace;
+        for (place, in_repository, shown) in [
+            (ReviewPlace::Repository, true, true),
+            (ReviewPlace::Repository, false, false),
+            (ReviewPlace::Mixed, true, false),
+            (ReviewPlace::Machine, true, false),
+        ] {
+            let overview = applying_agreements(place, in_repository);
+
+            let case = format!("{place:?}, in_repository = {in_repository}");
+            assert_eq!(
+                overview.agreements.as_deref(),
+                shown.then_some("https://github.com/acme/app/pull/9"),
+                "{case}"
+            );
+            assert_eq!(
+                overview
+                    .decisions
+                    .iter()
+                    .any(|w| w.ask == Ask::MergeOnGithub),
+                shown,
+                "{case}"
+            );
+        }
     }
 }

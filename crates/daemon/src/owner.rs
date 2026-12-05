@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ovenspring_core::config::Config;
 use ovenspring_core::flow::{Approve, Fact, Stage};
-use ovenspring_core::output::{Approval, StepOutput};
+use ovenspring_core::output::{Approval, SprintReviewOutput, StepOutput};
 use ovenspring_core::sprint::SprintFact;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{
@@ -302,6 +302,11 @@ pub struct DecisionRecord {
     /// For a sprint proposal: what the plan it posts proposes, fixed when the decision is made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Proposal>,
+    /// For a sprint review: the review it asks the owner to close, fixed when the decision is
+    /// made. The isolated directory keeps it from launches, so closing it is what authorizes the
+    /// changes the factory then writes there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<SprintReviewOutput>,
 }
 
 /// A sprint proposal's summary: how many issues the plan proposes and its purpose, masked.
@@ -509,6 +514,7 @@ impl Daemon {
             procedure: None,
             asked_by: None,
             proposal: None,
+            review: None,
         })
     }
 

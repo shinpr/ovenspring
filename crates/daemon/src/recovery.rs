@@ -287,6 +287,9 @@ impl Daemon {
                 None => {}
             }
             self.event(&json!({"event": "recovery-ended", "issue": r.key, "decision": r.decision, "succeeded": r.succeeded}))?;
+            if r.key.is_none() && !self.about_the_current_sprint(&r.decision)? {
+                continue;
+            }
             if r.succeeded {
                 match &r.key {
                     Some(key) => self.resume_issue(key)?,
@@ -313,6 +316,18 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// Whether the sprint `decision` was about is the one in progress. A sprint can end while its
+    /// procedure runs (its review dropped, or its pull request merged): the result then moves no
+    /// other sprint.
+    fn about_the_current_sprint(&self, decision: &str) -> Result<bool, DaemonError> {
+        let about = self
+            .decisions()?
+            .into_iter()
+            .find(|d| d.id == decision)
+            .and_then(|d| d.sprint);
+        Ok(about.is_some() && about == self.sprint()?.map(|s| s.id))
     }
 
     /// Takes in, as failed, each procedure an earlier run left without a result. It is not run

@@ -194,6 +194,7 @@ fn decision(id: &str, issue: &str, title: &str, status: DecisionStatus) -> Decis
         procedure: None,
         asked_by: None,
         proposal: None,
+        review: None,
     }
 }
 
@@ -1507,7 +1508,7 @@ fn recorded_connection(dash: &Dashboard) -> Option<String> {
 fn general_with_token(token: Option<&str>) -> Value {
     json!({"baseBranch": "main", "mergeBy": "factory", "held": {}, "githubToken": token,
            "personReviews": {}, "agreementsPath": "docs/factory/agreements",
-           "knowledgePath": "docs/knowledge"})
+           "knowledgePath": "docs/knowledge", "agreementsInRepository": true})
 }
 
 #[test]
@@ -1630,7 +1631,7 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
     let general = |reviews: Value, folder: &str| {
         json!({"baseBranch": "main", "mergeBy": "factory", "held": {}, "githubToken": null,
                "personReviews": reviews, "agreementsPath": "docs/factory/agreements/",
-               "knowledgePath": folder})
+               "knowledgePath": folder, "agreementsInRepository": true})
     };
 
     let saved = dash.put(
@@ -1648,6 +1649,7 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
 
     assert_eq!(saved.status, 200, "{}", saved.body);
     let config = Config::load(&env.repo).unwrap();
+    assert!(config.agreements.in_repository);
     assert_eq!(config.agreements.path, "docs/factory/agreements");
     assert_eq!(config.knowledge.path, "docs/knowledge");
     assert_eq!(
@@ -1666,6 +1668,62 @@ fn what_a_person_reviews_and_the_agreements_and_knowledge_folders_are_saved_from
         "{}",
         wordless.body
     );
+}
+
+#[test]
+fn keeping_the_agreements_and_knowledge_only_on_this_machine_is_saved_from_settings() {
+    let env = Env::new();
+    env.configure("");
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let mut on_this_machine = general_with_token(None);
+    on_this_machine["agreementsInRepository"] = json!(false);
+
+    let kept = dash.put("/api/v1/settings/general", &on_this_machine);
+
+    assert_eq!(kept.status, 200, "{}", kept.body);
+    assert_eq!(
+        kept.json()["config"]["agreements"]["in_repository"],
+        json!(false),
+        "{}",
+        kept.body
+    );
+    let config = Config::load(&env.repo).unwrap();
+    assert!(!config.agreements.in_repository);
+    assert_eq!(config.agreements.path, "docs/factory/agreements");
+    assert_eq!(config.knowledge.path, "docs/knowledge");
+    let text = std::fs::read_to_string(env.repo.join(".ovenspring/config.toml")).unwrap();
+    let agreements = text
+        .split("\n[")
+        .find(|table| table.starts_with("agreements]"))
+        .unwrap_or_else(|| panic!("no [agreements] in {text}"));
+    assert!(
+        agreements
+            .lines()
+            .any(|line| line == "in_repository = false"),
+        "{text}"
+    );
+}
+
+/// A dashboard opened before the daemon was upgraded sends the general section without
+/// `agreementsInRepository`; the save still applies, and the place configured stays.
+#[test]
+fn a_general_save_without_the_storage_choice_keeps_the_agreements_on_this_machine() {
+    let env = Env::new();
+    env.configure("[agreements]\nin_repository = false\n");
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let mut previous = general_with_token(None);
+    previous["baseBranch"] = json!("trunk");
+    previous
+        .as_object_mut()
+        .unwrap()
+        .remove("agreementsInRepository");
+
+    let saved = dash.put("/api/v1/settings/general", &previous);
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let config = Config::load(&env.repo).unwrap();
+    assert_eq!(config.repo.base_branch, "trunk");
+    assert!(!config.agreements.in_repository);
 }
 
 #[test]

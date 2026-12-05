@@ -11,9 +11,9 @@ use ovenspring_core::config::MergeBy;
 use ovenspring_core::flow::{Fact, Stage};
 use ovenspring_core::gate::{Return, Wait};
 use ovenspring_core::item::{Front, Item, Status};
-use ovenspring_core::output::{Approval, StepOutput};
+use ovenspring_core::output::{Approval, SprintReviewOutput, StepOutput};
 use ovenspring_core::sprint::{
-    self, SprintAction, SprintFact, SprintStage, SprintState, SprintStep,
+    self, ReviewPlace, ReviewRecord, SprintAction, SprintFact, SprintStage, SprintState, SprintStep,
 };
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::DecisionKind;
@@ -23,7 +23,7 @@ use ovenspring_store::{Store, StoreError, item_name};
 use serde_json::json;
 
 use crate::issues::{IssueRecord, LocalBranch};
-use crate::owner::{DecisionRecord, DecisionStatus, Proposal};
+use crate::owner::{AnswerKind, DecisionRecord, DecisionStatus, Proposal};
 use crate::pulls::{Gated, OwnerApprovals, Subject};
 use crate::worktree::{git, git_as, git_remote};
 use crate::{Daemon, DaemonError, records};
@@ -87,6 +87,14 @@ impl Daemon {
         };
         let (next, actions) = sprint::next(&state, fact);
         let from = state.stage.clone();
+        if let SprintFact::ReviewDone(review) = fact
+            && from == SprintStage::Reviewing
+        {
+            // As validated when the daemon read the step's output, before any later launch.
+            let mut record = records::review_record(&self.store, &state.id)?;
+            record.review = Some(review.clone());
+            records::save_review_record(&self.store, &record)?;
+        }
         self.save_sprint(&next)?;
         self.event(
             &json!({"event": "sprint-fact", "sprint": next.id, "fact": fact.name(), "from": from, "to": next.stage}),
@@ -108,9 +116,9 @@ impl Daemon {
                 SprintAction::PostWaiting => self.post_waiting()?,
                 SprintAction::PostReview => self.post_sprint_decision(DecisionKind::Review)?,
                 SprintAction::StartIssues => self.start_sprint_issues()?,
-                SprintAction::OpenAgreementsPr => {
+                SprintAction::ApplyAgreements => {
                     // A failure here is retried by `poll_agreements`; the sprint stays applying.
-                    if let Err(e) = self.open_agreements_pr() {
+                    if let Err(e) = self.apply_agreements() {
                         self.event(&json!({"event": "agreements-error", "error": e.to_string()}))?;
                     }
                 }
@@ -404,9 +412,17 @@ impl Daemon {
             }
             _ => None,
         };
+        // What a review closes, fixed with the decision so the apply writes what was closed: the
+        // review whose message the owner is shown, as the daemon validated it (`records::sprint`).
+        let review = if kind == DecisionKind::Review {
+            state.review.clone()
+        } else {
+            None
+        };
         self.decide(DecisionRecord {
             text,
             proposal,
+            review,
             ..self.new_decision(kind, None, title)?
         })
     }
@@ -547,15 +563,199 @@ impl Daemon {
         Ok(())
     }
 
-    /// Writes the review's agreements and knowledge on a branch from the base and opens their pull
-    /// request.
-    fn open_agreements_pr(&mut self) -> Result<(), DaemonError> {
+    /// Records where the sprint review being launched reads the working agreements and knowledge,
+    /// so its changes are applied only there.
+    pub(crate) fn record_review_place(&self) -> Result<Option<ReviewPlace>, DaemonError> {
+        self.update_review_place(|_, in_force| in_force)
+    }
+
+    /// Records that the review's agreements check being launched reads the other place than the
+    /// review, when it does: it judges the review's whole-file changes against the files it reads,
+    /// so it checks the review in neither place.
+    pub(crate) fn record_check_place(&self) -> Result<Option<ReviewPlace>, DaemonError> {
+        self.update_review_place(|review, in_force| {
+            if review == in_force {
+                review
+            } else {
+                ReviewPlace::Mixed
+            }
+        })
+    }
+
+    /// Puts back the review place a launch that did not start replaced, as `record_review_place`
+    /// or `record_check_place` gave it.
+    pub(crate) fn restore_review_place(
+        &self,
+        replaced: Option<ReviewPlace>,
+    ) -> Result<(), DaemonError> {
+        match replaced {
+            Some(place) => self.update_review_place(|_, _| place).map(drop),
+            None => Ok(()),
+        }
+    }
+
+    /// Saves the sprint's review place as `place` gives it from the recorded one and the place
+    /// in force; gives the recorded one when it changed.
+    fn update_review_place(
+        &self,
+        place: impl FnOnce(ReviewPlace, ReviewPlace) -> ReviewPlace,
+    ) -> Result<Option<ReviewPlace>, DaemonError> {
+        let Some(state) = self.sprint()? else {
+            return Ok(None);
+        };
+        let mut record = records::review_record(&self.store, &state.id)?;
+        let in_force = if self.config.agreements.in_repository {
+            ReviewPlace::Repository
+        } else {
+            ReviewPlace::Machine
+        };
+        let place = place(record.place, in_force);
+        if place == record.place {
+            return Ok(None);
+        }
+        let replaced = std::mem::replace(&mut record.place, place);
+        records::save_review_record(&self.store, &record)?;
+        Ok(Some(replaced))
+    }
+
+    /// Applies the review's agreements and knowledge where the review was prepared and checked:
+    /// on this machine at once, or in the repository through a pull request. Where they are kept
+    /// now is not that place, the changes are dropped.
+    fn apply_agreements(&mut self) -> Result<(), DaemonError> {
         let Some(state) = self.sprint()? else {
             return Ok(());
         };
-        let Some(review) = &state.review else {
+        if state.review.is_none() {
             return Ok(());
+        }
+        let record = records::review_record(&self.store, &state.id)?;
+        if !self.review_applies(&state.id, &record) {
+            return self.drop_agreements(&state);
+        }
+        let review = self.closed_review(&state, &record)?;
+        if record.place == ReviewPlace::Machine {
+            self.apply_on_this_machine(&state.id, &review)?;
+            self.event(&json!({"event": "agreements-applied", "sprint": state.id}))?;
+            return self.sprint_fact(&SprintFact::AgreementsMerged);
+        }
+        self.open_agreements_pr(&state, &review)
+    }
+
+    /// The review of the sprint as the owner closed it, from its decision in the isolated
+    /// directory. The sprint's own record is open to launches, so what the factory writes comes
+    /// only from here. A decision posted before decisions carried their review closed the sprint's
+    /// review as it was then; that review was read in the repository, the only place then, and is
+    /// applied only there, through the pull request, as it was then.
+    fn closed_review(
+        &self,
+        state: &SprintState,
+        record: &ReviewRecord,
+    ) -> Result<SprintReviewOutput, DaemonError> {
+        let id = &state.id;
+        let before_reviews_were_kept = || {
+            (record.place == ReviewPlace::Repository)
+                .then(|| state.review.clone())
+                .flatten()
         };
+        self.decisions()?
+            .into_iter()
+            .rev()
+            .filter(|d| d.kind == DecisionKind::Review && d.sprint.as_deref() == Some(id.as_str()))
+            .find(|d| {
+                d.answer
+                    .as_ref()
+                    .is_some_and(|a| a.kind == AnswerKind::Approve)
+            })
+            .and_then(|d| d.review.or_else(before_reviews_were_kept))
+            .ok_or_else(|| {
+                DaemonError::NoRecord(format!(
+                    "the sprint review the owner closed for sprint {id}"
+                ))
+            })
+    }
+
+    /// Whether the review's changes are applied rather than dropped: the place they were prepared
+    /// and checked in is the place in force, or their apply on this machine already reached the
+    /// point from which it is finished whatever the setting says now.
+    fn review_applies(&self, id: &str, record: &ReviewRecord) -> bool {
+        self.ready_to_put_in_place(id).is_dir()
+            || record.applies(self.config.agreements.in_repository)
+    }
+
+    /// Where sprint `id`'s review is applied on this machine: its folders are built whole under
+    /// `next`, which is then renamed `ready`. From that rename on, the apply is decided, and a
+    /// retry, after a failure or a stop, only puts in place what `ready` still holds.
+    fn ready_to_put_in_place(&self, id: &str) -> std::path::PathBuf {
+        self.store
+            .isolated()
+            .join("applying")
+            .join(id)
+            .join("ready")
+    }
+
+    /// Writes the review's changes over the approved files kept on this machine as one change:
+    /// both folders are made whole beside them first and only then put in their place, so a write
+    /// that fails, and a review dropped after it, leave the approved files as they were.
+    fn apply_on_this_machine(
+        &self,
+        id: &str,
+        review: &SprintReviewOutput,
+    ) -> Result<(), DaemonError> {
+        let ready = self.ready_to_put_in_place(id);
+        let approved = [self.store.agreements(), self.store.knowledge()];
+        if !ready.is_dir() {
+            // What an earlier sprint's apply, or this one's unfinished build, left.
+            let applying = self.store.isolated().join("applying");
+            remove_dir_if_present(&applying)?;
+            let next = applying.join(id).join("next");
+            let changes: [Vec<(&str, &str)>; 2] = [
+                review
+                    .agreements
+                    .iter()
+                    .map(|a| (a.file.as_str(), a.content.as_str()))
+                    .collect(),
+                review
+                    .knowledge
+                    .iter()
+                    .map(|k| (k.file.as_str(), k.content.as_str()))
+                    .collect(),
+            ];
+            for (folder, changes) in approved.iter().zip(changes) {
+                let built = next.join(folder.file_name().unwrap_or_default());
+                crate::copy_tree(folder, &built).map_err(StoreError::io(&built))?;
+                for (file, content) in changes {
+                    write_whole(&built.join(file), content)?;
+                }
+            }
+            fs::rename(&next, &ready).map_err(StoreError::io(&next))?;
+        }
+        for folder in &approved {
+            let built = ready.join(folder.file_name().unwrap_or_default());
+            if built.is_dir() {
+                remove_dir_if_present(folder)?;
+                fs::rename(&built, folder).map_err(StoreError::io(&built))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Leaves the review's changes unapplied in either place and ends the sprint. A pull request
+    /// already open stays on GitHub as it is, for the owner to merge or close.
+    fn drop_agreements(&mut self, state: &SprintState) -> Result<(), DaemonError> {
+        self.event(&match state.agreements_pr {
+            Some(pr) => json!({"event": "agreements-dropped", "sprint": state.id, "pr": pr}),
+            None => json!({"event": "agreements-dropped", "sprint": state.id}),
+        })?;
+        self.sprint_fact(&SprintFact::AgreementsDropped)
+    }
+
+    /// Writes the review's agreements and knowledge on a branch from the base and opens their pull
+    /// request.
+    fn open_agreements_pr(
+        &mut self,
+        state: &SprintState,
+        review: &SprintReviewOutput,
+    ) -> Result<(), DaemonError> {
         let key = format!("agreements-{}", state.id);
         let base = self.config.repo.base_branch.clone();
         let worktree = crate::worktree::ensure(&self.paths.repo, &self.store, &key, &base)?;
@@ -708,12 +908,21 @@ impl Daemon {
         state: &SprintState,
         stopped: bool,
     ) -> Result<(), DaemonError> {
+        // Before anything is applied, followed, pushed or merged: the changes apply nowhere else
+        // than where they were prepared and checked. A stop on them ends with them.
+        let record = records::review_record(&self.store, &state.id)?;
+        if !self.review_applies(&state.id, &record) {
+            if stopped {
+                self.resume_sprint()?;
+            }
+            return self.drop_agreements(state);
+        }
         let Some(pr) = state.agreements_pr else {
             // Opening the pull request failed earlier: try again.
             return if stopped {
                 Ok(())
             } else {
-                self.open_agreements_pr()
+                self.apply_agreements()
             };
         };
         let Some(gh) = self.services.github.clone() else {
@@ -872,6 +1081,20 @@ impl Daemon {
 }
 
 /// Writes a file the review gives whole, or deletes it when the review leaves it empty.
+fn create_parent(path: &std::path::Path) -> Result<(), DaemonError> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(StoreError::io(dir))?;
+    }
+    Ok(())
+}
+
+fn remove_dir_if_present(dir: &std::path::Path) -> Result<(), DaemonError> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(StoreError::io(dir)(e).into()),
+        _ => Ok(()),
+    }
+}
+
 fn write_whole(path: &std::path::Path, content: &str) -> Result<(), DaemonError> {
     if content.trim().is_empty() {
         if path.exists() {
@@ -879,9 +1102,7 @@ fn write_whole(path: &std::path::Path, content: &str) -> Result<(), DaemonError>
         }
         return Ok(());
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(StoreError::io(dir))?;
-    }
+    create_parent(path)?;
     fs::write(path, content).map_err(StoreError::io(path))?;
     Ok(())
 }

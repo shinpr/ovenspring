@@ -12,10 +12,13 @@
 use std::path::Path;
 use std::process::Command;
 
-use ovenspring_agents::prompt::read_agreements;
+use ovenspring_agents::prompt::{Kept, read_agreements};
 use ovenspring_core::config::Role;
 
-const FOLDER: &str = "docs/factory/agreements";
+const FOLDER: Kept<'static> = Kept::Repository {
+    agreements: "docs/factory/agreements",
+    knowledge: "docs/knowledge",
+};
 
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -87,14 +90,14 @@ fn agreements_come_from_their_folder_on_the_base_branch_not_the_working_tree() {
     )
     .unwrap();
 
-    let agreements = read_agreements(&work, "main", FOLDER, Role::Executor).unwrap();
+    let agreements = read_agreements(&work, "main", &FOLDER, Role::Executor).unwrap();
     assert_eq!(
         agreements.common.as_deref(),
         Some("- Name the precedent a design follows.\n")
     );
     assert_eq!(agreements.role, None);
     assert!(
-        read_agreements(&work, "release", FOLDER, Role::Executor).is_err(),
+        read_agreements(&work, "release", &FOLDER, Role::Executor).is_err(),
         "a base branch that cannot be read is an error, not an empty agreement"
     );
 }
