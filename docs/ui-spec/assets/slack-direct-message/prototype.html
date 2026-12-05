@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where in Slack you talk with the factory: a channel or a direct message</title>
+<style>
+/* The dashboard's tokens (dashboard/tokens/tokens.json). */
+:root{
+  color-scheme:light;
+  --color-bg:#f7f3ec;--color-raised:#fffdf9;--color-line:#e4dccf;--color-field-border:#8a7c6b;
+  --color-text:#2a1f16;--color-text-muted:#6e6152;--color-accent:#9c4416;--color-on-accent:#fffdf9;
+  --color-ok:#3f6b33;--color-fail:#a3301c;
+  --font-sans:"Hanken Grotesk Variable","Hanken Grotesk",ui-sans-serif,system-ui,sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular","Menlo",monospace;
+  --text-page-title:30px;--text-section-title:22px;--text-lead:17px;--text-body:15px;--text-small:14px;--text-mono:13px;
+  --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;--space-6:40px;--space-7:64px;
+  --radius-control:4px;--width-content:1200px;
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --color-bg:#16110d;--color-raised:#1f1813;--color-line:#30271f;--color-field-border:#7a6c5c;
+  --color-text:#f2e9dc;--color-text-muted:#ab9d8b;--color-accent:#f0a25a;--color-on-accent:#16110d;
+  --color-ok:#a3c98f;--color-fail:#f08a72;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font-family:var(--font-sans);font-size:var(--text-body);line-height:1.55}
+code,kbd{font-family:var(--font-mono);font-size:var(--text-mono);overflow-wrap:anywhere}
+kbd{padding:1px 5px;border:1px solid var(--color-line);border-radius:var(--radius-control)}
+a{color:var(--color-accent);text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--color-accent);outline-offset:3px}
+input[type=checkbox],input[type=radio]{accent-color:var(--color-accent);width:16px;height:16px;margin:3px 0 0}
+
+/* Prototype controls: not part of the product. */
+.proto{background:#2a1f16;color:#f2e9dc;font:13px/1.4 var(--font-sans);padding:8px 16px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+.proto label{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.proto select{font:inherit;max-width:100%;background:#1f1813;color:#f2e9dc;border:1px solid #7a6c5c;border-radius:4px;padding:2px 4px}
+.proto [hidden]{display:none}
+
+main{max-width:calc(var(--width-content) + 2*var(--space-6));margin:0 auto;padding:var(--space-6) var(--space-6) var(--space-7)}
+h1{margin:0;font-size:var(--text-page-title);font-weight:600;line-height:1.2;letter-spacing:-.015em}
+h2{margin:0;font-size:var(--text-section-title);font-weight:600;line-height:1.25}
+h3{margin:0;font-size:var(--text-lead);font-weight:600;line-height:1.3}
+p{margin:0}
+.small{font-size:var(--text-small)}
+.muted{color:var(--color-text-muted)}
+.ok{color:var(--color-ok)}
+.fail{color:var(--color-fail)}
+.accent{color:var(--color-accent)}
+.unchanged{color:var(--color-text-muted);font-size:var(--text-small);font-style:italic}
+
+/* Buttons and fields, as the dashboard's components draw them. */
+.btn{display:inline-flex;align-items:center;padding:7px 12px;border-radius:var(--radius-control);border:1px solid var(--color-field-border);background:var(--color-bg);color:var(--color-text);font:inherit;font-size:var(--text-small);font-weight:600;white-space:nowrap;cursor:pointer}
+.btn.primary{background:var(--color-accent);border-color:var(--color-accent);color:var(--color-on-accent)}
+.btn.concealed{visibility:hidden}
+.link{border:0;background:none;padding:0;font:inherit;color:var(--color-accent);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.field{display:grid;align-content:start}
+.field label{font-weight:600;font-size:var(--text-small)}
+.hint{margin-top:2px;color:var(--color-text-muted);font-size:var(--text-small)}
+.error{margin-top:4px;color:var(--color-fail);font-size:var(--text-small)}
+.control{width:100%;margin-top:6px;padding:7px 9px;border:1px solid var(--color-field-border);border-radius:var(--radius-control);background:var(--color-raised);color:var(--color-text);font:inherit;font-size:var(--text-small)}
+.control.narrow{max-width:240px}
+.control[aria-invalid="true"]{border-color:var(--color-fail)}
+fieldset{border:0;margin:0;padding:0;min-width:0}
+legend{padding:0;font-weight:600;font-size:var(--text-small)}
+.choices{display:grid;gap:8px;margin-top:6px}
+.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;align-items:start;font-size:var(--text-small);cursor:pointer}
+.choice .note{grid-column:2;color:var(--color-text-muted)}
+.more{display:grid;gap:var(--space-3);margin:2px 0 var(--space-2);padding-left:24px}
+.how{margin:0;padding-left:20px;display:grid;gap:6px;font-size:var(--text-small)}
+
+/* Setup (S-00). */
+.frame{display:grid;max-width:760px}
+.frame>*+*{margin-top:var(--space-6)}
+.steps{margin:var(--space-3) 0 0;padding:0;list-style:none;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-5);color:var(--color-text-muted);font-size:var(--text-small)}
+.steps [aria-current]{color:var(--color-text);font-weight:600}
+.steps .number{margin-right:6px;font-weight:600}
+.intro{display:grid;gap:var(--space-2)}
+.block{padding-top:var(--space-5);border-top:1px solid var(--color-line);margin-top:var(--space-5) !important}
+.block>:not(:first-child){margin-top:var(--space-3)}
+.block>h3+.small{margin-top:var(--space-1)}
+.status{min-height:22px}
+.missing{padding:var(--space-3) var(--space-4);border-left:3px solid var(--color-fail);display:grid;gap:var(--space-2)}
+.missing ul{margin:0;padding-left:20px;display:grid;gap:var(--space-1)}
+.actions{display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:center}
+
+/* Settings (S-05). */
+.layout{display:grid;grid-template-columns:200px minmax(0,1fr);gap:28px;align-items:start;margin-top:16px}
+.subnav{display:flex;flex-direction:column;gap:2px}
+.subnav span{padding:6px 0;color:var(--color-text-muted);font-size:var(--text-small)}
+.subnav span[aria-current]{color:var(--color-text);font-weight:700}
+.rows{margin:var(--space-5) 0 0;padding:0;list-style:none}
+.item{padding:var(--space-3) var(--space-2);border-top:1px solid var(--color-line)}
+.item:last-child{border-bottom:1px solid var(--color-line)}
+.row{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr) auto;gap:6px 18px;align-items:start}
+.name{font-weight:600}
+.what{margin-top:2px;color:var(--color-text-muted);font-size:var(--text-small)}
+.summary{min-width:0;overflow-wrap:anywhere;font-size:var(--text-small)}
+.line+.line{margin-top:3px}
+.editor{margin-top:6px;padding-top:4px}
+.fields{display:grid;gap:var(--space-3);padding-top:6px}
+.applies{font-size:var(--text-small);color:var(--color-text-muted)}
+.actions.form{margin-top:14px}
+
+.note-proto{margin-top:var(--space-3);color:var(--color-text-muted);font-size:var(--text-small);font-style:italic}
+.update{padding:var(--space-3) var(--space-4);border-left:3px solid var(--color-accent);display:grid;gap:var(--space-2)}
+
+@media (max-width:760px){
+  .row,.layout{grid-template-columns:minmax(0,1fr)}
+  .subnav{flex-direction:row;flex-wrap:wrap;gap:4px 16px}
+}
+@media (max-width:759px){main{padding-left:var(--space-4);padding-right:var(--space-4)}}
+</style>
+</head>
+<body>
+<div class="proto" role="region" aria-label="Prototype controls, not part of the product">
+  <b>PROTOTYPE</b>
+  <label>Page
+    <select id="page-choice">
+      <option value="connect">Setup: Connect</option>
+      <option value="settings">Settings: Connections</option>
+    </select>
+  </label>
+  <label id="saved-control">Saved now
+    <select id="saved">
+      <option value="channel">A channel, two Slack owners</option>
+      <option value="channel-one">A channel, one Slack owner</option>
+      <option value="dm">A direct message</option>
+    </select>
+  </label>
+  <label>Slack's check
+    <select id="check">
+      <option value="pass">Passes</option>
+      <option value="not-updated">The app lacks the permissions for this choice</option>
+    </select>
+  </label>
+  <label>Theme
+    <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select>
+  </label>
+  <span id="proto-note"></span>
+</div>
+
+<main id="main"></main>
+
+<script>
+const $ = (id) => document.getElementById(id)
+const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;'})[c])
+
+/** Where in Slack the factory talks with the owner (AC-105). */
+const PLACES = {
+  channel: {label:'In a channel', note:'Others in the channel can read along.'},
+  dm: {label:'In a direct message with the app', note:'Only you and the app see it. The factory talks with one Slack member there.'},
+}
+const placeName = (place) => place === 'dm' ? 'the direct message' : 'the channel'
+
+const FIELDS = {
+  botToken: {label:'Bot token', hint:'Starts with <code>xoxb-</code>.', missing:'Enter the bot token.', secret:true},
+  appToken: {label:'App-level token', hint:'Starts with <code>xapp-</code>.', missing:'Enter the app-level token.', secret:true},
+  channel: {label:'Channel ID', hint:'Channel details, at the bottom (starts with C).', missing:'Enter the channel ID.', narrow:true},
+  owner: {label:'Your Slack member ID', missing:'Enter your Slack member ID.', narrow:true,
+    hint: (place) => place === 'dm'
+      ? 'Your profile → ⋯ → Copy member ID (starts with U). The factory talks with you in a direct message with the app.'
+      : 'Your profile → ⋯ → Copy member ID (starts with U). Only you can approve in Slack until you add others in Settings.'},
+}
+/** With a direct message there is no channel to ask for (AC-105). */
+const fieldsFor = (place) => place === 'dm' ? ['botToken','appToken','owner'] : ['botToken','appToken','channel','owner']
+
+function textField(prefix, name, place, value, error) {
+  const f = FIELDS[name]
+  const id = `${prefix}-${name}`
+  const hint = typeof f.hint === 'function' ? f.hint(place) : f.hint
+  return `<div class="field"><label for="${id}">${f.label}</label>
+    <span class="hint" id="${id}-hint">${hint}</span>
+    <input id="${id}" class="control${f.narrow ? ' narrow' : ''}" data-field="${name}" type="${f.secret ? 'password' : 'text'}" spellcheck="false"
+      value="${esc(value)}" aria-describedby="${id}-hint${error ? ` ${id}-error` : ''}"${error ? ' aria-invalid="true"' : ''}>
+    ${error ? `<span class="error" id="${id}-error">${error}</span>` : ''}</div>`
+}
+
+function placeChoice(prefix, place) {
+  return `<fieldset aria-describedby="${prefix}-place-hint">
+    <legend>Where in Slack the factory talks with you</legend>
+    <p class="hint" id="${prefix}-place-hint">The Slack app asks only for the permissions this choice needs.</p>
+    <div class="choices">
+      ${Object.entries(PLACES).map(([value, p]) => `<label class="choice"><input type="radio" name="${prefix}-place" data-place="${value}"${place === value ? ' checked' : ''}>
+        <span><b>${p.label}</b></span><span class="note">${p.note}</span></label>`).join('')}
+    </div></fieldset>`
+}
+
+/** The manifest copied is the one for the place chosen (AC-107). */
+const copyManifest = (place) => `<button type="button" class="link" data-copy="${place}">copy the manifest</button><span aria-live="polite" class="small" data-copied="${place}"></span>`
+
+function slackHow(place) {
+  return `<p class="small">Create the app once:</p>
+  <ol class="how">
+    <li><a href="#" onclick="return false">Create a Slack app</a> “From a manifest”, and paste this app's manifest for ${place === 'dm' ? 'a direct message' : 'a channel'}: ${copyManifest(place)}</li>
+    <li>Install it to your workspace, then copy the <b>Bot User OAuth Token</b> (OAuth &amp; Permissions).</li>
+    <li>Under Basic Information → App-Level Tokens, create one with <code>connections:write</code>.</li>
+    ${place === 'dm' ? '' : '<li>Invite the app to the channel the factory will use.</li>'}
+  </ol>`
+}
+
+/** Slack's check result (AC-060), by the place chosen. */
+function checkResult(place) {
+  if ($('check').value === 'not-updated') {
+    return place === 'dm'
+      ? `<p class="small"><span class="fail" aria-hidden="true">✗</span> The app cannot message you directly. Paste the manifest for a direct message into the app and reinstall it. <button type="button" class="link" data-again>Check again</button></p>`
+      : `<p class="small"><span class="fail" aria-hidden="true">✗</span> The app is not in channel C07FACTORY; invite it there. <button type="button" class="link" data-again>Check again</button></p>`
+  }
+  return place === 'dm'
+    ? `<p class="small"><span class="ok" aria-hidden="true">✓</span> Connected as <b>Oven Spring</b>. It talks with <b>Mia Lindqvist</b> in a direct message.</p>`
+    : `<p class="small"><span class="ok" aria-hidden="true">✓</span> Connected to <b>#factory</b> as <b>Oven Spring</b>. You are <b>Mia Lindqvist</b>.</p>`
+}
+
+/* ---------- Setup: Connect ---------- */
+
+const setup = {place:'channel', slack:{botToken:'', appToken:'', channel:'', owner:''}, attempted:false, saved:false}
+
+const setupComplete = () => fieldsFor(setup.place).every((n) => setup.slack[n].trim() !== '')
+const setupPasses = () => setupComplete() && $('check').value === 'pass'
+
+function connect() {
+  const err = (n) => setup.attempted && setup.slack[n].trim() === '' ? FIELDS[n].missing : ''
+  const missing = setup.attempted ? fieldsFor(setup.place).filter((n) => setup.slack[n].trim() === '').map((n) => `Slack: ${FIELDS[n].missing}`) : []
+  if (setup.attempted && setupComplete() && !setupPasses()) missing.push('Slack: the check did not pass.')
+  return `<div class="frame">
+    <div><h1>Set up Oven Spring for acme/shop</h1>
+      <ol class="steps" aria-label="Setup steps"><li aria-current="step"><span class="number">1</span>Connect</li><li><span class="number">2</span>Run the product</li><li><span class="number">3</span>Set the goal</li></ol></div>
+    ${setup.saved ? `<p class="lead">Saved. Setup goes on to Run the product. <button type="button" class="link" id="setup-again">Show Connect again</button></p>` : `
+    <div class="intro"><h2>Connect</h2>
+      <p>Each connection is checked once its values are in, and nothing is saved until all pass. Only <code>.ovenspring/config.toml</code> goes into the repository. Tokens stay outside it.</p></div>
+    <p class="unchanged">Unchanged by this issue: GitHub, Issues, Agents, and the choice of Slack, your coding agent session, or both. Shown here with Slack chosen.</p>
+    <section class="block" id="setup-slack"><h3>How you talk with the factory: Slack</h3>
+      <div class="more" style="padding-left:0">
+        ${placeChoice('setup', setup.place)}
+        ${slackHow(setup.place)}
+        ${fieldsFor(setup.place).map((n) => textField('setup', n, setup.place, setup.slack[n], err(n))).join('')}
+        <div class="status" aria-live="polite">${setupComplete() ? checkResult(setup.place) : ''}</div>
+      </div></section>
+    ${missing.length > 0 ? `<div class="missing" id="missing" tabindex="-1" role="alert"><h3>Before you continue</h3>
+      <ul>${missing.map((m) => `<li><a href="#setup-slack" data-focus="setup-slack">${esc(m)}</a></li>`).join('')}</ul></div>` : ''}
+    <div class="actions"><button type="button" class="btn primary" id="continue">Continue</button></div>`}
+  </div>`
+}
+
+/* ---------- Settings: Connections ---------- */
+
+const OWNERS = ['U04ABCD1234', 'U05EFGH5678']
+const settings = {place:'channel', channel:'C07FACTORY', owners:[...OWNERS], open:null, draft:null, attempted:false, refused:''}
+
+function savedFromControl() {
+  const v = $('saved').value
+  settings.place = v === 'dm' ? 'dm' : 'channel'
+  settings.channel = v === 'dm' ? '' : 'C07FACTORY'
+  settings.owners = v === 'channel' ? [...OWNERS] : [OWNERS[0]]
+  settings.open = null
+}
+
+function settingRow(id, name, what, summary, editor) {
+  const open = settings.open === id
+  return `<li class="item"><div class="row">
+    <div><div class="name">${name}</div><div class="what">${what}</div></div>
+    <div class="summary">${summary}</div>
+    <div><button type="button" class="btn${open ? ' concealed' : ''}" data-open="${id}" aria-label="Change ${name}">Change</button></div></div>
+    ${open ? editor() : ''}</li>`
+}
+
+function slackSummary() {
+  const where = settings.place === 'dm'
+    ? `Direct message with <code>${settings.owners[0]}</code>`
+    : `Channel <code>${settings.channel}</code>`
+  return `<div class="line">${where}</div><div class="line">Bot token and app-level token set</div><div class="line">Connected when last saved</div>`
+}
+
+/** Who the factory talks with in the direct message: exactly one Slack owner (AC-106). */
+function dmPerson(d) {
+  if (settings.owners.length === 1) {
+    return `<p class="small">The factory talks with <code>${settings.owners[0]}</code> there, the one member in Who the factory answers.</p>`
+  }
+  return `<fieldset aria-describedby="person-hint${settings.attempted && !d.person ? ' person-error' : ''}">
+    <legend>Who the factory talks with</legend>
+    <p class="hint" id="person-hint">A direct message is with one person. Only this member is answered in Slack and can approve there; the others are removed from Who the factory answers.</p>
+    <div class="choices">${settings.owners.map((o) => `<label class="choice"><input type="radio" name="person" data-person="${o}"${d.person === o ? ' checked' : ''}><span><code>${o}</code></span></label>`).join('')}</div>
+    ${settings.attempted && !d.person ? '<p class="error" id="person-error">Choose who the factory talks with.</p>' : ''}
+  </fieldset>`
+}
+
+function slackEditor() {
+  const d = settings.draft
+  const moving = d.place !== settings.place
+  const err = settings.attempted && d.place === 'channel' && d.channel.trim() === '' ? FIELDS.channel.missing : ''
+  const channelField = `<div class="field"><label for="settings-channel">Channel ID</label>
+    <span class="hint" id="settings-channel-hint">At the bottom of the channel's details (starts with C). Invite the app to the channel first.</span>
+    <input id="settings-channel" class="control narrow" data-draft="channel" value="${esc(d.channel)}" aria-describedby="settings-channel-hint${err ? ' settings-channel-error' : ''}"${err ? ' aria-invalid="true"' : ''}>
+    ${err ? `<span class="error" id="settings-channel-error">${err}</span>` : ''}</div>`
+  // Moving between a channel and a direct message changes the permissions the app needs (AC-107).
+  const update = moving ? `<div class="update"><p class="small"><b>Update the Slack app first.</b> It needs the permissions for ${d.place === 'dm' ? 'a direct message' : 'a channel'}:</p>
+    <ol class="how"><li>Copy this app's manifest for ${d.place === 'dm' ? 'a direct message' : 'a channel'}: ${copyManifest(d.place)}</li>
+      <li>In your Slack app's settings, open App Manifest, paste it over the old one and save.</li>
+      <li>Reinstall the app to your workspace when Slack asks. The tokens stay the same.</li></ol></div>` : ''
+  return `<div class="editor" role="form" aria-label="Slack"><div class="fields">
+    ${placeChoice('settings', d.place)}
+    ${update}
+    ${d.place === 'dm' ? dmPerson(d) : channelField}
+    <p class="unchanged">Bot token and App-level token: unchanged by this issue.</p>
+    <div class="status" aria-live="polite">${settings.refused}</div>
+    </div>
+    <div class="actions form"><button type="button" class="btn primary" id="save-slack">Check and save</button>
+      <button type="button" class="btn" id="cancel">Cancel</button>
+      <span class="applies">Checked before saving. Applies at once.${moving ? ` What waits for you moves to ${placeName(d.place)}, and nothing more is posted in ${placeName(settings.place)}.` : ''}</span></div></div>`
+}
+
+function ownersSummary() {
+  return settings.place === 'dm'
+    ? `<div class="line">In Slack: <code>${settings.owners[0]}</code>, in a direct message</div>`
+    : `<div class="line">In Slack: ${settings.owners.map((o) => `<code>${o}</code>`).join(', ')}</div>`
+}
+
+function ownersEditor() {
+  const d = settings.draft
+  if (settings.place === 'dm') {
+    const err = settings.attempted && d.member.trim() === '' ? 'Enter a Slack member ID.' : ''
+    return `<div class="editor" role="form" aria-label="Who the factory answers"><div class="fields">
+      <div class="field"><label for="owner-one">Slack member ID</label>
+      <span class="hint" id="owner-one-hint">The one person the factory talks with in the direct message (starts with U). To let several people answer, choose a channel in the Slack row.</span>
+      <input id="owner-one" class="control narrow" data-draft="member" value="${esc(d.member)}" aria-describedby="owner-one-hint${err ? ' owner-one-error' : ''}"${err ? ' aria-invalid="true"' : ''}>
+      ${err ? `<span class="error" id="owner-one-error">${err}</span>` : ''}</div></div>
+      <div class="actions form"><button type="button" class="btn primary" id="save-owners">Save</button>
+      <button type="button" class="btn" id="cancel">Cancel</button><span class="applies">Applies at once.</span></div></div>`
+  }
+  return `<div class="editor" role="form" aria-label="Who the factory answers"><div class="fields">
+    <p class="unchanged">With a channel chosen, this editor is unchanged by this issue: Slack member IDs, one per line.</p></div>
+    <div class="actions form"><button type="button" class="btn" id="cancel">Close</button></div></div>`
+}
+
+function connections() {
+  return `<h1>Settings</h1>
+  <div class="layout">
+    <nav class="subnav" aria-label="Settings sections">${['Connections','Agents','Merging','Safety and limits','Running the product'].map((s, i) => `<span${i === 0 ? ' aria-current="page"' : ''}>${s}</span>`).join('')}</nav>
+    <section aria-labelledby="section-title"><h2 id="section-title">Connections</h2>
+    <p class="unchanged" style="margin-top:var(--space-3)">Unchanged by this issue: GitHub, Issue tracker, How you talk with the factory (Slack chosen here), Error notices.</p>
+    <ul class="rows">
+      ${settingRow('slack', 'Slack', 'Where decisions reach you in Slack, and where you talk with the lead.', slackSummary(), slackEditor)}
+      ${settingRow('owners', 'Who the factory answers', settings.place === 'dm' ? 'The one Slack member who can approve, answer and pause in Slack.' : 'Only these Slack members can approve, answer and pause in Slack.', ownersSummary(), ownersEditor)}
+    </ul>
+    </section>
+  </div>`
+}
+
+function saveSlack() {
+  const d = settings.draft
+  settings.attempted = true
+  settings.refused = ''
+  const several = d.place === 'dm' && settings.owners.length > 1
+  if ((d.place === 'channel' && d.channel.trim() === '') || (several && !d.person)) {
+    render()
+    document.querySelector('[aria-invalid="true"], [data-person]')?.focus()
+    return
+  }
+  if ($('check').value !== 'pass') {
+    settings.refused = checkResult(d.place)
+    render()
+    return
+  }
+  settings.place = d.place
+  if (d.place === 'channel') settings.channel = d.channel.trim()
+  if (several) settings.owners = [d.person]
+  closeForm('slack')
+}
+
+function saveOwners() {
+  const d = settings.draft
+  settings.attempted = true
+  if (d.member.trim() === '') { render(); $('owner-one').focus(); return }
+  settings.owners = [d.member.trim()]
+  closeForm('owners')
+}
+
+function closeForm(id) {
+  settings.open = null
+  settings.draft = null
+  settings.attempted = false
+  settings.refused = ''
+  render()
+  document.querySelector(`[data-open="${id}"]`)?.focus()
+}
+
+/* ---------- Page ---------- */
+
+function render() {
+  const page = $('page-choice').value
+  $('saved-control').hidden = page === 'connect'
+  $('proto-note').textContent = page === 'connect'
+    ? 'Choose a direct message: the channel field and the invite step go away, and the manifest copied is the one for a direct message.'
+    : 'Change Slack and move between a channel and a direct message, with two owners saved and with one.'
+  $('main').innerHTML = page === 'connect' ? connect() : connections()
+}
+
+$('main').addEventListener('change', (event) => {
+  const t = event.target
+  if (t.dataset.place !== undefined) {
+    if ($('page-choice').value === 'connect') setup.place = t.dataset.place
+    else { settings.draft.place = t.dataset.place; settings.refused = '' }
+    render()
+    document.querySelector(`[data-place="${t.dataset.place}"]`).focus()
+  } else if (t.dataset.person !== undefined) {
+    settings.draft.person = t.dataset.person
+  }
+})
+$('main').addEventListener('input', (event) => {
+  const t = event.target
+  if (t.dataset.field !== undefined) setup.slack[t.dataset.field] = t.value
+  else if (t.dataset.draft !== undefined) settings.draft[t.dataset.draft] = t.value
+})
+$('main').addEventListener('focusout', (event) => {
+  // Setup checks Slack on leaving a field once its values are complete.
+  if (event.target.dataset.field === undefined) return
+  const status = document.querySelector('.status')
+  if (status !== null) status.innerHTML = setupComplete() ? checkResult(setup.place) : ''
+})
+$('main').addEventListener('click', (event) => {
+  const t = event.target.closest('button, a[data-focus]')
+  if (t === null) return
+  if (t.dataset.focus) {
+    event.preventDefault()
+    const block = $(t.dataset.focus)
+    ;(Array.from(block.querySelectorAll('input')).find((i) => i.type !== 'radio' && i.value === '') ?? block.querySelector('input')).focus()
+  } else if (t.dataset.copy) {
+    document.querySelector(`[data-copied="${t.dataset.copy}"]`).textContent = ' Copied.'
+  } else if (t.dataset.again !== undefined) {
+    render()
+  } else if (t.id === 'continue') {
+    setup.attempted = true
+    if (setupPasses()) setup.saved = true
+    render()
+    $('missing')?.focus()
+  } else if (t.id === 'setup-again') {
+    setup.saved = false
+    render()
+  } else if (t.dataset.open) {
+    settings.open = t.dataset.open
+    settings.attempted = false
+    settings.refused = ''
+    settings.draft = {place:settings.place, channel:settings.channel, person:null, member:settings.owners[0]}
+    render()
+    document.querySelector('.editor input')?.focus()
+  } else if (t.id === 'save-slack') saveSlack()
+  else if (t.id === 'save-owners') saveOwners()
+  else if (t.id === 'cancel') closeForm(settings.open)
+})
+
+$('page-choice').addEventListener('change', render)
+$('saved').addEventListener('change', () => { savedFromControl(); render() })
+$('check').addEventListener('change', () => { settings.refused = ''; render() })
+$('theme').addEventListener('change', (event) => { document.documentElement.dataset.theme = event.target.value })
+if (matchMedia('(prefers-color-scheme: dark)').matches) {
+  $('theme').value = 'dark'
+  document.documentElement.dataset.theme = 'dark'
+}
+render()
+</script>
+</body>
+</html>

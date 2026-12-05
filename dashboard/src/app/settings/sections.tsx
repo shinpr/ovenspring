@@ -14,6 +14,9 @@ import type {
   SettingsSection,
   Skills,
   SlackConfig,
+  SlackManifests,
+  SlackPlace,
+  SlackSection,
   Way,
   WaysSection,
 } from '../../api/types.gen.ts'
@@ -34,13 +37,15 @@ import { SUB_ISSUE_DEPTH_HINT } from '../../lib/vocabulary.ts'
 import { sessionChosen, WAYS } from '../../lib/ways.ts'
 import {
   type CheckSetup,
+  moving,
   NO_SLACK,
-  ResultLine,
-  SLACK_NEEDED,
   type SlackField,
   SlackPart,
+  SlackPlaceChoice,
+  SlackUpdate,
   type SlackValues,
   slackCheck,
+  slackNeeded,
   slackOf,
   useChecks,
 } from '../setup/SlackPart.tsx'
@@ -56,8 +61,8 @@ export type Save = <S extends SettingsSection>(
 
 /** What adding Slack with no saved connection asks for, as Setup's Connect does. */
 export interface SlackApp {
-  /** The Slack app manifest, as the owner pastes it. */
-  manifest: string
+  /** The Slack app manifests, one per place, as the owner pastes them. */
+  manifests: SlackManifests
   check: CheckSetup
 }
 
@@ -287,44 +292,180 @@ function chosenSlack(config: Config): SlackConfig | undefined {
   return config.owner.ways.includes('slack') ? (config.slack ?? undefined) : undefined
 }
 
-interface SlackFieldsProps {
-  settings: Settings
+const ENTER_CHANNEL = 'Enter the channel ID.'
+const ENTER_MEMBER = 'Enter a Slack member ID.'
+
+/** A saved connection's place, member and tokens as Slack's part of a form edits them. */
+interface SlackDraft {
+  place: SlackPlace
   channel: string
-  onChannel: (value: string) => void
+  /** The one member, with a direct message. */
+  member: string
   bot: string
-  onBot: (value: string) => void
   app: string
-  onApp: (value: string) => void
-  reasons: Reasons
 }
 
-/** Slack's channel and tokens, as the Slack row edits them; a saved token is replaced on request. */
+/** The saved connection as a draft: the member only when exactly one is saved. */
+function slackDraft(slack: SlackConfig): SlackDraft {
+  return {
+    place: slack.place,
+    channel: slack.channel ?? '',
+    member: slack.owners.length === 1 ? (slack.owners[0] ?? '') : '',
+    bot: '',
+    app: '',
+  }
+}
+
+/**
+ * The `slack` section a draft saves, with `owners` for a channel, or why it cannot be sent. The
+ * saved channel goes back unchanged while a direct message is drafted, for a later switch back.
+ */
+function slackSection(
+  saved: SlackConfig,
+  draft: SlackDraft,
+  owners: string[],
+  memberField: string
+): { body: SlackSection } | { refused: Reasons } {
+  const direct = draft.place === 'direct-message'
+  if (direct && draft.member.trim() === '') {
+    return { refused: { [memberField]: ENTER_MEMBER } }
+  }
+  if (!direct && draft.channel.trim() === '') {
+    return { refused: { 'slack.channel': ENTER_CHANNEL } }
+  }
+  return {
+    body: {
+      place: draft.place,
+      channel: direct ? (saved.channel ?? null) : draft.channel.trim(),
+      owners: direct ? [draft.member.trim()] : owners,
+      botToken: draft.bot === '' ? null : draft.bot,
+      appToken: draft.app === '' ? null : draft.app,
+    },
+  }
+}
+
+/** The one Slack member the factory talks with in a direct message. */
+function OneMemberField({
+  value,
+  onChange,
+  hint,
+  error,
+}: {
+  value: string
+  onChange: (value: string) => void
+  hint: ReactNode
+  error: string | undefined
+}) {
+  return (
+    <Field label="Slack member ID" hint={hint} error={error}>
+      {(control) => (
+        <input
+          {...control}
+          className={monoControlClass}
+          spellCheck={false}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+    </Field>
+  )
+}
+
+/** Who the factory talks with in the direct message, taken with the tokens being saved. */
+function DmPerson({
+  owners,
+  value,
+  onChange,
+  error,
+}: {
+  /** The members Who the factory answers holds now. */
+  owners: readonly string[]
+  value: string
+  onChange: (value: string) => void
+  error: string | undefined
+}) {
+  return (
+    <OneMemberField
+      value={value}
+      onChange={onChange}
+      error={error}
+      hint={
+        <>
+          The one person the factory talks with in the direct message (starts with U). Only this
+          member is answered in Slack and can approve there.
+          {owners.length > 1 && (
+            <>
+              {' '}
+              Who the factory answers now holds{' '}
+              {owners.map((o, i) => (
+                <Fragment key={o}>
+                  {i > 0 && ', '}
+                  <code>{o}</code>
+                </Fragment>
+              ))}
+              ; saving keeps only this one.
+            </>
+          )}
+        </>
+      }
+    />
+  )
+}
+
+interface SlackFieldsProps {
+  settings: Settings
+  /** The connection as saved. */
+  saved: SlackConfig
+  manifests: SlackManifests
+  draft: SlackDraft
+  change: (change: Partial<SlackDraft>) => void
+  reasons: Reasons
+  /** Where the members are edited with a channel, when this form edits them. */
+  members?: ReactNode
+}
+
+/**
+ * Slack's place, then what moving to another place asks for, the channel or the one member, and
+ * the tokens; a saved token is replaced on request, and the bot token is asked for while the app is
+ * updated for another place.
+ */
 function SlackFields({
   settings,
-  channel,
-  onChannel,
-  bot,
-  onBot,
-  app,
-  onApp,
+  saved,
+  manifests,
+  draft,
+  change,
   reasons,
+  members,
 }: SlackFieldsProps) {
+  const moves = draft.place !== saved.place
   return (
     <>
-      <Field
-        label="Channel ID"
-        hint="At the bottom of the channel's details (starts with C). Invite the app to the channel first."
-        error={reasons['slack.channel']}
-      >
-        {(control) => (
-          <input
-            {...control}
-            className={controlClass}
-            value={channel}
-            onChange={(e) => onChannel(e.target.value)}
-          />
-        )}
-      </Field>
+      <SlackPlaceChoice place={draft.place} onChange={(place) => change({ place })} />
+      {moves && <SlackUpdate manifests={manifests} place={draft.place} />}
+      {draft.place === 'channel' ? (
+        <Field
+          label="Channel ID"
+          hint="At the bottom of the channel's details (starts with C). Invite the app to the channel first."
+          error={reasons['slack.channel']}
+        >
+          {(control) => (
+            <input
+              {...control}
+              className={controlClass}
+              value={draft.channel}
+              onChange={(e) => change({ channel: e.target.value })}
+            />
+          )}
+        </Field>
+      ) : (
+        <DmPerson
+          owners={saved.owners}
+          value={draft.member}
+          onChange={(member) => change({ member })}
+          error={reasons['slack.owners']}
+        />
+      )}
       <SecretSetting
         label="Bot token"
         help={
@@ -333,9 +474,10 @@ function SlackFields({
           </>
         }
         saved={savedEnding(settings, 'slack-bot-token')}
-        value={bot}
-        onChange={onBot}
+        value={draft.bot}
+        onChange={(bot) => change({ bot })}
         error={reasons['bot_token']}
+        asked={moves}
       />
       <SecretSetting
         label="App-level token"
@@ -346,10 +488,11 @@ function SlackFields({
           </>
         }
         saved={savedEnding(settings, 'slack-app-token')}
-        value={app}
-        onChange={onApp}
+        value={draft.app}
+        onChange={(app) => change({ app })}
         error={reasons['app_token']}
       />
+      {draft.place === 'channel' && members}
     </>
   )
 }
@@ -385,20 +528,33 @@ function MembersField({
 
 const lines = (text: string): string[] => text.split('\n').filter((l) => l.trim() !== '')
 
-function SlackRow({ settings, save, slack }: SectionProps & { slack: SlackConfig }) {
-  const [channel, setChannel] = useState(slack.channel)
-  const [bot, setBot] = useState('')
-  const [app, setApp] = useState('')
+/** The fields of Slack's part a refusal is shown under, by the place drafted. */
+function slackFieldKeys(place: SlackPlace): string[] {
+  return place === 'channel'
+    ? ['slack.channel', 'bot_token', 'app_token']
+    : ['slack.owners', 'bot_token', 'app_token']
+}
+
+function SlackRow({ settings, save, slack, slackApp }: SectionProps & { slack: SlackConfig }) {
+  const [draft, setDraft] = useState(() => slackDraft(slack))
   return (
     <SettingRow
       name="Slack"
       checks
-      applies="Checked before saving."
+      applies={`Checked before saving. Applies at once.${moving(slack.place, draft.place)}`}
       what="Where decisions reach you in Slack, and where you talk with the lead."
       summary={
         <>
           <div className={styles['line']}>
-            Channel <code>{slack.channel}</code>
+            {slack.place === 'channel' ? (
+              <>
+                Channel <code>{slack.channel}</code>
+              </>
+            ) : (
+              <>
+                Direct message with <code>{slack.owners[0]}</code>
+              </>
+            )}
           </div>
           <div className={styles['line']}>
             {savedEnding(settings, 'slack-bot-token') !== undefined &&
@@ -409,30 +565,20 @@ function SlackRow({ settings, save, slack }: SectionProps & { slack: SlackConfig
           <Connected />
         </>
       }
-      onOpen={() => {
-        setChannel(slack.channel)
-        setBot('')
-        setApp('')
+      onOpen={() => setDraft(slackDraft(slack))}
+      onSave={async () => {
+        const sent = slackSection(slack, draft, slack.owners, 'slack.owners')
+        return 'body' in sent ? save('slack', sent.body) : sent.refused
       }}
-      onSave={() =>
-        save('slack', {
-          channel,
-          owners: slack.owners,
-          botToken: bot === '' ? null : bot,
-          appToken: app === '' ? null : app,
-        })
-      }
-      fields={['slack.channel']}
+      fields={slackFieldKeys(draft.place)}
     >
       {(reasons) => (
         <SlackFields
           settings={settings}
-          channel={channel}
-          onChannel={setChannel}
-          bot={bot}
-          onBot={setBot}
-          app={app}
-          onApp={setApp}
+          saved={slack}
+          manifests={slackApp.manifests}
+          draft={draft}
+          change={(change) => setDraft((d) => ({ ...d, ...change }))}
           reasons={reasons}
         />
       )}
@@ -444,9 +590,16 @@ function SlackRow({ settings, save, slack }: SectionProps & { slack: SlackConfig
 const SESSION_ANSWERS =
   "In your coding agent session: whoever answers through Oven Spring's MCP server in this repository. It cannot tell who that is, so an approval there is recorded as given through MCP."
 
+/** Who the factory answers in Slack, by the place. */
+const OWNERS_WHAT: Record<SlackPlace, string> = {
+  channel: 'Only these Slack members can approve, answer and pause in Slack.',
+  'direct-message': 'The one Slack member who can approve, answer and pause in Slack.',
+}
+
 function OwnersRow({ settings, save, slack }: SectionProps & { slack: SlackConfig | undefined }) {
   const [text, setText] = useState('')
   const session = sessionChosen(settings.config.owner.ways)
+  const direct = slack?.place === 'direct-message'
   const summary = (
     <>
       {slack !== undefined && (
@@ -458,6 +611,7 @@ function OwnersRow({ settings, save, slack }: SectionProps & { slack: SlackConfi
               <code>{o}</code>
             </Fragment>
           ))}
+          {direct && ', in a direct message'}
         </div>
       )}
       {session && <div className={styles['line']}>{SESSION_ANSWERS}</div>}
@@ -474,20 +628,35 @@ function OwnersRow({ settings, save, slack }: SectionProps & { slack: SlackConfi
     <SettingRow
       name="Who the factory answers"
       applies="Applies at once."
-      what="Only these Slack members can approve, answer and pause in Slack."
+      what={OWNERS_WHAT[slack.place]}
       summary={summary}
       onOpen={() => setText(slack.owners.join('\n'))}
-      onSave={() =>
-        save('slack', {
-          channel: slack.channel,
-          owners: lines(text),
+      onSave={async () => {
+        if (direct && text.trim() === '') {
+          return { 'slack.owners': ENTER_MEMBER }
+        }
+        return save('slack', {
+          place: slack.place,
+          channel: slack.channel ?? null,
+          owners: direct ? [text.trim()] : lines(text),
           botToken: null,
           appToken: null,
         })
-      }
+      }}
       fields={['slack.owners']}
     >
-      {(reasons) => <MembersField text={text} onChange={setText} error={reasons['slack.owners']} />}
+      {(reasons) =>
+        direct ? (
+          <OneMemberField
+            value={text}
+            onChange={setText}
+            error={reasons['slack.owners']}
+            hint="The one person the factory talks with in the direct message (starts with U). To let several people answer, choose a channel in the Slack row."
+          />
+        ) : (
+          <MembersField text={text} onChange={setText} error={reasons['slack.owners']} />
+        )
+      }
     </SettingRow>
   )
 }
@@ -567,12 +736,11 @@ const WAYS_FIELD: Record<SlackField, string> = {
 /** The ways being chosen, and Slack's details when they add it. */
 interface WaysDraft {
   ways: Way[]
-  /** Slack's four values, when it is added with no saved connection. */
+  /** Slack's place and values, when it is added with no saved connection. */
   entered: SlackValues
-  /** The saved connection's channel, tokens and members, when it is added back. */
-  channel: string
-  bot: string
-  app: string
+  /** The saved connection's place, channel, member and tokens, when it is added back. */
+  kept: SlackDraft | undefined
+  /** The saved members, edited with a channel. */
   members: string
 }
 
@@ -580,9 +748,8 @@ function waysDraft(config: Config): WaysDraft {
   return {
     ways: [...config.owner.ways],
     entered: NO_SLACK,
-    channel: config.slack?.channel ?? '',
-    bot: '',
-    app: '',
+    kept:
+      config.slack === undefined || config.slack === null ? undefined : slackDraft(config.slack),
     members: config.slack?.owners.join('\n') ?? '',
   }
 }
@@ -591,13 +758,18 @@ function waysDraft(config: Config): WaysDraft {
  * What adding Slack asks for: nothing while Slack stays as saved. Slack chosen in a file with no
  * Slack details is added as one with no saved connection, so its details are entered here.
  */
-type Adding = 'no' | 'kept' | 'new'
+type Adding =
+  | { kind: 'no' }
+  | { kind: 'kept'; saved: SlackConfig; draft: SlackDraft }
+  | { kind: 'new' }
 
 function addingOf(config: Config, draft: WaysDraft): Adding {
   if (!draft.ways.includes('slack') || chosenSlack(config) !== undefined) {
-    return 'no'
+    return { kind: 'no' }
   }
-  return config.slack === undefined || config.slack === null ? 'new' : 'kept'
+  return config.slack === undefined || config.slack === null || draft.kept === undefined
+    ? { kind: 'new' }
+    : { kind: 'kept', saved: config.slack, draft: draft.kept }
 }
 
 /** The `ways` section the draft saves, or why it cannot be sent. */
@@ -605,23 +777,16 @@ function waysBody(config: Config, draft: WaysDraft): { body: WaysSection } | { r
   if (draft.ways.length === 0) {
     return { refused: { 'owner.ways': NONE_CHOSEN } }
   }
-  switch (addingOf(config, draft)) {
+  const adding = addingOf(config, draft)
+  switch (adding.kind) {
     case 'no':
       return { body: { ways: draft.ways, slack: null } }
-    case 'kept':
-      return {
-        body: {
-          ways: draft.ways,
-          slack: {
-            channel: draft.channel.trim(),
-            owners: lines(draft.members),
-            botToken: draft.bot === '' ? null : draft.bot,
-            appToken: draft.app === '' ? null : draft.app,
-          },
-        },
-      }
+    case 'kept': {
+      const sent = slackSection(adding.saved, adding.draft, lines(draft.members), 'slack.owners')
+      return 'body' in sent ? { body: { ways: draft.ways, slack: sent.body } } : sent
+    }
     case 'new': {
-      const empty = SLACK_NEEDED.filter(([f]) => draft.entered[f].trim() === '')
+      const empty = slackNeeded(draft.entered.place).filter(([f]) => draft.entered[f].trim() === '')
       if (empty.length > 0) {
         return { refused: Object.fromEntries(empty.map(([f, why]) => [WAYS_FIELD[f], why])) }
       }
@@ -630,6 +795,7 @@ function waysBody(config: Config, draft: WaysDraft): { body: WaysSection } | { r
         body: {
           ways: draft.ways,
           slack: {
+            place: slack.place,
             channel: slack.channel,
             owners: [slack.owner],
             botToken: slack.botToken,
@@ -654,11 +820,11 @@ interface WaysEditorProps {
 function WaysEditor({ settings, version, slackApp, draft, change, reasons }: WaysEditorProps) {
   const adding = addingOf(settings.config, draft)
   const checks = useChecks(
-    { slack: adding === 'new' ? slackCheck(draft.entered) : null },
+    { slack: adding.kind === 'new' ? slackCheck(draft.entered) : null },
     slackApp.check
   )
   let slack: ReactNode = null
-  if (adding === 'kept') {
+  if (adding.kind === 'kept') {
     slack = (
       <>
         <p className={styles['kept']}>
@@ -667,41 +833,37 @@ function WaysEditor({ settings, version, slackApp, draft, change, reasons }: Way
         </p>
         <SlackFields
           settings={settings}
-          channel={draft.channel}
-          onChannel={(channel) => change({ channel })}
-          bot={draft.bot}
-          onBot={(bot) => change({ bot })}
-          app={draft.app}
-          onApp={(app) => change({ app })}
+          saved={adding.saved}
+          manifests={slackApp.manifests}
+          draft={adding.draft}
+          change={(kept) => change({ kept: { ...adding.draft, ...kept } })}
           reasons={reasons}
-        />
-        <MembersField
-          text={draft.members}
-          onChange={(members) => change({ members })}
-          error={reasons['slack.owners']}
+          members={
+            <MembersField
+              text={draft.members}
+              onChange={(members) => change({ members })}
+              error={reasons['slack.owners']}
+            />
+          }
         />
       </>
     )
-  } else if (adding === 'new') {
+  } else if (adding.kind === 'new') {
     slack = (
       <SlackPart
-        manifest={slackApp.manifest}
+        manifests={slackApp.manifests}
         values={draft.entered}
-        onChange={(name, value) => change({ entered: { ...draft.entered, [name]: value } })}
+        onChange={(entered) => change({ entered })}
         errors={Object.fromEntries(
-          SLACK_NEEDED.flatMap(([f]) => {
+          slackNeeded(draft.entered.place).flatMap(([f]) => {
             const why = reasons[WAYS_FIELD[f]]
             return why === undefined ? [] : [[f, why]]
           })
         )}
         onLeave={() => checks.settle('slack')}
-        result={
-          <ResultLine
-            result={checks.current('slack')}
-            refused={undefined}
-            onAgain={() => checks.again('slack')}
-          />
-        }
+        result={checks.current('slack')}
+        refused={undefined}
+        onAgain={() => checks.again('slack')}
       />
     )
   }
@@ -719,7 +881,9 @@ function WaysEditor({ settings, version, slackApp, draft, change, reasons }: Way
 function WaysRow({ settings, save, version, slackApp }: SectionProps) {
   const saved = settings.config.owner.ways
   const [draft, setDraft] = useState(() => waysDraft(settings.config))
-  const checks = addingOf(settings.config, draft) !== 'no'
+  const adding = addingOf(settings.config, draft)
+  const checks = adding.kind !== 'no'
+  const note = checks ? 'Checked before saving. Applies at once.' : 'Applies at once.'
   return (
     <SettingRow
       name="How you talk with the factory"
@@ -739,7 +903,9 @@ function WaysRow({ settings, save, version, slackApp }: SectionProps) {
         </>
       }
       checks={checks}
-      applies={checks ? 'Checked before saving. Applies at once.' : 'Applies at once.'}
+      applies={
+        adding.kind === 'kept' ? `${note}${moving(adding.saved.place, adding.draft.place)}` : note
+      }
       onOpen={() => setDraft(waysDraft(settings.config))}
       onSave={async () => {
         const sent = waysBody(settings.config, draft)

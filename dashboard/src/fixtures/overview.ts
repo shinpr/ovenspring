@@ -97,6 +97,7 @@ export const working: Overview = {
   toldWaiting: null,
   agreements: null,
   ways: ['slack'],
+  slackPlace: 'channel',
 }
 
 /** The lead has a problem with one issue; the rest goes on. */

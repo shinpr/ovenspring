@@ -186,14 +186,24 @@ async fn post_cancel(
 }
 
 /// One run of an issue (`?sprint=`; the working record, else the latest run, when none is named).
-/// A sprint that is not a known sprint id holds no run of it.
+/// A sprint that is not a known sprint id holds no run of it. Its decision reads as delivered only
+/// in the Slack place the settings file names, as the overview reads it.
 async fn get_issue(
     State(shared): State<Arc<Shared>>,
     Path(key): Path<String>,
     Query(run): Query<RunQuery>,
 ) -> Response {
     tokio::task::spawn_blocking(move || {
-        match history::issue_detail(&shared.context.store, &key, run.sprint.as_deref()) {
+        let saved = Config::read(&shared.context.repo)
+            .ok()
+            .as_ref()
+            .and_then(ovenspring_daemon::slack_place);
+        match history::issue_detail(
+            &shared.context.store,
+            &key,
+            run.sprint.as_deref(),
+            saved.as_ref(),
+        ) {
             Ok(Some(detail)) => Json(detail).into_response(),
             Ok(None) => refuse_request(StatusCode::NOT_FOUND, "No such issue."),
             Err(e) => internal(&e),
@@ -455,7 +465,7 @@ mod tests {
         }
 
         fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal> {
-            if slack.channel == "C9999999999" {
+            if slack.channel.as_deref() == Some("C9999999999") {
                 self.slack_entered.send(()).unwrap();
                 self.release_slack.lock().unwrap().recv().unwrap();
             }
@@ -555,7 +565,7 @@ mod tests {
         assert_eq!(b.join().unwrap(), 200);
         let config = Config::read(&repo).unwrap();
         assert_eq!(
-            config.chosen_slack().map(|s| s.channel.as_str()),
+            config.chosen_slack().and_then(|s| s.channel.as_deref()),
             Some("C9999999999")
         );
         assert_eq!(

@@ -9,7 +9,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use ovenspring_core::config::{Cli, TrackerKind};
-use ovenspring_integrations::channel::{MessageRef, Notice, NoticeKind};
+use ovenspring_integrations::channel::{MessageRef, Notice, NoticeKind, Place};
 use ovenspring_integrations::http::{HttpError, Unanswered};
 use ovenspring_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -634,11 +634,11 @@ impl Daemon {
     /// notices after it are still attempted. A clear goes in the thread of its start's message, as
     /// `ERROR_STARTS` keeps it, and that message then shows the error ended.
     pub(crate) fn deliver_error_notices(&mut self) -> Result<(), DaemonError> {
-        // The configuration names a channel the services were not built for: the notices wait,
-        // unattempted, for the services of the channel in force.
-        if self.services_channel.as_deref()
-            != self.config.chosen_slack().map(|s| s.channel.as_str())
-        {
+        // While Slack is chosen and no place is in force (the configuration names a place the
+        // services were not built for), the notices wait, unattempted, for its services. While
+        // Slack is not chosen, the loop below settles them.
+        let in_force = self.place_in_force().cloned();
+        if self.services.channel.is_some() && in_force.is_none() {
             return Ok(());
         }
         let mut starts: ErrorStarts = self.store.read_isolated(ERROR_STARTS)?.unwrap_or_default();
@@ -646,7 +646,8 @@ impl Daemon {
         for waiting in self.errors.state.waiting.clone() {
             let id = start_id(waiting.key, &waiting.since);
             let failure = json!({"key": waiting.key.to_string(), "since": waiting.since});
-            let Some(channel) = self.services.channel.clone() else {
+            let (Some(channel), Some(place)) = (self.services.channel.clone(), in_force.as_ref())
+            else {
                 self.record_notice(&json!({
                     "event": "error-notice", "failure": failure,
                     "phase": waiting.phase, "outcome": "not-due",
@@ -662,11 +663,13 @@ impl Daemon {
                 }))?;
                 continue;
             }
+            // A start in a former place is left as it is: its clear goes at the top level of the
+            // place in force.
             let thread = match waiting.phase {
                 Phase::Started => None,
-                Phase::Cleared => starts.get(&id).cloned(),
+                Phase::Cleared => starts.get(&id).filter(|s| s.place == *place).cloned(),
             };
-            let posted = channel.post_notice(&self.notice_of(&waiting, thread.clone()));
+            let posted = channel.post_notice(&self.notice_of(&waiting, thread.clone(), place));
             // The start shows its error ended once its clear was attempted, told or not.
             let ended = thread.as_ref().map(|start| channel.mark_ended(start));
             // Kept before the outcome line, whose append may fail; its own failure is reported
@@ -747,7 +750,7 @@ impl Daemon {
     }
 
     /// The message a waiting notice posts, built from its line and masked.
-    fn notice_of(&self, waiting: &Waiting, thread: Option<MessageRef>) -> Notice {
+    fn notice_of(&self, waiting: &Waiting, thread: Option<MessageRef>, place: &Place) -> Notice {
         let line = &waiting.line;
         let tracker = line
             .get("tracker")
@@ -755,7 +758,7 @@ impl Daemon {
             .unwrap_or(self.config.tracker.kind)
             .name();
         let (kind, text) = match waiting.phase {
-            Phase::Started => self.started_text(waiting, tracker),
+            Phase::Started => self.started_text(waiting, tracker, place),
             Phase::Cleared => {
                 let cleared = match waiting.key {
                     ErrorKey::GithubUnreachable => "GitHub answers again".to_owned(),
@@ -799,7 +802,12 @@ impl Daemon {
     }
 
     /// An error's start notice: M-13, or for an agent CLI the M-08 of the pause it caused.
-    fn started_text(&self, waiting: &Waiting, tracker: &str) -> (NoticeKind, String) {
+    fn started_text(
+        &self,
+        waiting: &Waiting,
+        tracker: &str,
+        place: &Place,
+    ) -> (NoticeKind, String) {
         let line = &waiting.line;
         let cause = line
             .pointer("/failure/cause")
@@ -850,7 +858,7 @@ impl Daemon {
                 // message.
                 return (
                     NoticeKind::Paused,
-                    crate::owner::pause_text(&self.masked_cut(reason)),
+                    crate::owner::pause_text(&self.masked_cut(reason), place),
                 );
             }
         };

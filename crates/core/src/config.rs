@@ -376,9 +376,25 @@ fn default_depth() -> u32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct SlackConfig {
-    pub channel: String,
-    /// The Slack users the factory responds to and whose approvals count.
+    /// Absent in a file written before the choice existed, which talked in a channel.
+    #[serde(default)]
+    pub place: SlackPlace,
+    /// Required with a channel; not read with a direct message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// The Slack users the factory responds to and whose approvals count. With a direct message,
+    /// exactly one: the member the factory talks with.
     pub owners: Vec<String>,
+}
+
+/// Where in Slack the factory talks with the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum SlackPlace {
+    #[default]
+    Channel,
+    /// The direct message between the app and the one owner.
+    DirectMessage,
 }
 
 /// What the factory tells the owner in Slack without being asked.
@@ -751,20 +767,41 @@ fn check_slack(
     slack: &SlackConfig,
     invalid: &dyn Fn(&str, String) -> ConfigError,
 ) -> Result<(), ConfigError> {
-    if !is_slack_id(&slack.channel, &['C', 'G']) {
-        return Err(invalid(
-            "slack.channel",
-            format!(
-                "{} is not a channel ID; channel IDs start with C, such as C0123456789.",
-                slack.channel
-            ),
-        ));
-    }
-    if slack.owners.is_empty() {
-        return Err(invalid(
-            "slack.owners",
-            "Enter at least one Slack member ID.".into(),
-        ));
+    match slack.place {
+        SlackPlace::Channel => {
+            let Some(channel) = &slack.channel else {
+                return Err(invalid(
+                    "slack.channel",
+                    "Enter the Slack channel ID.".into(),
+                ));
+            };
+            if !is_slack_id(channel, &['C', 'G']) {
+                return Err(invalid(
+                    "slack.channel",
+                    format!(
+                        "{channel} is not a channel ID; channel IDs start with C, such as C0123456789."
+                    ),
+                ));
+            }
+            if slack.owners.is_empty() {
+                return Err(invalid(
+                    "slack.owners",
+                    "Enter at least one Slack member ID.".into(),
+                ));
+            }
+        }
+        SlackPlace::DirectMessage => match slack.owners.len() {
+            0 => {
+                return Err(invalid("slack.owners", "Enter a Slack member ID.".into()));
+            }
+            1 => {}
+            _ => {
+                return Err(invalid(
+                    "slack.owners",
+                    "A direct message is with one Slack member; keep only one.".into(),
+                ));
+            }
+        },
     }
     if let Some(bad) = slack.owners.iter().find(|id| !is_slack_id(id, &['U', 'W'])) {
         return Err(invalid(
@@ -1131,7 +1168,7 @@ owners = ["U0123456789"]
 
             assert_eq!(&config.owner.ways, ways, "{text}");
             assert_eq!(
-                config.chosen_slack().map(|s| s.channel.as_str()),
+                config.chosen_slack().and_then(|s| s.channel.as_deref()),
                 Some("C0123456789"),
                 "{text}"
             );
@@ -1170,7 +1207,7 @@ owners = ["U0123456789"]
         let config = Config::parse(&text, "config.toml").unwrap();
 
         assert_eq!(
-            config.slack.as_ref().map(|s| s.channel.as_str()),
+            config.slack.as_ref().and_then(|s| s.channel.as_deref()),
             Some("not-a-channel")
         );
         assert_eq!(config.chosen_slack(), None);
@@ -1201,6 +1238,75 @@ owners = ["U0123456789"]
             + "[owner]\nways = [\"slack\"]\n";
         let err = Config::parse(&text, "config.toml").unwrap_err().to_string();
         assert!(err.contains("slack.owners"), "{err}");
+    }
+
+    /// `MINIMAL`'s `[slack]` replaced by `slack`.
+    fn with_slack(slack: &str) -> String {
+        MINIMAL.replace(
+            "[slack]\nchannel = \"C0123456789\"\nowners = [\"U0123456789\"]\n",
+            slack,
+        )
+    }
+
+    #[test]
+    fn a_slack_section_without_a_place_is_a_channel_and_is_written_back_unchanged_in_value() {
+        let config = Config::parse(MINIMAL, "config.toml").unwrap();
+
+        assert_eq!(
+            config.chosen_slack(),
+            Some(&SlackConfig {
+                place: SlackPlace::Channel,
+                channel: Some("C0123456789".into()),
+                owners: vec!["U0123456789".into()],
+            })
+        );
+        let written = config.to_toml().unwrap();
+        assert!(written.contains("place = \"channel\""), "{written}");
+        assert_eq!(Config::parse(&written, "config.toml").unwrap(), config);
+    }
+
+    #[test]
+    fn a_direct_message_needs_exactly_one_owner_and_no_channel() {
+        let direct =
+            with_slack("[slack]\nplace = \"direct-message\"\nowners = [\"U0123456789\"]\n");
+        let config = Config::parse(&direct, "config.toml").unwrap();
+        assert_eq!(
+            config.chosen_slack(),
+            Some(&SlackConfig {
+                place: SlackPlace::DirectMessage,
+                channel: None,
+                owners: vec!["U0123456789".into()],
+            })
+        );
+        assert_eq!(
+            Config::parse(&config.to_toml().unwrap(), "config.toml").unwrap(),
+            config
+        );
+
+        for (owners, message) in [
+            ("[]", "Enter a Slack member ID."),
+            (
+                "[\"U0123456789\", \"U0987654321\"]",
+                "A direct message is with one Slack member; keep only one.",
+            ),
+        ] {
+            let text = with_slack(&format!(
+                "[slack]\nplace = \"direct-message\"\nowners = {owners}\n"
+            ));
+            let err = Config::parse(&text, "config.toml").unwrap_err().to_string();
+            assert!(err.contains("slack.owners"), "{err}");
+            assert!(err.contains(message), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_channel_without_its_id_is_refused_under_the_channel() {
+        let text = with_slack("[slack]\nplace = \"channel\"\nowners = [\"U0123456789\"]\n");
+
+        let err = Config::parse(&text, "config.toml").unwrap_err().to_string();
+
+        assert!(err.contains("slack.channel"), "{err}");
+        assert!(err.contains("Enter the Slack channel ID."), "{err}");
     }
 
     #[test]

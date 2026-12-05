@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../api/client.ts'
-import type { Cli, SetupCheck, SetupRequest, Way } from '../../api/types.gen.ts'
+import type { Cli, SetupCheck, SetupRequest, SlackManifests, Way } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import { RadioGroup } from '../../components/Choices/Choices.tsx'
 import { controlClass, Field } from '../../components/Field/Field.tsx'
@@ -16,17 +16,19 @@ import {
   type Result,
   ResultLine,
   SetupField,
-  SLACK_NEEDED,
+  type SlackField,
   SlackPart,
   type SlackValues,
   slackCheck,
+  slackMissing,
+  slackNeeded,
   slackOf,
   useChecks,
 } from './SlackPart.tsx'
 
 interface Props {
-  /** The Slack app manifest, as the owner pastes it. */
-  manifest: string
+  /** The Slack app manifests, one per place, as the owner pastes them. */
+  manifests: SlackManifests
   /** This folder's `origin` on GitHub, as `owner/name`. */
   origin: string | null
   /** Checks one block by connecting with its values; a refusal carries the reason under the block's name. */
@@ -87,7 +89,7 @@ function needed(block: Block, v: Values): Array<[string, string, string]> {
         : []
     case 'slack':
       return v.ways.includes('slack')
-        ? SLACK_NEEDED.map(([field, why]) => [field, v.slack[field], why])
+        ? slackNeeded(v.slack.place).map(([field, why]) => [field, v.slack[field], why])
         : []
   }
 }
@@ -141,6 +143,30 @@ function blocking(
   return result.state === 'fail' ? [{ why: 'the check failed.', pending: false }] : []
 }
 
+/**
+ * What a save refused about a block as a whole. Slack's bot token refusal also keeps Slack from
+ * passing, though it shows under that field.
+ */
+function refusedOf(refused: Partial<Record<string, string>>, block: Block): string | undefined {
+  return block === 'slack' ? (refused['slack'] ?? refused['bot_token']) : refused[block]
+}
+
+/** Slack's empty fields once Continue was pressed, and the bot token a save refused. */
+function slackErrors(
+  slack: SlackValues,
+  attempted: boolean,
+  refused: Partial<Record<string, string>>
+): Partial<Record<SlackField, string>> {
+  const bot = refused['bot_token']
+  return {
+    ...(attempted ? slackMissing(slack) : {}),
+    ...(bot === undefined ? {} : { botToken: bot }),
+  }
+}
+
+/** The refusals shown where they belong rather than as the list's own lines. */
+const SHOWN_IN_PLACE: ReadonlySet<string> = new Set([...BLOCK_LIST, 'tracker.depth', 'bot_token'])
+
 /** Focuses the first empty text field of a block, or the block's first control. */
 function focusIn(id: string): void {
   const controls = Array.from(
@@ -179,7 +205,7 @@ function BlockSection({
  * Connect: GitHub, the issue tracker, how the owner talks with the factory and the agent, each
  * connection checked as it is entered.
  */
-export function ConnectView({ manifest, origin, onCheck, onSave, version }: Props) {
+export function ConnectView({ manifests, origin, onCheck, onSave, version }: Props) {
   const [values, setValues] = useState<Values>(START)
   const [attempted, setAttempted] = useState(false)
   /** The last Continue found no way chosen; it says so until the next one. */
@@ -247,7 +273,7 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
   // Slack is asked for, checked and listed only while it is chosen.
   const asked = BLOCK_LIST.filter((block) => block !== 'slack' || slackChosen)
   const all = asked.flatMap((block) =>
-    blocking(block, values, checks.current(block), refused[block]).map((b) => ({
+    blocking(block, values, checks.current(block), refusedOf(refused, block)).map((b) => ({
       ...b,
       target: block === 'slack' ? 'setup-ways' : `setup-${block}`,
       why: `${BLOCKS[block]}: ${b.why}`,
@@ -275,7 +301,7 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
   all.sort((x, y) => order.indexOf(x.target) - order.indexOf(y.target))
   const missing = all.filter((b) => !b.pending)
   const pending = all.length - missing.length
-  const others = Object.entries(refused).filter(([k]) => !(k in BLOCKS) && k !== 'tracker.depth')
+  const others = Object.entries(refused).filter(([k]) => !SHOWN_IN_PLACE.has(k))
 
   const submit = async (agent: Cli, levels: number): Promise<void> => {
     setSaving(true)
@@ -445,14 +471,14 @@ export function ConnectView({ manifest, origin, onCheck, onSave, version }: Prop
           version={version}
           slack={
             <SlackPart
-              manifest={manifest}
+              manifests={manifests}
               values={values.slack}
-              onChange={(name, value) => set('slack')({ ...values.slack, [name]: value })}
-              errors={Object.fromEntries(
-                attempted ? SLACK_NEEDED.filter(([name]) => values.slack[name].trim() === '') : []
-              )}
+              onChange={set('slack')}
+              errors={slackErrors(values.slack, attempted, refused)}
               onLeave={() => checks.settle('slack')}
-              result={result('slack')}
+              result={checks.current('slack')}
+              refused={refused['slack']}
+              onAgain={() => checks.again('slack')}
             />
           }
         />

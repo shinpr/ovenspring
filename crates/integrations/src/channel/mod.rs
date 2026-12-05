@@ -3,11 +3,49 @@
 
 pub mod slack;
 
+/// Where in Slack the factory talks with the owner: one channel, or the direct message between
+/// its app and one member.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// The channel, by its ID.
+    Channel(String),
+    /// The direct message with the member, by the member's ID.
+    DirectMessage(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "MessageRecord")]
 pub struct MessageRef {
+    /// The Slack conversation the message is in: a channel's `C…` or a direct message's `D…`.
     pub channel: String,
     pub ts: String,
     pub permalink: Option<String>,
+    /// The place of the channel that posted or received the message, which a former place's
+    /// message is told apart by.
+    pub place: Place,
+}
+
+/// A recorded message as stored: records written before places existed have no `place`, and
+/// were all in their channel.
+#[derive(serde::Deserialize)]
+struct MessageRecord {
+    channel: String,
+    ts: String,
+    permalink: Option<String>,
+    place: Option<Place>,
+}
+
+impl From<MessageRecord> for MessageRef {
+    fn from(r: MessageRecord) -> Self {
+        let place = r.place.unwrap_or_else(|| Place::Channel(r.channel.clone()));
+        MessageRef {
+            channel: r.channel,
+            ts: r.ts,
+            permalink: r.permalink,
+            place,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -7,12 +7,13 @@ use std::path::Path;
 
 use ovenspring_core::config::{
     AppConfig, CONFIG_FILE, Cli, Config, ConfigError, MergeBy, MergeConfig, OwnerConfig,
-    RepoConfig, Roles, SlackConfig, TrackerConfig, TrackerKind, Way,
+    RepoConfig, Roles, SlackConfig, SlackPlace, TrackerConfig, TrackerKind, Way,
 };
 use ovenspring_core::output::RunCommandsOutput;
 use ovenspring_daemon::product_run::{self, RunCheck};
 use ovenspring_daemon::{DaemonError, history, records, worktree};
-use ovenspring_integrations::channel::slack::SlackRefusal;
+use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
+use ovenspring_integrations::channel::{Place, slack};
 use ovenspring_store::Store;
 use ovenspring_store::credentials::{self, Credentials};
 use serde::{Deserialize, Serialize};
@@ -53,9 +54,82 @@ pub enum TrackerSetup {
 pub struct SlackSetup {
     pub bot_token: String,
     pub app_token: String,
-    pub channel: String,
-    /// The owner's Slack member id.
+    /// Absent from a request that predates the choice, which meant a channel.
+    #[serde(default)]
+    pub place: SlackPlace,
+    /// The channel's ID; not read with a direct message.
+    pub channel: Option<String>,
+    /// The owner's Slack member id; with a direct message, the member the factory talks with.
     pub owner: String,
+}
+
+impl SlackSetup {
+    /// Where these details have the factory talk. A channel with no channel ID is refused here,
+    /// before Slack is contacted.
+    pub fn place(&self) -> Result<Place, SlackRefusal> {
+        match self.place {
+            SlackPlace::Channel => entered(self.channel.as_deref())
+                .map(|channel| Place::Channel(channel.to_owned()))
+                .ok_or_else(|| SlackRefusal {
+                    part: SlackPart::Channel,
+                    why: "Enter the Slack channel ID.".into(),
+                }),
+            SlackPlace::DirectMessage => Ok(Place::DirectMessage(self.owner.trim().to_owned())),
+        }
+    }
+}
+
+/// Where a Slack check's refusal is shown: Setup, or the Settings section saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlackForm {
+    Setup,
+    /// Settings `slack`: SlackRow, and OwnersRow, which saves through it.
+    Slack,
+    /// Settings `ways`: WaysRow adding Slack.
+    Ways,
+}
+
+/// The key a Slack check's refusal of `part` is answered under, in `form` with `place` drafted:
+/// the field that shows it, or `slack` for the form's Slack part as a whole.
+pub(crate) fn slack_refusal_key(
+    form: SlackForm,
+    part: SlackPart,
+    place: SlackPlace,
+) -> &'static str {
+    match form {
+        // Setup's member and direct-message refusals stay on the check's result line.
+        SlackForm::Setup => match part {
+            SlackPart::ChannelScopes => "bot_token",
+            SlackPart::BotToken
+            | SlackPart::AppToken
+            | SlackPart::Channel
+            | SlackPart::Member
+            | SlackPart::DirectMessage => "slack",
+        },
+        SlackForm::Slack => match (part, place) {
+            (SlackPart::ChannelScopes, _) => "bot_token",
+            (SlackPart::AppToken, _) => "app_token",
+            (SlackPart::Member | SlackPart::DirectMessage, SlackPlace::DirectMessage) => {
+                "slack.owners"
+            }
+            (SlackPart::BotToken | SlackPart::Channel, _)
+            | (SlackPart::Member | SlackPart::DirectMessage, SlackPlace::Channel) => "slack",
+        },
+        SlackForm::Ways => match part {
+            SlackPart::BotToken | SlackPart::ChannelScopes => "bot_token",
+            SlackPart::AppToken => "app_token",
+            SlackPart::Channel => "slack.channel",
+            SlackPart::Member | SlackPart::DirectMessage => "slack.owners",
+        },
+    }
+}
+
+/// A Setup Slack check's refusal, under its key.
+fn setup_refusal(slack: &SlackSetup, refusal: SlackRefusal) -> (&'static str, String) {
+    (
+        slack_refusal_key(SlackForm::Setup, refusal.part, slack.place),
+        refusal.why,
+    )
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -90,12 +164,7 @@ pub enum SetupCheck {
         /// The GitHub token entered above, which GitHub Issues are read with.
         github_token: Option<String>,
     },
-    Slack {
-        bot_token: String,
-        app_token: String,
-        channel: String,
-        owner: String,
-    },
+    Slack(SlackSetup),
 }
 
 /// What a passed check found, in one sentence the dashboard shows.
@@ -244,12 +313,23 @@ pub struct SetupState {
     pub origin: Option<String>,
     /// Why the configuration in the repository cannot be used, when it cannot.
     pub error: Option<String>,
-    /// The manifest the owner creates the Slack app from, as the JSON they paste.
-    pub slack_manifest: String,
+    /// The manifests the owner creates the Slack app from, one per place.
+    pub slack_manifests: SlackManifests,
+    /// Where the saved configuration has the factory talk in Slack; none while Slack is not
+    /// chosen or the configuration does not read.
+    pub slack_place: Option<SlackPlace>,
     /// How the owner talks with the factory, once Connect has saved a configuration that reads.
     pub ways: Option<BTreeSet<Way>>,
     /// Where finding how the product runs stands, while that is the step.
     pub run: Option<SetupRun>,
+}
+
+/// Each place's Slack app manifest, as the JSON the owner pastes.
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackManifests {
+    pub channel: String,
+    pub direct_message: String,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -304,6 +384,7 @@ pub(crate) fn state(context: &Context) -> Result<SetupState, DaemonError> {
         SetupStep::Run => Some(run_state(context)?),
         SetupStep::Connect | SetupStep::Goal | SetupStep::Done => None,
     };
+    let saved = Config::read(&context.repo).ok();
     Ok(SetupState {
         step,
         repository: context
@@ -313,13 +394,21 @@ pub(crate) fn state(context: &Context) -> Result<SetupState, DaemonError> {
             .unwrap_or_default(),
         origin: origin(context),
         error: loaded.and_then(Result::err).map(|e| e.to_string()),
-        ways: Config::read(&context.repo).ok().map(|c| c.owner.ways),
-        slack_manifest: serde_json::to_string_pretty(
-            &ovenspring_integrations::channel::slack::app_manifest(),
-        )
-        .unwrap_or_default(),
+        ways: saved.as_ref().map(|c| c.owner.ways.clone()),
+        slack_manifests: SlackManifests {
+            channel: pretty(&slack::channel_manifest()),
+            direct_message: pretty(&slack::direct_message_manifest()),
+        },
+        slack_place: saved
+            .as_ref()
+            .and_then(Config::chosen_slack)
+            .map(|slack| slack.place),
         run,
     })
+}
+
+fn pretty(manifest: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(manifest).unwrap_or_default()
 }
 
 fn run_state(context: &Context) -> Result<SetupRun, DaemonError> {
@@ -351,42 +440,27 @@ pub(crate) fn check(
     context: &Context,
     block: &SetupCheck,
 ) -> Result<SetupFound, BTreeMap<String, String>> {
-    let (section, result) = match block {
-        SetupCheck::Github { token, base_branch } => (
-            "github",
+    let found = match block {
+        SetupCheck::Github { token, base_branch } => {
             check_github(context, entered(token.as_deref()), base_branch.trim())
-                .map(|c| c.account.found()),
-        ),
+                .map(|c| c.account.found())
+                .map_err(|why| ("github", why))
+        }
         SetupCheck::Tracker {
             tracker,
             github_token,
-        } => (
-            "tracker",
-            context
-                .checks
-                .tracker(&context.repo, tracker, entered(github_token.as_deref())),
-        ),
-        SetupCheck::Slack {
-            bot_token,
-            app_token,
-            channel,
-            owner,
-        } => (
-            "slack",
-            context
-                .checks
-                .slack(&SlackSetup {
-                    bot_token: bot_token.clone(),
-                    app_token: app_token.clone(),
-                    channel: channel.clone(),
-                    owner: owner.clone(),
-                })
-                .map_err(|refusal| refusal.why),
-        ),
+        } => context
+            .checks
+            .tracker(&context.repo, tracker, entered(github_token.as_deref()))
+            .map_err(|why| ("tracker", why)),
+        SetupCheck::Slack(slack) => slack
+            .place()
+            .and_then(|_| context.checks.slack(slack))
+            .map_err(|refusal| setup_refusal(slack, refusal)),
     };
-    result
+    found
         .map(|found| SetupFound { found })
-        .map_err(|why| BTreeMap::from([(section.to_owned(), why)]))
+        .map_err(|(key, why)| BTreeMap::from([(key.to_owned(), why)]))
 }
 
 /// Connect's save: checks every block again, then writes the credentials and the configuration.
@@ -411,30 +485,28 @@ pub(crate) fn save(context: &Context, request: &SetupRequest) -> Result<SetupSta
     }
     let github = entered(request.github.token.as_deref());
     let connection = check_github(context, github, &request.repo.base_branch);
-    let mut found = vec![
-        (
-            "github",
-            connection
-                .as_ref()
-                .map(|c| c.account.found())
-                .map_err(Clone::clone),
-        ),
+    let found = [
+        ("github", connection.as_ref().err().cloned()),
         (
             "tracker",
             context
                 .checks
-                .tracker(&context.repo, &request.tracker, github),
+                .tracker(&context.repo, &request.tracker, github)
+                .err(),
         ),
     ];
-    if let Some(slack) = &request.slack {
-        found.push((
-            "slack",
-            context.checks.slack(slack).map_err(|refusal| refusal.why),
-        ));
-    }
+    let slack_refused = request.slack.as_ref().and_then(|slack| {
+        context
+            .checks
+            .slack(slack)
+            .err()
+            .map(|refusal| setup_refusal(slack, refusal))
+    });
     let errors: BTreeMap<String, String> = found
         .into_iter()
-        .filter_map(|(section, result)| result.err().map(|why| (section.to_owned(), why)))
+        .filter_map(|(section, why)| why.map(|why| (section, why)))
+        .chain(slack_refused)
+        .map(|(key, why)| (key.to_owned(), why))
         .collect();
     let connection = match connection {
         Ok(connection) if errors.is_empty() => connection,
@@ -571,7 +643,11 @@ fn config_of(request: &SetupRequest) -> Config {
             ways: request.ways.iter().copied().collect(),
         },
         slack: request.slack.as_ref().map(|slack| SlackConfig {
-            channel: slack.channel.trim().to_owned(),
+            place: slack.place,
+            channel: match slack.place {
+                SlackPlace::Channel => entered(slack.channel.as_deref()).map(str::to_owned),
+                SlackPlace::DirectMessage => None,
+            },
             owners: vec![slack.owner.trim().to_owned()],
         }),
         held: BTreeMap::new(),
@@ -638,10 +714,11 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::Arc;
 
-    /// GitHub and the tracker pass; each Slack check is recorded and passes.
+    /// GitHub and the tracker pass; each Slack check is recorded and passes, or refuses `refuses`.
     #[derive(Default)]
     struct PassingChecks {
         slack: std::sync::Mutex<Vec<SlackSetup>>,
+        refuses: Option<SlackPart>,
     }
 
     impl SetupChecks for PassingChecks {
@@ -651,7 +728,13 @@ mod tests {
 
         fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal> {
             self.slack.lock().unwrap().push(slack.clone());
-            Ok("Slack channel #factory".into())
+            match self.refuses {
+                Some(part) => Err(SlackRefusal {
+                    part,
+                    why: format!("Slack refused the {part:?}"),
+                }),
+                None => Ok("Slack channel #factory".into()),
+            }
         }
 
         fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
@@ -731,7 +814,11 @@ mod tests {
 
         let checked = checks.slack.lock().unwrap().clone();
         assert_eq!(checked.len(), 1, "one Slack check");
-        assert_eq!(checked[0].channel, " C0123456789 ", "checked as entered");
+        assert_eq!(
+            checked[0].channel.as_deref(),
+            Some(" C0123456789 "),
+            "checked as entered"
+        );
         let config = Config::read(&context.repo).unwrap();
         assert_eq!(
             config.owner.ways,
@@ -740,7 +827,8 @@ mod tests {
         assert_eq!(
             config.chosen_slack(),
             Some(&SlackConfig {
-                channel: "C0123456789".into(),
+                place: SlackPlace::Channel,
+                channel: Some("C0123456789".into()),
                 owners: vec!["U0123456789".into()],
             })
         );
@@ -752,6 +840,164 @@ mod tests {
             }
         );
         assert_eq!(saved.ways, Some(config.owner.ways));
+    }
+
+    fn direct_message_details() -> serde_json::Value {
+        serde_json::json!({"botToken": " xoxb-bot ", "appToken": " xapp-app ",
+                           "place": "direct-message", "channel": null, "owner": " U0123456789 "})
+    }
+
+    const EVERY_PART: [SlackPart; 6] = [
+        SlackPart::BotToken,
+        SlackPart::AppToken,
+        SlackPart::Channel,
+        SlackPart::Member,
+        SlackPart::DirectMessage,
+        SlackPart::ChannelScopes,
+    ];
+
+    #[test]
+    fn connect_saved_with_a_direct_message_writes_its_one_member_no_channel_and_both_tokens() {
+        let temp = tempfile::tempdir().unwrap();
+        let checks = Arc::new(PassingChecks::default());
+        let context = unconfigured(temp.path(), checks.clone());
+
+        let Ok(saved) = save(
+            &context,
+            &request(&serde_json::json!(["slack"]), &direct_message_details()),
+        ) else {
+            panic!("a Connect with a direct message should save");
+        };
+
+        let checked = checks.slack.lock().unwrap().clone();
+        let [slack] = &checked[..] else {
+            panic!("one Slack check, got {}", checked.len());
+        };
+        assert_eq!(
+            slack.place().unwrap(),
+            Place::DirectMessage("U0123456789".into()),
+            "checked for the direct message"
+        );
+        let text = std::fs::read_to_string(context.repo.join(CONFIG_FILE)).unwrap();
+        assert!(text.contains("place = \"direct-message\""), "{text}");
+        assert_eq!(
+            Config::read(&context.repo).unwrap().chosen_slack(),
+            Some(&SlackConfig {
+                place: SlackPlace::DirectMessage,
+                channel: None,
+                owners: vec!["U0123456789".into()],
+            })
+        );
+        assert_eq!(
+            credentials::read(&context.credentials).unwrap().slack,
+            credentials::Slack {
+                bot_token: Some("xoxb-bot".into()),
+                app_token: Some("xapp-app".into()),
+            }
+        );
+        assert_eq!(saved.slack_place, Some(SlackPlace::DirectMessage));
+    }
+
+    #[test]
+    fn a_setup_slack_check_answers_channel_scopes_under_the_bot_token_and_the_rest_under_slack() {
+        let channel = serde_json::json!({"section": "slack", "botToken": "xoxb-bot",
+            "appToken": "xapp-app", "place": "channel", "channel": "C0123456789",
+            "owner": "U0123456789"});
+        let direct_message = serde_json::json!({"section": "slack", "botToken": "xoxb-bot",
+            "appToken": "xapp-app", "place": "direct-message", "channel": null,
+            "owner": "U0123456789"});
+        for (payload, place) in [
+            (&channel, Place::Channel("C0123456789".into())),
+            (&direct_message, Place::DirectMessage("U0123456789".into())),
+        ] {
+            for part in EVERY_PART {
+                let temp = tempfile::tempdir().unwrap();
+                let checks = Arc::new(PassingChecks {
+                    refuses: Some(part),
+                    ..PassingChecks::default()
+                });
+                let context = unconfigured(temp.path(), checks.clone());
+                let block: SetupCheck = serde_json::from_value(payload.clone()).unwrap();
+
+                let Err(errors) = check(&context, &block) else {
+                    panic!("a refused {part:?} should fail the check");
+                };
+
+                let key = match part {
+                    SlackPart::ChannelScopes => "bot_token",
+                    SlackPart::BotToken
+                    | SlackPart::AppToken
+                    | SlackPart::Channel
+                    | SlackPart::Member
+                    | SlackPart::DirectMessage => "slack",
+                };
+                assert_eq!(
+                    errors,
+                    BTreeMap::from([(key.to_owned(), format!("Slack refused the {part:?}"))]),
+                    "{part:?} in {place:?}"
+                );
+                let checked = checks.slack.lock().unwrap().clone();
+                assert_eq!(
+                    checked
+                        .iter()
+                        .map(|s| s.place().unwrap())
+                        .collect::<Vec<_>>(),
+                    std::slice::from_ref(&place),
+                    "the check ran for the drafted place"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_setup_slack_check_of_a_channel_with_no_channel_is_refused_before_contacting_slack() {
+        let temp = tempfile::tempdir().unwrap();
+        let checks = Arc::new(PassingChecks::default());
+        let context = unconfigured(temp.path(), checks.clone());
+        let block: SetupCheck = serde_json::from_value(serde_json::json!({"section": "slack",
+            "botToken": "xoxb-bot", "appToken": "xapp-app", "place": "channel", "channel": null,
+            "owner": "U0123456789"}))
+        .unwrap();
+
+        let Err(errors) = check(&context, &block) else {
+            panic!("a channel with no channel ID should be refused");
+        };
+
+        assert_eq!(
+            errors,
+            BTreeMap::from([("slack".to_owned(), "Enter the Slack channel ID.".to_owned())])
+        );
+        assert!(
+            checks.slack.lock().unwrap().is_empty(),
+            "Slack not contacted"
+        );
+    }
+
+    #[test]
+    fn connect_refused_for_a_direct_message_token_s_channel_scopes_saves_nothing_and_names_the_bot_token()
+     {
+        let temp = tempfile::tempdir().unwrap();
+        let checks = Arc::new(PassingChecks {
+            refuses: Some(SlackPart::ChannelScopes),
+            ..PassingChecks::default()
+        });
+        let context = unconfigured(temp.path(), checks);
+
+        let Err(SetupRefused::Invalid(errors)) = save(
+            &context,
+            &request(&serde_json::json!(["slack"]), &direct_message_details()),
+        ) else {
+            panic!("a refused Slack check should save nothing");
+        };
+
+        assert_eq!(
+            errors,
+            BTreeMap::from([(
+                "bot_token".to_owned(),
+                "Slack refused the ChannelScopes".to_owned()
+            )])
+        );
+        assert!(!context.repo.join(CONFIG_FILE).exists());
     }
 
     #[test]

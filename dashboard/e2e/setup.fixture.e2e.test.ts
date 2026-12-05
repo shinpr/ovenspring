@@ -46,6 +46,7 @@ test('a first start goes through Connect, with the sub-issue depth chosen, Run t
         slack: {
           botToken: 'xoxb-0001',
           appToken: 'xapp-0001',
+          place: 'channel',
           channel: 'C0123456789',
           owner: 'U0123456789',
         },

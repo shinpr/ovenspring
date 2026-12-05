@@ -48,11 +48,11 @@ use ovenspring_agents::assets;
 use ovenspring_agents::backend::{self, CodexUserConfig, Failure, Launch};
 use ovenspring_agents::guard::GuardRules;
 use ovenspring_agents::prompt::{self, Agreements, Kept, PromptContext};
-use ovenspring_core::config::{Cli, Config, Role};
+use ovenspring_core::config::{Cli, Config, Role, SlackPlace};
 use ovenspring_core::item::{Item, Status};
 use ovenspring_core::sprint::ReviewPlace;
 use ovenspring_core::step::Step;
-use ovenspring_integrations::channel::Channel;
+use ovenspring_integrations::channel::{Channel, Place};
 use ovenspring_integrations::github::GitHub;
 use ovenspring_integrations::http::HttpError;
 use ovenspring_integrations::tracker::Tracker;
@@ -76,6 +76,15 @@ pub enum DaemonError {
     Invalid(String),
     #[error(transparent)]
     GitHub(#[from] HttpError),
+}
+
+/// Where in Slack the configuration says the factory talks, none while Slack is not chosen.
+pub fn slack_place(config: &Config) -> Option<Place> {
+    let slack = config.chosen_slack()?;
+    match slack.place {
+        SlackPlace::Channel => slack.channel.clone().map(Place::Channel),
+        SlackPlace::DirectMessage => slack.owners.first().cloned().map(Place::DirectMessage),
+    }
 }
 
 /// The services only the daemon talks to.
@@ -201,9 +210,10 @@ pub struct Daemon {
     pub(crate) store: Store,
     codex_user: CodexUserConfig,
     pub(crate) services: Services,
-    /// The Slack channel the services were built for, none while Slack is not chosen. A
-    /// configuration read since may name another, until the caller rebuilds them.
-    pub(crate) services_channel: Option<String>,
+    /// The Slack place the services were built for, none while Slack is not chosen or no place's
+    /// services are built. A configuration read since may name another, until the caller
+    /// rebuilds them.
+    pub(crate) services_channel: Option<Place>,
     pub(crate) running: HashMap<String, Running>,
     attempts: HashMap<String, u32>,
     /// Each item's transient launch failures in a row, which `RETRIES` bounds.
@@ -314,7 +324,7 @@ impl Daemon {
     pub fn new(parts: Parts) -> Daemon {
         let pause_announced = parts.store.halt_file().exists();
         let daemon = Daemon {
-            services_channel: parts.config.chosen_slack().map(|s| s.channel.clone()),
+            services_channel: slack_place(&parts.config),
             paths: parts.paths,
             factory: parts.factory,
             config: parts.config,
@@ -365,18 +375,34 @@ impl Daemon {
         &self.config
     }
 
+    /// The place Slack activity goes to: the one the services were built for, while it is the one
+    /// the configuration names; none otherwise, and then nothing is written in Slack.
+    pub fn place_in_force(&self) -> Option<&Place> {
+        self.services_channel
+            .as_ref()
+            .filter(|built| Some(*built) == slack_place(&self.config).as_ref())
+    }
+
     /// Replaces the services, built from the configuration in force, after the owner changed a
     /// connection or its credentials; dropping the old channel closes its Slack connection.
     pub fn replace_services(&mut self, services: Services) {
-        let channel = self.config.chosen_slack().map(|s| s.channel.clone());
-        self.replace_services_for_channel(services, channel);
+        let place = slack_place(&self.config);
+        self.replace_services_for_place(services, place);
     }
 
-    /// Replaces the services and records the channel their Slack listener actually uses. A
-    /// connection save that is still pending may preserve the previous listener while another
-    /// settings section changes.
-    pub fn replace_services_for_channel(&mut self, services: Services, channel: Option<String>) {
-        self.services_channel = channel;
+    /// Records the place the services given to `new` were built for, when it is not the
+    /// configuration's: none while a Slack save is pending.
+    #[must_use]
+    pub fn with_services_place(mut self, place: Option<Place>) -> Daemon {
+        self.services_channel = place;
+        self
+    }
+
+    /// Replaces the services and records the place their Slack listener actually uses, none when
+    /// it uses none. A connection save that is still pending may preserve the previous listener
+    /// while another settings section changes.
+    pub fn replace_services_for_place(&mut self, services: Services, place: Option<Place>) {
+        self.services_channel = place;
         if let Some(run) = self.filter_run.as_mut() {
             for secret in &services.secrets {
                 if !run.secrets.contains(secret) {
@@ -635,6 +661,10 @@ impl Daemon {
         }
         let r = self.clear_filter();
         self.settle_part("recording that the issue filter works", r)?;
+        // Before the halt check, so a wait moves to a new place while the factory is paused too,
+        // and before the reminders, so they go to its new message.
+        let r = self.move_waits();
+        self.settle_part("moving what waits to the place in Slack in force", r)?;
         // Before the halt check, so notices still go out while the factory is paused.
         let r = self.deliver_error_notices();
         self.settle_part("telling the owner of errors", r)?;

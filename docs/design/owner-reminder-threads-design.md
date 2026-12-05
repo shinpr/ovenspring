@@ -75,6 +75,7 @@ Each wait's reminder belongs under the message the owner has not answered. Today
 - [ ] **While** an issue's pull request is ready for the owner to merge and its ready-to-merge message is recorded, the system shall reply "Still waiting for you." in that message's thread on the same cadence, counted from that message's delivery.
 - [ ] **While** two waits were delivered at different times, the system shall remind each on its own cadence, each in its own thread.
 - [ ] **While** the factory is paused, the system shall keep reminding waits on the same cadence.
+- [ ] **While** a wait's recorded message is in a place other than the Slack place in force (a former channel or direct message; `docs/design/slack-direct-message-design.md`, Moving waits), the system shall post no reminder for it. Once the wait is posted in the place in force, its reminders go to that message's thread, counted from its `ts`.
 - [ ] The system shall post no reminder as a message of its own in the channel, and no reminder shall mention anyone.
 - [ ] **While** the working agreements' pull request waits to merge, the system shall post no reminder for it.
 
@@ -84,7 +85,7 @@ Each wait's reminder belongs under the message the owner has not answered. Today
 - [ ] **When** an issue enters `ReadyForOwner` through the merge gate while Slack is among the owner's chosen ways, the system shall post one ready-to-merge message for that entry. While Slack is not chosen, no message is posted or recorded and the wait reaches the owner through the session (`docs/design/talk-with-the-factory-design.md`, Daemon Slack gate); delivery of an entry with no recorded message resumes when Slack is chosen again. In the configured channel, this holds when the post failed, when Slack's answer was lost, and when the daemon stopped before or after posting. While no message is recorded for the entry, the wait gets no reminder.
 - [ ] **When** the owner changes the Slack channel after Slack accepted an entry's ready-to-merge message and before it was recorded, the system shall post that entry's message in the new channel, record it, and count the cadence from its `ts`. The old channel keeps its copy.
 - [ ] **When** an issue returns to `ReadyForOwner` from a stop, the system shall keep the entry's existing message and cadence.
-- [ ] **When** the dashboard lists what waits on the owner (`GET /overview` `decisions[]`, `GET /issues/{key}` `decision`), the system shall read the same listing the reminder reads, wait records included. `delivered` is true exactly when that listing holds the wait's asking message, which is also the message the reminder replies to. Decision values stay as today. A ready-to-merge pull request keeps `ask: merge-on-github` and `link` = its pull request, and its `delivered` is true only when its current entry's ready-to-merge message is recorded.
+- [ ] **When** the dashboard lists what waits on the owner (`GET /overview` `decisions[]`, `GET /issues/{key}` `decision`), the system shall read the same listing the reminder reads, wait records included. `delivered` is true exactly when that listing holds the wait's asking message, which is also the message the reminder replies to, and, while Slack is chosen, that message is in the saved Slack place (`docs/design/slack-direct-message-design.md`, GET /overview and the issue page); a message in a former place gives `delivered: false` and no Slack link, while the record stays for the move and the reminder. Decision values stay as today. A ready-to-merge pull request keeps `ask: merge-on-github` and `link` = its pull request, and its `delivered` is true only when its current entry's ready-to-merge message is recorded.
 
 ## Existing Codebase Analysis
 
@@ -228,12 +229,12 @@ The reply's destination always comes from a record in the isolated directory, re
   3. Each issue in `ReadyForOwner` whose entry in `ready.json` is absent or has another `since`: `post_ready_notice(key)`.
 
 #### `Daemon::post_ready_notice(key)` (owner.rs)
-- **Responsibility**: Post M-06 for the current wait. The text, preview and person-review lines stay as today. The notice carries `marker: Some(NoticeMarker { id: "ready:{key}@{ready_since}", recorded: <ready_since in Unix seconds> })`. When `ready.json` already holds this `since` for `key`, it does nothing. On `Ok(m)`, it reads `ready.json`, sets the `key` entry to `ReadyNotice { since: ready_since, message: m }`, and writes the file back with `write_isolated` (atomic). Only the daemon writes it, from its single tick loop. On `Err`, it appends `{"event": "channel-error", "issue": key, "error": ...}` as today, and `deliver_waits` retries on a later tick.
+- **Responsibility**: Post M-06 for the current wait. The text, preview and person-review lines stay as today. The notice carries `marker: Some(NoticeMarker { id: "ready:{key}@{ready_since}", recorded: <ready_since in Unix seconds> })`. When `ready.json` already holds this `since` for `key` with its message in the place in force, it does nothing. When that entry's message is in a former Slack place (its `place` is not the place in force), it posts again instead, as `docs/design/slack-direct-message-design.md`, Moving waits, says. On `Ok(m)`, it reads `ready.json`, sets the `key` entry to `ReadyNotice { since: ready_since, message: m }`, and writes the file back with `write_isolated` (atomic). Only the daemon writes it, from its single tick loop. On `Err`, it appends `{"event": "channel-error", "issue": key, "error": ...}` as today, and `deliver_waits` retries on a later tick.
 - `Action::NotifyReadyForOwner` calls it, so each gate entry is posted at once, as today.
 - A lost answer or a stop after Slack accepted the post: the retry finds the marked message in the configured channel and records it with its original `ts`, so the cadence counts from the first post. When the owner changed the channel before the retry, the marker lookup does not see the old channel, so the retry posts in the new channel and records that message, whose `ts` sets the cadence. The old channel keeps its copy (`sources/answers/GH-9-spec-16.md`). A stop between the stage save and the post: `ready_since` is already new, so the old entry (another `since`) is not used, and `deliver_waits` posts this wait's message.
 
 #### `Daemon::remind_owner` (owner.rs)
-- **Responsibility**: Each tick (before the halt check, as today), read Pending decisions, issues and ready notices, then `waits(...)`. Skip a wait whose `message` is `None` or whose `ts` does not parse. When `reminder_due(delivered_at(message), now, self.last_reminder_check, self.timing.remind)` holds, call `Channel::reply(message, REMINDER)`. A failed reply appends `{"event": "channel-error", "thread": message.ts, "error": ...}` and is not retried. After the loop, set `self.last_reminder_check` to the later of itself and `now`, so a clock set back does not cover a due time again. The tick checks at `jiff::Timestamp::now()`; the check time is a parameter so integration tests choose it. When at least one reply was posted, append `{"event": "reminded", "waiting": n}`.
+- **Responsibility**: Each tick (before the halt check, as today), read Pending decisions, issues and ready notices, then `waits(...)`. Skip a wait whose `message` is `None`, whose `ts` does not parse, or whose `message.place` is not the place in force (`Daemon::place_in_force`; a wait whose repost failed keeps its former message and gets no reminder there). When `reminder_due(delivered_at(message), now, self.last_reminder_check, self.timing.remind)` holds, call `Channel::reply(message, REMINDER)`. A failed reply appends `{"event": "channel-error", "thread": message.ts, "error": ...}` and is not retried. After the loop, set `self.last_reminder_check` to the later of itself and `now`, so a clock set back does not cover a due time again. The tick checks at `jiff::Timestamp::now()`; the check time is a parameter so integration tests choose it. When at least one reply was posted, append `{"event": "reminded", "waiting": n}`.
 - `const REMINDER: &str = "Still waiting for you.";`. It mentions no one.
 
 #### `reminder_due` (owner.rs, pure)
@@ -285,11 +286,11 @@ Contract: IssueRecord (state/issues), adds
 Contract: ReadyNotices (<isolated>/ready.json), new
   JSON object: issue key -> ReadyNotice
   ReadyNotice.since: String    # the ready_since it was posted for
-  ReadyNotice.message: MessageRef {channel, ts, permalink}
+  ReadyNotice.message: MessageRef (docs/design/slack-direct-message-design.md, Data Contracts, Recorded messages: {channel, ts, permalink, place}; an entry without place reads as the channel it names)
 Invariants:
   - Every reply destination is read from <isolated>; no isolated path is built from issue data; state/issues selects only which ReadyNotice is current
   - A ready-to-merge wait is reminded only when stage == ReadyForOwner and ReadyNotice.since == ready_since
-  - One marker id per (key, ready_since): a channel holds at most one M-06 for one wait. After an unrecorded post and a channel change, the old channel keeps its copy and the recorded message is the one in the new channel
+  - One marker id per (key, ready_since) for the first post, and one per (key, ready_since, former message ts) for a repost that moves the wait (docs/design/slack-direct-message-design.md, Moving waits): a place holds at most one M-06 for one post of a wait, and a return to a former place posts again instead of finding the copy left there. After an unrecorded post and a place change, the old place keeps its copy and the recorded message is the one in the new place
 ```
 
 #### `overview::waits`
@@ -300,7 +301,7 @@ Output: Vec<Wait{shown: Waiting, message: Option<MessageRef>}>, sorted by issue 
 Guarantees:
   - Decision: message = record.message only when status == Pending
   - ReadyForOwner issue: message = ready[key].message only when ready[key].since == ready_since
-  - shown.delivered == message.is_some(); every other shown value is today's Waiting
+  - shown.delivered == message.is_some() and (saved is None or message.place == saved), where saved is the Slack place saved now, None while Slack is not chosen (docs/design/slack-direct-message-design.md, Owner-facing words and the dashboard's waits); a decision's Slack link follows the same condition; message itself is unchanged; every other shown value is today's Waiting
   - merge_agreements is not part of waits (the dashboard chains it before waits, as today)
 ```
 

@@ -703,6 +703,7 @@ fn posted_now() -> MessageRef {
         channel: "C0123".into(),
         ts: format!("{}.{:06}", now.as_second(), now.subsec_microsecond()),
         permalink: None,
+        place: ovenspring_integrations::channel::Place::Channel("C0123".into()),
     }
 }
 
@@ -797,7 +798,7 @@ fn a_preview_that_finishes_starting_after_slack_is_removed_replies_nowhere() {
     );
     let mut session_only = services(f.gh.clone(), f.channel.clone(), f.tracker.clone());
     session_only.channel = None;
-    f.d.replace_services_for_channel(session_only, None);
+    f.d.replace_services_for_place(session_only, None);
 
     std::fs::write(&ready, "").unwrap();
     // The issue's release waits for the preview start, so its end shows the start has finished.

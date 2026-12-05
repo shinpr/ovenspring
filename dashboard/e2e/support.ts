@@ -3,6 +3,7 @@
 
 import { expect, type Locator, type Page, type Route } from '@playwright/test'
 import type {
+  Config,
   EndedSprint,
   IssueDetail,
   LaunchDetail,
@@ -11,6 +12,8 @@ import type {
   Settings,
   SetupState,
   SetupStep,
+  SlackConfig,
+  SlackPlace,
   VersionState,
   Way,
 } from '../src/api/types.gen.ts'
@@ -33,7 +36,7 @@ export interface Fixtures {
   ended: EndedSprint[]
   launch: LaunchDetail
   settings: Settings
-  /** What a save answers, by settings section; a section left out saves. */
+  /** What the first save of a settings section answers; a section left out, or saved again, saves. */
   refuse: Record<string, Record<string, string>>
   /** The setup step the repository is at; each step's save moves it to the next. */
   step: SetupStep
@@ -60,6 +63,57 @@ export interface Sent {
 function waysOf(body: unknown): Way[] {
   const sent = typeof body === 'object' && body !== null && 'ways' in body ? body.ways : []
   return Array.isArray(sent) ? sent.filter((w): w is Way => w === 'slack' || w === 'session') : []
+}
+
+/** The Slack connection a `slack` save, or the `slack` part of a `ways` save, sends. */
+function slackOf(body: unknown, path: string): SlackConfig | undefined {
+  const sent: unknown =
+    path === '/settings/ways' && typeof body === 'object' && body !== null && 'slack' in body
+      ? body.slack
+      : body
+  if (typeof sent !== 'object' || sent === null || !('place' in sent) || !('owners' in sent)) {
+    return undefined
+  }
+  const channel = 'channel' in sent && typeof sent.channel === 'string' ? sent.channel : null
+  return {
+    place: sent.place === 'direct-message' ? 'direct-message' : 'channel',
+    channel,
+    owners: Array.isArray(sent.owners) ? sent.owners.map(String) : [],
+  }
+}
+
+/**
+ * The configuration after a settings save, with a saved Error notices choice, saved ways, a saved
+ * Slack connection and where the agreements are kept, so the settings answered from then on carry them.
+ */
+function savedConfig(config: Config, path: string, body: unknown): Config {
+  const sent = typeof body === 'object' && body !== null ? body : {}
+  let saved = config
+  if (path === '/settings/notices') {
+    saved = { ...saved, notices: { errors: 'errors' in sent && sent.errors === true } }
+  }
+  if (path === '/settings/general') {
+    const in_repository = 'agreementsInRepository' in sent && sent.agreementsInRepository === true
+    saved = { ...saved, agreements: { ...saved.agreements, in_repository } }
+  }
+  if (path === '/settings/ways') {
+    saved = { ...saved, owner: { ways: waysOf(body) } }
+  }
+  const slack =
+    path === '/settings/slack' || path === '/settings/ways' ? slackOf(body, path) : undefined
+  return slack === undefined ? saved : { ...saved, slack }
+}
+
+/** Slack's check, as the server answers it for each place; the member's name is Slack's. */
+const SLACK_FOUND: Record<SlackPlace, string> = {
+  channel: 'Connected.',
+  'direct-message': 'Connected as Oven Spring. It talks with Mia Lindqvist in a direct message.',
+}
+
+function slackFound(body: unknown): string {
+  const direct =
+    typeof body === 'object' && body !== null && 'place' in body && body.place === 'direct-message'
+  return SLACK_FOUND[direct ? 'direct-message' : 'channel']
 }
 
 /** Waits as long as `delay` holds the request back, by its path with its query or by its path. */
@@ -102,15 +156,16 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     repository: 'storefront',
     origin: 'acme/storefront',
     error: f.configError,
-    slackManifest: '{}',
+    slackManifests: { channel: '{}', directMessage: '{}' },
+    slackPlace: ways?.includes('slack') ? (f.settings.config.slack?.place ?? null) : null,
     ways,
     run: step === 'run' ? started : null,
   })
   const NEXT: Record<string, SetupStep> = { '/setup': 'run', '/setup/run': 'goal', '/goal': 'done' }
   const sent: Sent[] = []
-  const answers: Record<string, (query: URLSearchParams) => unknown> = {
+  const answers: Record<string, (query: URLSearchParams, body: unknown) => unknown> = {
     '/setup': setup,
-    '/setup/check': () => ({ found: 'Connected.' }),
+    '/setup/check': (_query, body) => ({ found: slackFound(body) }),
     [`/issues/${f.issue.key}`]: (query) => {
       const sprint = query.get('sprint')
       return sprint === null ? f.issue : f.issueRuns[sprint]
@@ -132,31 +187,16 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     '/version': () => f.version,
     '/events': (query) => eventsPage(f.events, query),
   }
-  /**
-   * A settings save: refused as `refuse` says, else the settings, with a saved Error notices
-   * choice, saved ways and where the agreements are kept so the settings answered from then on carry them.
-   */
+  const refused = new Set<string>()
+  /** A settings save: its section's first save refused as `refuse` says, else the saved settings. */
   const saveSettings = (path: string, body: unknown): Parameters<Route['fulfill']>[0] => {
-    const refused = f.refuse[path.replace('/settings/', '')]
-    if (refused !== undefined) {
-      return { status: 400, json: { errors: refused } }
+    const section = path.replace('/settings/', '')
+    const refusal = f.refuse[section]
+    if (refusal !== undefined && !refused.has(section)) {
+      refused.add(section)
+      return { status: 400, json: { errors: refusal } }
     }
-    if (path === '/settings/notices' && typeof body === 'object' && body !== null) {
-      const errors = 'errors' in body && body.errors === true
-      f.settings = { ...f.settings, config: { ...f.settings.config, notices: { errors } } }
-    }
-    if (path === '/settings/general' && typeof body === 'object' && body !== null) {
-      const in_repository = 'agreementsInRepository' in body && body.agreementsInRepository === true
-      const { config } = f.settings
-      f.settings = {
-        ...f.settings,
-        config: { ...config, agreements: { ...config.agreements, in_repository } },
-      }
-    }
-    if (path === '/settings/ways') {
-      const saved = waysOf(body)
-      f.settings = { ...f.settings, config: { ...f.settings.config, owner: { ways: saved } } }
-    }
+    f.settings = { ...f.settings, config: savedConfig(f.settings.config, path, body) }
     return { json: f.settings }
   }
   const write = async (route: Route, path: string, body: unknown): Promise<void> => {
@@ -209,7 +249,7 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
             }
       )
     } else {
-      const answer = answers[path]?.(url.searchParams)
+      const answer = answers[path]?.(url.searchParams, body)
       await route.fulfill(
         answer === undefined
           ? { status: 404, json: { errors: { request: 'No such fixture.' } } }

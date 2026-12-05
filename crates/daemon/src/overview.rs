@@ -2,13 +2,13 @@
 //! for the owner, and where each issue of the sprint is. Every value is a code; the dashboard
 //! words it.
 
-use ovenspring_core::config::{Config, MergeBy, TrackerKind, Way};
+use ovenspring_core::config::{Config, MergeBy, SlackPlace, TrackerKind, Way};
 use ovenspring_core::flow::{Cause, IssueState, Stage};
 use ovenspring_core::output::{Decision, StepOutput};
 use ovenspring_core::phase::{Activity, Following, Phase};
 use ovenspring_core::sprint::SprintStage;
 use ovenspring_core::step::Step;
-use ovenspring_integrations::channel::{DecisionKind, MessageRef};
+use ovenspring_integrations::channel::{DecisionKind, MessageRef, Place};
 use ovenspring_store::Store;
 use serde::Serialize;
 use ts_rs::TS;
@@ -45,6 +45,8 @@ pub struct Overview {
     /// cannot be used: the running factory may then follow an earlier choice the file no longer
     /// shows.
     pub ways: Option<Vec<Way>>,
+    /// Where in Slack the factory talks with the owner, while Slack is chosen.
+    pub slack_place: Option<SlackPlace>,
 }
 
 /// The factory's one state: the first of these that holds, in this order.
@@ -282,6 +284,7 @@ pub fn overview(
     let sprint = records::sprint(store)?;
     let all = records::issues(store)?;
     let ready = records::ready_notices(store)?;
+    let saved = config.and_then(crate::slack_place);
     let pending: Vec<DecisionRecord> = records::decisions(store)?
         .into_iter()
         .filter(|d| matches!(d.status, DecisionStatus::Unsent | DecisionStatus::Pending))
@@ -338,9 +341,17 @@ pub fn overview(
         decisions: merge_agreements(store, sprint.as_ref(), config)?
             .into_iter()
             .chain(
-                waits(&pending, &all, &ready, purpose)
-                    .into_iter()
-                    .map(|w| w.shown),
+                waits(
+                    &pending,
+                    &all,
+                    &ready,
+                    ShownAs {
+                        purpose,
+                        saved: saved.as_ref(),
+                    },
+                )
+                .into_iter()
+                .map(|w| w.shown),
             )
             .collect(),
         issues,
@@ -355,6 +366,7 @@ pub fn overview(
             .and_then(|s| s.agreements_url.clone()),
         mention: crate::prerequisites::mention(store)?,
         ways,
+        slack_place: config.and_then(Config::chosen_slack).map(|s| s.place),
     })
 }
 
@@ -485,26 +497,39 @@ pub(crate) struct OwnerWait {
     pub(crate) decision: Option<String>,
 }
 
+/// How a reader of [`waits`] shows them. The daemon's own reads, which move and remind each wait
+/// by its recorded message, take the default.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ShownAs<'a> {
+    /// The purpose the sprint proposes or reached for, which names a decision about the sprint.
+    pub(crate) purpose: Option<&'a str>,
+    /// The Slack place the configuration names, while Slack is chosen (`crate::slack_place`): a
+    /// message in another place is shown as not delivered and not linked, from the moment the
+    /// place is saved, since the daemon posts that wait again in the saved place.
+    pub(crate) saved: Option<&'a Place>,
+}
+
 /// The pending decisions, with each issue ready for the owner to merge on GitHub, which has no
-/// decision of its own. A decision about the sprint goes by `purpose`, the purpose its sprint
-/// proposes or reached for. This is the one reading of what waits on the owner: the dashboard
-/// shows it and the reminder replies to its messages, so a wait is `delivered` exactly when it has
-/// a message to remind in.
+/// decision of its own. This is the one reading of what waits on the owner: the dashboard shows
+/// it and the reminder replies to its messages, so with the default [`ShownAs`] a wait is
+/// `delivered` exactly when it has a message to remind in.
 pub(crate) fn waits(
     pending: &[DecisionRecord],
     issues: &[IssueRecord],
     ready: &ReadyNotices,
-    purpose: Option<&str>,
+    shown_as: ShownAs<'_>,
 ) -> Vec<OwnerWait> {
+    let ShownAs { purpose, saved } = shown_as;
     let title_of = |key: &str| {
         issues
             .iter()
             .find(|r| r.key() == key)
             .map(|r| r.title.clone())
     };
+    let in_saved = |m: &MessageRef| saved.is_none_or(|p| *p == m.place);
     let wait = |shown: Waiting, message: Option<MessageRef>, decision: Option<String>| OwnerWait {
         shown: Waiting {
-            delivered: message.is_some(),
+            delivered: message.as_ref().is_some_and(in_saved),
             ..shown
         },
         message,
@@ -526,7 +551,10 @@ pub(crate) fn waits(
                     .and_then(title_of)
                     .or_else(|| purpose.map(str::to_owned))
                     .unwrap_or_else(|| d.title.clone()),
-                link: message.as_ref().and_then(|m| m.permalink.clone()),
+                link: message
+                    .as_ref()
+                    .filter(|m| in_saved(m))
+                    .and_then(|m| m.permalink.clone()),
                 delivered: false,
             };
             wait(shown, message, Some(d.id.clone()))
@@ -859,6 +887,131 @@ team = "ACME"
             },
         };
         serde_json::to_value(position(&record, &around)).unwrap()
+    }
+
+    /// A decision about ACME-1 waiting in channel `C01` (recorded before places existed, so
+    /// without `place`), and ACME-2 waiting for its merge with its ready message in `C01`.
+    fn waiting_in_the_channel() -> (Vec<DecisionRecord>, Vec<IssueRecord>, ReadyNotices) {
+        let decision: DecisionRecord = serde_json::from_value(serde_json::json!({
+            "id": "spec-1", "kind": "spec", "issue": "ACME-1", "sha": null, "categories": [],
+            "title": "Archived orders?", "text": "Include archived orders?", "status": "pending",
+            "answer": null,
+            "message": {"channel": "C01", "ts": "1800000000.000001",
+                        "permalink": "https://acme.slack.test/archives/C01/p1800000000000001"}
+        }))
+        .unwrap();
+        let mut asking = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+        asking.flow.stage = Stage::Asking {
+            step: Step::Requirements,
+        };
+        let mut ready = IssueRecord::new("ACME-2", "Search", vec![], "20261121-090500");
+        ready.flow.stage = Stage::ReadyForOwner;
+        ready.pr_url = Some("https://github.test/acme/storefront/pull/7".into());
+        ready.ready_since = Some("2026-11-21T09:05:00Z".into());
+        let notices: ReadyNotices = serde_json::from_value(serde_json::json!({
+            "ACME-2": {"since": "2026-11-21T09:05:00Z",
+                       "message": {"channel": "C01", "ts": "1800000001.000001", "permalink": null,
+                                   "place": {"channel": "C01"}}}
+        }))
+        .unwrap();
+        (vec![decision], vec![asking, ready], notices)
+    }
+
+    fn shown(saved: Option<&Place>) -> Vec<(bool, Option<String>)> {
+        let (pending, issues, ready) = waiting_in_the_channel();
+        waits(
+            &pending,
+            &issues,
+            &ready,
+            ShownAs {
+                purpose: None,
+                saved,
+            },
+        )
+        .into_iter()
+        .map(|w| (w.shown.delivered, w.shown.link))
+        .collect()
+    }
+
+    const PERMALINK: &str = "https://acme.slack.test/archives/C01/p1800000000000001";
+    const PULL: &str = "https://github.test/acme/storefront/pull/7";
+
+    #[test]
+    fn a_wait_whose_message_is_in_another_place_than_the_saved_one_is_not_delivered() {
+        let saved = Place::DirectMessage("U01".into());
+
+        assert_eq!(
+            shown(Some(&saved)),
+            [(false, None), (false, Some(PULL.to_owned()))]
+        );
+    }
+
+    #[test]
+    fn a_wait_whose_message_is_in_the_saved_place_is_delivered_with_its_link() {
+        let saved = Place::Channel("C01".into());
+
+        assert_eq!(
+            shown(Some(&saved)),
+            [
+                (true, Some(PERMALINK.to_owned())),
+                (true, Some(PULL.to_owned()))
+            ]
+        );
+    }
+
+    #[test]
+    fn without_slack_a_wait_shows_its_recorded_message() {
+        assert_eq!(
+            shown(None),
+            [
+                (true, Some(PERMALINK.to_owned())),
+                (true, Some(PULL.to_owned()))
+            ]
+        );
+    }
+
+    #[test]
+    fn the_daemon_reads_each_wait_with_the_message_it_moves_and_reminds() {
+        let (pending, issues, ready) = waiting_in_the_channel();
+        let saved = Place::DirectMessage("U01".into());
+
+        let messages: Vec<Option<MessageRef>> = waits(
+            &pending,
+            &issues,
+            &ready,
+            ShownAs {
+                purpose: None,
+                saved: Some(&saved),
+            },
+        )
+        .into_iter()
+        .map(|w| w.message)
+        .collect();
+
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| m.as_ref().map(|m| m.place.clone()))
+                .collect::<Vec<_>>(),
+            [
+                Some(Place::Channel("C01".into())),
+                Some(Place::Channel("C01".into()))
+            ]
+        );
+    }
+
+    #[test]
+    fn the_overview_names_the_saved_place_while_slack_is_chosen() {
+        let (dir, store) = repo_with(Some(&format!(
+            "{ROLES_AND_TRACKER}[slack]\nplace = \"direct-message\"\nowners = [\"U01\"]\n"
+        )));
+
+        let overview = of_repo(&store, dir.path()).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&overview).unwrap()["slackPlace"],
+            "direct-message"
+        );
     }
 
     #[test]

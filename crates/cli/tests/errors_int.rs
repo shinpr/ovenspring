@@ -2172,7 +2172,7 @@ fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
     let mut config = ovenspring_core::config::Config::read(&env.repo).unwrap();
-    config.slack.as_mut().unwrap().channel = SECOND_CHANNEL.into();
+    config.slack.as_mut().unwrap().channel = Some(SECOND_CHANNEL.into());
     std::fs::write(
         env.repo.join(".ovenspring/config.toml"),
         config.to_toml().unwrap(),
@@ -2198,13 +2198,8 @@ fn a_clear_after_the_owner_moves_the_factory_to_another_channel_is_posted_at_top
         "{}",
         messages[0]
     );
-    assert_eq!(
-        slack.calls("reactions.add"),
-        vec![
-            json!({"channel": support::slack_stub::CHANNEL, "timestamp": "1764400000.000001",
-                    "name": "white_check_mark"})
-        ]
-    );
+    // The start is in a channel the factory no longer talks in: it gets no ✅.
+    assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
 }
 
 #[test]

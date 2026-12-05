@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { Overview, Service, TrackerKind, Unreachable } from '../../api/types.gen.ts'
+import { ResumeInSlack } from '../../lib/resume.tsx'
 import { settingsPath } from '../../lib/settings.ts'
 import { clock, dayAndClock } from '../../lib/time.ts'
 import { typed } from '../../lib/typed.tsx'
@@ -244,7 +245,8 @@ function paused(o: Overview, reason: string | null): Said {
         </p>
         {slack && (
           <p className={styles['line']}>
-            Resume with <kbd>@{o.mention} !resume</kbd> in Slack{once}
+            Resume <ResumeInSlack mention={o.mention} place={o.slackPlace} />
+            {once}
           </p>
         )}
         {session && (

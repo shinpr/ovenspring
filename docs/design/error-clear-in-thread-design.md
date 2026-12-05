@@ -98,7 +98,7 @@ An error's start (M-13, or M-08 for a CLI error) and its clear (M-14) are two un
 - [ ] **When** an agent CLI error whose M-08 was told clears while notices are on, the system shall post its M-14 in that M-08's thread and add the ✅ to that M-08.
 - [ ] **When** an error starts and clears before the next delivery pass, the system shall post the M-13 and then the M-14 in the M-13's thread in that one pass.
 - [ ] **If** the error's start has no told message (notices were off, it was dropped, its attempt failed, or it was told by the previous version), **then** the system shall post the M-14 once at top level and make no `reactions.add` call.
-- [ ] **If** the start was told in a channel other than the one in force, **then** the system shall post the M-14 at top level in the channel in force.
+- [ ] **If** the start was told in a place other than the one in force (another channel, or a direct message; `docs/design/slack-direct-message-design.md`), **then** the system shall post the M-14 at top level in the place in force and attempt no ✅ on the start.
 
 ### Single attempt
 
@@ -220,11 +220,11 @@ deliver_error_notices (each waiting notice, in order):
   notices off and not M-08 -> error-notice {outcome: dropped}                      (no post, no ✅)
   otherwise -> notice_of -> Notice{kind, text (masked), marker: None, thread: error-starts.json["<key>@<since>"] for a clear}
             -> Slack::post_notice
-                 thread is Some(t) and t.channel == channel in force -> chat.postMessage {channel, thread_ts: t.ts, text, blocks}
+                 thread is Some(t) and t.place == place in force -> chat.postMessage {channel, thread_ts: t.ts, text, blocks}
                  else                                                -> chat.postMessage {channel, text, blocks}   (as today, without metadata)
             Ok(m)  -> for a start, error-starts.json["<key>@<since>"] = m; error-notice {outcome: told, at: <m.ts as RFC 3339>}
             Err(e) -> error-notice {outcome: failed, at: now}; channel-error {notice: "<key>@<since>/<phase>", error: masked e}
-            phase Cleared and thread is Some(t) -> Channel::mark_ended(t) -> reactions.add {channel: t.channel, timestamp: t.ts, name: white_check_mark}
+            phase Cleared and thread is Some(t) and t.place == place in force -> Channel::mark_ended(t) -> reactions.add {channel: t.channel, timestamp: t.ts, name: white_check_mark}
                  Err(e) -> channel-error {notice: "<key>@<since>/cleared", error: masked e}
   after the walk -> error-starts.json keeps only the entries of open errors and waiting clears
 ```
@@ -280,8 +280,8 @@ deliver_error_notices (each waiting notice, in order):
 
    The record is not on the told line because agents can write `events.jsonl`: a line naming any message the bot can reach would choose what the daemon replies to and reacts on (ADR-0007).
 4. **The clear's notice.** `notice_of` takes the thread from step 3 for a cleared notice, and `None` for a start. The texts are unchanged.
-5. **Threaded post.** `Slack::post_notice` builds today's body without metadata. When `n.thread` is `Some(t)` and `t.channel == self.channel`, it adds `"thread_ts": t.ts`, with no `reply_broadcast`. It then posts through `post`, as today. A start in another channel means the owner moved the factory. The clear then goes top-level in the channel the owner now reads. A pass can read a configuration naming another channel before the daemon's loop rebuilds the services for it (`daemon_cmd.rs`, `run`). `deliver_error_notices` then attempts nothing that pass: while the channel in force differs from the one the services were built for (`services_channel`), every notice waits, unattempted, and the next pass, on the rebuilt services, delivers it. So no notice spends its one attempt through the adapter of a channel the configuration has left. The remainder of a text longer than one piece follows in the thread of the message just posted, as today. Error notices are one piece.
-6. **The ✅.** After a cleared notice's attempt, whatever its outcome, and before its outcome line is recorded, when its start has a message `t` (step 3), `deliver_error_notices` calls `channel.mark_ended(&t)` once. `Err(e)` logs `channel-error {notice: "<key>@<since>/cleared", error: <e masked and cut>}`. Nothing else is recorded, and the clear's outcome line is not changed. A dropped clear (notices off) makes no call. `Slack::mark_ended` calls `reactions.add` with `channel: m.channel`, `timestamp: m.ts` and `name: "white_check_mark"` through `call`. Any not-ok answer is `Err("Slack reactions.add: <error>")`. `Unconnected::mark_ended` returns its "not connected" `Err`. `RecordingChannel` records the call.
+5. **Threaded post.** `Slack::post_notice` builds today's body without metadata. When `n.thread` is `Some(t)` and `t.place` equals the adapter's place (a channel, or the direct message with the saved member; `docs/design/slack-direct-message-design.md`, Slack adapter), it adds `"thread_ts": t.ts`, with no `reply_broadcast`. It then posts through `post`, as today. A start in another place means the owner moved the factory. The clear then goes top-level in the place the owner now reads. A pass can read a configuration naming another place before the daemon's loop rebuilds the services for it (`daemon_cmd.rs`, `run`). While Slack is chosen, `deliver_error_notices` then attempts nothing that pass: while no place is in force (`Daemon::place_in_force` is `None`: the services were built for another place than the configuration names), every notice waits, unattempted, and the next pass, on the rebuilt services, delivers it. So no notice spends its one attempt through the adapter of a place the configuration has left. While Slack is not chosen, the Slack gate's settlement (`not-due`) comes first, as Delivery in `docs/design/events-and-error-notices-design.md` says. The remainder of a text longer than one piece follows in the thread of the message just posted, as today. Error notices are one piece.
+6. **The ✅.** After a cleared notice's attempt, whatever its outcome, and before its outcome line is recorded, when its start has a message `t` (step 3) and `t.place` is the place in force, `deliver_error_notices` calls `channel.mark_ended(&t)` once. A start in a former place gets no call and no ✅ (UI Spec, Slack Messages, Moving between places). `Err(e)` logs `channel-error {notice: "<key>@<since>/cleared", error: <e masked and cut>}`. Nothing else is recorded, and the clear's outcome line is not changed. A dropped clear (notices off) makes no call. `Slack::mark_ended` calls `reactions.add` with `channel: m.channel`, `timestamp: m.ts` and `name: "white_check_mark"` through `call`. Any not-ok answer is `Err("Slack reactions.add: <error>")`. `Unconnected::mark_ended` returns its "not connected" `Err`. `RecordingChannel` records the call.
 7. **Manifest.** `app_manifest` adds `"reactions:write"`.
 8. **Events told state.** In `events.rs`, `told` maps each `error-notice` outcome to `told {at}`, `failed`, `dropped` or `not-due` (`docs/design/talk-with-the-factory-design.md`, Error notice outcome). A told record wins over the others, as today. `Notices::of` returns `NoticeState::Failed` for `failed`. `NoticeState` gains `Failed` (serialized `{"state": "failed"}`). `EventLine` `toldWords` words the states:
    - `failed`: "Not told: Slack did not confirm the message.";
@@ -340,7 +340,7 @@ Output:
   Type: MessageRef of the posted message (the thread reply when threaded)
   Guarantees:
     - exactly one chat.postMessage for a one-piece text; no history or replies read
-    - thread_ts = thread.ts only when thread.channel equals the channel in force
+    - thread_ts = thread.ts only when thread.place equals the adapter's place (docs/design/slack-direct-message-design.md)
     - no metadata, no reply_broadcast, no reaction, no edit
   On Error: Err when Slack refuses or does not answer; the message may still exist in Slack when the answer was lost
 Invariants:
@@ -353,6 +353,7 @@ Invariants:
 Contract: Channel::mark_ended(&MessageRef) -> Result<(), ChannelError>
 Input:
   Type: the start message's MessageRef, as kept in error-starts.json
+  Preconditions: m.place is the adapter's place; otherwise the adapter's write guard returns ChannelError without calling Slack, and deliver_error_notices does not call it then
 Output:
   Guarantees:
     - one reactions.add {channel: m.channel, timestamp: m.ts, name: "white_check_mark"}
@@ -397,9 +398,10 @@ reactions.add: POST {channel: <start channel>, timestamp: <start ts>, name: "whi
 
 | Field | Boundary | Status | Serialized Format | Consumer Parse Rule | Detail |
 |-------|----------|--------|-------------------|---------------------|--------|
-| start `message` | `post_notice` → `error-starts.json` → `Notice.thread` | new | `MessageRef` as serde JSON: `{"channel","ts","permalink"}`; `ts` is Slack's `"<seconds>.<micro>"` string as returned | Read as `BTreeMap<String, MessageRef>`; no entry gives no thread | Never converted to a time |
+| start `message` | `post_notice` → `error-starts.json` → `Notice.thread` | new | `MessageRef` as serde JSON, the shape in `docs/design/slack-direct-message-design.md`, Data Contracts, Recorded messages (`{"channel","ts","permalink","place"}`; an entry without `place` reads as the channel it names); `ts` is Slack's `"<seconds>.<micro>"` string as returned | Read as `BTreeMap<String, MessageRef>`; no entry gives no thread | Never converted to a time |
 | `thread.ts` | `Notice.thread` → `chat.postMessage.thread_ts`, `reactions.add.timestamp` | preserved | Slack ts string | Passed verbatim | |
-| `thread.channel` | `Notice.thread` → `post_notice` channel check; → `reactions.add.channel` | preserved | Slack channel id | Equality with the configured channel | |
+| `thread.channel` | `Notice.thread` → `reactions.add.channel`, `chat.postMessage.channel` | preserved | Slack conversation id (`C…` or `D…`) | Passed verbatim | |
+| `thread.place` | `Notice.thread` → `post_notice` thread check; → the ✅ check | new | `Place` as serde JSON | Equality with the place in force | |
 | `outcome` | delivery → `error-notice` → `Errors::apply`, `events.rs` | transformed | `"told"` \| `"failed"` \| `"dropped"` \| `"not-due"` | Any value removes the waiting notice; `events.rs` maps `failed` to `Failed` and `not-due` to `NotDue` (`docs/design/talk-with-the-factory-design.md`) | |
 | `NoticeState` | `events.rs` → API → dashboard | transformed | `{"state":"told","at"}` \| `{"state":"waiting"}` \| `{"state":"failed"}` \| `{"state":"off"}` \| `{"state":"notDue"}` | ts-rs union; `toldWords` switch is exhaustive; `notDue` gives no told line | |
 | `channel-error.notice` | delivery → events.jsonl → Events list | transformed (was `marker`) | `"<key>@<since>/<phase>"` | Not parsed; vocabulary shows `error` | |

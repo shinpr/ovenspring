@@ -11,6 +11,9 @@ use ovenspring_integrations::channel::{
 use ovenspring_integrations::http::{HttpError, Unanswered};
 use ovenspring_integrations::tracker::{Tracker, TrackerIssue, TrackerState};
 
+/// The tests' configured channel: a message posted elsewhere is a former place's.
+use super::slack_stub::CHANNEL;
+
 /// What a [`RecordingChannel`] was asked to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sent {
@@ -98,13 +101,14 @@ impl RecordingChannel {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         sent.push(s);
         let message = MessageRef {
-            channel: "C-TEST".into(),
+            channel: CHANNEL.into(),
             // A Slack `ts` is the Unix time it was taken: reminders count their cadence from it.
             ts: format!("{}.{:06}", unix_seconds(), sent.len()),
             permalink: Some(format!(
-                "https://slack.test/archives/C-TEST/p{}",
+                "https://slack.test/archives/{CHANNEL}/p{}",
                 sent.len()
             )),
+            place: ovenspring_integrations::channel::Place::Channel(CHANNEL.into()),
         };
         self.messages
             .lock()

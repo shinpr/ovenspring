@@ -76,8 +76,8 @@ impl Server {
         format!("http://{}/", self.addr)
     }
 
-    /// Applies a connection snapshot only when no dashboard save currently owns the write lock.
-    /// A busy save leaves the daemon free to keep polling with its previous services.
+    /// Runs `operation` only when no dashboard save currently owns the write lock; while one
+    /// does, nothing runs and `None` is returned.
     pub fn try_with_connection_writes<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
         self.connection_writes.try_with_lock(operation)
     }

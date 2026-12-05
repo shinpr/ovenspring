@@ -1,11 +1,13 @@
 //! Slack for the integration tests: the Web API answered in memory, keeping what the factory
 //! posted so later reads (permalinks, a message's metadata, its blocks) find it, and Socket Mode
-//! envelopes as Slack sends them, read by the channel's own parser into its inbox.
+//! envelopes as Slack sends them, from a channel or a direct message, read by the channel's own
+//! parser into its inbox.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ovenspring_integrations::channel::Place;
 use ovenspring_integrations::channel::slack::{Slack, parse_envelope};
 use ovenspring_integrations::http::{HttpError, Request, Response, Transport, Unanswered};
 use serde_json::{Value, json};
@@ -114,9 +116,13 @@ fn answer(st: &mut State, method: &str, args: &Value) -> Value {
             json!({"ok": true, "channel": args["channel"], "ts": ts})
         }
         "chat.getPermalink" => json!({"ok": true, "permalink": format!(
-            "https://acme.slack.test/archives/{CHANNEL}/p{}",
+            "https://acme.slack.test/archives/{}/p{}",
+            args["channel"].as_str().unwrap_or(CHANNEL),
             args["message_ts"].as_str().unwrap_or_default().replace('.', "")
         )}),
+        "conversations.open" => json!({"ok": true, "channel": {
+            "id": direct_message_of(args["users"].as_str().unwrap_or_default())
+        }}),
         "conversations.history" if args.get("ts").or_else(|| args.get("latest")).is_none() => {
             history_page(st, args)
         }
@@ -169,6 +175,20 @@ fn history_page(st: &State, args: &Value) -> Value {
            "response_metadata": {"next_cursor": next}})
 }
 
+/// The direct message `conversations.open` opens with `member`: always the same for a member, and
+/// another for another member.
+pub fn direct_message_of(member: &str) -> String {
+    format!("D{}", member.get(1..).unwrap_or_default())
+}
+
+/// The Web API methods that write in a conversation, with the argument naming it.
+const WRITES: [(&str, &str); 4] = [
+    ("chat.postMessage", "channel"),
+    ("chat.update", "channel"),
+    ("files.completeUploadExternal", "channel_id"),
+    ("reactions.add", "channel"),
+];
+
 impl SlackStub {
     /// The channel the daemon talks through, as configuration builds it, on this stub.
     pub fn channel(&self) -> Arc<Slack<SlackStub>> {
@@ -182,8 +202,33 @@ impl SlackStub {
             self.clone(),
             API,
             "xoxb-test-0001".into(),
-            id.into(),
+            Place::Channel(id.into()),
         ))
+    }
+
+    /// The adapter the daemon talks through when the configuration names the direct message with
+    /// `member`, on this stub.
+    pub fn direct_message_with(&self, member: &str) -> Arc<Slack<SlackStub>> {
+        Arc::new(Slack::with_api(
+            self.clone(),
+            API,
+            "xoxb-test-0001".into(),
+            Place::DirectMessage(member.into()),
+        ))
+    }
+
+    /// Every write (a post or reply, an update, an upload shared, a reaction) by the conversation
+    /// it went to, each in the order Slack received it.
+    pub fn written(&self) -> BTreeMap<String, Vec<Call>> {
+        let mut written: BTreeMap<String, Vec<Call>> = BTreeMap::new();
+        for call in self.requests() {
+            let Some((_, key)) = WRITES.iter().find(|(method, _)| *method == call.method) else {
+                continue;
+            };
+            let conversation = call.args[key].as_str().unwrap_or_default().to_owned();
+            written.entry(conversation).or_default().push(call);
+        }
+        written
     }
 
     /// Makes `method` answer as Slack does while it cannot serve it, until `fail(method, false)`.
@@ -239,10 +284,19 @@ impl SlackStub {
 
 /// Puts what Socket Mode delivers into the channel's inbox, as its connection does.
 pub fn deliver(slack: &Slack<SlackStub>, envelopes: &[Value]) {
+    deliver_from(slack, CHANNEL, false, envelopes);
+}
+
+/// As [`deliver`], for the adapter on the direct message with `member`.
+pub fn deliver_direct(slack: &Slack<SlackStub>, member: &str, envelopes: &[Value]) {
+    deliver_from(slack, &direct_message_of(member), true, envelopes);
+}
+
+fn deliver_from(slack: &Slack<SlackStub>, conversation: &str, direct: bool, envelopes: &[Value]) {
     let inbox = slack.inbox();
     let mut inbox = inbox.lock().unwrap();
     for e in envelopes {
-        inbox.extend(parse_envelope(&e.to_string(), CHANNEL, BOT).events);
+        inbox.extend(parse_envelope(&e.to_string(), conversation, direct, BOT).events);
     }
 }
 
@@ -268,13 +322,20 @@ pub fn press_on(message: &Value, action: &str, user: &str) -> Value {
         .as_str()
         .unwrap()
         .to_owned();
-    press(action, &value, user, message["ts"].as_str().unwrap())
+    let mut pressed = press(action, &value, user, message["ts"].as_str().unwrap());
+    // In the conversation the message is in, a channel's or a direct message's.
+    pressed["payload"]["channel"]["id"] = message["channel"].clone();
+    pressed
 }
 
 /// A message event as Slack delivers it in an envelope.
-fn event(kind: &str, mut message: Value) -> Value {
+fn event(kind: &str, message: Value) -> Value {
+    event_in(CHANNEL, kind, message)
+}
+
+fn event_in(conversation: &str, kind: &str, mut message: Value) -> Value {
     message["type"] = json!(kind);
-    message["channel"] = json!(CHANNEL);
+    message["channel"] = json!(conversation);
     let ts = message["ts"].as_str().unwrap_or_default().to_owned();
     json!({"envelope_id": format!("{kind}-{ts}"), "type": "events_api",
            "payload": {"type": "event_callback", "event": message}})
@@ -298,4 +359,12 @@ pub fn mention(user: &str, text: &str, ts: &str, thread_ts: Option<&str>) -> Vec
 /// A message from `user` that does not mention the bot.
 pub fn message(user: &str, text: &str, ts: &str, thread_ts: Option<&str>) -> Value {
     event("message", said(user, text, ts, thread_ts))
+}
+
+/// A message from `member` in the direct message with them, as Slack's `message.im` event
+/// delivers it: only as `message`, whether or not it mentions the bot.
+pub fn direct_message(member: &str, text: &str, ts: &str, thread_ts: Option<&str>) -> Value {
+    let mut said = said(member, text, ts, thread_ts);
+    said["channel_type"] = json!("im");
+    event_in(&direct_message_of(member), "message", said)
 }

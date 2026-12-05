@@ -1,6 +1,12 @@
 import { type FormEvent, useState } from 'react'
 import { ApiError } from '../../api/client.ts'
-import type { RunCommandsOutput, RunRequest, SetupRun, Way } from '../../api/types.gen.ts'
+import type {
+  RunCommandsOutput,
+  RunRequest,
+  SetupRun,
+  SlackPlace,
+  Way,
+} from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import {
   RunChoice,
@@ -8,6 +14,7 @@ import {
   runDraft,
   runRequest,
 } from '../../components/RunChoice/RunChoice.tsx'
+import { ResumeInSlack } from '../../lib/resume.tsx'
 import { seconds } from '../../lib/time.ts'
 import { sessionChosen, slackChosen } from '../../lib/ways.ts'
 import styles from './Setup.module.css'
@@ -16,12 +23,14 @@ interface Props {
   run: SetupRun
   /** The ways saved at Connect; `null` while they are unknown. */
   ways: readonly Way[] | null
+  /** Where in Slack the factory talks, while Slack is chosen. */
+  slackPlace: SlackPlace | null
   /** Settles how the product runs; a refusal carries `check` (the failed start) or `start`. */
   onSave: (request: RunRequest) => Promise<void>
 }
 
 /** Run the product: the lead finds how it starts, the factory starts it once, the owner decides. */
-export function RunView({ run, ways, onSave }: Props) {
+export function RunView({ run, ways, slackPlace, onSave }: Props) {
   return (
     <>
       <div className={styles['intro']}>
@@ -31,17 +40,19 @@ export function RunView({ run, ways, onSave }: Props) {
           for you to preview. Confirm how it starts, or say there is nothing to run.
         </p>
       </div>
-      <Body run={run} ways={ways} onSave={onSave} />
+      <Body run={run} ways={ways} slackPlace={slackPlace} onSave={onSave} />
     </>
   )
 }
 
-function Body({ run, ways, onSave }: Props) {
+function Body({ run, ways, slackPlace, onSave }: Props) {
   if (run.found !== null && !run.checking) {
     return <Decide key={JSON.stringify(run.found)} run={run} found={run.found} onSave={onSave} />
   }
   if (run.found === null && run.stopped !== null) {
-    return <Stopped reason={run.stopped} mention={run.mention} ways={ways} />
+    return (
+      <Stopped reason={run.stopped} mention={run.mention} ways={ways} slackPlace={slackPlace} />
+    )
   }
   return <Finding run={run} />
 }
@@ -127,10 +138,12 @@ function Stopped({
   reason,
   mention,
   ways,
+  slackPlace,
 }: {
   reason: string
   mention: string
   ways: readonly Way[] | null
+  slackPlace: SlackPlace | null
 }) {
   const slack = slackChosen(ways)
   const session = sessionChosen(ways)
@@ -151,7 +164,7 @@ function Stopped({
             {slack && (
               <>
                 {' '}
-                with <kbd>@{mention} !resume</kbd> in Slack
+                <ResumeInSlack mention={mention} place={slackPlace} />
               </>
             )}
             {slack && session && ' or'}

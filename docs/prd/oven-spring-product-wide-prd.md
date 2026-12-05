@@ -4,7 +4,7 @@
 
 ### One-line Summary
 
-Oven Spring is a software factory: a single binary that takes the issues a team writes in its tracker through requirements, design, implementation, review, CI and merge with coding agents, while the owner decides only what only a person can decide, through Slack, in their own Claude Code or Codex session through Oven Spring's MCP server, or both, as they choose.
+Oven Spring is a software factory: a single binary that takes the issues a team writes in its tracker through requirements, design, implementation, review, CI and merge with coding agents, while the owner decides only what only a person can decide, through Slack, in a channel or a direct message with its Slack app, in their own Claude Code or Codex session through Oven Spring's MCP server, or both, as they choose.
 
 ### Background
 
@@ -30,7 +30,7 @@ C4Context
         System(factory, "Factory daemon", "board, launcher, merge gate, hooks")
         System(cli, "Command line", "start, stop")
         System(dash, "Local dashboard", "state, settings, logs")
-        System(slack, "Slack channel", "decisions and conversation, when the owner chooses it")
+        System(slack, "Slack channel or direct message", "decisions and conversation, when the owner chooses it")
         System(session, "Owner session", "MCP server and status line for decisions, when the owner chooses it")
         System(adapters, "Tracker adapters", "Linear, GitHub Issues")
         System(backends, "Agent backends", "Claude Code, Codex, OpenCode, Antigravity")
@@ -93,7 +93,7 @@ None sourced for v0.1.0.
 - Agent CLIs: Claude Code, Codex, OpenCode, Antigravity (whichever the configuration uses).
 - `git` and GitHub (repository hosting, pull requests, branch rules, CI status).
 - Tracker: Linear or GitHub Issues.
-- Slack workspace with an app the owner installs, when the owner chooses Slack (AC-098 in [Install and set up](install-and-set-up-prd.md#mvp-requirements)).
+- Slack workspace with an app the owner installs, when the owner chooses Slack (AC-098 in [Install and set up](install-and-set-up-prd.md#mvp-requirements)); the permissions the app asks for are those AC-107 there states for a channel and for a direct message.
 
 ### Assumptions
 

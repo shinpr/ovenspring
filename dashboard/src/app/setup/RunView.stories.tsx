@@ -22,7 +22,12 @@ const meta = {
       </SetupFrame>
     ),
   ],
-  args: { run: started, ways: ['slack'], onSave: fn(async () => undefined) },
+  args: {
+    run: started,
+    ways: ['slack'],
+    slackPlace: 'channel',
+    onSave: fn(async () => undefined),
+  },
 } satisfies Meta<typeof RunView>
 
 export default meta
@@ -172,6 +177,20 @@ export const AgentStoppedWithBoth: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.getByText(/When it can run/)).toHaveTextContent(
       `The factory is paused. When it can run, resume with @${stopped.mention} !resume in Slack or from your coding agent session, and the lead reads the repository again.`
+    )
+  },
+}
+
+/**
+ * The lead's agent could not run, with Slack chosen in a direct message: the command needs no
+ * mention there, and names the direct message with the bot.
+ */
+export const AgentStoppedInADirectMessage: Story = {
+  args: { run: stopped, slackPlace: 'direct-message' },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/When it can run/)).toHaveTextContent(
+      `The factory is paused. When it can run, resume with !resume in your direct message with ${stopped.mention}, and the lead reads the repository again.`
     )
   },
 }

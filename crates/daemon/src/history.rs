@@ -16,6 +16,7 @@ use ovenspring_core::output::{
 use ovenspring_core::phase::Phase;
 use ovenspring_core::sprint::SprintState;
 use ovenspring_core::step::Step;
+use ovenspring_integrations::channel::Place;
 use ovenspring_store::{Store, StoreError};
 use serde::Serialize;
 use serde_json::Value;
@@ -516,11 +517,13 @@ fn path(record: &IssueRecord, now: &Position, launches: &[Launch]) -> Vec<PhaseS
 }
 
 /// One run of the issue (`sprint`, as [`records::run`] chooses it) in depth, from that run's
-/// launches only.
+/// launches only. `saved` is the Slack place the configuration names (`crate::slack_place`): a
+/// decision whose message is elsewhere shows as not delivered.
 pub fn issue_detail(
     store: &Store,
     key: &str,
     sprint: Option<&str>,
+    saved: Option<&Place>,
 ) -> Result<Option<IssueDetail>, DaemonError> {
     let Some(record) = records::run(store, key, sprint)? else {
         return Ok(None);
@@ -574,7 +577,10 @@ pub fn issue_detail(
                 &pending,
                 std::slice::from_ref(&record),
                 &records::ready_notices(store)?,
-                None,
+                crate::overview::ShownAs {
+                    purpose: None,
+                    saved,
+                },
             )
             .into_iter()
             .map(|w| w.shown)

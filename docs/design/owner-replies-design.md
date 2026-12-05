@@ -39,7 +39,7 @@ A Ready to merge notice presents a different situation. The implementation has p
 
 ### Receiving a reply
 
-The daemon authorizes the Slack user and resolves the configured channel and thread root. The message timestamp and author identify the individual reply. Commands retain their mention syntax and buttons retain their decision-specific effects.
+The daemon authorizes the Slack user and resolves the configured channel and thread root. The message timestamp and author identify the individual reply. Commands retain their mention syntax and buttons retain their decision-specific effects. In a direct message with the app, a command may also be sent without the mention and a top-level message without it is read as a mention; thread replies are routed by the table below either way (`docs/design/slack-direct-message-design.md`, Slack adapter, Parsing).
 
 | Thread root | Recipient |
 |---|---|

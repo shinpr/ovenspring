@@ -561,7 +561,7 @@ fn whole_sprint_runs_from_proposal_to_the_start_of_the_next_sprint() {
     );
     assert_dependencies_and_the_held_merge(&env, &d, &gh);
     // The issue's page links to the issue on the tracker it came from.
-    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-125", None)
+    let detail = ovenspring_daemon::history::issue_detail(d.store(), "ACME-125", None, None)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1118,8 +1118,10 @@ fn a_proposal_with_no_issue_tells_the_owner_what_is_missing_and_proposes_again_w
         .told_waiting
         .unwrap();
     assert!(
-        told.link
-            .is_some_and(|l| l.starts_with("https://slack.test/archives/C-TEST/")),
+        told.link.is_some_and(|l| l.starts_with(&format!(
+            "https://slack.test/archives/{}/",
+            support::slack_stub::CHANNEL
+        ))),
         "the overview links to the lead's message"
     );
 
@@ -1912,6 +1914,7 @@ fn pause_from_slack(d: &mut Daemon, channel: &RecordingChannel) {
             channel: "C0123456789".into(),
             ts: "1.0".into(),
             permalink: None,
+            place: ovenspring_integrations::channel::Place::Channel("C0123456789".into()),
         }),
     });
     d.tick().unwrap();

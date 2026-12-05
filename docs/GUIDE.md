@@ -62,18 +62,46 @@ Connect has four blocks: GitHub, Issues, How you talk with the factory, and Agen
 
 **How you talk with the factory.** Choose Slack, your coding agent session, or both. Your decisions reach you in each, and you can answer in either. You can change the choice later in Settings, under Connections.
 
-- **Slack**: the app, its two tokens, the channel and your member ID below are asked for only while Slack is chosen.
+- **Slack**: where in Slack the factory talks with you, the app, its two tokens, the channel (in a channel only) and your member ID below are asked for only while Slack is chosen.
 - **Your coding agent session**: register Oven Spring's MCP server and status line in your CLI, as [Answering from your coding agent session](#answering-from-your-coding-agent-session) shows. An approval given there counts as yours.
 
-Oven Spring talks to Slack over Socket Mode, so it needs no public address.
+Oven Spring talks to Slack over Socket Mode, so it needs no public address. See [Slack in a channel or a direct message](#slack-in-a-channel-or-a-direct-message) for setting up the app.
+
+#### Slack in a channel or a direct message
+
+First choose where in Slack the factory talks with you:
+
+- **In a channel**: others in the channel can read along. You can let several Slack members answer, in Settings under Who the factory answers.
+- **In a direct message with the app**: only you and the app see it. The factory talks with exactly one Slack member there, and no channel is asked for. Everything works as in a channel: decisions with their buttons, reminders, attached documents, error notices and Preview.
+
+Each place has its own app manifest, and the setup page's **copy the manifest** copies the one for the place you chose. The app asks Slack only for what that place needs:
+
+- **A channel's manifest** asks for reading and posting in channels: `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `files:write`, `reactions:write` and `users:read`, with the `app_mention`, `message.channels` and `message.groups` events.
+- **A direct message's manifest** asks for no channel permission: `chat:write` (posting), `files:write` (attaching documents), `im:history` (reading the direct message), `im:write` (opening it), `reactions:write` (the ✅ on a cleared error) and `users:read` (your name and the app's), with the `message.im` event and the app's Messages tab writable.
+
+To create the app:
 
 1. Copy the manifest from the setup page and create a Slack app from it (Create New App, From an app manifest).
 2. Install the app to the workspace, and copy the bot token (`xoxb-`) from OAuth & Permissions.
 3. Under Basic Information, generate an app-level token (`xapp-`) with the `connections:write` scope.
-4. Copy the ID of the channel the factory should use (in the channel's details), and invite the app there with `/invite @Oven Spring`. A private channel works too.
+4. In a channel only: copy the ID of the channel the factory should use (in the channel's details), and invite the app there with `/invite @Oven Spring`. A private channel works too.
 5. Copy your member ID from your Slack profile.
 
-"The app is not in channel …" means the invitation in step 4 is missing.
+The check then tells you what it found:
+
+- "The app is not in channel …" means the invitation in step 4 is missing.
+- "The app cannot message you directly. …" means the app was not created or updated from the direct message's manifest, or cannot open a direct message with that member. Paste the direct message's manifest into the app and install it again.
+- "This token still has the app's channel permissions. …" means the bot token was issued while the app had the channel's manifest. Slack keeps the permissions it gave an app until the app is removed from the workspace, so remove it, install it again, and enter the new bot token.
+
+**Moving between them.** Change the place in Settings, under Connections, in the Slack row. The app's permissions follow its manifest, so update the app first, as the row says:
+
+1. Copy the manifest for the new place from the Slack row.
+2. In your Slack app's settings at [api.slack.com/apps](https://api.slack.com/apps), open App Manifest, paste it over the old one and save.
+3. Remove the app from your workspace: in Slack, open Tools & settings → Manage apps, choose the app and remove it. Reinstalling alone only adds permissions; removing it drops the ones it no longer needs.
+4. Install it again from your app's settings (Install App), and copy the new bot token.
+5. Enter the new bot token in the Slack row and press **Check and save**. The app-level token stays the same.
+
+The row checks the new place before saving, and keeps your entries when the check refuses. Once saved, every decision and ready-to-merge message still waiting for you is posted again in the new place, with its buttons, and you answer it there. Nothing more is posted in the former place; what is already there stays. A conversation with the lead started there is not moved: start it again in the new place. Changing the one member of a direct message, under Who the factory answers, moves what waits to the direct message with that member the same way.
 
 **Agents.** Choose Claude Code, Codex, OpenCode or Antigravity. Every role starts on that CLI, and you can give each role a different one later in Settings. The CLI runs as it is set up on this machine, so install it and sign in before you continue. Setup doesn't test it: a run that fails pauses the factory and shows the CLI's error.
 
@@ -93,7 +121,7 @@ Each copy gets its own `PORT` and data folder (`OVENSPRING_DATA_DIR`), so severa
 
 When the check fails, the page shows where and the last output. Edit the commands and continue to try again.
 
-If the lead's agent fails here, the factory pauses and the page shows the CLI's error. Fix the cause (usually signing in to the CLI), then resume: mention the bot in Slack with `!resume` ([commands](#talking-to-the-lead)), or call `resume` from [your coding agent session](#answering-from-your-coding-agent-session), in the ways you chose. The lead then reads the repository again.
+If the lead's agent fails here, the factory pauses and the page shows the CLI's error. Fix the cause (usually signing in to the CLI), then resume: mention the bot in Slack with `!resume`, or send `!resume` in your direct message with it ([commands](#talking-to-the-lead)), or call `resume` from [your coding agent session](#answering-from-your-coding-agent-session), in the ways you chose. The lead then reads the repository again.
 
 ### Set the goal
 
@@ -177,6 +205,8 @@ The lead is the only agent that speaks to you. Commands work the same way, as a 
 - `@Oven Spring !dashboard`: the dashboard's address.
 
 Use the bot's name as your workspace shows it: the name on the factory's messages in the channel.
+
+In a direct message with the app, every message is to the app, so it needs no mention: send `!pause [reason]`, `!resume` or `!dashboard` as they are (a mention before them works too), and a message that is not a command starts a conversation with the lead. Replies in a thread there work as they do in a channel.
 
 ### Answering from your coding agent session
 
@@ -405,8 +435,9 @@ filter = "./.ovenspring/filter-issue.sh"
 ways = ["slack", "session"]        # slack, session, or both
 
 [slack]                            # required only while Slack is chosen
-channel = "C0123456789"
-owners = ["U0123456789"]
+place = "channel"                  # channel (default) | direct-message
+channel = "C0123456789"            # required with a channel; kept but unread with a direct message
+owners = ["U0123456789"]           # exactly one with a direct message
 
 [app]
 setup = "pnpm install --frozen-lockfile"

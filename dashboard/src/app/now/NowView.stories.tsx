@@ -422,6 +422,21 @@ export const PausedWithSlackOnly: Story = {
   },
 }
 
+/**
+ * Paused with Slack chosen in a direct message: the command needs no mention there, and names the
+ * direct message with the bot.
+ */
+export const PausedInADirectMessage: Story = {
+  args: { overview: { ...paused, ways: ['slack'], slackPlace: 'direct-message' } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/^Resume with/)).toHaveTextContent(
+      `Resume with !resume in your direct message with ${paused.mention} once its cause is fixed.`
+    )
+    await expect(canvas.queryByText(new RegExp(`@${paused.mention}`))).toBeNull()
+  },
+}
+
 /** Paused with both ways chosen: each way's resume line. */
 export const PausedWithBoth: Story = {
   args: { overview: { ...paused, ways: ['slack', 'session'] } },
