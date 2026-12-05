@@ -155,6 +155,9 @@ pub struct IssueRecord {
     /// The design-phase session the next run of its step resumes.
     #[serde(default)]
     pub resume: Option<Resume>,
+    /// The owner's words that sent a step back, for the request of its next item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     /// Why the owner canceled the issue, as the tracker is told.
     #[serde(default)]
     pub canceled: Option<String>,
@@ -216,6 +219,16 @@ pub struct Resume {
     pub question: Option<String>,
 }
 
+/// The owner's message that sent a step back. The issue's answers keep it as a source for every
+/// later item; the step's next item also states it in its request, as the reason it runs again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Correction {
+    pub step: Step,
+    pub unit: Option<usize>,
+    /// The owner's message as they wrote it.
+    pub words: String,
+}
+
 /// A commit operation is persisted before Git runs and kept until its flow fact is applied. Its
 /// unique reflog action identifies the exact commit if the process stops before recording it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,6 +272,7 @@ impl IssueRecord {
             stopped: None,
             recovery_log: None,
             resume: None,
+            correction: None,
             canceled: None,
             release_due: false,
             change: None,
@@ -906,6 +920,17 @@ impl Daemon {
             };
             let _ = write!(request, "\n{field}: {value}");
         }
+        let corrected = record
+            .correction
+            .as_ref()
+            .filter(|c| (c.step, c.unit) == (step, filing.unit));
+        if step == Step::ReviewResponse && record.flow.round.revising_judgment {
+            request.push_str("\nBring the finding dispositions and the current worktree into agreement with the owner's correction. Undo changes supported only by a superseded judgment and preserve changes independently required.");
+        }
+        if let Some(correction) = corrected {
+            request.push_str("\n\n");
+            request.push_str(&correction_text(&correction.words));
+        }
         let item = Item {
             front: Front {
                 step,
@@ -1111,20 +1136,35 @@ impl Daemon {
                 }
                 continue;
             };
-            if self.issue(&key)?.is_none() {
-                // An item filed outside the flow (by hand or a probe) ends where it is.
-                continue;
-            }
             if matches!(item.front.status, Status::Open | Status::Doing) || held.contains(&key) {
                 continue;
             }
-            let taken = self.take_finished(&path, &item, &key);
+            let Some(record) = self.issue(&key)? else {
+                // An item filed outside the flow (by hand or a probe) ends where it is.
+                continue;
+            };
+            let taken = self.take_finished(&path, &item, &record);
             self.settle(&key, "taking in its finished step", taken)?;
         }
         Ok(())
     }
 
-    fn take_finished(&mut self, path: &Path, item: &Item, key: &str) -> Result<(), DaemonError> {
+    fn take_finished(
+        &mut self,
+        path: &Path,
+        item: &Item,
+        record: &IssueRecord,
+    ) -> Result<(), DaemonError> {
+        let key = record.key();
+        // The filed item already carries the words. Consuming them here also covers a restart
+        // between writing the item and saving the issue, for work and preparation turns alike.
+        if record
+            .correction
+            .as_ref()
+            .is_some_and(|c| (c.step, c.unit) == (item.front.step, item.front.unit))
+        {
+            self.update_issue(key, |r| r.correction = None)?;
+        }
         if item.front.prepare {
             return self.take_prepared(path, item, key);
         }
@@ -1308,6 +1348,21 @@ impl Daemon {
                     if let Some(Change::Open { before }) = &r.change
                         && e.status == ExecutorStatus::Completed
                     {
+                        // A disposition-only revision of an already reviewed tree needs no
+                        // additional quality run. An interrupted attempt can leave uncommitted
+                        // work, so equality with the launch tree alone is insufficient.
+                        if r.flow.round.revising_judgment
+                            && let (Some(before), Some(after), Some(commit)) =
+                                (before, &tree, &r.last_commit)
+                            && before == after
+                            && git(
+                                &self.worktree_of(key),
+                                &["rev-parse", &format!("{commit}^{{tree}}")],
+                            )
+                            .is_ok_and(|t| t.trim() == after)
+                        {
+                            r.flow.round.revising_judgment = false;
+                        }
                         r.change = Some(Change::Ended {
                             trees: before.clone().zip(tree.clone()),
                         });
@@ -2185,6 +2240,25 @@ fn commit_message(record: &IssueRecord, after: CommitPoint) -> String {
         }
     }
     message
+}
+
+/// The part of a request that says why its item runs again: the owner's message as they wrote
+/// it. The issue's answers keep it with the thread it was said in.
+fn correction_text(words: &str) -> String {
+    let quoted: Vec<String> = words
+        .lines()
+        .map(|line| {
+            if line.is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect();
+    format!(
+        "## The owner's correction\n\nThis item runs again for what the owner wrote in Slack:\n\n{}",
+        quoted.join("\n")
+    )
 }
 
 /// The records an item for `step` refers to, the issue's source first.

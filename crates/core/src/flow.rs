@@ -416,6 +416,9 @@ pub struct Round {
     pub passed: BTreeSet<Review>,
     /// Reviews that own a finding under correction: they recheck after it.
     pub correcting: BTreeSet<Review>,
+    /// Replacing a review judgment can undo changes even when every new disposition is decline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revising_judgment: bool,
     /// Finish an author handoff already scheduled by a pre-upgrade review round.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub author_follows: bool,
@@ -545,6 +548,35 @@ impl<'de> Deserialize<'de> for IssueState {
 }
 
 impl IssueState {
+    /// The reviewed change is being judged, checked before its commit, or has reached delivery.
+    /// A correction cannot retire another task, a new comment batch, or an unfinished review.
+    pub fn can_revise_round_judgment(&self) -> bool {
+        match self.corrected() {
+            Some(Corrected::Round) => {
+                !self.redoing
+                    && matches!(
+                        self.stage,
+                        Stage::Running {
+                            step: Step::Quality | Step::ReviewResponse
+                        } | Stage::Committing {
+                            after: CommitPoint::Quality
+                        }
+                    )
+            }
+            None => matches!(
+                self.stage,
+                Stage::Pushing
+                    | Stage::Ci
+                    | Stage::WaitingBots
+                    | Stage::WaitingReview
+                    | Stage::Gate
+                    | Stage::HeldForOwner
+                    | Stage::ReadyForOwner
+            ),
+            _ => false,
+        }
+    }
+
     /// Whether the once-only review of a PR comment correction has been filed.
     pub fn change_request_check_filed(&self) -> bool {
         self.change_request_check == Some(ChangeRequestCheck::Filed)
@@ -659,6 +691,10 @@ pub enum Fact {
     OwnerRevised {
         author: Step,
     },
+    /// The owner corrected the executor's judgment of these reviews' findings.
+    ReviseJudgment {
+        reviews: BTreeSet<Review>,
+    },
     /// A sprint the owner approved takes the held issue up again.
     TakenUp,
     /// The factory pushed the issue branch at this commit (and opened or updated the pull request).
@@ -726,6 +762,7 @@ impl Fact {
             Self::OwnerAnswered => "OwnerAnswered",
             Self::OwnerReplied => "OwnerReplied",
             Self::OwnerHeld => "OwnerHeld",
+            Self::ReviseJudgment { .. } => "ReviseJudgment",
             Self::OwnerRevised { .. } => "OwnerRevised",
             Self::TakenUp => "TakenUp",
             Self::Pushed => "Pushed",
@@ -1117,6 +1154,24 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
                 vec![]
             }
         }
+        Fact::ReviseJudgment { reviews } => {
+            if !s.can_revise_round_judgment() || reviews.is_empty() {
+                return (s, vec![]);
+            }
+            let number = s.round.number.max(1);
+            start_over(&mut s);
+            s.refused = None;
+            s.correction = Some(Correction::Round);
+            s.round.number = number;
+            s.round.revising_judgment = true;
+            s.round.findings.clone_from(reviews);
+            s.round.passed = (1..=s.units.max(1))
+                .map(|unit| Review::CodeReview { unit })
+                .chain([Review::SecurityReview])
+                .filter(|r| !reviews.contains(r))
+                .collect();
+            run(&mut s, Step::ReviewResponse)
+        }
         Fact::OwnerRevised { author } => owner_revised(&mut s, *author),
         Fact::OwnerHeld if s.stage == Stage::HeldForOwner => {
             s.stage = Stage::Held;
@@ -1210,6 +1265,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
         | Fact::OwnerAnswered
         | Fact::Prepared { .. }
         | Fact::OwnerReplied
+        | Fact::ReviseJudgment { .. }
         | Fact::OwnerRevised { .. }
         | Fact::OwnerHeld
         | Fact::TakenUp
@@ -1497,6 +1553,7 @@ fn commit_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::Stuck { .. }
         | Fact::OwnerAnswered
         | Fact::OwnerReplied
+        | Fact::ReviseJudgment { .. }
         | Fact::OwnerRevised { .. }
         | Fact::OwnerHeld
         | Fact::TakenUp
@@ -1732,6 +1789,11 @@ fn corrected_by_executor(
             return run(s, Step::ReviewResponse);
         }
         if s.correction == Some(Correction::Round) {
+            if std::mem::take(&mut s.round.revising_judgment) {
+                s.round.correcting = std::mem::take(&mut s.round.findings);
+                s.round.maintained.clear();
+                return run(s, Step::Quality);
+            }
             s.round.correcting = owning_reviews(&s.round, &e.dispositions);
             s.round.findings.clear();
             s.round.maintained.clear();
@@ -2274,6 +2336,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::OwnerAnswered
         | Fact::Prepared { .. }
         | Fact::OwnerReplied
+        | Fact::ReviseJudgment { .. }
         | Fact::OwnerRevised { .. }
         | Fact::OwnerHeld
         | Fact::TakenUp

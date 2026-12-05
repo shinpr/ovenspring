@@ -9,7 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-ovenspring-core = { version = "0.7.2", path = "../core" }
+ovenspring-core = { version = "0.7.3", path = "../core" }
 rustix = { version = "1.1.6", features = ["fs"] }
 serde = "1.0.229"
 serde_json = "1.0.154"

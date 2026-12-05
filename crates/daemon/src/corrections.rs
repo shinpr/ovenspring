@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::conversation::{Conversation, Turn, turn_text};
-use crate::issues::{IssueRecord, Resume, record_path};
+use crate::issues::{Correction, IssueRecord, Resume, record_path};
 use crate::owner::{By, DecisionStatus, TextAnswer, decision_path, reply_reaches};
 use crate::{Daemon, DaemonError};
 
@@ -69,6 +69,11 @@ pub enum Assignment {
         /// The item's file, with its request and inputs.
         item: String,
     },
+    /// The findings an executor judges, identified by the item that received them even after it ends.
+    Judgment {
+        reference: String,
+        findings: Vec<String>,
+    },
     /// The issue has not started: its first step reads the words.
     Queued,
     /// The issue is held for the sprint review: the words are kept with it.
@@ -83,6 +88,7 @@ impl Assignment {
     fn reference(&self) -> &str {
         match self {
             Assignment::Item { name, .. } => name,
+            Assignment::Judgment { reference, .. } => reference,
             Assignment::Queued => "queued",
             Assignment::Held => "held",
             Assignment::Author { step } => step.as_str(),
@@ -126,6 +132,11 @@ pub enum Target {
         id: String,
     },
     Item(ItemRef),
+    Judgment {
+        issue: String,
+        begun_at: String,
+        reference: String,
+    },
     /// The words are kept with the issue, which has not started or is held.
     Kept {
         issue: String,
@@ -162,6 +173,9 @@ impl Target {
             Target::Item(ItemRef {
                 issue, begun_at, ..
             })
+            | Target::Judgment {
+                issue, begun_at, ..
+            }
             | Target::Kept { issue, begun_at }
             | Target::Rework {
                 issue, begun_at, ..
@@ -216,6 +230,11 @@ fn resolve(exposed: &Exposed, action: &ConversationAction) -> Result<Target, Str
                             step: *step,
                             unit: *unit,
                         }),
+                        Assignment::Judgment { reference, .. } => Target::Judgment {
+                            issue: issue.clone(),
+                            begun_at: begun_at.clone(),
+                            reference: reference.clone(),
+                        },
                         Assignment::Queued | Assignment::Held => Target::Kept {
                             issue: issue.clone(),
                             begun_at: begun_at.clone(),
@@ -272,6 +291,68 @@ fn owner_words(c: &Conversation, message: &Turn) -> String {
         );
     }
     text
+}
+
+/// The batch's own reviews, including those whose findings the executor declined.
+fn judgment_reviews(record: &IssueRecord) -> BTreeSet<ovenspring_core::output::Review> {
+    if record.flow.stage == Stage::running(Step::ReviewResponse) {
+        return record
+            .flow
+            .round
+            .findings
+            .union(&record.flow.round.maintained)
+            .copied()
+            .collect();
+    }
+    record
+        .output(Step::ReviewResponse)
+        .map(|o| o.dispositions().iter().filter_map(|d| d.review).collect())
+        .unwrap_or_default()
+}
+
+fn review_judgment(record: &IssueRecord, items: &[(String, Item)]) -> Option<Assignment> {
+    let flow = &record.flow;
+    if !flow.can_revise_round_judgment() {
+        return None;
+    }
+    let (reference, findings) = if flow.stage == Stage::running(Step::ReviewResponse) {
+        if flow.corrected() != Some(flow::Corrected::Round) {
+            return None;
+        }
+        let (name, _) = items.iter().find(|(_, i)| {
+            i.front.issue.as_deref() == Some(record.key()) && i.front.step == Step::ReviewResponse
+        })?;
+        let findings = crate::handoff::handed(record)
+            .into_iter()
+            .filter_map(|(key, f)| Some(format!("{key} {}", f.get("id")?.as_str()?)))
+            .collect::<Vec<_>>();
+        (name.clone(), findings)
+    } else {
+        // Only offer an accepted judgment while its issuing reviews still describe the same findings.
+        let path = record.outputs.get(Step::ReviewResponse.as_str())?;
+        let sources = record.answered.get(path)?;
+        let output = record.output(Step::ReviewResponse)?;
+        let dispositions = output.dispositions();
+        if dispositions.len() != sources.len() {
+            return None;
+        }
+        let findings = dispositions
+            .iter()
+            .zip(sources)
+            .map(|(d, source)| {
+                let key = String::from(d.review?);
+                (source.as_ref()? == record.outputs.get(&key)?).then(|| format!("{key} {}", d.id))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (
+            std::path::Path::new(path).file_stem()?.to_str()?.to_owned(),
+            findings,
+        )
+    };
+    (!findings.is_empty()).then_some(Assignment::Judgment {
+        reference,
+        findings,
+    })
 }
 
 impl Daemon {
@@ -356,10 +437,14 @@ impl Daemon {
             } else if *stage == Stage::Held {
                 assignments.push(Assignment::Held);
             }
+            let judgment = review_judgment(record, items);
             for (name, item) in items
                 .iter()
                 .filter(|(_, i)| i.front.issue.as_deref() == Some(key))
             {
+                if judgment.as_ref().is_some_and(|j| j.reference() == name) {
+                    continue;
+                }
                 assignments.push(Assignment::Item {
                     name: name.clone(),
                     step: item.front.step,
@@ -372,6 +457,7 @@ impl Daemon {
                         .to_string(),
                 });
             }
+            assignments.extend(judgment);
             // The plan and the design are revisions; a running author is its item. A small issue's
             // implementation owns the change behind its wait: it has no document to revise.
             for step in [Step::Prd, Step::UiSpec, Step::Adr, Step::Implement] {
@@ -414,6 +500,15 @@ impl Daemon {
             Some((file, record)) => Some(self.view_of(&record, &file, &self.issue_items()?)),
             None => None,
         };
+        if let Target::Judgment {
+            begun_at,
+            reference,
+            ..
+        } = target
+        {
+            return Ok(now.is_some_and(|view| view.begun_at == *begun_at &&
+                view.assignments.iter().any(|a| matches!(a, Assignment::Judgment { reference: current, .. } if current == reference))));
+        }
         Ok(shown.is_some() && shown == now.as_ref())
     }
 
@@ -488,22 +583,40 @@ impl Daemon {
             Target::Decision { id } => self.answer_with(id, &message),
             Target::Item(item) => self
                 .owner_source(c, &item.issue, &message)
-                .and_then(|source| self.replace_item(item, &source)),
+                .and_then(|source| self.replace_item(item, &source, &message.text)),
             Target::Kept { issue, .. } => self
                 .owner_source(c, issue, &message)
                 .and_then(|source| self.keep_words(issue, &source)),
-            Target::Rework { issue, author, .. } => self
+            Target::Judgment {
+                issue, reference, ..
+            } => self
                 .owner_source(c, issue, &message)
-                .and_then(|source| self.rework(issue, *author, &source)),
+                .and_then(|source| {
+                    if !self.judgment_is_current(issue, reference, &source)? {
+                        return Ok(format!("{issue}'s review judgment changed before the correction could be delivered."));
+                    }
+                    self.rework(issue, &source, Correction { step: Step::ReviewResponse, unit: None, words: message.text.clone() })
+                }),
+            Target::Rework { issue, author, .. } => {
+                self.owner_source(c, issue, &message).and_then(|source| {
+                    let correction = Correction {
+                        step: *author,
+                        unit: None,
+                        words: message.text.clone(),
+                    };
+                    self.rework(issue, &source, correction)
+                })
+            }
         };
         let owner = match &effect.target {
             Target::Decision { id } => self
                 .store
                 .read_isolated::<crate::owner::DecisionRecord>(&decision_path(id))?
                 .and_then(|d| d.issue),
-            Target::Item(_) | Target::Kept { .. } | Target::Rework { .. } => {
-                effect.target.issue().map(str::to_owned)
-            }
+            Target::Item(_)
+            | Target::Judgment { .. }
+            | Target::Kept { .. }
+            | Target::Rework { .. } => effect.target.issue().map(str::to_owned),
         };
         let settled = match (owner, outcome) {
             (Some(key), outcome) => self.settle(&key, OPERATION, outcome)?,
@@ -567,10 +680,15 @@ impl Daemon {
         Ok(format!("Your message answered “{title}”."))
     }
 
-    /// Replaces item `name` with one that runs its step again with the words among its sources.
-    /// A work turn after its preparation goes on as a work turn, in its session. What the
-    /// stopped attempt left in the worktree stays for the next one to look at.
-    fn replace_item(&mut self, target: &ItemRef, source: &str) -> Result<String, DaemonError> {
+    /// Replaces item `name` with one that runs its step again with the words among its sources
+    /// and in its request. A work turn after its preparation goes on as a work turn, in its
+    /// session. What the stopped attempt left in the worktree stays for the next one to look at.
+    fn replace_item(
+        &mut self,
+        target: &ItemRef,
+        source: &str,
+        words: &str,
+    ) -> Result<String, DaemonError> {
         let ItemRef {
             issue: key,
             name,
@@ -597,6 +715,11 @@ impl Daemon {
             };
             self.update_issue(key, |r| {
                 r.answers.push(source.to_owned());
+                r.correction = Some(Correction {
+                    step,
+                    unit,
+                    words: words.to_owned(),
+                });
                 if resume.is_some() {
                     r.resume = resume;
                 }
@@ -645,10 +768,45 @@ impl Daemon {
         })
     }
 
-    /// Sends the issue back to `author` with the words: what was under way or waiting for it is
-    /// retired, and its open questions and requests are superseded, before the revision runs.
-    /// The words join the issue's answers in the same save as the change of stage.
-    fn rework(&mut self, key: &str, author: Step, source: &str) -> Result<String, DaemonError> {
+    fn judgment_is_current(
+        &self,
+        issue: &str,
+        reference: &str,
+        source: &str,
+    ) -> Result<bool, DaemonError> {
+        let record = self.record_of(issue)?;
+        if record.answers.iter().any(|a| a == source) {
+            return Ok(true);
+        }
+        let items = self.issue_items()?;
+        let current = review_judgment(&record, &items);
+        // A stop between archiving the original and saving the revised stage leaves its
+        // round in place. The kept action still owns that archived item.
+        let interrupted = current.is_none()
+            && record.flow.stage == Stage::running(Step::ReviewResponse)
+            && record.flow.corrected() == Some(flow::Corrected::Round)
+            && !items
+                .iter()
+                .any(|(_, i)| i.front.issue.as_deref() == Some(issue))
+            && self
+                .store
+                .archive_dir()
+                .join(format!("{reference}.md"))
+                .is_file();
+        Ok(interrupted || current.is_some_and(|j| j.reference() == reference))
+    }
+
+    /// Sends the issue back to the correction's step, its author, with the words: what was under
+    /// way or waiting for it is retired, and its open questions and requests are superseded,
+    /// before the revision runs. The words join the issue's answers, and the author's next
+    /// request, in the same save as the change of stage.
+    fn rework(
+        &mut self,
+        key: &str,
+        source: &str,
+        correction: Correction,
+    ) -> Result<String, DaemonError> {
+        let author = correction.step;
         let record = self.record_of(key)?;
         if !record.answers.iter().any(|a| a == source) {
             for (name, _) in self
@@ -668,14 +826,25 @@ impl Daemon {
                 }
             }
             let source = source.to_owned();
-            self.apply_with(key, Fact::OwnerRevised { author }, move |r| {
+            let fact = if author == Step::ReviewResponse {
+                let reviews = judgment_reviews(&record);
+                Fact::ReviseJudgment { reviews }
+            } else {
+                Fact::OwnerRevised { author }
+            };
+            self.apply_with(key, fact, move |r| {
                 r.answers.push(source);
+                r.correction = Some(correction);
             })?;
         }
         // The work as the owner reads it: a document's name, or a small issue's implementation.
-        let work = author
-            .document()
-            .map_or("implementation", ovenspring_core::step::Document::name);
+        let work = if author == Step::ReviewResponse {
+            "review judgment"
+        } else {
+            author
+                .document()
+                .map_or("implementation", ovenspring_core::step::Document::name)
+        };
         let stage = self.record_of(key)?.flow.stage;
         if stage != Stage::running(author) {
             return Ok(format!(
