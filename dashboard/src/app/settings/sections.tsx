@@ -84,6 +84,7 @@ function general(config: Config, change: Partial<GeneralSection>): GeneralSectio
     personReviews: config.person_reviews,
     agreementsPath: config.agreements.path,
     knowledgePath: config.knowledge.path,
+    agreementsInRepository: config.agreements.in_repository,
     githubToken: null,
     ...change,
   }
@@ -961,27 +962,80 @@ export function Agents({ settings, skills, save }: SectionProps) {
         available={settings.mcp}
         onSave={(agents) => save('agents', agents)}
       />
-      <FolderRow
-        settings={settings}
-        save={save}
-        name="Working agreements folder"
-        what="Where the factory keeps what it learned about its own work."
-        saved={settings.config.agreements.path}
-        field="agreements.path"
-        change={(path) => ({ agreementsPath: path })}
-        example="docs/factory/agreements"
-      />
-      <FolderRow
-        settings={settings}
-        save={save}
-        name="Knowledge folder"
-        what="Where the factory keeps what it learns about this product."
-        saved={settings.config.knowledge.path}
-        field="knowledge.path"
-        change={(path) => ({ knowledgePath: path })}
-        example="docs/knowledge"
-      />
+      <KeptRow settings={settings} save={save} />
+      {settings.config.agreements.in_repository && (
+        <>
+          <FolderRow
+            settings={settings}
+            save={save}
+            name="Working agreements folder"
+            what="Where the factory keeps what it learned about its own work."
+            saved={settings.config.agreements.path}
+            field="agreements.path"
+            change={(path) => ({ agreementsPath: path })}
+            example="docs/factory/agreements"
+          />
+          <FolderRow
+            settings={settings}
+            save={save}
+            name="Knowledge folder"
+            what="Where the factory keeps what it learns about this product."
+            saved={settings.config.knowledge.path}
+            field="knowledge.path"
+            change={(path) => ({ knowledgePath: path })}
+            example="docs/knowledge"
+          />
+        </>
+      )}
     </>
+  )
+}
+
+type Kept = 'repository' | 'machine'
+
+const KEPT_LABEL: Record<Kept, string> = {
+  repository: 'In the repository',
+  machine: 'Only on this machine',
+}
+
+/** Where the working agreements and knowledge are kept; the folder rows apply only in the repository. */
+function KeptRow({ settings, save }: Pick<SectionProps, 'settings' | 'save'>) {
+  const saved: Kept = settings.config.agreements.in_repository ? 'repository' : 'machine'
+  const [kept, setKept] = useState(saved)
+  return (
+    <SettingRow
+      name="Where the working agreements and knowledge are kept"
+      summary={<b>{KEPT_LABEL[saved]}</b>}
+      onOpen={() => setKept(saved)}
+      onSave={() =>
+        save('general', general(settings.config, { agreementsInRepository: kept === 'repository' }))
+      }
+    >
+      {() => (
+        <RadioGroup
+          legend="Where the working agreements and knowledge are kept"
+          legendHidden
+          value={kept}
+          options={[
+            {
+              value: 'repository',
+              label: (
+                <>
+                  <b>{KEPT_LABEL.repository}</b> (default)
+                </>
+              ),
+              hint: 'Changes reach the base branch in a pull request when you close a sprint.',
+            },
+            {
+              value: 'machine',
+              label: <b>{KEPT_LABEL.machine}</b>,
+              hint: "Kept with the factory's state on this computer. Nothing is written to the repository.",
+            },
+          ]}
+          onChange={setKept}
+        />
+      )}
+    </SettingRow>
   )
 }
 

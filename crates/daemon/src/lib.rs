@@ -47,9 +47,10 @@ use std::time::{Duration, Instant};
 use ovenspring_agents::assets;
 use ovenspring_agents::backend::{self, CodexUserConfig, Failure, Launch};
 use ovenspring_agents::guard::GuardRules;
-use ovenspring_agents::prompt::{self, PromptContext};
-use ovenspring_core::config::{Cli, Config, SlackPlace};
+use ovenspring_agents::prompt::{self, Agreements, Kept, PromptContext};
+use ovenspring_core::config::{Cli, Config, Role, SlackPlace};
 use ovenspring_core::item::{Item, Status};
+use ovenspring_core::sprint::ReviewPlace;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{Channel, Place};
 use ovenspring_integrations::github::GitHub;
@@ -141,6 +142,11 @@ impl Default for Timing {
 
 /// How many times a launch that failed on an overloaded provider runs again.
 pub const RETRIES: u32 = 3;
+
+/// The folders in a launch's directory holding its copy of the working agreements and knowledge
+/// kept only on this machine.
+const LAUNCH_AGREEMENTS: &str = "agreements";
+const LAUNCH_KNOWLEDGE: &str = "knowledge";
 
 /// Where the daemon finds what it runs and where it writes.
 #[derive(Clone)]
@@ -868,6 +874,64 @@ impl Daemon {
         Ok(dir)
     }
 
+    /// Where the launch in `launch_dir` finds the working agreements and knowledge. Kept only on
+    /// this machine, the approved files sit in the isolated directory, which no launch is given,
+    /// so each launch reads its own copy of them.
+    fn kept<'a>(&'a self, launch_dir: &Path) -> Kept<'a> {
+        if self.config.agreements.in_repository {
+            Kept::Repository {
+                agreements: &self.config.agreements.path,
+                knowledge: &self.config.knowledge.path,
+            }
+        } else {
+            Kept::Machine {
+                approved: self.store.agreements(),
+                agreements: launch_dir.join(LAUNCH_AGREEMENTS),
+                knowledge: launch_dir.join(LAUNCH_KNOWLEDGE),
+            }
+        }
+    }
+
+    /// Records the place a sprint review or its agreements check being launched reads, so the
+    /// review's changes are applied only where both read. Gives the place it replaced, for
+    /// `restore_review_place` when the launch does not start.
+    fn record_launch_place(&self, step: Step) -> Result<Option<ReviewPlace>, DaemonError> {
+        if step == Step::SprintReview {
+            self.record_review_place()
+        } else if step == Step::AgreementsCheck {
+            self.record_check_place()
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Kept only on this machine, copies the approved files into the launch's own folders, so an
+    /// edit a launch makes reaches only what it reads itself. A folder not there yet gives an
+    /// empty copy. The copy stays with the launch's directory, which no later launch reads.
+    fn copy_kept(&self, launch_dir: &Path) -> Result<(), DaemonError> {
+        let Kept::Machine {
+            agreements,
+            knowledge,
+            ..
+        } = self.kept(launch_dir)
+        else {
+            return Ok(());
+        };
+        for (from, to) in [
+            (self.store.agreements(), agreements),
+            (self.store.knowledge(), knowledge),
+        ] {
+            copy_tree(&from, &to).map_err(|e| {
+                DaemonError::Launch(format!(
+                    "copying {} into {}: {e}",
+                    from.display(),
+                    to.display()
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
     fn launch(&mut self, path: &Path, item: &Item) -> Result<(), DaemonError> {
         let name = item_name(path);
         let role = self.config.roles.get(item.front.to).clone();
@@ -888,14 +952,10 @@ impl Daemon {
         let log = launch_dir.with_extension(format!("{attempt}.log"));
 
         // A work turn continues the session that prepared it or asked the owner: the next turn
-        // names its item; everything else the session already holds.
+        // names its item and where the working agreements and knowledge are kept now; everything
+        // else the session already holds.
         let resume = item.front.resume.clone();
-        let prompt_text = match &resume {
-            Some(_) => prompt::continuation(path),
-            None => self.prompt_for(path, item, &cwd)?,
-        };
-
-        let launch = Launch {
+        let mut launch = Launch {
             item_name: name.clone(),
             attempt,
             cli: role.cli,
@@ -919,13 +979,22 @@ impl Daemon {
             opencode_v2: backend::opencode_v2(role.cli, &self.path_with_ovenspring()),
             selected_skills: role.skills.clone(),
             unselected_skills,
-            prompt: prompt_text,
+            prompt: String::new(),
             resume: resume.clone(),
+        };
+        launch.prompt = match &resume {
+            Some(_) => self.continuation_for(path, item, &launch.launch_dir)?,
+            None => self.prompt_for(path, item, &launch)?,
         };
         let spec = backend::command(&launch, &self.codex_user);
         spec.write_files()?;
 
-        let started = self.start_process(path, &spec, &log)?;
+        // A launch that does not start read nothing: the review's place stays as it was.
+        let replaced = self.record_launch_place(item.front.step)?;
+        let started = self
+            .copy_kept(&launch.launch_dir)
+            .and_then(|()| self.start_process(path, &spec, &log))
+            .or_else(|e| self.restore_review_place(replaced).and(Err(e)))?;
         let pid = started.id();
         self.watch(name.clone(), started);
 
@@ -986,9 +1055,34 @@ impl Daemon {
         Ok((phase, sprint))
     }
 
-    /// The prompt for `item`, from this version's factory files and the agreements on the base
-    /// branch.
-    fn prompt_for(&self, path: &Path, item: &Item, cwd: &Path) -> Result<String, DaemonError> {
+    /// The working agreements a `role` launch works by, read where `kept` says they are.
+    fn agreements_for(&self, kept: &Kept<'_>, role: Role) -> Result<Agreements, DaemonError> {
+        prompt::read_agreements(&self.paths.repo, &self.config.repo.base_branch, kept, role)
+            .map_err(|e| DaemonError::Launch(e.to_string()))
+    }
+
+    /// The next turn of `item`'s resumed session, naming where the working agreements and
+    /// knowledge are kept now.
+    fn continuation_for(
+        &self,
+        path: &Path,
+        item: &Item,
+        launch_dir: &Path,
+    ) -> Result<String, DaemonError> {
+        let kept = self.kept(launch_dir);
+        let agreements = self.agreements_for(&kept, item.front.to)?;
+        Ok(prompt::continuation(
+            path,
+            &agreements,
+            &kept,
+            item.front.step,
+        ))
+    }
+
+    /// The prompt for `item`, from this version's factory files and the agreements where they are
+    /// kept.
+    fn prompt_for(&self, path: &Path, item: &Item, launch: &Launch) -> Result<String, DaemonError> {
+        let kept = self.kept(&launch.launch_dir);
         let role = self.config.roles.get(item.front.to);
         let goal = Some(self.goal()?)
             .filter(|g| !g.is_empty())
@@ -1002,23 +1096,16 @@ impl Daemon {
             step: item.front.step,
             prepare: item.front.prepare,
             item: path,
-            worktree: cwd,
+            worktree: &launch.cwd,
             issue: item.front.issue.as_deref(),
             product_goal: &goal,
             sprint_purpose: purpose.as_deref(),
             now: &now,
-            agreements: prompt::read_agreements(
-                &self.paths.repo,
-                &self.config.repo.base_branch,
-                &self.config.agreements.path,
-                item.front.to,
-            )
-            .map_err(|e| DaemonError::Launch(e.to_string()))?,
+            agreements: self.agreements_for(&kept, item.front.to)?,
             repo_skills: &role.skills,
             append: &role.append,
             person_reviews: &self.config.person_reviews,
-            agreements_folder: &self.config.agreements.path,
-            knowledge: &self.config.knowledge.path,
+            kept: &kept,
         })
         .map_err(|e| DaemonError::Launch(e.to_string()))
     }
@@ -1279,6 +1366,27 @@ fn spawn(
         stdin.write_all(input.as_bytes())?;
     }
     Ok(child)
+}
+
+/// Copies every file under `from` to the same relative path under `to`, which is made even when
+/// `from` is absent.
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    let entries = match fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// The repository's git directory, where commits made in any of its worktrees are stored.

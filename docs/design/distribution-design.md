@@ -235,10 +235,11 @@ ready = "http://localhost:$PORT/health"
 payments = "How customers are charged or refunded, src/billing/** included"
 
 [agreements]
-path = ".ovenspring/agreements"    # where the working agreements are kept; a folder inside the repository git tracks
+in_repository = true               # keep the working agreements and knowledge in the repository; false keeps them only on this machine (agreements-on-this-machine design)
+path = ".ovenspring/agreements"    # the folder used while they are kept in the repository; a folder inside the repository git tracks
 
 [knowledge]
-path = ".ovenspring/knowledge"     # where the factory keeps what it learns about the product; a folder inside the repository git tracks
+path = ".ovenspring/knowledge"     # the folder used while they are kept in the repository; a folder inside the repository git tracks
 
 [guard]
 deny = ["kubectl * --context *prod*", "terraform apply *"]
@@ -314,7 +315,7 @@ The dashboard tells the owner which version the repository runs and when there i
 Contract: .ovenspring/config.toml
 Input:
   Type: TOML as above
-  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; owner.ways non-empty, of "slack" and "session"; while Slack is chosen, [slack] present, its ids match Slack id shape, and by slack.place ("channel" when absent): with "channel", slack.channel present and slack.owners non-empty; with "direct-message", slack.owners exactly one member and slack.channel not checked (`docs/design/slack-direct-message-design.md`, Data Contracts, Configuration file); while Slack is not chosen, [slack] may be absent and is not validated; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository; app.start and nothing_to_run not both; limits.issues_at_once at least 1; tracker.depth a whole number at least 1, 1 when absent (`docs/design/issue-tree-intake-design.md` § Data Contracts); limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`); a file without `[owner]` derives owner.ways from the legacy owner_session.mcp, and a file with `[owner]` may not hold `[owner_session]` (its behavior: `docs/design/talk-with-the-factory-design.md`)
+  Validation: unknown keys and values rejected; repo.base_branch non-empty; tracker.team required for linear; owner.ways non-empty, of "slack" and "session"; while Slack is chosen, [slack] present, its ids match Slack id shape, and by slack.place ("channel" when absent): with "channel", slack.channel present and slack.owners non-empty; with "direct-message", slack.owners exactly one member and slack.channel not checked (`docs/design/slack-direct-message-design.md`, Data Contracts, Configuration file); while Slack is not chosen, [slack] may be absent and is not validated; held names are the held categories, factory-configuration is refused (always held), each held entry has a path; person_reviews names are not held categories and each has a description; roles.*.skills exist in the folder the role's CLI reads; agreements.path and knowledge.path are relative folders inside the repository, validated whether or not the files are kept there; agreements.in_repository a boolean, true when absent (its behavior: `docs/design/agreements-on-this-machine-design.md`); app.start and nothing_to_run not both; limits.issues_at_once at least 1; tracker.depth a whole number at least 1, 1 when absent (`docs/design/issue-tree-intake-design.md` § Data Contracts); limits.escalation at least 1 when set; notices.errors a boolean, true when `[notices]` or the key is absent (its behavior: `docs/design/events-and-error-notices-design.md`); a file without `[owner]` derives owner.ways from the legacy owner_session.mcp, and a file with `[owner]` may not hold `[owner_session]` (its behavior: `docs/design/talk-with-the-factory-design.md`)
 Output:
   Type: typed Config
   On Error: the dashboard shows the key and the reason; the factory starts no work

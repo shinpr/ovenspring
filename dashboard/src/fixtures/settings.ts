@@ -8,7 +8,7 @@ export const settings: Settings = {
     merge: { by: 'factory' },
     held: { schema: { paths: ['db/migrations/**'] } },
     person_reviews: { payments: 'How customers are charged or refunded' },
-    agreements: { path: '.ovenspring/agreements' },
+    agreements: { path: '.ovenspring/agreements', in_repository: true },
     knowledge: { path: '.ovenspring/knowledge' },
     notices: { errors: true },
     owner: { ways: ['slack'] },

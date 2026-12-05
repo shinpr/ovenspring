@@ -74,6 +74,7 @@ export const Merging: Story = {
       personReviews: { payments: 'How customers are charged or refunded' },
       agreementsPath: '.ovenspring/agreements',
       knowledgePath: '.ovenspring/knowledge',
+      agreementsInRepository: true,
       githubToken: null,
     })
   },
@@ -105,6 +106,45 @@ export const Folders: Story = {
       await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
       await expect(args.save).toHaveBeenCalledWith('general', expect.objectContaining(change))
     }
+  },
+}
+
+function keptOnThisMachine(): Settings {
+  return {
+    ...settings,
+    config: {
+      ...settings.config,
+      agreements: { ...settings.config.agreements, in_repository: false },
+    },
+  }
+}
+
+/** Agents, kept only on this machine: no folder rows, and a save keeps the choice and the folders. */
+export const KeptOnThisMachineSaved: Story = {
+  args: { settings: keptOnThisMachine() },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('Only on this machine', { selector: 'b' })).toBeVisible()
+    await expect(
+      canvas.queryByRole('button', { name: 'Change Working agreements folder' })
+    ).toBeNull()
+    await expect(canvas.queryByRole('button', { name: 'Change Knowledge folder' })).toBeNull()
+    await userEvent.click(
+      canvas.getByRole('button', {
+        name: 'Change Where the working agreements and knowledge are kept',
+      })
+    )
+    await expect(canvas.getByRole('radio', { name: /Only on this machine/ })).toBeChecked()
+    await userEvent.click(canvas.getByRole('radio', { name: /In the repository/ }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+    await expect(args.save).toHaveBeenCalledWith(
+      'general',
+      expect.objectContaining({
+        agreementsPath: '.ovenspring/agreements',
+        knowledgePath: '.ovenspring/knowledge',
+        agreementsInRepository: true,
+      })
+    )
   },
 }
 
@@ -169,6 +209,7 @@ export const PersonReviews: Story = {
       },
       agreementsPath: '.ovenspring/agreements',
       knowledgePath: '.ovenspring/knowledge',
+      agreementsInRepository: true,
       githubToken: null,
     })
   },

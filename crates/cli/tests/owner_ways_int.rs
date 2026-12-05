@@ -394,6 +394,20 @@ fn review_waiting() -> SprintState {
     }
 }
 
+/// The decision that asks the owner to close `review_waiting`'s review, as it is posted.
+fn review_decision() -> DecisionRecord {
+    DecisionRecord {
+        sprint: Some(support::SPRINT.into()),
+        review: review_waiting().review,
+        ..decision(
+            "sprint-review",
+            DecisionKind::Review,
+            None,
+            "Approve the review?",
+        )
+    }
+}
+
 /// Test 3.
 /// Criteria: design AC "Running with the session only" item 3, item 2 for a reminder falling due on
 /// a wait delivered while Slack was chosen, and Settings' event item; AC-099; design Integration
@@ -415,13 +429,7 @@ fn removing_slack_from_a_running_daemon_makes_no_slack_call_on_threads_recorded_
     d.store()
         .write_record("sprint.json", &review_waiting())
         .unwrap();
-    let mut review = decision(
-        "sprint-review",
-        DecisionKind::Review,
-        None,
-        "Approve the review?",
-    );
-    review.sprint = Some(support::SPRINT.into());
+    let mut review = review_decision();
     let delivered = delivered_after_now(&mut review);
     record(d.store(), &review);
     let thread = "1800000000.000500";

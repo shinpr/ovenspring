@@ -3,7 +3,7 @@
 //! themselves are not in the prompt: each CLI loads them.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ovenspring_core::config::Role;
@@ -31,17 +31,40 @@ pub struct PromptContext<'a> {
     /// The kinds of change a person reviews before they merge, by the owner's name and words;
     /// the steps that judge which a change falls under receive them.
     pub person_reviews: &'a std::collections::BTreeMap<String, String>,
-    /// The working agreements folder, relative to the worktree.
-    pub agreements_folder: &'a str,
-    /// The knowledge folder, relative to the worktree.
-    pub knowledge: &'a str,
+    pub kept: &'a Kept<'a>,
 }
 
-/// Working agreements as they stand on the base branch.
+/// Where a launch finds the working agreements and knowledge: the one value its agreements are
+/// read through and its Context names.
+#[derive(Debug, Clone)]
+pub enum Kept<'a> {
+    /// Folders relative to the repository root; the agreements are read from `origin/<base>`.
+    Repository {
+        agreements: &'a str,
+        knowledge: &'a str,
+    },
+    /// Only on this machine: the approved agreements the daemon reads, and the launch's own copies
+    /// of both folders, which the agent is named.
+    Machine {
+        approved: PathBuf,
+        agreements: PathBuf,
+        knowledge: PathBuf,
+    },
+}
+
+/// Working agreements as they stand where they are kept: merged on the base branch, or applied on
+/// this machine.
 #[derive(Debug, Clone, Default)]
 pub struct Agreements {
     pub common: Option<String>,
     pub role: Option<String>,
+}
+
+impl Agreements {
+    /// Whether there are no working agreements where they are kept.
+    pub fn none(&self) -> bool {
+        self.common.is_none() && self.role.is_none()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -50,6 +73,8 @@ pub enum PromptError {
     Missing(String),
     #[error("reading working agreements: git {0}")]
     Git(String),
+    #[error("reading working agreements: {0}")]
+    Read(String),
 }
 
 /// Reads `<folder>/<file>` from `origin/<base>`, never from the working tree: agents work by the
@@ -93,15 +118,29 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, PromptError> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Reads an approved agreement kept on this machine. `None` when there is no such file.
+fn read_applied(folder: &Path, file: &str) -> Result<Option<String>, PromptError> {
+    let path = folder.join(file);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(PromptError::Read(format!("{}: {e}", path.display()))),
+    }
+}
+
 pub fn read_agreements(
     repo: &Path,
     base: &str,
-    folder: &str,
+    kept: &Kept<'_>,
     role: Role,
 ) -> Result<Agreements, PromptError> {
+    let read = |file: &str| match kept {
+        Kept::Repository { agreements, .. } => read_agreement(repo, base, agreements, file),
+        Kept::Machine { approved, .. } => read_applied(approved, file),
+    };
     Ok(Agreements {
-        common: read_agreement(repo, base, folder, AgreementName::Common.as_str())?,
-        role: read_agreement(repo, base, folder, AgreementName::of(role).as_str())?,
+        common: read(AgreementName::Common.as_str())?,
+        role: read(AgreementName::of(role).as_str())?,
     })
 }
 
@@ -174,17 +213,7 @@ pub fn assemble(ctx: &PromptContext<'_>) -> Result<String, PromptError> {
         );
     }
 
-    if ctx.agreements.common.is_some() || ctx.agreements.role.is_some() {
-        out.push_str("# Working agreements\n\nWhat the team learned about its own work, as merged on the base branch.\n\n");
-        for text in [&ctx.agreements.common, &ctx.agreements.role]
-            .into_iter()
-            .flatten()
-        {
-            out.push_str(text.trim());
-            out.push_str("\n\n");
-        }
-    }
-
+    push_agreements(&mut out, &ctx.agreements, ctx.kept);
     push_context(&mut out, ctx);
 
     if matches!(ctx.step, Step::Design | Step::CodeReview) && !ctx.person_reviews.is_empty() {
@@ -221,19 +250,7 @@ fn push_context(out: &mut String, ctx: &PromptContext<'_>) {
         out.push_str("- Your turn: prepare (Factory Rules, Talking with the owner)\n");
     }
     let _ = writeln!(out, "- Worktree: {}", ctx.worktree.display());
-    // Every launch receives its agreements above; only the steps that judge them all read the
-    // folder.
-    if matches!(
-        ctx.step,
-        Step::Facts | Step::SprintReview | Step::AgreementsCheck
-    ) {
-        let _ = writeln!(
-            out,
-            "- Working agreements: `{}` in the worktree",
-            ctx.agreements_folder
-        );
-    }
-    let _ = writeln!(out, "- Knowledge: `{}` in the worktree", ctx.knowledge);
+    push_folders(out, ctx.kept, ctx.step);
     if let Some(issue) = ctx.issue {
         let _ = writeln!(out, "- Issue: {issue}");
     }
@@ -241,12 +258,85 @@ fn push_context(out: &mut String, ctx: &PromptContext<'_>) {
     out.push('\n');
 }
 
-/// The next turn of a resumed session: the work turn's item, which the session reads again.
-pub fn continuation(item: &Path) -> String {
-    format!(
+/// The working agreements' section, when there are any where they are kept.
+fn push_agreements(out: &mut String, agreements: &Agreements, kept: &Kept<'_>) {
+    if agreements.none() {
+        return;
+    }
+    let source = match kept {
+        Kept::Repository { .. } => "as merged on the base branch",
+        Kept::Machine { .. } => "as applied on this machine",
+    };
+    let _ = write!(
+        out,
+        "# Working agreements\n\nWhat the team learned about its own work, {source}.\n\n"
+    );
+    for text in [&agreements.common, &agreements.role].into_iter().flatten() {
+        out.push_str(text.trim());
+        out.push_str("\n\n");
+    }
+}
+
+/// The Context lines naming the folders a `step` launch reads.
+fn push_folders(out: &mut String, kept: &Kept<'_>, step: Step) {
+    // Every launch receives its agreements in its prompt; only the steps that judge them all read
+    // the folder.
+    if matches!(
+        step,
+        Step::Facts | Step::SprintReview | Step::AgreementsCheck
+    ) {
+        let _ = writeln!(
+            out,
+            "- Working agreements: {}",
+            folder(kept, Folder::Agreements)
+        );
+    }
+    let _ = writeln!(out, "- Knowledge: {}", folder(kept, Folder::Knowledge));
+}
+
+#[derive(Clone, Copy)]
+enum Folder {
+    Agreements,
+    Knowledge,
+}
+
+/// How a Context line names a folder: inside the worktree, or the launch's own copy by its
+/// absolute path.
+fn folder(kept: &Kept<'_>, which: Folder) -> String {
+    match (kept, which) {
+        (Kept::Repository { agreements, .. }, Folder::Agreements) => {
+            format!("`{agreements}` in the worktree")
+        }
+        (Kept::Repository { knowledge, .. }, Folder::Knowledge) => {
+            format!("`{knowledge}` in the worktree")
+        }
+        (Kept::Machine { agreements, .. }, Folder::Agreements) => {
+            format!("`{}`", agreements.display())
+        }
+        (Kept::Machine { knowledge, .. }, Folder::Knowledge) => {
+            format!("`{}`", knowledge.display())
+        }
+    }
+}
+
+/// The next turn of a resumed session: the work turn's item, which the session reads again, and
+/// the working agreements and knowledge where they are kept now, which replace what the session
+/// read before, so a switch of where they are kept reaches the turn. With no agreements kept there,
+/// the turn is told so: none from earlier in the session apply.
+pub fn continuation(item: &Path, agreements: &Agreements, kept: &Kept<'_>, step: Step) -> String {
+    let mut out = format!(
         "# Your work turn\n\nThis session continues with the work. Read your item again: its request, its refs (the owner's answers among them) and its `out` are this turn's. Carry out your item as your step file describes.\n\n- Your item: {}\n",
         item.display()
-    )
+    );
+    push_folders(&mut out, kept, step);
+    out.push('\n');
+    push_agreements(&mut out, agreements, kept);
+    out.push_str(if agreements.none() {
+        "No working agreements are in force for this turn, so none from earlier in this session apply. The knowledge in force for this turn is above; where it differs from earlier in this session, it governs.\n"
+    } else {
+        "The working agreements and knowledge in force for this turn are above; where they differ from earlier in this session, these govern.\n"
+    });
+    out
 }
 
 fn one_line(text: &str) -> String {
@@ -277,10 +367,14 @@ mod tests {
             repo_skills,
             append,
             person_reviews: &NO_PERSON_REVIEWS,
-            agreements_folder: ".ovenspring/agreements",
-            knowledge: ".ovenspring/knowledge",
+            kept: &IN_THE_REPOSITORY,
         }
     }
+
+    static IN_THE_REPOSITORY: Kept<'static> = Kept::Repository {
+        agreements: ".ovenspring/agreements",
+        knowledge: ".ovenspring/knowledge",
+    };
 
     static NO_PERSON_REVIEWS: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
@@ -356,5 +450,113 @@ mod tests {
             ctx.role = step.role();
             assert_eq!(assemble(&ctx).unwrap().contains(line), told, "{step}");
         }
+    }
+
+    #[test]
+    fn agreements_kept_on_this_machine_are_read_there_and_the_launch_is_named_its_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let approved = dir.path().join("isolated/agreements");
+        std::fs::create_dir_all(&approved).unwrap();
+        std::fs::write(approved.join("common.md"), "- Name the precedent.\n").unwrap();
+        let launch = dir.path().join("launches/sprint-review.1");
+        let kept = Kept::Machine {
+            approved,
+            agreements: launch.join("agreements"),
+            knowledge: launch.join("knowledge"),
+        };
+
+        // No git repository is read: the repository and base given are never touched.
+        let agreements =
+            read_agreements(Path::new("/nonexistent"), "main", &kept, Role::Lead).unwrap();
+        assert_eq!(
+            agreements.common.as_deref(),
+            Some("- Name the precedent.\n")
+        );
+        assert_eq!(agreements.role, None, "an absent file is no agreement");
+
+        let mut ctx = context(Path::new("/w"), agreements, &[], "");
+        ctx.kept = &kept;
+        ctx.step = Step::SprintReview;
+        ctx.role = Role::Lead;
+        let text = assemble(&ctx).unwrap();
+        assert!(text.contains(
+            "# Working agreements\n\nWhat the team learned about its own work, as applied on this machine.\n\n- Name the precedent."
+        ), "{text}");
+        assert!(
+            text.contains(&format!(
+                "- Working agreements: `{}`\n",
+                launch.join("agreements").display()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "- Knowledge: `{}`\n",
+                launch.join("knowledge").display()
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("` in the worktree"), "{text}");
+        assert!(!text.contains("as merged on the base branch"), "{text}");
+    }
+
+    const GOVERNS: &str = "The working agreements and knowledge in force for this turn are above; where they differ from earlier in this session, these govern.\n";
+    const NONE_IN_FORCE: &str = "No working agreements are in force for this turn, so none from earlier in this session apply. The knowledge in force for this turn is above; where it differs from earlier in this session, it governs.\n";
+
+    #[test]
+    fn a_resumed_turn_reads_the_agreements_and_knowledge_kept_in_the_repository() {
+        let item = Path::new("/s/board/active/20261121-120400-requirements-ACME-142.md");
+        let agreements = Agreements {
+            common: Some("- Name the precedent.\n".into()),
+            role: None,
+        };
+
+        let text = continuation(item, &agreements, &IN_THE_REPOSITORY, Step::Requirements);
+
+        assert!(text.starts_with("# Your work turn\n\n"), "{text}");
+        assert!(
+            text.contains(&format!(
+                "- Your item: {}\n- Knowledge: `.ovenspring/knowledge` in the worktree\n\n# Working agreements\n\nWhat the team learned about its own work, as merged on the base branch.\n\n- Name the precedent.\n\n{GOVERNS}",
+                item.display()
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("- Working agreements:"), "{text}");
+    }
+
+    #[test]
+    fn a_resumed_turn_reads_the_agreements_and_knowledge_kept_on_this_machine() {
+        let launch = Path::new("/s/launches/sprint-review.2");
+        let kept = Kept::Machine {
+            approved: PathBuf::from("/i/agreements"),
+            agreements: launch.join("agreements"),
+            knowledge: launch.join("knowledge"),
+        };
+        let item = Path::new("/s/board/active/20261121-120400-sprint-review.md");
+
+        let without = continuation(item, &Agreements::default(), &kept, Step::SprintReview);
+        let with = continuation(
+            item,
+            &Agreements {
+                common: None,
+                role: Some("- Plan the smallest sprint.\n".into()),
+            },
+            &kept,
+            Step::SprintReview,
+        );
+
+        assert!(
+            without.ends_with(&format!(
+                "- Your item: {}\n- Working agreements: `/s/launches/sprint-review.2/agreements`\n- Knowledge: `/s/launches/sprint-review.2/knowledge`\n\n{NONE_IN_FORCE}",
+                item.display()
+            )),
+            "{without}"
+        );
+        assert!(
+            with.ends_with(&format!(
+                "# Working agreements\n\nWhat the team learned about its own work, as applied on this machine.\n\n- Plan the smallest sprint.\n\n{GOVERNS}"
+            )),
+            "{with}"
+        );
     }
 }

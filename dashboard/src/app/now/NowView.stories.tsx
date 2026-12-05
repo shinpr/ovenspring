@@ -231,6 +231,23 @@ export const MergingTheAgreements: Story = {
   },
 }
 
+/** No pull request to show, as when they are kept only on this machine: nothing names a merge. */
+export const ApplyingTheAgreements: Story = {
+  args: { overview: { ...applying, agreements: null } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Applying the working agreements'
+    )
+    await expect(
+      canvas.getByText(
+        'The next sprint is proposed once they are in place. Nothing is needed from you.'
+      )
+    ).toBeVisible()
+    await expect(canvas.queryByRole('link', { name: /See the pull request/ })).toBeNull()
+  },
+}
+
 /** `merge.by = owner`: the working agreements wait for the owner to merge them. */
 export const AgreementsWithTheOwner: Story = {
   args: {

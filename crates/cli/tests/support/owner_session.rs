@@ -260,6 +260,7 @@ pub fn decision(id: &str, kind: DecisionKind, issue: Option<&str>, title: &str) 
         procedure: None,
         asked_by: None,
         proposal: None,
+        review: None,
     }
 }
 

@@ -823,7 +823,9 @@ function sprintFact(fields: Fields): string | undefined {
     case 'CheckDone':
       return 'The working agreements were checked.'
     case 'AgreementsMerged':
-      return "The working agreements' pull request merged."
+      return 'The working agreements and knowledge took effect.'
+    case 'AgreementsDropped':
+      return 'The working agreements and knowledge changes were not applied: where they are kept changed after the review.'
     case 'Stuck':
       return 'A step of the sprint could not finish.'
     case 'IssueOpened':
@@ -1054,8 +1056,18 @@ const SENTENCE: Record<string, Sentence> = {
         : `Opened the working agreements' pull request #${pr}.`,
     ]
   },
+  'agreements-dropped': (f) => {
+    const pr = numberField(f, 'pr')
+    const unapplied =
+      "Left the review's working agreements and knowledge changes unapplied, since where they are kept changed."
+    return [
+      pr === undefined
+        ? unapplied
+        : `${unapplied} Pull request #${pr} was left as it is on GitHub.`,
+    ]
+  },
   'agreements-error': failedWith(
-    "The working agreements' pull request failed: ",
+    'Applying the working agreements failed: ',
     '. It is tried again.'
   ),
   'run-commands': said('The lead found how the product runs.'),

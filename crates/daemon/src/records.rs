@@ -7,7 +7,7 @@ use std::fs;
 use ovenspring_core::config::{Cli, Permissions, Role};
 use ovenspring_core::flow::Stage;
 use ovenspring_core::phase::Phase;
-use ovenspring_core::sprint::SprintState;
+use ovenspring_core::sprint::{ReviewRecord, SprintState};
 use ovenspring_core::step::Step;
 use ovenspring_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,9 @@ use crate::owner::{DecisionRecord, READY_NOTICES, ReadyNotices};
 use ovenspring_integrations::http::Unanswered;
 
 pub(crate) const SPRINT: &str = "sprint.json";
+
+/// The current sprint's `ReviewRecord`, in the isolated directory.
+const SPRINT_REVIEW: &str = "sprint-review.json";
 
 pub(crate) const LAUNCHES: &str = "launches.jsonl";
 
@@ -302,8 +305,39 @@ pub(crate) fn take_cancel_requests(
     Ok(out)
 }
 
+/// The current sprint, with its review as the daemon validated it. `sprint.json` is open to
+/// launches, so its copy of the review is only what they read; a sprint reviewed before the daemon
+/// kept the review keeps the copy it has. Its id names the sprint's files and folders, so a record
+/// whose id is not one plain name is corrupt: acting on it would reach other files.
 pub fn sprint(store: &Store) -> Result<Option<SprintState>, DaemonError> {
-    Ok(store.read_record(SPRINT)?)
+    let Some(mut s) = store.read_record::<SprintState>(SPRINT)? else {
+        return Ok(None);
+    };
+    let mut parts = std::path::Path::new(&s.id).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return Err(StoreError::Corrupt {
+            path: store.root().join(SPRINT).display().to_string(),
+            message: format!("its id {:?} is not a plain name", s.id),
+        }
+        .into());
+    }
+    if let Some(review) = review_record(store, &s.id)?.review {
+        s.review = Some(review);
+    }
+    Ok(Some(s))
+}
+
+/// What the daemon fixed about sprint `id`'s review.
+pub(crate) fn review_record(store: &Store, id: &str) -> Result<ReviewRecord, DaemonError> {
+    Ok(ReviewRecord::of(id, store.read_isolated(SPRINT_REVIEW)?))
+}
+
+pub(crate) fn save_review_record(store: &Store, record: &ReviewRecord) -> Result<(), DaemonError> {
+    store.write_isolated(SPRINT_REVIEW, record)?;
+    Ok(())
 }
 
 /// The issue's working record: one the factory works on or holds. It is saved under its own key,

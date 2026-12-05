@@ -64,16 +64,26 @@ pub struct AgreementsConfig {
     /// Relative to the repository's root.
     #[serde(default = "default_agreements_path")]
     pub path: String,
+    /// Whether both the working agreements and the knowledge are kept in the repository, at
+    /// `path` and `[knowledge] path`; when false, only on this machine, under the isolated
+    /// directory.
+    #[serde(default = "default_in_repository")]
+    pub in_repository: bool,
 }
 
 fn default_agreements_path() -> String {
     ".ovenspring/agreements".into()
 }
 
+fn default_in_repository() -> bool {
+    true
+}
+
 impl Default for AgreementsConfig {
     fn default() -> Self {
         AgreementsConfig {
             path: default_agreements_path(),
+            in_repository: default_in_repository(),
         }
     }
 }
@@ -979,12 +989,18 @@ owners = ["U0123456789"]
         let default = Config::parse(MINIMAL, "config.toml").unwrap();
         assert_eq!(default.agreements.path, ".ovenspring/agreements");
         assert_eq!(default.knowledge.path, ".ovenspring/knowledge");
+        assert!(default.agreements.in_repository);
         let ok = format!(
             "{MINIMAL}\n[agreements]\npath = \"docs/factory/agreements\"\n[knowledge]\npath = \"docs/knowledge\"\n"
         );
         let ok = Config::parse(&ok, "config.toml").unwrap();
         assert_eq!(ok.agreements.path, "docs/factory/agreements");
         assert_eq!(ok.knowledge.path, "docs/knowledge");
+        assert!(ok.agreements.in_repository, "a file without the key");
+        let machine = format!("{MINIMAL}\n[agreements]\nin_repository = false\n");
+        let machine = Config::parse(&machine, "config.toml").unwrap();
+        assert!(!machine.agreements.in_repository);
+        assert_eq!(machine.agreements.path, ".ovenspring/agreements");
         for section in ["agreements", "knowledge"] {
             for bad in ["/tmp/notes", "../notes", "docs/../../x", ""] {
                 let text = format!("{MINIMAL}\n[{section}]\npath = \"{bad}\"\n");

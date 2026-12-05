@@ -3,6 +3,7 @@
 
 import { expect, type Locator, type Page, type Route } from '@playwright/test'
 import type {
+  Config,
   EndedSprint,
   IssueDetail,
   LaunchDetail,
@@ -79,6 +80,28 @@ function slackOf(body: unknown, path: string): SlackConfig | undefined {
     channel,
     owners: Array.isArray(sent.owners) ? sent.owners.map(String) : [],
   }
+}
+
+/**
+ * The configuration after a settings save, with a saved Error notices choice, saved ways, a saved
+ * Slack connection and where the agreements are kept, so the settings answered from then on carry them.
+ */
+function savedConfig(config: Config, path: string, body: unknown): Config {
+  const sent = typeof body === 'object' && body !== null ? body : {}
+  let saved = config
+  if (path === '/settings/notices') {
+    saved = { ...saved, notices: { errors: 'errors' in sent && sent.errors === true } }
+  }
+  if (path === '/settings/general') {
+    const in_repository = 'agreementsInRepository' in sent && sent.agreementsInRepository === true
+    saved = { ...saved, agreements: { ...saved.agreements, in_repository } }
+  }
+  if (path === '/settings/ways') {
+    saved = { ...saved, owner: { ways: waysOf(body) } }
+  }
+  const slack =
+    path === '/settings/slack' || path === '/settings/ways' ? slackOf(body, path) : undefined
+  return slack === undefined ? saved : { ...saved, slack }
 }
 
 /** Slack's check, as the server answers it for each place; the member's name is Slack's. */
@@ -165,11 +188,7 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     '/events': (query) => eventsPage(f.events, query),
   }
   const refused = new Set<string>()
-  /**
-   * A settings save: its section's first save refused as `refuse` says, else the settings, with a
-   * saved Error notices choice, saved ways and a saved Slack connection kept so the settings
-   * answered from then on carry them.
-   */
+  /** A settings save: its section's first save refused as `refuse` says, else the saved settings. */
   const saveSettings = (path: string, body: unknown): Parameters<Route['fulfill']>[0] => {
     const section = path.replace('/settings/', '')
     const refusal = f.refuse[section]
@@ -177,19 +196,7 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
       refused.add(section)
       return { status: 400, json: { errors: refusal } }
     }
-    if (path === '/settings/notices' && typeof body === 'object' && body !== null) {
-      const errors = 'errors' in body && body.errors === true
-      f.settings = { ...f.settings, config: { ...f.settings.config, notices: { errors } } }
-    }
-    if (path === '/settings/ways') {
-      const saved = waysOf(body)
-      f.settings = { ...f.settings, config: { ...f.settings.config, owner: { ways: saved } } }
-    }
-    const slack =
-      path === '/settings/slack' || path === '/settings/ways' ? slackOf(body, path) : undefined
-    if (slack !== undefined) {
-      f.settings = { ...f.settings, config: { ...f.settings.config, slack } }
-    }
+    f.settings = { ...f.settings, config: savedConfig(f.settings.config, path, body) }
     return { json: f.settings }
   }
   const write = async (route: Route, path: string, body: unknown): Promise<void> => {

@@ -317,3 +317,64 @@ test.describe('Changes a person reviews matches the binding prototype, with no s
     })
   }
 })
+
+// Where the working agreements and knowledge are kept. The production bundle runs
+// against `serve`; the server's handling is proven in `crates/cli/tests/dashboard_int.rs`.
+
+test('keeping the working agreements and knowledge only on this machine saves that choice with the folders unchanged', async ({
+  page,
+}) => {
+  const KEPT = 'Where the working agreements and knowledge are kept'
+  const rowNamed = (name: string): Locator =>
+    page.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) })
+  const folders = ['Working agreements folder', 'Knowledge folder'].map(rowNamed)
+  const sent = await serve(page)
+  await page.goto('/settings')
+  await page.getByRole('link', { name: 'Agents' }).click()
+  for (const folder of folders) {
+    await expect(folder).toBeVisible()
+  }
+
+  await page.getByRole('button', { name: `Change ${KEPT}` }).click()
+  const form = page.getByRole('form', { name: KEPT })
+  await expect(form.getByRole('radio', { name: /In the repository/ })).toBeChecked()
+  await form.getByRole('radio', { name: /Only on this machine/ }).check()
+  await form.getByRole('button', { name: 'Save' }).click()
+
+  await expect(form).toBeHidden()
+  await expect(rowNamed(KEPT).getByText('Only on this machine', { exact: true })).toBeVisible()
+  for (const folder of folders) {
+    await expect(folder).toHaveCount(0)
+  }
+  const puts = sent.filter((r) => r.method === 'PUT')
+  expect(puts).toHaveLength(1)
+  expect(puts[0]).toMatchObject({
+    path: '/settings/general',
+    body: {
+      agreementsInRepository: false,
+      agreementsPath: '.ovenspring/agreements',
+      knowledgePath: '.ovenspring/knowledge',
+    },
+  })
+})
+
+test('a save from another general row keeps the files only on this machine', async ({ page }) => {
+  const config = {
+    ...settings.config,
+    agreements: { ...settings.config.agreements, in_repository: false },
+  }
+  const sent = await serve(page, { settings: { ...settings, config } })
+  await page.goto('/settings/merging')
+
+  await page.getByRole('button', { name: 'Change Base branch' }).click()
+  await page.getByRole('textbox', { name: 'Branch' }).fill('trunk')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('textbox', { name: 'Branch' })).toBeHidden()
+
+  const puts = sent.filter((r) => r.method === 'PUT')
+  expect(puts).toHaveLength(1)
+  expect(puts[0]).toMatchObject({
+    path: '/settings/general',
+    body: { baseBranch: 'trunk', agreementsInRepository: false },
+  })
+})
