@@ -1173,8 +1173,7 @@ fn release(env: &Env, issue: &str, step: &str) {
 
 /// A step replaced before its agent starts leaves its scripted run to the next launch.
 fn waiting_turn(d: &Daemon, env: &Env, step: &str) -> bool {
-    let root = env.fake_bin.parent().unwrap();
-    work_turn(d, step).is_some() && root.join(format!("pids-ACME-130-{step}.json")).exists()
+    work_turn(d, step).is_some_and(|(name, _)| env.agent_waits_on("ACME-130", step, &name))
 }
 
 /// How many lead turns have been filed for the owner's messages.

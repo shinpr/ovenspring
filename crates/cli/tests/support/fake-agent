@@ -83,6 +83,13 @@ git = ["git", "-c", "user.name=agent", "-c", "user.email=agent@example.com"]
 state = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(item))))
 
 
+def record_processes(**pids):
+    # Publish the assignment and its processes together: another run of this step can replace it.
+    with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as f:
+        json.dump({"item": os.path.basename(item), **pids}, f)
+    os.replace(f.name, os.path.join(root, f"pids-{issue}-{step}.json"))
+
+
 def change(path, content):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "a") as f:
@@ -174,8 +181,7 @@ if prepare or os.path.exists(script_path):
         child = subprocess.Popen(["sleep", "600"])
         if run.get("app"):
             subprocess.run(["ovenspring", "app", "run", "--", "true"], check=True)
-        with open(os.path.join(root, f"pids-{issue}-{step}.json"), "w") as f:
-            json.dump({"agent": os.getpid(), "child": child.pid}, f)
+        record_processes(agent=os.getpid(), child=child.pid)
         release = os.path.join(root, f"release-{issue}-{step}")
         deadline = time.time() + 600
         while not os.path.exists(release) and time.time() < deadline:
@@ -184,12 +190,10 @@ if prepare or os.path.exists(script_path):
     if run.get("leave"):
         # A background process the agent starts and leaves running when it finishes.
         child = subprocess.Popen(["sleep", "600"])
-        with open(os.path.join(root, f"pids-{issue}-{step}.json"), "w") as f:
-            json.dump({"child": child.pid}, f)
+        record_processes(child=child.pid)
     if run.get("wait"):
         # Runs on only once the test writes `release-<issue>-<step>` next to its directory.
-        with open(os.path.join(root, f"pids-{issue}-{step}.json"), "w") as f:
-            json.dump({"agent": os.getpid()}, f)
+        record_processes(agent=os.getpid())
         while not os.path.exists(os.path.join(root, f"release-{issue}-{step}")):
             time.sleep(0.05)
     if run.get("change"):

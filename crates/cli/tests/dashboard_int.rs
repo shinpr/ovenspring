@@ -978,11 +978,15 @@ fn started_daemon(start: &std::process::Output, pid_file: &Path) -> String {
     pid
 }
 
-/// A free port below those apps are given, which are below those the system hands out for port 0.
-/// The lower bound is assumed.
-fn kept_port() -> u16 {
+/// Concurrent copies keep the UDP port as their claim while the daemon binds and rebinds TCP.
+fn kept_port() -> std::net::UdpSocket {
     (10_000..*ovenspring_daemon::app::APP_PORTS.start())
-        .find(|&port| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok())
+        .find_map(|port| {
+            let addr = ("127.0.0.1", port);
+            let claim = std::net::UdpSocket::bind(addr).ok()?;
+            std::net::TcpListener::bind(addr).ok()?;
+            Some(claim)
+        })
         .unwrap()
 }
 
@@ -991,12 +995,14 @@ fn start_runs_one_daemon_and_opens_its_dashboard_and_stop_ends_it() {
     let env = Env::new();
     env.install_fake_agents();
     let opened_lines = record_opened_addresses(&env);
+    let claim = kept_port();
+    let port = claim.local_addr().unwrap().port();
     // The address an earlier daemon served at, on a port no server another test binds to port 0
     // is given, so the port is still free when the daemon restarts.
     std::fs::create_dir_all(env.isolated()).unwrap();
     std::fs::write(
         env.isolated().join("dashboard.json"),
-        json!({"pid": 0, "url": format!("http://127.0.0.1:{}/", kept_port())}).to_string(),
+        json!({"pid": 0, "url": format!("http://127.0.0.1:{port}/")}).to_string(),
     )
     .unwrap();
     let pid_file = env.state().join("daemon.pid");

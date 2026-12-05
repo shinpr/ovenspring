@@ -985,7 +985,7 @@ fn gated_app(marker: &str, gate: &Path, setup: Option<&str>) -> String {
         format!("setup = {}\n", serde_json::to_string(setup).unwrap())
     });
     format!(
-        "\n[app]\nstart = {}\nready = \"http://127.0.0.1:$PORT/\"\n{setup}",
+        "\n[app]\nstart = {}\nready = \"http://127.0.0.1:$PORT/ready\"\n{setup}",
         serde_json::to_string(&start).unwrap()
     )
 }
@@ -1054,31 +1054,55 @@ fn a_preview_through_mcp_returns_the_local_address_once_the_app_answers_however_
     let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
     let apps = env.state().join("apps").join(KEY);
 
+    // Both starts serve the app but return 404 for the readiness probe. Only after the probe
+    // does the test decide whether the app exits or becomes ready.
+    let log = apps.join("app.log");
+    let await_refused_probe = |session: &mut Session, call| {
+        assert!(
+            support::wait_until(|| {
+                assert!(!session.answered(call), "preview answered before readiness");
+                std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .contains("\"GET /ready HTTP/1.1\" 404")
+            }),
+            "the app received the readiness probe"
+        );
+    };
+    let first = ask_preview(&mut session, &env, &request.id);
+    d.tick().unwrap();
+    assert!(support::wait_until(|| apps.join("app.pid").exists()));
+    std::fs::write(&gate, "").unwrap();
+    await_refused_probe(&mut session, first);
+    let pid = std::fs::read_to_string(apps.join("app.pid")).unwrap();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", pid.trim()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (failed, reason) = tool_outcome(&session.response(first));
+    assert!(
+        failed && reason.contains("exited before it was ready"),
+        "{reason}"
+    );
+
+    std::fs::remove_file(&log).unwrap();
     let call = ask_preview(&mut session, &env, &request.id);
     d.tick().unwrap();
-    let spawned = support::wait_until(|| apps.join("app.pid").exists());
+    await_refused_probe(&mut session, call);
+    std::fs::write(apps.join("data/ready"), "ready").unwrap();
+    let outcome = tool_outcome(&session.response(call));
     let port: u16 = std::fs::read_to_string(apps.join("port"))
         .unwrap()
         .trim()
         .parse()
         .unwrap();
-    // The app runs but does not answer until the gate opens.
-    let closed = std::net::TcpStream::connect(("127.0.0.1", port)).is_err();
-    std::fs::write(&gate, "").unwrap();
-    let outcome = tool_outcome(&session.response_within(call, READY_WAIT));
-    // Read before this test's own request: the app logs each request it answers.
-    let probed = std::fs::read_to_string(apps.join("app.log")).unwrap();
     let page = support::http::request(([127, 0, 0, 1], port).into(), "GET /", None);
     let pid = std::fs::read_to_string(apps.join("app.pid")).unwrap();
     let serving = running_with(&marker);
     session.close();
 
-    assert!(spawned, "the preview's app was started");
-    assert!(closed, "the app did not answer before the gate opened");
-    assert!(
-        probed.contains("\"GET / HTTP/1.1\" 200"),
-        "the call was answered once the app answered its readiness probe: {probed}"
-    );
     assert_eq!(
         outcome,
         (false, format!("{KEY}'s preview: http://localhost:{port}"))

@@ -543,6 +543,15 @@ pub fn linear(tracker: Arc<recording::RecordingTracker>) -> ovenspring_daemon::C
 }
 
 impl Env {
+    /// Whether the fake agent has entered this assignment's scripted wait.
+    pub fn agent_waits_on(&self, issue: &str, step: &str, item: &str) -> bool {
+        let path = self.dir.path().join(format!("pids-{issue}-{step}.json"));
+        std::fs::read(path).is_ok_and(|bytes| {
+            let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            record["item"] == format!("{item}.md") && record["agent"].is_number()
+        })
+    }
+
     /// Writes the per-step script the fake agents follow.
     pub fn script_agents(&self, script: &serde_json::Value) {
         self.install_fake_agents();

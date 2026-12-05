@@ -62,7 +62,7 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(1);
 
 /// Takes the daemon lock at `path`, trying for `patience`, or gives up when another daemon holds
 /// it.
-fn take_lock(path: &Path, patience: Duration) -> Result<Option<File>> {
+fn take_lock(path: &Path, patience: Duration, mut wait: impl FnMut()) -> Result<Option<File>> {
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -73,7 +73,7 @@ fn take_lock(path: &Path, patience: Duration) -> Result<Option<File>> {
         if std::time::Instant::now() >= deadline {
             return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(10));
+        wait();
     }
     Ok(Some(lock))
 }
@@ -217,7 +217,10 @@ pub fn stop(repo: &Path) -> Result<String> {
 pub fn run(repo: &Path) -> Result<()> {
     let state = state_dir_for(repo);
     let store = Store::open(&state)?;
-    let Some(lock) = take_lock(&lock_file(repo), LOCK_PATIENCE)? else {
+    let Some(lock) = take_lock(&lock_file(repo), LOCK_PATIENCE, || {
+        std::thread::sleep(Duration::from_millis(10));
+    })?
+    else {
         bail!("Oven Spring already runs in {}", repo.display());
     };
     fs::write(pid_file(repo), format!("{}\n", std::process::id()))?;
@@ -667,17 +670,12 @@ mod tests {
     fn a_daemon_starting_during_a_readers_probe_takes_the_lock_once_the_probe_lets_go() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("daemon.lock");
-        let probe = held(&path, true);
-        let probe_held = Duration::from_millis(300);
-        let releasing = std::thread::spawn(move || {
-            std::thread::sleep(probe_held);
-            drop(probe);
-        });
+        let mut probe = Some(held(&path, true));
 
-        let taken = take_lock(&path, PATIENCE).unwrap();
+        let taken = take_lock(&path, PATIENCE, || drop(probe.take())).unwrap();
 
+        assert!(probe.is_none(), "the start encountered the held lock");
         assert!(taken.is_some(), "the daemon took the lock");
-        releasing.join().unwrap();
     }
 
     #[test]
@@ -686,7 +684,7 @@ mod tests {
         let path = dir.path().join("daemon.lock");
         let _running = held(&path, false);
 
-        let taken = take_lock(&path, Duration::ZERO).unwrap();
+        let taken = take_lock(&path, Duration::ZERO, || unreachable!()).unwrap();
 
         assert!(taken.is_none(), "the lock stays with the running daemon");
     }
