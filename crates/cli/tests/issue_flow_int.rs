@@ -265,7 +265,6 @@ fn a_review_return_receives_only_the_outstanding_finding() {
             .unwrap();
         run_until(
             &mut d,
-            60,
             |_| {},
             |_| {
                 let steps = filed_steps(&env, key);
@@ -354,7 +353,6 @@ fn assert_the_merged_issue_left_its_checkout_and_app_folder(
     let removing = state.join("removing");
     run_until(
         d,
-        30,
         |_| {},
         |_| std::fs::read_dir(&removing).unwrap().next().is_none(),
     );
@@ -570,7 +568,6 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
     let mut sources = BTreeMap::new();
     run_until(
         &mut d,
-        120,
         |d| {
             assert!(
                 active_items_of(d, "ACME-123") <= 2,
@@ -710,7 +707,6 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
         .join(format!("pids-{key}-security-review.json"));
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| {
             held.exists()
@@ -728,7 +724,7 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
         "",
     )
     .unwrap();
-    run_until(&mut d, 60, |_| {}, |d| stage(d, key) == Stage::Merged);
+    run_until(&mut d, |_| {}, |d| stage(d, key) == Stage::Merged);
 
     assert_eq!(
         ended(),
@@ -883,19 +879,13 @@ fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_is
     .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| matches!(stage(d, "ACME-123"), Stage::LeadAsking { .. }),
     );
     // ACME-124 starts and merges while ACME-123 waits for the owner.
     d.begin_issue(&support::new_issue("ACME-124", "Import orders", vec![]))
         .unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-124") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-124") == Stage::Merged);
     assert!(matches!(stage(&d, "ACME-123"), Stage::LeadAsking { .. }));
     assert_the_return_holds_acme_123(&env, &d, &gh);
     let question = the_posted_spec_question(&d, &channel);
@@ -906,7 +896,6 @@ fn returned_pr_comment_reaches_the_owner_through_the_lead_and_holds_only_that_is
     }
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             filed_steps(&env, "ACME-123")
@@ -1057,7 +1046,6 @@ fn a_send_back_that_reaches_escalation_waits_across_a_restart_and_runs_after_the
         .unwrap();
     run_until(
         &mut first,
-        60,
         |_| {},
         |d| matches!(stage(d, "ACME-123"), Stage::LeadAsking { .. }),
     );
@@ -1066,7 +1054,6 @@ fn a_send_back_that_reaches_escalation_waits_across_a_restart_and_runs_after_the
         .unwrap();
     run_until(
         &mut first,
-        60,
         |_| {},
         |d| stage(d, "ACME-124") == Stage::Merged,
     );
@@ -1083,7 +1070,6 @@ fn a_send_back_that_reaches_escalation_waits_across_a_restart_and_runs_after_the
     channel.push_event(channel.reply_to(&question, "Yes, with a header row.", OWNER));
     run_until(
         &mut second,
-        60,
         |_| {},
         |_| filed_items(&env, "ACME-123", "design").len() == 2,
     );
@@ -1119,12 +1105,7 @@ fn a_diagnosed_job_reruns_once_and_a_new_failure_uses_the_existing_limit() {
         vec![],
     ))
     .unwrap();
-    run_until(
-        &mut d,
-        80,
-        |_| {},
-        |_| gh.calls().contains(&"rerun 42".into()),
-    );
+    run_until(&mut d, |_| {}, |_| gh.calls().contains(&"rerun 42".into()));
     let head = d.issue("ACME-123").unwrap().unwrap().pushed_sha;
     drop(d);
     let mut d = start();
@@ -1149,7 +1130,6 @@ fn a_diagnosed_job_reruns_once_and_a_new_failure_uses_the_existing_limit() {
     *gh.actions_check.lock().unwrap() = Some(job(43));
     run_until(
         &mut d,
-        10,
         |_| {},
         |_| !filed_items(&env, "ACME-123", "exception").is_empty(),
     );
@@ -1187,7 +1167,6 @@ fn the_lead_is_told_which_checks_failed_when_the_ci_fix_is_held() {
     .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| !filed_items(&env, "ACME-123", "exception").is_empty(),
     );
@@ -1316,7 +1295,6 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
     // approvals given below stay on the head they were given for.
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| {
             stage(d, "ACME-123") == Stage::WaitingReview
@@ -1335,12 +1313,7 @@ fn missing_required_approval_holds_only_that_issue_and_push_rerequests_reviewers
     let head = git(&env.origin, &["rev-parse", "ovenspring/ACME-123"]);
     gh.review(pr, "acme-dev", ReviewState::Approved);
     gh.review(pr, "acme-lead", ReviewState::Approved);
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
     assert!(gh.calls().contains(&format!("merge {pr} {head}")));
     let merged = dash.events_of("ACME-123", "merged");
     assert_eq!(merged.len(), 1, "{merged:?}");
@@ -1415,7 +1388,6 @@ fn a_comment_reviewer_with_write_access_is_asked_again_after_a_push_while_an_app
     begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview && pushes_of_acme_123(&env) == 2,
     );
@@ -1455,7 +1427,6 @@ fn a_review_request_github_does_not_answer_is_made_again_on_the_next_pass() {
     begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview && pushes_of_acme_123(&env) == 2,
     );
@@ -1493,7 +1464,6 @@ fn a_reviewer_github_refuses_to_ask_does_not_keep_a_comment_reviewer_from_being_
     begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview && pushes_of_acme_123(&env) == 2,
     );
@@ -1520,12 +1490,7 @@ fn a_comment_reviewer_is_not_asked_again_after_a_push_when_a_standing_approval_m
     let mut d = daemon_with(&env, &gh);
 
     begin_at_first_push(&env, &mut d, "ACME-123", "Export order history");
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
 
     assert_eq!(pushes_of_acme_123(&env), 2, "the review response pushed");
     assert!(
@@ -1583,7 +1548,6 @@ fn a_running_claude_review_holds_the_issue_until_its_check_run_completes() {
     .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingBots,
     );
@@ -1595,12 +1559,7 @@ fn a_running_claude_review_holds_the_issue_until_its_check_run_completes() {
     assert!(!gh.calls().iter().any(|c| c.starts_with("merge ")));
 
     reviewed.store(true, std::sync::atomic::Ordering::SeqCst);
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
 }
 
 #[test]
@@ -1635,12 +1594,7 @@ fn with_no_review_bot_configured_checks_passing_go_straight_to_the_merge() {
     ))
     .unwrap();
 
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
 }
 
 /// A large issue with a PRD and three tasks, T2 and T3 depending on T1.
@@ -1713,7 +1667,6 @@ fn a_large_issue_has_its_prd_approved_and_its_change_reviewed_by_unit() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| {
             d.decisions()
@@ -1741,12 +1694,7 @@ fn a_large_issue_has_its_prd_approved_and_its_change_reviewed_by_unit() {
         button: Button::Approve,
         user: OWNER.into(),
     });
-    run_until(
-        &mut d,
-        120,
-        |_| {},
-        |d| stage(d, "ACME-130") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-130") == Stage::Merged);
     // The step after the approval reads it where it reads a reply.
     let answer = env.state().join(format!("sources/answers/{}.md", prd.id));
     assert!(
@@ -1836,12 +1784,7 @@ fn a_commit_the_repository_refuses_is_corrected_by_quality_before_review() {
     );
     d.begin_issue(&support::new_issue("ACME-141", "Ping", vec![]))
         .unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-141") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-141") == Stage::Merged);
     assert!(
         handoffs(&env, "quality", None, "correction_findings")
             .iter()
@@ -1872,12 +1815,7 @@ fn a_push_the_repository_refuses_is_corrected_by_quality_and_pushed_again() {
     );
     d.begin_issue(&support::new_issue("ACME-142", "Ping", vec![]))
         .unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-142") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-142") == Stage::Merged);
     let findings = handoffs(&env, "quality", None, "correction_findings");
     assert!(
         findings.iter().any(|c| {
@@ -1918,7 +1856,6 @@ fn a_test_review_receives_the_tests_a_task_changed_whatever_their_naming() {
 
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-150") == Stage::running(Step::TestReview),
     );
@@ -2073,7 +2010,6 @@ fn a_test_review_whose_change_could_not_be_recorded_is_given_no_earlier_change()
     let trees = env.state().join("trees");
     run_until(
         &mut d,
-        90,
         |d| {
             let flow = d.issue(key).unwrap().unwrap().flow;
             if flow.stage == Stage::running(Step::TestReview) && flow.task == 0 && trees.is_dir() {
@@ -2123,7 +2059,6 @@ fn a_planned_tasks_test_review_names_its_task_and_carries_no_earlier_tasks_revie
     let mut first_redone_next = None;
     run_until(
         &mut d,
-        90,
         |d| {
             let flow = d.issue(key).unwrap().unwrap().flow;
             if flow.stage == Stage::running(Step::Implement) && flow.redoing && flow.task == 0 {
@@ -2216,7 +2151,6 @@ fn a_review_response_that_leaves_a_finding_without_a_disposition_goes_to_the_lea
 
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| matches!(stage(d, "ACME-152"), Stage::Exception { .. }),
     );
@@ -2290,7 +2224,7 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
             .into_iter()
             .find(|x| x.kind == DecisionKind::Prototype)
     };
-    run_until(&mut d, 60, |_| {}, |d| prototype(d).is_some());
+    run_until(&mut d, |_| {}, |d| prototype(d).is_some());
     let decision = prototype(&d).unwrap();
     channel.push_event(ChannelEvent::Action {
         decision: decision.id.clone(),
@@ -2303,7 +2237,7 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
             .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
             .find(|t| t.contains("step: ui-spec\n"))
     };
-    run_until(&mut d, 60, |_| {}, |_| ui_spec(&env).is_some());
+    run_until(&mut d, |_| {}, |_| ui_spec(&env).is_some());
 
     let text = channel
         .sent()
@@ -2372,7 +2306,7 @@ fn the_design_is_given_the_issues_ui_spec() {
             .into_iter()
             .find(|x| x.kind == DecisionKind::Prototype)
     };
-    run_until(&mut d, 60, |_| {}, |d| prototype(d).is_some());
+    run_until(&mut d, |_| {}, |d| prototype(d).is_some());
     channel.push_event(ChannelEvent::Action {
         decision: prototype(&d).unwrap().id,
         button: Button::Approve,
@@ -2388,7 +2322,7 @@ fn the_design_is_given_the_issues_ui_spec() {
             .map(|p| std::fs::read_to_string(p).unwrap())
             .find(|t| t.contains("step: design\n"))
     };
-    run_until(&mut d, 60, |_| {}, |d| design(d).is_some());
+    run_until(&mut d, |_| {}, |d| design(d).is_some());
 
     let item = design(&d).unwrap();
     assert!(
@@ -2456,7 +2390,6 @@ fn a_preparations_question_waits_for_the_answer_and_the_work_resumes_its_session
         .unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             stage(d, "ACME-150")
@@ -2481,7 +2414,6 @@ fn a_preparations_question_waits_for_the_answer_and_the_work_resumes_its_session
     channel.push_event(channel.reply_to(&question.id, "Stripe.", OWNER));
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             launches_for(&env, "ACME-150")
@@ -2526,7 +2458,6 @@ fn a_preparation_that_only_tells_the_owner_goes_on_without_waiting() {
         .unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             launches_for(&env, "ACME-151")
@@ -2574,7 +2505,6 @@ fn a_work_turn_that_cannot_resume_starts_over_in_a_new_session() {
         .unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             launches_for(&env, "ACME-152")
@@ -2667,12 +2597,7 @@ fn run_acme_160(env: &Env, script: &Value, gh: FakeGitHub) -> Arc<FakeGitHub> {
     let gh = Arc::new(gh);
     let mut d = acme_160_daemon(env, &gh);
     begin_at_first_push(env, &mut d, "ACME-160", "Order totals");
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-160") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-160") == Stage::Merged);
     gh
 }
 
@@ -2925,7 +2850,7 @@ fn retried_test_review(
             })
             .count()
     };
-    run_until(&mut d, 60, |_| {}, |_| implement_launches() == 2);
+    run_until(&mut d, |_| {}, |_| implement_launches() == 2);
 
     let pushed = push_as_person(&env, "ovenspring/ACME-160", P, "a person's note\n");
     let trees = env.state().join("trees");
@@ -2938,7 +2863,6 @@ fn retried_test_review(
     std::fs::write(root.join("release-ACME-160-implement"), "").unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| root.join("pids-ACME-160-exception.json").exists(),
     );
@@ -2953,7 +2877,6 @@ fn retried_test_review(
     std::fs::write(root.join("release-ACME-160-exception"), "").unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-160") == Stage::running(Step::TestReview),
     );
@@ -3052,7 +2975,7 @@ fn comments_corrected_through_a_stub_repair_are_pushed_and_answered_without_a_re
     let gh = Arc::new(github_commenting_on_acme_160(&env));
     let mut d = acme_160_daemon(&env, &gh);
     begin_at_first_push(&env, &mut d, "ACME-160", "Order totals");
-    run_until(&mut d, 60, |_| {}, |_| gh.replies().len() == 2);
+    run_until(&mut d, |_| {}, |_| gh.replies().len() == 2);
 
     // No review round between the comments' acceptance and the push.
     let events = env.events();
@@ -3100,7 +3023,6 @@ fn the_reply_names_the_branch_head_when_the_correction_commits_nothing() {
     let mut advanced = false;
     run_until(
         &mut d,
-        60,
         |d| {
             // Once the issue's branch exists, the base moves on before its first push.
             if !advanced && d.store().worktree("ACME-160").join(".git").exists() {
@@ -3258,7 +3180,6 @@ fn run_checked_batch_until(
     let (mut first, mut later) = (None, false);
     run_until(
         &mut d,
-        90,
         |d| {
             let pr = d.issue("ACME-160").unwrap().and_then(|r| r.flow.pr);
             if let (Some(pr), None) = (pr, first) {
@@ -4133,7 +4054,7 @@ fn approve_prd(d: &mut ovenspring_daemon::Daemon, channel: &RecordingChannel) {
             .into_iter()
             .find(|x| x.kind == DecisionKind::Prd)
     };
-    run_until(d, 60, |_| {}, |d| prd(d).is_some());
+    run_until(d, |_| {}, |d| prd(d).is_some());
     channel.push_event(ChannelEvent::Action {
         decision: prd(d).unwrap().id,
         button: Button::Approve,
@@ -4249,7 +4170,6 @@ fn a_redesign_after_a_blocked_task_runs_only_the_replacement_plan_and_reviews_th
     let mut at_design_commit = None;
     run_until(
         &mut d,
-        120,
         |_| {
             // What the worktree holds once the design commit after the redesign is made, before
             // the replacement plan's first executor: the planning steps between write no file
@@ -4484,7 +4404,6 @@ fn an_empty_replacement_plan_goes_to_quality_and_review_without_an_implement() {
         .unwrap();
     run_until(
         &mut d,
-        90,
         |_| {},
         |_| filed_steps(&env, KEY).contains(&"code-review".to_owned()),
     );
@@ -4573,7 +4492,6 @@ fn an_empty_first_plan_or_a_blocked_replacement_decompose_goes_to_the_lead() {
         let decomposes = if key == "ACME-172" { 1 } else { 2 };
         run_until(
             &mut d,
-            90,
             |_| {},
             |_| {
                 // Whatever is filed after the last decompose.
@@ -4626,7 +4544,6 @@ fn a_refused_design_commit_is_retried_with_the_quality_fix_outside_the_design_di
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| filed_steps(&env, KEY).contains(&"test-design".to_owned()),
     );
@@ -4676,7 +4593,6 @@ fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_desig
     let mut head_before = None;
     run_until(
         &mut d,
-        60,
         |d| {
             if head_before.is_some() || !filed_steps(&env, KEY).contains(&"design-sync".to_owned())
             {
@@ -4721,7 +4637,6 @@ fn a_design_commit_without_a_design_doc_path_stages_nothing_and_returns_to_desig
 
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| filed_steps(&env, KEY).contains(&"test-design".to_owned()),
     );
@@ -4955,7 +4870,6 @@ impl LaterRun {
         let approved = &mut self.approved;
         run_until(
             &mut self.d,
-            120,
             |d| {
                 for prd in d.decisions().unwrap() {
                     if prd.kind == DecisionKind::Prd && !approved.contains(&prd.id) {
@@ -4996,7 +4910,6 @@ fn each_question_that_waits_is_reminded_in_its_own_thread_on_its_own_cadence() {
     .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| matches!(stage(d, "ACME-123"), Stage::LeadAsking { .. }),
     );
@@ -5115,11 +5028,7 @@ fn a_question_is_reminded_by_the_tick_while_the_factory_is_paused() {
         },
     );
 
-    let deadline = std::time::Instant::now() + REMIND * 10;
-    while channel.sent().is_empty() && std::time::Instant::now() < deadline {
-        d.tick().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    run_until(&mut d, |_| {}, |_| !channel.sent().is_empty());
 
     assert_eq!(
         channel.sent(),
@@ -5220,7 +5129,6 @@ fn a_pull_request_ready_to_merge_is_reminded_in_its_ready_message_thread_until_a
     .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
     );
@@ -5295,7 +5203,6 @@ fn reenter_through_gate(d: &mut ovenspring_daemon::Daemon, since: Option<&str>) 
     .unwrap();
     run_until(
         d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner && ready_since(d).as_deref() != since,
     );
@@ -5457,7 +5364,6 @@ fn ready_post_refused(env: &Env) -> (ovenspring_daemon::Daemon, Arc<FakeGitHub>,
     .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
     );
@@ -5762,7 +5668,7 @@ fn approve_the_prd(
             .find(|x| x.kind == DecisionKind::Prd)
             .filter(|x| x.status == DecisionStatus::Pending)
     };
-    run_until(d, 60, |_| {}, |d| pending_prd(d).is_some());
+    run_until(d, |_| {}, |d| pending_prd(d).is_some());
     let key = pending_prd(d).unwrap().issue.unwrap();
     for _ in 0..3 {
         d.tick().unwrap();
@@ -5781,7 +5687,6 @@ fn approve_the_prd(
     });
     run_until(
         d,
-        60,
         |_| {},
         |_| filed_steps(env, &key).contains(&next.to_owned()),
     );
@@ -5949,7 +5854,7 @@ fn a_prd_path_rewritten_after_item_set_is_refused_when_the_daemon_reads_it() {
             .into_iter()
             .find(|e| e["event"] == "unreadable-output" && e["step"] == "requirements")
     };
-    run_until(&mut d, 30, |_| {}, |_| refused().is_some());
+    run_until(&mut d, |_| {}, |_| refused().is_some());
 
     let error = refused().unwrap()["error"].to_string();
     assert!(error.contains("README.md"), "{error}");
@@ -5984,18 +5889,12 @@ fn a_thread_reply_that_changes_the_approved_prd_takes_the_issue_back_to_its_requ
             .into_iter()
             .find(|x| x.kind == kind && x.status == DecisionStatus::Pending)
     };
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| pending(d, DecisionKind::Spec).is_some(),
-    );
+    run_until(&mut d, |_| {}, |d| pending(d, DecisionKind::Spec).is_some());
 
     let question = pending(&d, DecisionKind::Spec).unwrap().id;
     channel.push_event(channel.reply_to(&question, REPLY, OWNER));
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| pending(d, DecisionKind::Prd).is_some_and(|prd| prd.id != approved.id),
     );

@@ -509,7 +509,6 @@ fn whole_sprint_runs_from_proposal_to_the_start_of_the_next_sprint() {
     let (mut d, gh, _) = start(&env, issues, slack.clone());
     run_until(
         &mut d,
-        120,
         replies_once_then_approves_in_slack(stub.clone(), slack),
         |_| {
             env.events()
@@ -616,7 +615,7 @@ fn dependency_closed_as_already_delivered_files_exception_for_its_queued_depende
         &script,
         vec![issue("ACME-123", &[]), issue("ACME-124", &["ACME-123"])],
     );
-    run_until(&mut d, 60, owner(channel, approve), |d| {
+    run_until(&mut d, owner(channel, approve), |d| {
         matches!(stage(d, "ACME-124"), Stage::Exception { .. })
     });
 
@@ -669,7 +668,7 @@ fn a_dependent_sent_to_the_lead_holds_the_one_slot_and_no_other_issue_starts_bes
         ],
         channel.clone(),
     );
-    run_until(&mut d, 60, owner(channel, approve), |d| {
+    run_until(&mut d, owner(channel, approve), |d| {
         matches!(stage(d, "ACME-124"), Stage::Exception { .. })
     });
     for _ in 0..5 {
@@ -698,7 +697,7 @@ fn goal_rewritten_mid_sprint_reaches_later_launches_without_stopping_the_sprint(
     script.insert("codebase-analysis@ACME-123".into(), json!([{"hang": true}]));
     let (mut d, _, channel, _) = setup(&env, "", &script, vec![issue("ACME-123", &[])]);
     let root = env.fake_bin.parent().unwrap().to_path_buf();
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         root.join("pids-ACME-123-requirements.json").exists()
     });
 
@@ -737,7 +736,6 @@ fn goal_rewritten_mid_sprint_reaches_later_launches_without_stopping_the_sprint(
     std::fs::write(root.join("release-ACME-123-requirements"), "").unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| root.join("pids-ACME-123-codebase-analysis.json").exists(),
     );
@@ -771,7 +769,7 @@ fn owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agre
         &script,
         vec![issue("ACME-120", &[]), issue("ACME-126", &[])],
     );
-    run_until(&mut d, 60, owner(channel.clone(), approve), |d| {
+    run_until(&mut d, owner(channel.clone(), approve), |d| {
         d.sprint()
             .unwrap()
             .is_some_and(|s| s.agreements_pr.is_some())
@@ -824,7 +822,7 @@ fn owner_merge_setting_starts_the_next_sprint_only_after_github_reports_the_agre
 
     gh.merge_as_owner(pr);
     // The next sprint is proposed on its own; the owner approves that proposal.
-    run_until(&mut d, 30, owner(channel, approve), |_| {
+    run_until(&mut d, owner(channel, approve), |_| {
         support::scripts::filed_steps(&env, "ACME-126")
             .first()
             .map(String::as_str)
@@ -890,7 +888,7 @@ fn the_agreements_reply_asks_the_owner_to_approve_only_when_github_requires_it()
             })
         };
         let watched = channel.clone();
-        run_until(&mut d, 60, owner(channel.clone(), approve), move |_| {
+        run_until(&mut d, owner(channel.clone(), approve), move |_| {
             agreements_reply(&watched).is_some()
         });
 
@@ -923,7 +921,7 @@ fn an_agreements_file_the_review_leaves_empty_is_deleted() {
         &script,
         vec![issue("ACME-120", &[])],
     );
-    run_until(&mut d, 60, owner(channel.clone(), approve), |d| {
+    run_until(&mut d, owner(channel.clone(), approve), |d| {
         d.sprint()
             .unwrap()
             .is_some_and(|s| s.agreements_pr.is_some())
@@ -958,7 +956,7 @@ fn a_sprint_ending_without_an_agreements_pull_request_reports_no_cleanup_error()
             .find(|e| e["event"] == "sprint-begun" && e.get("after").is_some())
             .map(|e| e["after"].as_str().unwrap().to_owned())
     };
-    run_until(&mut d, 60, owner(channel, approve), |_| {
+    run_until(&mut d, owner(channel, approve), |_| {
         ended_sprint(&env).is_some()
     });
 
@@ -1003,7 +1001,7 @@ fn agreements_and_knowledge_are_read_and_written_in_the_folders_the_owner_set() 
         &script,
         vec![issue("ACME-120", &[])],
     );
-    run_until(&mut d, 60, owner(channel.clone(), approve), |d| {
+    run_until(&mut d, owner(channel.clone(), approve), |d| {
         d.sprint()
             .unwrap()
             .is_some_and(|s| s.agreements_pr.is_some())
@@ -1100,7 +1098,6 @@ fn a_proposal_with_no_issue_tells_the_owner_what_is_missing_and_proposes_again_w
     let (mut d, _, channel, tracker) = setup(&env, "", &script, vec![]);
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             d.sprint()
@@ -1128,7 +1125,6 @@ fn a_proposal_with_no_issue_tells_the_owner_what_is_missing_and_proposes_again_w
     *tracker.issues.lock().unwrap() = vec![issue("ACME-126", &[])];
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             sprint_filed(&env)
@@ -1159,7 +1155,7 @@ fn an_issue_a_person_holds_is_left_to_them_and_the_factorys_own_work_goes_on() {
     };
     let (mut d, _, channel, tracker) =
         setup(&env, "", &script, vec![theirs, issue("ACME-131", &[])]);
-    run_until(&mut d, 60, owner(channel, approve), |_| {
+    run_until(&mut d, owner(channel, approve), |_| {
         support::scripts::filed_steps(&env, "ACME-131")
             .first()
             .map(String::as_str)
@@ -1175,7 +1171,6 @@ fn an_issue_a_person_holds_is_left_to_them_and_the_factorys_own_work_goes_on() {
     std::fs::write(root.join("release-ACME-131-requirements"), "").unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| support::scripts::filed_steps(&env, "ACME-131").len() == 2,
     );
@@ -1210,7 +1205,7 @@ fn an_issue_the_tracker_no_longer_reports_open_leaves_the_sources_unless_the_fac
         &script,
         vec![issue("ACME-131", &[]), issue("ACME-132", &[])],
     );
-    run_until(&mut d, 60, owner(channel, approve), |_| {
+    run_until(&mut d, owner(channel, approve), |_| {
         support::scripts::filed_steps(&env, "ACME-131")
             .first()
             .map(String::as_str)
@@ -1299,7 +1294,6 @@ fn unreadable_sprint_output_is_logged_and_the_lead_runs_the_step_again() {
     // The lead chooses to run the step again: the sprint returns to proposing and files it.
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| d.sprint().unwrap().unwrap().stage == SprintStage::Proposing,
     );
@@ -1324,7 +1318,7 @@ fn an_agreements_pull_request_that_failed_to_open_is_opened_on_a_later_poll() {
     );
     gh.fail_next_open
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    run_until(&mut d, 60, owner(channel, approve), |_| {
+    run_until(&mut d, owner(channel, approve), |_| {
         support::scripts::filed_steps(&env, "ACME-126")
             .first()
             .map(String::as_str)
@@ -1406,7 +1400,7 @@ fn agreements_failing_their_check() -> (
             }
         }
     };
-    run_until(&mut d, 60, owner_approves, |d| {
+    run_until(&mut d, owner_approves, |d| {
         d.decisions()
             .unwrap()
             .iter()
@@ -1468,7 +1462,7 @@ fn a_failed_check_on_the_agreements_reaches_the_lead_and_the_next_sprint_starts_
         user: OWNER.into(),
     });
     // The next sprint is proposed on its own; the owner approves that proposal.
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         support::scripts::filed_steps(&env, "ACME-126")
             .first()
             .map(String::as_str)
@@ -1514,7 +1508,6 @@ fn an_approved_sprint_recovery_runs_even_when_origin_cannot_be_fetched() {
     channel.push_event(approve(&recovery));
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| std::fs::read_to_string(&log).is_ok_and(|t| t.contains("rerun the deploy check")),
     );
@@ -1547,7 +1540,6 @@ fn how_the_product_runs_is_found_and_started_once_before_any_sprint() {
 
     run_until(
         &mut d,
-        60,
         |d| {
             assert!(
                 ovenspring_daemon::records::sprint(d.store())
@@ -1609,7 +1601,6 @@ fn a_start_check_the_daemon_stopped_during_runs_again_on_the_next_start() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| {
             ovenspring_daemon::product_run::read(d.store())
@@ -1804,7 +1795,7 @@ fn a_sprint_closed_while_kept_only_on_this_machine_applies_its_review_there_and_
         vec![issue("ACME-120", &[])],
     );
 
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         prompts_of(&env, "sprint-plan").len() == 2
     });
 
@@ -1968,7 +1959,7 @@ fn an_agreements_pull_request_open_when_the_files_move_to_this_machine_is_left_u
     fixture.url.clone_into(&mut gh.remote);
     let channel = Arc::new(RecordingChannel::default());
     let (mut d, gh, _) = start_with(&env, gh, vec![issue("ACME-120", &[])], channel.clone());
-    run_until(&mut d, 60, owner(channel.clone(), approve), |d| {
+    run_until(&mut d, owner(channel.clone(), approve), |d| {
         d.sprint()
             .unwrap()
             .is_some_and(|s| s.agreements_pr.is_some())
@@ -2022,7 +2013,6 @@ fn an_agreements_pull_request_open_when_the_files_move_to_this_machine_is_left_u
     d.resume(None).unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| ended_sprint(&env).as_deref() == Some(sprint.id.as_str()),
     );
@@ -2072,21 +2062,16 @@ fn a_review_prepared_on_this_machine_and_closed_after_switching_to_the_repositor
         &script,
         vec![issue("ACME-120", &[])],
     );
-    run_until(
-        &mut d,
-        60,
-        approve_all_but_the_review(channel.clone()),
-        |d| {
-            d.sprint()
-                .unwrap()
-                .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
-        },
-    );
+    run_until(&mut d, approve_all_but_the_review(channel.clone()), |d| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+    });
     let sprint = d.sprint().unwrap().unwrap();
     assert_eq!(review_place(&d), ReviewPlace::Machine);
 
     keep_in_repository(&env, true);
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
     });
 
@@ -2112,12 +2097,9 @@ fn a_review_whose_check_read_the_other_place_is_dropped_even_after_switching_bac
     waiting["wait"] = json!(true);
     script.insert("sprint-review".into(), json!([waiting]));
     let (mut d, gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
-    run_until(
-        &mut d,
-        60,
-        approve_all_but_the_review(channel.clone()),
-        |_| !records_of(&env, "sprint-review").is_empty(),
-    );
+    run_until(&mut d, approve_all_but_the_review(channel.clone()), |_| {
+        !records_of(&env, "sprint-review").is_empty()
+    });
     let sprint = d.sprint().unwrap().unwrap();
     assert_eq!(review_place(&d), ReviewPlace::Repository);
 
@@ -2132,16 +2114,11 @@ fn a_review_whose_check_read_the_other_place_is_dropped_even_after_switching_bac
         "",
     )
     .unwrap();
-    run_until(
-        &mut d,
-        60,
-        approve_all_but_the_review(channel.clone()),
-        |d| {
-            d.sprint()
-                .unwrap()
-                .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
-        },
-    );
+    run_until(&mut d, approve_all_but_the_review(channel.clone()), |d| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+    });
     let checks = records_of(&env, "agreements-check");
     assert_eq!(checks.len(), 1);
     let check_copy = knowledge_in(checks[0]["prompt"].as_str().unwrap());
@@ -2153,7 +2130,7 @@ fn a_review_whose_check_read_the_other_place_is_dropped_even_after_switching_bac
     assert_eq!(review_place(&d), ReviewPlace::Mixed);
 
     keep_in_repository(&env, true);
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
     });
 
@@ -2198,7 +2175,6 @@ fn a_sprint_stopped_on_its_agreements_pull_request_is_released_and_ends_when_the
     keep_in_repository(&env, false);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| {
             ended_sprint(&env).as_deref() == Some(stopped.id.as_str())
@@ -2270,7 +2246,7 @@ fn a_failed_apply_on_this_machine_dropped_after_a_switch_leaves_the_approved_fil
         &script,
         vec![issue("ACME-120", &[])],
     );
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         event_index(&env, |e| e["event"] == "agreements-error").is_some()
     });
     let sprint = d.sprint().unwrap().unwrap();
@@ -2283,7 +2259,6 @@ fn a_failed_apply_on_this_machine_dropped_after_a_switch_leaves_the_approved_fil
     keep_in_repository(&env, true);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| ended_sprint(&env).as_deref() == Some(sprint.id.as_str()),
     );
@@ -2325,12 +2300,9 @@ fn an_agreements_check_that_failed_to_launch_on_this_machine_leaves_the_review_t
     waiting["wait"] = json!(true);
     script.insert("sprint-review".into(), json!([waiting]));
     let (mut d, _gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
-    run_until(
-        &mut d,
-        60,
-        approve_all_but_the_review(channel.clone()),
-        |_| !records_of(&env, "sprint-review").is_empty(),
-    );
+    run_until(&mut d, approve_all_but_the_review(channel.clone()), |_| {
+        !records_of(&env, "sprint-review").is_empty()
+    });
     let sprint = d.sprint().unwrap().unwrap();
 
     // The check launches on this machine, where copying the knowledge fails.
@@ -2347,7 +2319,6 @@ fn an_agreements_check_that_failed_to_launch_on_this_machine_leaves_the_review_t
     .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| {
             event_index(&env, |e| {
@@ -2362,7 +2333,7 @@ fn an_agreements_check_that_failed_to_launch_on_this_machine_leaves_the_review_t
     assert_eq!(review_place(&d), ReviewPlace::Repository);
 
     keep_in_repository(&env, true);
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         event_index(&env, |e| {
             e["event"] == "agreements-pr" && e["sprint"] == sprint.id.as_str()
         })
@@ -2409,7 +2380,7 @@ fn an_apply_on_this_machine_stopped_halfway_is_finished_after_switching_to_the_r
         &script,
         vec![issue("ACME-120", &[])],
     );
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         event_index(&env, |e| e["event"] == "agreements-error").is_some()
     });
     let sprint = d.sprint().unwrap().unwrap();
@@ -2423,7 +2394,6 @@ fn an_apply_on_this_machine_stopped_halfway_is_finished_after_switching_to_the_r
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| ended_sprint(&env).as_deref() == Some(sprint.id.as_str()),
     );
@@ -2475,7 +2445,7 @@ fn a_sprint_record_edited_to_apply_a_review_the_owner_never_closed_writes_nothin
             }
         }
     };
-    run_until(&mut d, 60, approve_proposals, |d| {
+    run_until(&mut d, approve_proposals, |d| {
         d.sprint()
             .unwrap()
             .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
@@ -2487,7 +2457,6 @@ fn a_sprint_record_edited_to_apply_a_review_the_owner_never_closed_writes_nothin
 
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| {
             event_index(&env, |e| {
@@ -2530,12 +2499,9 @@ fn a_review_edited_in_the_sprint_record_during_its_check_is_not_what_closing_app
         &script,
         vec![issue("ACME-120", &[])],
     );
-    run_until(
-        &mut d,
-        60,
-        approve_all_but_the_review(channel.clone()),
-        |_| !records_of(&env, "agreements-check").is_empty(),
-    );
+    run_until(&mut d, approve_all_but_the_review(channel.clone()), |_| {
+        !records_of(&env, "agreements-check").is_empty()
+    });
     let sprint = d.sprint().unwrap().unwrap();
     // From the built knowledge folder, five levels up leaves the isolated directory.
     let outside = env.isolated().parent().unwrap().join("escaped.md");
@@ -2554,7 +2520,7 @@ fn a_review_edited_in_the_sprint_record_during_its_check_is_not_what_closing_app
     )
     .unwrap();
 
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
     });
 
@@ -2596,23 +2562,18 @@ fn a_repository_review_whose_sprint_record_claims_this_machine_writes_nothing_th
     sprint_steps(&mut script, true, &plan(&[]));
     script.insert("sprint-review".into(), json!([learned_review()]));
     let (mut d, gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
-    run_until(
-        &mut d,
-        60,
-        approve_all_but_the_review(channel.clone()),
-        |d| {
-            d.sprint()
-                .unwrap()
-                .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
-        },
-    );
+    run_until(&mut d, approve_all_but_the_review(channel.clone()), |d| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+    });
     let sprint = d.sprint().unwrap().unwrap();
     let mut edited: Value = d.store().read_record("sprint.json").unwrap().unwrap();
     edited["review_place"] = json!("machine");
     d.store().write_record("sprint.json", &edited).unwrap();
 
     keep_in_repository(&env, false);
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
     });
 
@@ -2633,16 +2594,11 @@ fn a_review_posted_for_closing_before_the_upgrade_merges_its_agreements_when_clo
     settling_sprint(&mut script);
     sprint_steps(&mut script, true, &plan(&[]));
     let (mut d, _gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
-    run_until(
-        &mut d,
-        60,
-        approve_all_but_the_review(channel.clone()),
-        |d| {
-            d.sprint()
-                .unwrap()
-                .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
-        },
-    );
+    run_until(&mut d, approve_all_but_the_review(channel.clone()), |d| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::AwaitingReviewApproval)
+    });
     let sprint = d.sprint().unwrap().unwrap();
     std::fs::remove_file(env.isolated().join("sprint-review.json")).unwrap();
     for decision in d.decisions().unwrap() {
@@ -2655,7 +2611,7 @@ fn a_review_posted_for_closing_before_the_upgrade_merges_its_agreements_when_clo
         std::fs::write(&path, kept.to_string()).unwrap();
     }
 
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
     });
 
@@ -2677,12 +2633,9 @@ fn a_review_checked_across_the_upgrade_is_posted_and_merges_its_agreements_when_
         json!([{"output": {"findings": []}, "verdict": "pass", "wait": true}]),
     );
     let (mut d, _gh, channel, _) = setup(&env, "", &script, vec![issue("ACME-120", &[])]);
-    run_until(
-        &mut d,
-        60,
-        approve_all_but_the_review(channel.clone()),
-        |_| !records_of(&env, "agreements-check").is_empty(),
-    );
+    run_until(&mut d, approve_all_but_the_review(channel.clone()), |_| {
+        !records_of(&env, "agreements-check").is_empty()
+    });
     let sprint = d.sprint().unwrap().unwrap();
     std::fs::remove_file(env.isolated().join("sprint-review.json")).unwrap();
     std::fs::write(
@@ -2694,7 +2647,7 @@ fn a_review_checked_across_the_upgrade_is_posted_and_merges_its_agreements_when_
     )
     .unwrap();
 
-    run_until(&mut d, 60, owner(channel.clone(), approve), |_| {
+    run_until(&mut d, owner(channel.clone(), approve), |_| {
         ended_sprint(&env).as_deref() == Some(sprint.id.as_str())
     });
 
@@ -2742,7 +2695,7 @@ fn a_sprint_record_whose_id_leaves_its_folder_is_read_as_corrupt() {
         &script,
         vec![issue("ACME-120", &[])],
     );
-    run_until(&mut d, 60, |_| {}, |d| d.sprint().unwrap().is_some());
+    run_until(&mut d, |_| {}, |d| d.sprint().unwrap().is_some());
     let mut edited: ovenspring_core::sprint::SprintState =
         d.store().read_record("sprint.json").unwrap().unwrap();
 

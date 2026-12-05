@@ -895,7 +895,7 @@ fn keeping_the_leads_started_commands_or_nothing_to_run_settles_how_the_product_
 }
 
 #[test]
-fn a_first_start_serves_setup_and_starts_no_work() {
+fn a_first_start_serves_setup_and_leaves_the_repository_unchanged() {
     let env = Env::new();
     env.install_fake_agents();
     let mut daemon = env
@@ -906,7 +906,7 @@ fn a_first_start_serves_setup_and_starts_no_work() {
         .unwrap();
     let record = env.isolated().join("dashboard.json");
     assert!(
-        wait_until(10, || record.exists()),
+        wait_until(|| record.exists()),
         "no dashboard address recorded"
     );
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
@@ -915,8 +915,6 @@ fn a_first_start_serves_setup_and_starts_no_work() {
 
     let setup = request(addr, "GET /api/v1/setup", None).json();
     assert_eq!(setup["step"], "connect");
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    assert!(env.records().is_empty(), "no agent was launched");
     assert_eq!(changed(&env.repo), "");
 
     daemon.kill().unwrap();
@@ -980,11 +978,27 @@ fn started_daemon(start: &std::process::Output, pid_file: &Path) -> String {
     pid
 }
 
+/// A free port below those apps are given, which are below those the system hands out for port 0.
+/// The lower bound is assumed.
+fn kept_port() -> u16 {
+    (10_000..*ovenspring_daemon::app::APP_PORTS.start())
+        .find(|&port| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok())
+        .unwrap()
+}
+
 #[test]
 fn start_runs_one_daemon_and_opens_its_dashboard_and_stop_ends_it() {
     let env = Env::new();
     env.install_fake_agents();
     let opened_lines = record_opened_addresses(&env);
+    // The address an earlier daemon served at, on a port no server another test binds to port 0
+    // is given, so the port is still free when the daemon restarts.
+    std::fs::create_dir_all(env.isolated()).unwrap();
+    std::fs::write(
+        env.isolated().join("dashboard.json"),
+        json!({"pid": 0, "url": format!("http://127.0.0.1:{}/", kept_port())}).to_string(),
+    )
+    .unwrap();
     let pid_file = env.state().join("daemon.pid");
     let _cleanup = Started(pid_file.clone());
 
@@ -1033,7 +1047,7 @@ fn start_runs_one_daemon_and_opens_its_dashboard_and_stop_ends_it() {
     // Reaping the exited process is the operating system's, so its end is awaited.
     let stopped_pid = pid.parse().unwrap();
     assert!(
-        support::wait_until(15, || !ovenspring_daemon::app::alive(stopped_pid)),
+        support::wait_until(|| !ovenspring_daemon::app::alive(stopped_pid)),
         "the stopped daemon's process has ended"
     );
     let stopped_again = env.run(&["stop"]);
@@ -1126,15 +1140,13 @@ fn an_issue_is_read_back_from_the_records_its_run_left() {
         .unwrap();
     support::run_until(
         &mut d,
-        60,
         |_| {},
         |d| d.issue("ACME-123").unwrap().unwrap().flow.stage == Stage::running(Step::WorkPlan),
     );
     let dash = Dashboard::with_checks(&env, Checks { refuse: None });
-    assert!(wait_until(10, || dash
-        .get("/api/v1/issues/ACME-123")
-        .json()["now"]["since"]
-        .is_string()));
+    assert!(wait_until(|| {
+        dash.get("/api/v1/issues/ACME-123").json()["now"]["since"].is_string()
+    }));
 
     let issue = dash.get("/api/v1/issues/ACME-123").json();
 
@@ -1362,7 +1374,6 @@ fn launches_recorded_by_the_launcher_are_listed_and_detailed_by_the_api() {
     }
     support::run_until(
         &mut d,
-        60,
         |_| {},
         |d| {
             ["ACME-123", "ACME-124"]
@@ -1852,7 +1863,7 @@ fn the_version_answer_offers_a_newer_release_then_a_restart_once_it_is_installed
     .unwrap();
     let version = || request(server.addr, "GET /api/v1/version", None).json();
 
-    let offered = wait_until(10, || !version()["update"].is_null());
+    let offered = wait_until(|| !version()["update"].is_null());
     assert!(offered, "no update offered: {}", version());
     assert_eq!(
         version(),

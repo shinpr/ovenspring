@@ -222,7 +222,7 @@ fn the_factorys_commits_and_push_carry_the_token_account_while_the_owners_helper
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
     let worktree = d.store().worktree("ACME-123");
-    run_until(&mut d, 60, |_| {}, |_| worktree.join(".git").exists());
+    run_until(&mut d, |_| {}, |_| worktree.join(".git").exists());
     assert_eq!(
         git(
             &env.repo,
@@ -232,12 +232,7 @@ fn the_factorys_commits_and_push_carry_the_token_account_while_the_owners_helper
         "the snapshot precedes the factory's first commit"
     );
     let config_before = std::fs::read(env.repo.join(".git/config")).unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Reviewing,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Reviewing);
     let person = commit_to_base_as_person(&env, "docs/NOTE.md");
     assert_eq!(
         effective(&env, "credential.helper", &fixture.url),
@@ -252,7 +247,6 @@ fn the_factorys_commits_and_push_carry_the_token_account_while_the_owners_helper
 
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| d.issue("ACME-123").unwrap().unwrap().pushed_sha.is_some(),
     );
@@ -379,7 +373,7 @@ fn an_origin_changed_while_the_daemon_runs_stops_the_issue_instead_of_retrying_a
         &["remote", "set-url", "origin", elsewhere.to_str().unwrap()],
     );
 
-    run_until(&mut d, 60, |_| {}, |d| stopped(d, "ACME-123").is_some());
+    run_until(&mut d, |_| {}, |d| stopped(d, "ACME-123").is_some());
 
     let failed = operation_failures(&env, "ACME-123");
     let (operation, error) = stopped(&d, "ACME-123").unwrap();
@@ -426,12 +420,7 @@ fn a_token_github_refuses_stops_the_issue_instead_of_retrying_as_unreachable() {
     );
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Reviewing,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Reviewing);
     assert_ne!(
         git(
             &env.repo,
@@ -443,7 +432,7 @@ fn a_token_github_refuses_stops_the_issue_instead_of_retrying_as_unreachable() {
     std::fs::rename(&env.origin, env.dir.path().join("origin-away.git")).unwrap();
     gh.refuse_viewer.store(true, Ordering::SeqCst);
 
-    run_until(&mut d, 60, |_| {}, |d| stopped(d, "ACME-123").is_some());
+    run_until(&mut d, |_| {}, |d| stopped(d, "ACME-123").is_some());
 
     let failed = operation_failures(&env, "ACME-123");
     let (operation, error) = stopped(&d, "ACME-123").unwrap();

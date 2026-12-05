@@ -60,14 +60,15 @@ pub(crate) fn lock_held(repo: &Path) -> bool {
 /// Assumed value: far above a probe's hold, short enough that a second start reports at once.
 const LOCK_PATIENCE: Duration = Duration::from_secs(1);
 
-/// Takes the daemon lock at `path`, or fails when another daemon holds it.
-fn take_lock(path: &Path) -> Result<Option<File>> {
+/// Takes the daemon lock at `path`, trying for `patience`, or gives up when another daemon holds
+/// it.
+fn take_lock(path: &Path, patience: Duration) -> Result<Option<File>> {
     let lock = File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(path)?;
-    let deadline = std::time::Instant::now() + LOCK_PATIENCE;
+    let deadline = std::time::Instant::now() + patience;
     while lock.try_lock().is_err() {
         if std::time::Instant::now() >= deadline {
             return Ok(None);
@@ -216,7 +217,7 @@ pub fn stop(repo: &Path) -> Result<String> {
 pub fn run(repo: &Path) -> Result<()> {
     let state = state_dir_for(repo);
     let store = Store::open(&state)?;
-    let Some(lock) = take_lock(&lock_file(repo))? else {
+    let Some(lock) = take_lock(&lock_file(repo), LOCK_PATIENCE)? else {
         bail!("Oven Spring already runs in {}", repo.display());
     };
     fs::write(pid_file(repo), format!("{}\n", std::process::id()))?;
@@ -259,38 +260,19 @@ pub fn run(repo: &Path) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
-    let mut factory: Option<RunningFactory> = None;
-    let mut refused = String::new();
+    let mut resident = Resident {
+        repo,
+        paths,
+        store,
+        credentials,
+        factory: None,
+        refused: String::new(),
+    };
     while !stop.load(Ordering::Relaxed) {
-        if let Some(running) = &mut factory {
-            // The settings are applied and the pass runs under one hold of the writer lock, so
-            // no pass runs with settings a dashboard save is replacing: while a save holds it,
-            // this iteration waits, and the next one applies what the save wrote.
-            server.try_with_connection_writes(|| {
-                if let Err(error) = running.refresh(repo, &credentials) {
-                    eprintln!("ovenspring: {error}");
-                }
-                if let Err(error) = running.daemon.tick_after_config_reload() {
-                    eprintln!("ovenspring: {error}");
-                }
-            });
-        } else if repo.join(CONFIG_FILE).exists()
-            && let Some(result) = server
-                .try_with_connection_writes(|| RunningFactory::open(&paths, &store, &credentials))
-        {
-            match result {
-                Ok(running) => factory = Some(running),
-                // The setup screen already shows this reason.
-                Err(e) if e.to_string() != refused => {
-                    refused = e.to_string();
-                    eprintln!("ovenspring: no work starts: {refused}");
-                }
-                Err(_) => {}
-            }
-        }
+        resident.turn(&server);
         std::thread::sleep(Duration::from_millis(500));
     }
-    if let Some(running) = &mut factory {
+    if let Some(running) = &mut resident.factory {
         running.daemon.stop_launches();
     }
     // The port is free before the lock says this daemon ended, so a `start` that follows `stop` at
@@ -299,6 +281,48 @@ pub fn run(repo: &Path) -> Result<()> {
     let _ = fs::remove_file(pid_file(repo));
     drop(lock);
     Ok(())
+}
+
+struct Resident<'a> {
+    repo: &'a Path,
+    paths: Paths,
+    store: Store,
+    credentials: PathBuf,
+    factory: Option<RunningFactory>,
+    /// The last reason the factory could not open, printed once.
+    refused: String,
+}
+
+impl Resident<'_> {
+    fn turn(&mut self, server: &ovenspring_server::Server) {
+        if let Some(running) = &mut self.factory {
+            // The settings are applied and the pass runs under one hold of the writer lock, so
+            // no pass runs with settings a dashboard save is replacing: while a save holds it,
+            // this turn waits, and the next one applies what the save wrote.
+            server.try_with_connection_writes(|| {
+                if let Err(error) = running.refresh(self.repo, &self.credentials) {
+                    eprintln!("ovenspring: {error}");
+                }
+                if let Err(error) = running.daemon.tick_after_config_reload() {
+                    eprintln!("ovenspring: {error}");
+                }
+            });
+        } else if self.repo.join(CONFIG_FILE).exists()
+            && let Some(result) = server.try_with_connection_writes(|| {
+                RunningFactory::open(&self.paths, &self.store, &self.credentials)
+            })
+        {
+            match result {
+                Ok(running) => self.factory = Some(running),
+                // The setup screen already shows this reason.
+                Err(e) if e.to_string() != self.refused => {
+                    self.refused = e.to_string();
+                    eprintln!("ovenspring: no work starts: {}", self.refused);
+                }
+                Err(_) => {}
+            }
+        }
+    }
 }
 
 /// The owner's home and Codex home.
@@ -635,6 +659,10 @@ mod tests {
         lock
     }
 
+    /// How long a test waits before it fails. Only a test that would otherwise hang reaches it.
+    /// Assumed value.
+    const PATIENCE: Duration = Duration::from_secs(120);
+
     #[test]
     fn a_daemon_starting_during_a_readers_probe_takes_the_lock_once_the_probe_lets_go() {
         let dir = tempfile::tempdir().unwrap();
@@ -646,7 +674,7 @@ mod tests {
             drop(probe);
         });
 
-        let taken = take_lock(&path).unwrap();
+        let taken = take_lock(&path, PATIENCE).unwrap();
 
         assert!(taken.is_some(), "the daemon took the lock");
         releasing.join().unwrap();
@@ -658,9 +686,53 @@ mod tests {
         let path = dir.path().join("daemon.lock");
         let _running = held(&path, false);
 
-        let taken = take_lock(&path).unwrap();
+        let taken = take_lock(&path, Duration::ZERO).unwrap();
 
         assert!(taken.is_none(), "the lock stays with the running daemon");
+    }
+
+    #[test]
+    fn a_turn_opens_no_factory_while_the_repository_has_no_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let credentials = dir.path().join("credentials/held.toml");
+        let server = ovenspring_server::start(
+            ovenspring_server::Context {
+                repo: repo.clone(),
+                store: Store::open(dir.path().join("state")).unwrap(),
+                credentials: credentials.clone(),
+                checks: Arc::new(crate::setup_checks::Checks),
+                home: dir.path().to_owned(),
+                codex_home: dir.path().join("codex"),
+                version: ovenspring_server::version::Sources {
+                    executable: dir.path().join("ovenspring"),
+                    latest_release: String::new(),
+                    transport: Arc::new(Ureq::new()),
+                },
+            },
+            0,
+        )
+        .unwrap();
+        let mut resident = Resident {
+            repo: &repo,
+            paths: Paths {
+                repo: repo.clone(),
+                home: dir.path().to_owned(),
+                codex_home: dir.path().join("codex"),
+                ovenspring: dir.path().join("ovenspring"),
+                agent_path: vec![],
+                dashboard: None,
+            },
+            store: Store::open(dir.path().join("state")).unwrap(),
+            credentials,
+            factory: None,
+            refused: String::new(),
+        };
+
+        resident.turn(&server);
+
+        assert!(resident.factory.is_none());
     }
 
     fn config() -> Config {

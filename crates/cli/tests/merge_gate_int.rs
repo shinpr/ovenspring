@@ -85,7 +85,6 @@ fn an_out_of_date_pull_request_returns_to_push_while_its_checks_are_still_runnin
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-124") == Stage::HeldForOwner,
     );
@@ -98,12 +97,7 @@ fn an_out_of_date_pull_request_returns_to_push_while_its_checks_are_still_runnin
 
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |_| pushed_shas(&env, "ACME-124").len() == 2,
-    );
+    run_until(&mut d, |_| {}, |_| pushed_shas(&env, "ACME-124").len() == 2);
     assert_eq!(stage(&d, "ACME-123"), Stage::Merged);
     assert!(
         gh.pending_heads.lock().unwrap().contains(&held_head),
@@ -146,7 +140,6 @@ fn owner_merge_setting_never_merges_and_marks_merged_when_github_reports_it() {
     .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
     );
@@ -181,7 +174,6 @@ fn owner_merge_setting_never_merges_and_marks_merged_when_github_reports_it() {
     gh.merge_as_owner(pr);
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| filed_steps(&env, "ACME-124").first().map(String::as_str) == Some("requirements"),
     );
@@ -218,7 +210,6 @@ fn a_required_approval_the_branch_rules_do_not_show_holds_the_ready_notice_until
     };
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
@@ -231,7 +222,6 @@ fn a_required_approval_the_branch_rules_do_not_show_holds_the_ready_notice_until
     gh.review(pr_of(&d, "ACME-123"), "acme-lead", ReviewState::Approved);
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
     );
@@ -263,7 +253,6 @@ fn a_change_to_the_agent_instructions_waits_for_the_owner_whatever_the_design_de
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::HeldForOwner,
     );
@@ -308,7 +297,6 @@ fn a_change_to_the_agreements_folder_the_owner_set_waits_for_the_owner() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::HeldForOwner,
     );
@@ -359,7 +347,6 @@ fn a_required_check_the_branch_rules_do_not_show_holds_the_ready_notice_until_it
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::BlockedOnGitHub,
     );
@@ -372,7 +359,6 @@ fn a_required_check_the_branch_rules_do_not_show_holds_the_ready_notice_until_it
     reported.store(true, Ordering::SeqCst);
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
     );
@@ -439,7 +425,6 @@ fn a_change_a_person_reviews_waits_for_the_owner_before_the_factory_merges_it() 
     let (mut d, gh, _) = touching_payments(&env, "");
     run_until(
         &mut d,
-        90,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::HeldForOwner,
     );
@@ -483,7 +468,6 @@ fn when_people_merge_the_ready_message_names_what_a_person_reviews() {
     let (mut d, _, channel) = touching_payments(&env, "[merge]\nby = \"owner\"\n");
     run_until(
         &mut d,
-        90,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
     );

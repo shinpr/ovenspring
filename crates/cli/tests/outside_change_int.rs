@@ -85,7 +85,6 @@ fn a_persons_commit_pushed_while_the_issue_waits_is_judged_by_the_gate_and_merge
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
@@ -94,7 +93,6 @@ fn a_persons_commit_pushed_while_the_issue_waits_is_judged_by_the_gate_and_merge
     let person = push_as_person(&env, "ovenspring/ACME-123", "docs/NOTE.md", "note\n");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| d.issue("ACME-123").unwrap().unwrap().pushed_sha.as_deref() == Some(person.as_str()),
     );
@@ -102,12 +100,7 @@ fn a_persons_commit_pushed_while_the_issue_waits_is_judged_by_the_gate_and_merge
     assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), person);
 
     gh.review(pr_of(&d, "ACME-123"), "acme-lead", ReviewState::Approved);
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
     assert_eq!(
         merges(&gh),
         [format!("merge {} {person}", pr_of(&d, "ACME-123"))]
@@ -131,20 +124,10 @@ fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
     let mut d = in_daemon(&env, &gh);
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Reviewing,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Reviewing);
     let base = push_as_person(&env, "develop", "src/ACME-123.ts", "the base's own\n");
 
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
     let events = env.events();
     let conflict = events
         .iter()
@@ -197,7 +180,6 @@ fn a_pull_request_merged_or_closed_by_a_person_while_ci_runs_moves_the_issue_on(
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::Ci && stage(d, "ACME-124") == Stage::Ci,
     );
@@ -206,7 +188,6 @@ fn a_pull_request_merged_or_closed_by_a_person_while_ci_runs_moves_the_issue_on(
     gh.close_as_owner(pr_of(&d, "ACME-124"));
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             stage(d, "ACME-123") == Stage::Merged
@@ -263,7 +244,6 @@ fn held_for_owner(env: &Env) -> Held {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::HeldForOwner,
     );
@@ -287,7 +267,6 @@ fn a_head_a_person_pushes_while_the_merge_is_held_is_asked_for_again() {
     let person = push_as_person(&env, "ovenspring/ACME-123", "docs/NOTE.md", "note\n");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             pending_merge(d)
@@ -308,7 +287,7 @@ fn a_held_pull_request_the_owner_merges_takes_the_merged_path() {
         button: Button::Hold,
         user: "U0123456789".into(),
     });
-    run_until(&mut d, 30, |_| {}, |d| stage(d, "ACME-123") == Stage::Held);
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Held);
     let checkout = env.state().join("worktrees/ACME-123");
     for _ in 0..3 {
         d.tick().unwrap();
@@ -316,12 +295,7 @@ fn a_held_pull_request_the_owner_merges_takes_the_merged_path() {
     assert!(checkout.join(".git").exists());
 
     gh.merge_as_owner(pr_of(&d, "ACME-123"));
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
     assert!(
         tracker
             .calls()
@@ -353,7 +327,6 @@ fn a_head_github_has_not_caught_up_with_is_not_taken_as_someone_elses() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
@@ -400,7 +373,6 @@ fn a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
@@ -418,7 +390,7 @@ fn a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree() {
                 .contains(&format!("-{step}-ACME-123"))
         })
     };
-    run_until(&mut d, 30, |_| {}, |_| launched("review-response"));
+    run_until(&mut d, |_| {}, |_| launched("review-response"));
 
     let person = push_as_person(&env, "ovenspring/ACME-123", "docs/NOTE.md", "note\n");
     std::fs::write(root.join("release-ACME-123-review-response"), "").unwrap();
@@ -433,7 +405,7 @@ fn a_commit_pushed_during_an_agent_step_is_in_the_next_steps_worktree() {
             })
             .count()
     };
-    run_until(&mut d, 30, |_| {}, |_| quality_runs() == 2);
+    run_until(&mut d, |_| {}, |_| quality_runs() == 2);
 
     let worktree = env.state().join("worktrees/ACME-123");
     git(&worktree, &["merge-base", "--is-ancestor", &person, "HEAD"]);
@@ -450,7 +422,7 @@ fn a_held_issue_a_sprint_takes_up_again_goes_back_to_the_gate() {
         button: Button::Hold,
         user: "U0123456789".into(),
     });
-    run_until(&mut d, 30, |_| {}, |d| stage(d, "ACME-123") == Stage::Held);
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Held);
 
     env.script_agents(&json!({"sprint-plan": [{"output": {
         "purpose": "Exports are complete", "key_results": ["Orders export with refunds"],
@@ -463,7 +435,7 @@ fn a_held_issue_a_sprint_takes_up_again_goes_back_to_the_gate() {
             .into_iter()
             .find(|x| x.kind == DecisionKind::Sprint && x.status == DecisionStatus::Pending)
     };
-    run_until(&mut d, 30, |_| {}, |d| proposal(d).is_some());
+    run_until(&mut d, |_| {}, |d| proposal(d).is_some());
     channel.push_event(ChannelEvent::Action {
         decision: proposal(&d).unwrap().id,
         button: Button::Approve,
@@ -471,7 +443,6 @@ fn a_held_issue_a_sprint_takes_up_again_goes_back_to_the_gate() {
     });
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::HeldForOwner,
     );

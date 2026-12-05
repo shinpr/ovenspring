@@ -124,7 +124,7 @@ fn begin(f: &mut Factory, key: &str) {
 }
 
 fn until_stage(d: &mut Daemon, key: &str, wanted: &Stage) {
-    run_until(d, 60, |_| {}, |d| &stage(d, key) == wanted);
+    run_until(d, |_| {}, |d| &stage(d, key) == wanted);
 }
 
 fn working_record(env: &Env, key: &str) -> PathBuf {
@@ -184,7 +184,7 @@ fn assert_moved(env: &Env, key: &str, ended: &Stage) {
 fn merge_as_owner(f: &mut Factory, env: &Env, key: &str) {
     f.gh.merge_as_owner(pr_of(&f.d, key));
     let working = working_record(env, key);
-    run_until(&mut f.d, 60, |_| {}, |_| !working.exists());
+    run_until(&mut f.d, |_| {}, |_| !working.exists());
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn an_unremovable_comment_source_is_one_cleanup_error_and_the_record_still_moves
 
     support::request_cancel(f.d.store(), KEY, WORDS);
     let working = working_record(&env, KEY);
-    run_until(&mut f.d, 30, |_| {}, |_| !working.exists());
+    run_until(&mut f.d, |_| {}, |_| !working.exists());
 
     let errors = cleanup_errors(&env);
     assert_eq!(errors.len(), 1, "{errors:?}");
@@ -301,7 +301,7 @@ fn a_task_folder_replaced_by_a_link_leads_no_deletion_outside_the_state_director
 
     support::request_cancel(f.d.store(), KEY, WORDS);
     let working = working_record(&env, KEY);
-    run_until(&mut f.d, 30, |_| {}, |_| !working.exists());
+    run_until(&mut f.d, |_| {}, |_| !working.exists());
 
     assert!(elsewhere.exists());
     let errors = cleanup_errors(&env);
@@ -323,7 +323,6 @@ fn an_unremovable_snapshot_holds_a_cancel_until_it_can_be_removed() {
     begin(&mut f, OTHER);
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |d| stage(d, KEY) == Stage::WaitingReview && stage(d, OTHER) == Stage::WaitingReview,
     );
@@ -367,12 +366,7 @@ fn an_unremovable_snapshot_holds_a_cancel_until_it_can_be_removed() {
 
     assert_eq!(stage(&f.d, KEY), Stage::Dropped);
     assert!(!snapshot(&env, KEY).exists());
-    run_until(
-        &mut f.d,
-        30,
-        |_| {},
-        |_| !working_record(&env, KEY).exists(),
-    );
+    run_until(&mut f.d, |_| {}, |_| !working_record(&env, KEY).exists());
     assert_moved(&env, KEY, &Stage::Dropped);
     assert_eq!(
         env.history(SPRINT, KEY).unwrap().canceled.as_deref(),
@@ -424,7 +418,7 @@ fn an_unremovable_snapshot_keeps_a_held_issue_held_until_its_merge_can_apply() {
             .into_iter()
             .find(|x| x.kind == DecisionKind::Merge && x.status == DecisionStatus::Pending)
     };
-    run_until(&mut f.d, 60, |_| {}, |d| pending_merge(d).is_some());
+    run_until(&mut f.d, |_| {}, |d| pending_merge(d).is_some());
     f.channel.push_event(ChannelEvent::Action {
         decision: pending_merge(&f.d).unwrap().id,
         button: Button::Hold,
@@ -479,7 +473,7 @@ fn an_unremovable_snapshot_files_the_requirements_step_again_on_a_close() {
         .len()
     };
 
-    run_until(&mut f.d, 60, |_| {}, |_| filed(&env) == 2);
+    run_until(&mut f.d, |_| {}, |_| filed(&env) == 2);
 
     assert_eq!(
         f.d.issue(KEY).unwrap().unwrap().flow.stage,
@@ -506,11 +500,12 @@ const CHANGED: &str = "Export the orders with their refunds.";
 const REOPENED: &str = "The export misses refunded orders.";
 
 /// A filter command that notes each issue it judges in `.ovenspring/calls`, then admits it. Its
-/// `gated` call waits for `.ovenspring/gate` first, for at most a minute.
+/// `gated` call waits for `.ovenspring/gate` first.
 fn recording_filter(gated: Option<u32>) -> String {
     let gated = gated.unwrap_or(0);
     format!(
-        "input=$(cat)\nn=$(cat .ovenspring/count 2>/dev/null || echo 0)\nn=$((n + 1))\nprintf '%s\\n' \"$n\" > .ovenspring/count\nprintf '%s\\n' \"$input\" >> .ovenspring/calls\nif [ \"$n\" -eq {gated} ]; then i=0; while [ ! -f .ovenspring/gate ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done; fi\nexit 0\n"
+        "input=$(cat)\nn=$(cat .ovenspring/count 2>/dev/null || echo 0)\nn=$((n + 1))\nprintf '%s\\n' \"$n\" > .ovenspring/count\nprintf '%s\\n' \"$input\" >> .ovenspring/calls\nif [ \"$n\" -eq {gated} ]; then {gate}; fi\nexit 0\n",
+        gate = support::wait_for(Path::new(".ovenspring/gate"))
     )
 }
 
@@ -565,7 +560,6 @@ fn enter_proposing(f: &mut Factory, env: &Env) {
     f.d.store().write_record("sprint.json", &state).unwrap();
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| !events_where(env, |e| e["event"] == "filed" && e["step"] == "sprint-plan").is_empty(),
     );
@@ -606,17 +600,16 @@ fn complete_sprint_plan_with(f: &mut Factory, env: &Env, issues: &[(&str, &[&str
         .unwrap()
         .join("release-none-sprint-plan");
     std::fs::write(&release, "").unwrap();
-    run_until(&mut f.d, 30, |_| {}, |_| !path.exists());
+    run_until(&mut f.d, |_| {}, |_| !path.exists());
     // The next proposal's launch hangs again.
     std::fs::remove_file(&release).unwrap();
 }
 
-/// A recovery procedure that works in the checkout and waits for `go`, for at most a minute, so a
-/// failed test leaves nothing running.
+/// A recovery procedure that works in the checkout and waits for `go`.
 fn waiting_procedure(go: &Path) -> String {
     format!(
-        "#!/bin/sh\nexec >other.log 2>&1\necho working > WORKING.txt\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done\n",
-        go.display()
+        "#!/bin/sh\nexec >other.log 2>&1\necho working > WORKING.txt\n{}\n",
+        support::wait_for(go)
     )
 }
 
@@ -635,7 +628,7 @@ fn dropped_with_its_release_held(env: &Env, mut script: Map<String, Value>, go: 
     );
     let mut f = filtered_factory(env, script, Some(&recording_filter(None)));
     report(&f, &[(KEY, BODY)]);
-    run_until(&mut f.d, 30, |_| {}, |_| snapshot(env, KEY).exists());
+    run_until(&mut f.d, |_| {}, |_| snapshot(env, KEY).exists());
     *f.gh.refuse_pull_of.lock().unwrap() = Some(format!("ovenspring/{KEY}"));
     begin(&mut f, KEY);
     let pending_recovery = |d: &Daemon| {
@@ -645,14 +638,14 @@ fn dropped_with_its_release_held(env: &Env, mut script: Map<String, Value>, go: 
             .find(|x| x.kind == DecisionKind::Recovery && x.status == DecisionStatus::Pending)
             .map(|x| x.id)
     };
-    run_until(&mut f.d, 60, |_| {}, |d| pending_recovery(d).is_some());
+    run_until(&mut f.d, |_| {}, |d| pending_recovery(d).is_some());
     f.channel.push_event(ChannelEvent::Action {
         decision: pending_recovery(&f.d).unwrap(),
         button: Button::Approve,
         user: OWNER.into(),
     });
     let working_in_checkout = env.state().join(format!("worktrees/{KEY}/WORKING.txt"));
-    run_until(&mut f.d, 30, |_| {}, |_| working_in_checkout.exists());
+    run_until(&mut f.d, |_| {}, |_| working_in_checkout.exists());
     report(&f, &[(KEY, CHANGED)]);
     support::request_cancel(f.d.store(), KEY, WORDS);
     until_stage(&mut f.d, KEY, &Stage::Dropped);
@@ -670,7 +663,6 @@ fn a_merged_issue_reported_open_again_is_judged_and_published_while_its_sprint_r
     report(&f, &[(KEY, BODY), (OTHER, BODY)]);
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| snapshot(&env, KEY).exists() && snapshot(&env, OTHER).exists(),
     );
@@ -684,7 +676,6 @@ fn a_merged_issue_reported_open_again_is_judged_and_published_while_its_sprint_r
     let working = working_record(&env, KEY);
     run_until(
         &mut f.d,
-        60,
         |d| {
             if d.issue(KEY)
                 .unwrap()
@@ -698,7 +689,7 @@ fn a_merged_issue_reported_open_again_is_judged_and_published_while_its_sprint_r
         },
         |_| !working.exists(),
     );
-    run_until(&mut f.d, 60, |_| {}, |d| stage(d, OTHER) != Stage::Queued);
+    run_until(&mut f.d, |_| {}, |d| stage(d, OTHER) != Stage::Queued);
     assert!(!snapshot(&env, KEY).exists());
     assert_eq!(
         filter_calls(&env).len(),
@@ -711,7 +702,7 @@ fn a_merged_issue_reported_open_again_is_judged_and_published_while_its_sprint_r
         std::fs::read_to_string(snapshot(&env, KEY)).is_ok_and(|s| s == rendered(KEY, REOPENED))
             && d.open_issues().iter().any(|issue| issue.key == KEY)
     };
-    run_until(&mut f.d, 30, |_| {}, published);
+    run_until(&mut f.d, |_| {}, published);
 
     assert_eq!(
         filter_calls(&env).last().unwrap(),
@@ -728,7 +719,7 @@ fn a_merged_issue_reported_open_again_is_judged_and_published_while_its_sprint_r
 
     // The tracker closes A again: its plan entry no longer keeps its snapshot.
     report(&f, &[(OTHER, BODY)]);
-    run_until(&mut f.d, 30, |_| {}, |_| !snapshot(&env, KEY).exists());
+    run_until(&mut f.d, |_| {}, |_| !snapshot(&env, KEY).exists());
     assert_eq!(
         f.d.sprint().unwrap().unwrap().stage,
         SprintStage::Running,
@@ -739,7 +730,6 @@ fn a_merged_issue_reported_open_again_is_judged_and_published_while_its_sprint_r
     support::request_cancel(f.d.store(), OTHER, WORDS);
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |_| {
             !events_where(&env, |e| {
@@ -776,14 +766,14 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
     );
     let mut f = filtered_factory(&env, script, Some(&recording_filter(Some(2))));
     report(&f, &[(KEY, BODY)]);
-    run_until(&mut f.d, 30, |_| {}, |_| snapshot(&env, KEY).exists());
+    run_until(&mut f.d, |_| {}, |_| snapshot(&env, KEY).exists());
     begin(&mut f, KEY);
     until_stage(&mut f.d, KEY, &Stage::WaitingReview);
     report(&f, &[(KEY, CHANGED)]);
     support::request_cancel(f.d.store(), KEY, WORDS);
     let working = working_record(&env, KEY);
-    run_until(&mut f.d, 30, |_| {}, |_| !working.exists());
-    run_until(&mut f.d, 30, |_| {}, |_| filter_calls(&env).len() == 2);
+    run_until(&mut f.d, |_| {}, |_| !working.exists());
+    run_until(&mut f.d, |_| {}, |_| filter_calls(&env).len() == 2);
     assert_eq!(filter_calls(&env)[1], (KEY.to_owned(), CHANGED.to_owned()));
 
     enter_proposing(&mut f, &env);
@@ -795,7 +785,6 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
     std::fs::write(env.filter_file("gate"), "go").unwrap();
     run_until(
         &mut f.d,
-        30,
         |d| {
             assert!(!snapshot(&env, KEY).exists(), "unpublished while proposing");
             assert!(!d.open_issues().iter().any(|issue| issue.key == KEY));
@@ -814,7 +803,6 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
 
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |d| d.sprint().unwrap().unwrap().stage == SprintStage::Proposing,
     );
@@ -836,7 +824,7 @@ fn a_proposal_begun_while_an_ended_issues_changed_content_is_pending_reads_no_sn
             (LATER, BODY),
         ],
     );
-    run_until(&mut f.d, 30, |_| {}, |_| judged_since(LATER));
+    run_until(&mut f.d, |_| {}, |_| judged_since(LATER));
 
     assert_eq!(
         std::fs::read_to_string(snapshot(&env, KEY)).unwrap(),
@@ -861,7 +849,7 @@ fn a_proposal_begun_while_an_ended_issues_release_is_held_reads_no_snapshot_of_i
     // Filter runs go one at a time in the tracker's order, so a run for the key, listed first,
     // would be logged before the later candidate's.
     report(&f, &[(KEY, CHANGED), (OTHER, BODY)]);
-    run_until(&mut f.d, 30, |_| {}, |_| filter_calls(&env).len() == 2);
+    run_until(&mut f.d, |_| {}, |_| filter_calls(&env).len() == 2);
     assert!(f.d.issue(KEY).unwrap().unwrap().release_due, "still due");
     assert_eq!(
         filter_calls(&env)[1],
@@ -871,8 +859,8 @@ fn a_proposal_begun_while_an_ended_issues_release_is_held_reads_no_snapshot_of_i
 
     std::fs::write(&go, "").unwrap();
     let working = working_record(&env, KEY);
-    run_until(&mut f.d, 30, |_| {}, |_| !working.exists());
-    run_until(&mut f.d, 30, |_| {}, |_| filter_calls(&env).len() == 3);
+    run_until(&mut f.d, |_| {}, |_| !working.exists());
+    run_until(&mut f.d, |_| {}, |_| filter_calls(&env).len() == 3);
 
     assert_eq!(filter_calls(&env)[2], (KEY.to_owned(), CHANGED.to_owned()));
     assert_moved(&env, KEY, &Stage::Dropped);
@@ -903,12 +891,7 @@ fn a_cancel_taken_after_its_run_ended_leaves_the_ending_as_it_was() {
         Some(WORDS)
     );
     std::fs::write(&go, "").unwrap();
-    run_until(
-        &mut f.d,
-        30,
-        |_| {},
-        |_| !working_record(&env, KEY).exists(),
-    );
+    run_until(&mut f.d, |_| {}, |_| !working_record(&env, KEY).exists());
     assert_eq!(
         env.history(SPRINT, KEY).unwrap().canceled.as_deref(),
         Some(WORDS)
@@ -925,7 +908,7 @@ fn a_dropped_issue_reopened_and_approved_next_sprint_begins_a_new_run_on_its_kep
     );
     let mut f = filtered_factory(&env, script, Some(&recording_filter(None)));
     report(&f, &[(KEY, BODY)]);
-    run_until(&mut f.d, 30, |_| {}, |_| snapshot(&env, KEY).exists());
+    run_until(&mut f.d, |_| {}, |_| snapshot(&env, KEY).exists());
     begin(&mut f, KEY);
     until_stage(&mut f.d, KEY, &Stage::WaitingReview);
     let committed = git(
@@ -934,7 +917,7 @@ fn a_dropped_issue_reopened_and_approved_next_sprint_begins_a_new_run_on_its_kep
     );
     support::request_cancel(f.d.store(), KEY, WORDS);
     let working = working_record(&env, KEY);
-    run_until(&mut f.d, 30, |_| {}, |_| !working.exists());
+    run_until(&mut f.d, |_| {}, |_| !working.exists());
     let state = env.state();
     let left = [
         state.join(format!("plans/{KEY}.md")),
@@ -955,13 +938,12 @@ fn a_dropped_issue_reopened_and_approved_next_sprint_begins_a_new_run_on_its_kep
     }];
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| std::fs::read_to_string(snapshot(&env, KEY)).is_ok_and(|s| s.contains(REOPENED)),
     );
 
     run_sprint(&f, NEXT, &[(KEY, &[])]);
-    run_until(&mut f.d, 30, |_| {}, |_| working.exists());
+    run_until(&mut f.d, |_| {}, |_| working.exists());
 
     let begun = events_where(&env, |e| e["event"] == "issue-begun" && e["issue"] == KEY);
     assert_eq!(begun.len(), 2, "{begun:?}");
@@ -994,7 +976,6 @@ fn a_dropped_issue_reopened_and_approved_next_sprint_begins_a_new_run_on_its_kep
     };
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| checkout.join(".git").exists() && !filed(&env).is_empty(),
     );
@@ -1039,7 +1020,7 @@ fn an_ended_run_of_an_earlier_sprint_is_filed_there_before_the_next_sprint_files
         assert!(env.history(NEXT, KEY).is_none(), "pass {pass}");
     }
     std::fs::write(&go, "").unwrap();
-    run_until(&mut f.d, 30, |_| {}, |_| env.history(NEXT, KEY).is_some());
+    run_until(&mut f.d, |_| {}, |_| env.history(NEXT, KEY).is_some());
 
     assert_moved(&env, KEY, &Stage::Dropped);
     let filed = env.history(NEXT, KEY).unwrap();
@@ -1094,12 +1075,7 @@ fn the_dependent_of_a_held_issue_canceled_before_approval_learns_of_it_and_the_s
         SprintStage::AwaitingApproval
     );
     support::request_cancel(f.d.store(), KEY, WORDS);
-    run_until(
-        &mut f.d,
-        30,
-        |_| {},
-        |_| !working_record(&env, KEY).exists(),
-    );
+    run_until(&mut f.d, |_| {}, |_| !working_record(&env, KEY).exists());
     let proposal =
         f.d.decisions()
             .unwrap()
@@ -1112,12 +1088,11 @@ fn the_dependent_of_a_held_issue_canceled_before_approval_learns_of_it_and_the_s
         button: Button::Approve,
         user: OWNER.into(),
     });
-    run_until(&mut f.d, 30, |_| {}, |_| env.history(NEXT, KEY).is_some());
+    run_until(&mut f.d, |_| {}, |_| env.history(NEXT, KEY).is_some());
 
     assert_eq!(env.history(NEXT, KEY).unwrap().flow.stage, Stage::Dropped);
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| {
             !events_where(&env, |e| {
@@ -1129,7 +1104,6 @@ fn the_dependent_of_a_held_issue_canceled_before_approval_learns_of_it_and_the_s
     support::request_cancel(f.d.store(), OTHER, WORDS);
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |_| {
             !events_where(&env, |e| {
@@ -1154,12 +1128,7 @@ fn a_held_issue_canceled_later_ends_at_the_time_of_its_cancel() {
             .unwrap();
 
     support::request_cancel(f.d.store(), KEY, WORDS);
-    run_until(
-        &mut f.d,
-        30,
-        |_| {},
-        |_| !working_record(&env, KEY).exists(),
-    );
+    run_until(&mut f.d, |_| {}, |_| !working_record(&env, KEY).exists());
 
     let ended = env.history(SPRINT, KEY).unwrap();
     assert_eq!(ended.flow.stage, Stage::Dropped);
@@ -1169,10 +1138,11 @@ fn a_held_issue_canceled_later_ends_at_the_time_of_its_cancel() {
 
 /// A filter command that notes each issue it judges in `.ovenspring/calls`, drops an issue whose
 /// body is `CHANGED`, and admits every other. Its run on `LATER` waits for `.ovenspring/gate`
-/// first, for at most a minute.
+/// first.
 fn dropping_changed_filter() -> String {
     format!(
-        "input=$(cat)\nprintf '%s\\n' \"$input\" >> .ovenspring/calls\ncase \"$input\" in *'{LATER}'*) i=0; while [ ! -f .ovenspring/gate ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done;; esac\ncase \"$input\" in *'{CHANGED}'*) printf 'Out of scope\\n'; exit 2;; esac\nexit 0\n"
+        "input=$(cat)\nprintf '%s\\n' \"$input\" >> .ovenspring/calls\ncase \"$input\" in *'{LATER}'*) {gate};; esac\ncase \"$input\" in *'{CHANGED}'*) printf 'Out of scope\\n'; exit 2;; esac\nexit 0\n",
+        gate = support::wait_for(Path::new(".ovenspring/gate"))
     )
 }
 
@@ -1192,7 +1162,6 @@ fn held_in_sprint(env: &Env) -> Factory {
     report(&f, &[(KEY, BODY), (OTHER, BODY)]);
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| snapshot(env, KEY).exists() && snapshot(env, OTHER).exists(),
     );
@@ -1205,7 +1174,7 @@ fn held_in_sprint(env: &Env) -> Factory {
             .into_iter()
             .find(|x| x.kind == DecisionKind::Merge && x.status == DecisionStatus::Pending)
     };
-    run_until(&mut f.d, 60, |_| {}, |d| pending_merge(d).is_some());
+    run_until(&mut f.d, |_| {}, |d| pending_merge(d).is_some());
     f.channel.push_event(ChannelEvent::Action {
         decision: pending_merge(&f.d).unwrap().id,
         button: Button::Hold,
@@ -1230,7 +1199,6 @@ fn assert_filed_as_merged_once_approved(f: &mut Factory, env: &Env) {
     };
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| judged_since(env).contains(&LATER.to_owned()),
     );
@@ -1250,7 +1218,7 @@ fn assert_filed_as_merged_once_approved(f: &mut Factory, env: &Env) {
         button: Button::Approve,
         user: OWNER.into(),
     });
-    run_until(&mut f.d, 30, |_| {}, |_| env.history(NEXT, KEY).is_some());
+    run_until(&mut f.d, |_| {}, |_| env.history(NEXT, KEY).is_some());
 
     // `LATER`'s run has held the filter from before the approval until the filing.
     assert_eq!(judged_since(env), [LATER]);
@@ -1272,10 +1240,9 @@ fn assert_filed_as_merged_once_approved(f: &mut Factory, env: &Env) {
         })
         .is_empty()
     };
-    run_until(&mut f.d, 60, |_| {}, |_| settled(env));
+    run_until(&mut f.d, |_| {}, |_| settled(env));
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| !events_where(env, |e| e["event"] == "filter-dropped" && e["issue"] == KEY).is_empty(),
     );
@@ -1317,7 +1284,7 @@ fn a_held_issue_carried_into_the_next_sprint_stays_held_in_the_earlier_sprint_wi
             .into_iter()
             .find(|x| x.kind == DecisionKind::Merge && x.status == DecisionStatus::Pending)
     };
-    run_until(&mut f.d, 60, |_| {}, |d| pending_merge(d).is_some());
+    run_until(&mut f.d, |_| {}, |d| pending_merge(d).is_some());
     f.channel.push_event(ChannelEvent::Action {
         decision: pending_merge(&f.d).unwrap().id,
         button: Button::Hold,
@@ -1456,7 +1423,7 @@ fn an_unremovable_run_file_holds_only_its_key_and_stops_the_sprint_on_the_second
         })
     };
     let channel = f.channel.clone();
-    run_until(&mut f.d, 30, |_| {}, |_| sent_stop(&channel).is_some());
+    run_until(&mut f.d, |_| {}, |_| sent_stop(&channel).is_some());
     let stop = sent_stop(&channel).unwrap();
     assert_eq!(stop.title, format!("Sprint {NEXT}"));
     let open = f.d.decisions().unwrap();
@@ -1473,7 +1440,7 @@ fn an_unremovable_run_file_holds_only_its_key_and_stops_the_sprint_on_the_second
         button: Button::Resolved,
         user: OWNER.into(),
     });
-    run_until(&mut f.d, 30, |_| {}, |_| working_record(&env, KEY).exists());
+    run_until(&mut f.d, |_| {}, |_| working_record(&env, KEY).exists());
 
     assert_eq!(f.d.sprint().unwrap().unwrap().stage, SprintStage::Running);
     assert_eq!(begun(&env), [vec![json!(NEXT)], vec![json!(NEXT)]]);
@@ -1490,7 +1457,6 @@ fn a_resumed_sprint_leaves_its_issue_decisions_open_and_its_items_name_only_spri
     let mut f = asking_in_running(&env);
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |d| pending_spec(d, Some(KEY)).is_some() && pending_spec(d, Some(OTHER)).is_some(),
     );
@@ -1506,7 +1472,7 @@ fn a_resumed_sprint_leaves_its_issue_decisions_open_and_its_items_name_only_spri
         f.channel
             .reply_to(&answered.id, "Active orders only.", OWNER),
     );
-    run_until(&mut f.d, 30, |_| {}, |_| issue_answer.exists());
+    run_until(&mut f.d, |_| {}, |_| issue_answer.exists());
 
     // The sprint stops as an operation's failure leaves it: with the lead, Running to return to.
     let mut stopped = f.d.sprint().unwrap().unwrap();
@@ -1515,7 +1481,7 @@ fn a_resumed_sprint_leaves_its_issue_decisions_open_and_its_items_name_only_spri
     stopped.failure = Some("disk full".into());
     stopped.stage = SprintStage::Exception;
     f.d.store().write_record("sprint.json", &stopped).unwrap();
-    run_until(&mut f.d, 60, |_| {}, |d| pending_spec(d, None).is_some());
+    run_until(&mut f.d, |_| {}, |d| pending_spec(d, None).is_some());
     let sprint_question = pending_spec(&f.d, None).unwrap();
     assert_eq!(sprint_question.sprint.as_deref(), Some(RUNNING));
     let sprint_answer = env
@@ -1527,7 +1493,6 @@ fn a_resumed_sprint_leaves_its_issue_decisions_open_and_its_items_name_only_spri
     );
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |d| pending_spec(d, None).is_some_and(|x| x.id != sprint_question.id),
     );
@@ -1568,12 +1533,7 @@ fn a_resumed_sprint_leaves_its_issue_decisions_open_and_its_items_name_only_spri
 fn a_release_supersedes_the_decisions_an_interrupted_ending_left_open() {
     let env = Env::new();
     let mut f = asking_in_running(&env);
-    run_until(
-        &mut f.d,
-        30,
-        |_| {},
-        |d| pending_spec(d, Some(KEY)).is_some(),
-    );
+    run_until(&mut f.d, |_| {}, |d| pending_spec(d, Some(KEY)).is_some());
     let open = pending_spec(&f.d, Some(KEY)).unwrap();
     let mut ended = f.d.issue(KEY).unwrap().unwrap();
     ended.flow.stage = Stage::Dropped;
@@ -1582,12 +1542,7 @@ fn a_release_supersedes_the_decisions_an_interrupted_ending_left_open() {
         .write_record(&format!("issues/{KEY}.json"), &ended)
         .unwrap();
 
-    run_until(
-        &mut f.d,
-        30,
-        |_| {},
-        |_| !working_record(&env, KEY).exists(),
-    );
+    run_until(&mut f.d, |_| {}, |_| !working_record(&env, KEY).exists());
 
     let after =
         f.d.decisions()
@@ -1760,7 +1715,7 @@ fn first_run(
 ) -> Factory {
     let mut f = filtered_factory_deleting(env, script, Some(&recording_filter(None)), delete);
     report(&f, &[(KEY, BODY)]);
-    run_until(&mut f.d, 30, |_| {}, |_| snapshot(env, KEY).exists());
+    run_until(&mut f.d, |_| {}, |_| snapshot(env, KEY).exists());
     begin(&mut f, KEY);
     f
 }
@@ -1773,7 +1728,7 @@ fn canceled_and_begun_again(f: &mut Factory, env: &Env) -> Vec<String> {
     let earlier = launch_ids(env, KEY);
     support::request_cancel(f.d.store(), KEY, WORDS);
     let working = working_record(env, KEY);
-    run_until(&mut f.d, 30, |_| {}, |_| !working.exists());
+    run_until(&mut f.d, |_| {}, |_| !working.exists());
     *f.tracker.issues.lock().unwrap() = vec![TrackerIssue {
         key: KEY.into(),
         title: RETITLED.into(),
@@ -1785,12 +1740,11 @@ fn canceled_and_begun_again(f: &mut Factory, env: &Env) -> Vec<String> {
     }];
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| std::fs::read_to_string(snapshot(env, KEY)).is_ok_and(|s| s.contains(REOPENED)),
     );
     run_sprint(f, NEXT, &[(KEY, &[])]);
-    run_until(&mut f.d, 30, |_| {}, |_| working.exists());
+    run_until(&mut f.d, |_| {}, |_| working.exists());
     earlier
 }
 
@@ -1842,7 +1796,7 @@ fn worked_in_two_sprints(env: &Env, delete: Option<ovenspring_daemon::DeleteFold
     let a = canceled_and_begun_again(&mut f, env);
     until_stage(&mut f.d, KEY, &Stage::WaitingReview);
     f.gh.review(pr_of(&f.d, KEY), "acme-lead", ReviewState::Approved);
-    run_until(&mut f.d, 60, |_| {}, |d| pending_merge(d, KEY).is_some());
+    run_until(&mut f.d, |_| {}, |d| pending_merge(d, KEY).is_some());
     let b = launch_ids(env, KEY)
         .into_iter()
         .filter(|id| !a.contains(id))
@@ -2027,7 +1981,6 @@ fn a_requirements_launch_shows_the_scale_its_own_run_judged() {
     let a = canceled_and_begun_again(&mut f, &env);
     run_until(
         &mut f.d,
-        30,
         |_| {},
         |_| {
             launch_ids(&env, KEY)
@@ -2136,7 +2089,7 @@ fn a_launch_shows_the_task_number_of_its_own_runs_installation_only() {
             .filter(|id| of_step(id, "implement"))
             .count()
     };
-    run_until(&mut f.d, 120, |_| {}, |_| implements(&env) == 5);
+    run_until(&mut f.d, |_| {}, |_| implements(&env) == 5);
     let dash = Dashboard::start(&env);
 
     let context = task_context(&dash);
@@ -2238,33 +2191,19 @@ fn approved_after_a_failed_deletion(env: &Env) -> (TwoRuns, String) {
     let gate = env.dir.path().join("delete");
     let waited = gate.clone();
     let delete: ovenspring_daemon::DeleteFolder = Arc::new(move |_: &Path| {
-        let mut waits = 0;
-        while !waited.exists() && waits < 600 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            waits += 1;
-        }
+        support::wait_until(|| waited.exists());
         Err(std::io::Error::other("refused"))
     });
     let mut runs = worked_in_two_sprints(env, Some(delete));
     std::fs::write(&gate, "").unwrap();
-    run_until(
-        &mut runs.f.d,
-        30,
-        |_| {},
-        |_| !cleanup_errors(env).is_empty(),
-    );
+    run_until(&mut runs.f.d, |_| {}, |_| !cleanup_errors(env).is_empty());
     let merge = pending_merge(&runs.f.d, KEY).unwrap().id;
     runs.f.channel.push_event(ChannelEvent::Action {
         decision: merge.clone(),
         button: Button::Approve,
         user: OWNER.into(),
     });
-    run_until(
-        &mut runs.f.d,
-        30,
-        |_| {},
-        |d| pending_merge(d, KEY).is_none(),
-    );
+    run_until(&mut runs.f.d, |_| {}, |d| pending_merge(d, KEY).is_none());
     (runs, merge)
 }
 

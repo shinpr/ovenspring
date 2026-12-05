@@ -95,7 +95,7 @@ fn an_agent_runs_its_check_against_its_own_issues_app() {
     drop(env);
 
     assert!(
-        support::wait_until(10, || !ovenspring_daemon::app::alive(pid)),
+        support::wait_until(|| !ovenspring_daemon::app::alive(pid)),
         "the app outlived its test"
     );
 }
@@ -152,9 +152,7 @@ fn the_daemons_stop_ends_the_apps_it_started() {
 
     d.stop_launches();
 
-    assert!(support::wait_until(15, || !ovenspring_daemon::app::alive(
-        pid
-    )));
+    assert!(support::wait_until(|| !ovenspring_daemon::app::alive(pid)));
     assert!(!env.state().join("apps/ACME-1/app.pid").exists());
 }
 
@@ -184,7 +182,7 @@ fn an_app_started_by_an_interrupted_test_ends_once_that_test_is_gone() {
     run.interrupt();
 
     assert!(
-        support::wait_until(10, || !ovenspring_daemon::app::alive(pid)),
+        support::wait_until(|| !ovenspring_daemon::app::alive(pid)),
         "the app outlived its interrupted test"
     );
 }

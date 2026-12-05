@@ -14,11 +14,9 @@ use ovenspring_integrations::channel::{DecisionKind, MessageRef};
 use ovenspring_store::Store;
 use serde_json::{Value, json};
 
-use super::{Env, Running};
+use super::{Env, PATIENCE, Running};
 
 pub const STATUS_URI: &str = "ui://ovenspring/status";
-/// How long a test waits for any one message from the server before it fails.
-pub const WAIT: Duration = Duration::from_secs(10);
 /// `state`'s `daemon.lock`, held as a running daemon holds it, for as long as the file lives.
 pub fn hold_daemon_lock(state: &Path) -> File {
     std::fs::create_dir_all(state).unwrap();
@@ -113,9 +111,9 @@ impl Session {
         id
     }
 
-    /// The first message `matches` accepts, read within `WAIT`; others are kept for later.
+    /// The first message `matches` accepts, read within `PATIENCE`; others are kept for later.
     pub fn wait_for(&mut self, what: &str, matches: impl Fn(&Value) -> bool) -> Value {
-        self.wait_for_within(what, WAIT, matches)
+        self.wait_for_within(what, PATIENCE, matches)
     }
 
     /// As [`Session::wait_for`], read within `within`.
@@ -141,7 +139,7 @@ impl Session {
     }
 
     pub fn response(&mut self, id: u64) -> Value {
-        self.response_within(id, WAIT)
+        self.response_within(id, PATIENCE)
     }
 
     pub fn response_within(&mut self, id: u64, within: Duration) -> Value {
@@ -204,7 +202,7 @@ impl Session {
     /// Ends the session as a CLI does, by closing the server's stdin, and waits for it to exit.
     pub fn close(mut self) {
         drop(self.stdin.take());
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + PATIENCE;
         while Instant::now() < deadline {
             if let Some(status) = self.child.0.try_wait().unwrap() {
                 assert!(status.success(), "ovenspring mcp exits cleanly: {status}");
@@ -212,7 +210,7 @@ impl Session {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        panic!("ovenspring mcp did not end within {WAIT:?} of its stdin closing");
+        panic!("ovenspring mcp did not end within {PATIENCE:?} of its stdin closing");
     }
 }
 

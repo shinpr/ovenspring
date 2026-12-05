@@ -13,6 +13,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -196,7 +197,6 @@ fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_acr
     // The M-13 is posted and its answer lost; the daemon stops.
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| {
             failures(&env, "github-unreachable") >= 3
@@ -221,7 +221,6 @@ fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_acr
     let before = failures(&env, "github-unreachable");
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| failures(&env, "github-unreachable") > before + 1,
     );
@@ -235,7 +234,6 @@ fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_acr
     gh.unreachable.store(false, Ordering::SeqCst);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| told(&env, "github-unreachable", "cleared") == 1,
     );
@@ -348,7 +346,6 @@ fn with_error_notices_turned_off_the_waiting_notice_is_dropped_and_nothing_is_po
     let mut d = started(&env, on_slack(&gh, &slack, Some(tracker.clone())));
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| failures(&env, "tracker-unreachable") >= 1,
     );
@@ -359,14 +356,12 @@ fn with_error_notices_turned_off_the_waiting_notice_is_dropped_and_nothing_is_po
     let failed_before = failures(&env, "tracker-unreachable");
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| failures(&env, "tracker-unreachable") > failed_before,
     );
     tracker.unreachable.store(false, Ordering::SeqCst);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| cleared(&env, "tracker-unreachable") == 1,
     );
@@ -418,7 +413,6 @@ fn stays_open_until_it_answers(
     let first = failures(env, "github-unreachable");
     run_until(
         d,
-        60,
         |_| {},
         |_| {
             failures(env, "github-unreachable") >= first + 3
@@ -431,7 +425,6 @@ fn stays_open_until_it_answers(
     answer();
     run_until(
         d,
-        60,
         |_| {},
         |_| notices(slack, "github-unreachable").len() == 2,
     );
@@ -464,7 +457,6 @@ fn github_stays_one_open_error_until_every_failing_way_answers_by_git() {
     take_origin_away(&env);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| failures(&env, "github-unreachable") >= 1,
     );
@@ -490,7 +482,6 @@ fn an_origin_changed_during_a_git_outage_does_not_clear_it() {
     take_origin_away(&env);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| failures(&env, "github-unreachable") >= 1,
     );
@@ -544,7 +535,7 @@ fn a_push_that_fails_after_its_fetch_succeeded_opens_github_unreachable_on_that_
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
 
-    run_until(&mut d, 60, |_| {}, |_| away.exists());
+    run_until(&mut d, |_| {}, |_| away.exists());
 
     let opened = starts(&env, "github-unreachable");
     assert_eq!(opened.len(), 1, "on the pass whose push failed: {opened:?}");
@@ -568,7 +559,6 @@ fn a_push_that_fails_after_its_fetch_succeeded_opens_github_unreachable_on_that_
     assert_eq!(issue_head_on_origin(&env), "", "nothing was pushed yet");
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| d.issue("ACME-123").unwrap().unwrap().pushed_sha.is_some(),
     );
@@ -596,14 +586,12 @@ fn github_stays_one_open_error_until_every_failing_way_answers_by_the_api() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| d.issue("ACME-123").unwrap().unwrap().pr_url.is_some(),
     );
     gh.failing_pull_reads.store(true, Ordering::SeqCst);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| failures(&env, "github-unreachable") >= 1,
     );
@@ -617,7 +605,6 @@ fn github_stays_one_open_error_until_every_failing_way_answers_by_the_api() {
     });
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| support::scripts::stage(d, "ACME-123") == Stage::Merged,
     );
@@ -660,7 +647,6 @@ fn an_outage_recorded_by_the_previous_version_keeps_its_since_and_clears_once() 
     bring_origin_back(&env);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| notices(&slack, "github-unreachable").len() == 2,
     );
@@ -759,11 +745,10 @@ fn an_agent_cli_error_pauses_once_and_its_m08_slack_refused_is_not_posted_after_
     let mut d = started(&env, on_slack(&gh, &slack, None));
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     let (key, _) = cli_start(&env);
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| !notice_lines(&env, &key, "started").is_empty(),
     );
@@ -779,7 +764,7 @@ fn an_agent_cli_error_pauses_once_and_its_m08_slack_refused_is_not_posted_after_
     assert_eq!(m08s(&slack), Vec::<Value>::new());
 
     d.resume(None).unwrap();
-    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "cleared") == 1);
+    run_until(&mut d, |_| {}, |_| told(&env, &key, "cleared") == 1);
     assert_eq!(notices(&slack, &key), ["cleared"]);
     assert_eq!(slack.calls("reactions.add"), Vec::<Value>::new());
     let start = notice_lines(&env, &key, "started");
@@ -805,7 +790,7 @@ fn an_agent_cli_error_whose_text_holds_a_credential_pauses_once_with_the_masked_
     let mut d = started(&env, services);
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     for _ in 0..2 {
         d.tick().unwrap();
     }
@@ -844,12 +829,7 @@ fn an_agent_cli_error_recorded_with_a_diagnostic_longer_than_one_message_is_told
     let gh = passing_github(&env);
     let mut d = started(&env, on_slack(&gh, &slack, None));
 
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| told(&env, "cli-claude", "started") == 1,
-    );
+    run_until(&mut d, |_| {}, |_| told(&env, "cli-claude", "started") == 1);
 
     let posts = slack.calls("chat.postMessage");
     assert_eq!(
@@ -883,12 +863,12 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_while_error_notices_are
     let mut d = started(&env, on_slack(&gh, &slack, None));
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     let (key, _) = cli_start(&env);
-    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
+    run_until(&mut d, |_| {}, |_| told(&env, &key, "started") == 1);
 
     d.resume(None).unwrap();
-    run_until(&mut d, 30, |_| {}, |_| cleared(&env, &key) == 1);
+    run_until(&mut d, |_| {}, |_| cleared(&env, &key) == 1);
     for _ in 0..3 {
         d.tick().unwrap();
     }
@@ -971,12 +951,7 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_when_the_daemon_stopped
         launches_of(&env, "ACME-123").is_empty(),
         "nothing launches under the pause"
     );
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| told(&env, "cli-claude", "started") == 1,
-    );
+    run_until(&mut d, |_| {}, |_| told(&env, "cli-claude", "started") == 1);
     let m08 = m08s(&slack);
     assert_eq!(m08.len(), 1, "{m08:?}");
     assert!(m08[0].to_string().contains(REASON), "{}", m08[0]);
@@ -988,7 +963,6 @@ fn an_agent_cli_error_pauses_once_and_is_told_by_one_m08_when_the_daemon_stopped
     d.resume(None).unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| !launches_of(&env, "ACME-123").is_empty(),
     );
@@ -1020,7 +994,7 @@ fn an_agent_cli_error_pauses_once_and_stays_open_when_a_launch_of_its_cli_begun_
     assert_eq!(launches_of(&env, "ACME-124").len(), 1);
 
     // ACME-123's launch fails while ACME-124's, begun before that failure, still runs.
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     let (key, _) = cli_start(&env);
     let ended = |item: &str| {
         std::fs::read_to_string(env.state().join("launches.jsonl"))
@@ -1032,7 +1006,7 @@ fn an_agent_cli_error_pauses_once_and_stays_open_when_a_launch_of_its_cli_begun_
     assert!(!ended("ACME-124"));
     let fake = env.fake_bin.parent().unwrap().to_path_buf();
     std::fs::write(fake.join("release-ACME-124-requirements"), "").unwrap();
-    run_until(&mut d, 30, |_| {}, |_| ended("ACME-124"));
+    run_until(&mut d, |_| {}, |_| ended("ACME-124"));
     for _ in 0..3 {
         d.tick().unwrap();
     }
@@ -1050,7 +1024,7 @@ fn an_agent_cli_error_pauses_once_and_stays_open_when_a_launch_of_its_cli_begun_
 
     // A launch of that CLI begun after the failure clears it, once.
     d.resume(None).unwrap();
-    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "cleared") == 1);
+    run_until(&mut d, |_| {}, |_| told(&env, &key, "cleared") == 1);
     for _ in 0..3 {
         d.tick().unwrap();
     }
@@ -1172,7 +1146,12 @@ fn a_failing_filter_is_one_error_until_an_issue_is_judged_freshly_even_when_the_
 const ADMIT: &str = "cat >/dev/null\nexit 0\n";
 const FAIL: &str = "cat >/dev/null\necho 'token expired' >&2\nexit 1\n";
 /// Admits once the test creates `.ovenspring/gate`, after telling it has started.
-const GATED_ADMIT: &str = "cat >/dev/null\ntouch .ovenspring/running\nwaited=0; while [ ! -f .ovenspring/gate ]; do waited=$((waited + 1)); [ \"$waited\" -le 3000 ] || exit 1; sleep 0.01; done\nexit 0\n";
+fn gated_admit() -> String {
+    format!(
+        "cat >/dev/null\ntouch .ovenspring/running\n{}\nexit 0\n",
+        support::wait_for(Path::new(".ovenspring/gate"))
+    )
+}
 const FILTER_COMMAND: &str = "exec sh .ovenspring/filter.sh";
 
 fn tracker_issue(key: &str) -> TrackerIssue {
@@ -1214,7 +1193,7 @@ fn failing_filter(env: &Env, slack: &SlackStub) -> Daemon {
     reports(&tracker, &["ACME-1"]);
     let gh = passing_github(env);
     let mut d = started(env, on_slack(&gh, slack, Some(tracker)));
-    run_until(&mut d, 10, |_| {}, |_| told(env, "filter", "started") == 1);
+    run_until(&mut d, |_| {}, |_| told(env, "filter", "started") == 1);
     d
 }
 
@@ -1229,7 +1208,6 @@ fn a_failing_filter_is_one_error_until(clear_append_fails: bool) {
     let mut d = started(&env, on_slack(&gh, &slack, Some(tracker.clone())));
     run_until(
         &mut d,
-        10,
         |_| {},
         |d| d.open_issues().iter().any(|i| i.key == "ACME-1"),
     );
@@ -1237,10 +1215,10 @@ fn a_failing_filter_is_one_error_until(clear_append_fails: bool) {
     // ACME-2 and ACME-3 fail.
     env.write_filter_script(FAIL);
     reports(&tracker, &["ACME-1", "ACME-2"]);
-    run_until(&mut d, 10, |_| {}, |_| failures(&env, "filter") == 1);
+    run_until(&mut d, |_| {}, |_| failures(&env, "filter") == 1);
     reports(&tracker, &["ACME-1", "ACME-2", "ACME-3"]);
-    run_until(&mut d, 10, |_| {}, |_| failures(&env, "filter") == 2);
-    run_until(&mut d, 10, |_| {}, |_| told(&env, "filter", "started") == 1);
+    run_until(&mut d, |_| {}, |_| failures(&env, "filter") == 2);
+    run_until(&mut d, |_| {}, |_| told(&env, "filter", "started") == 1);
     one_start_and_one_repeat(&env);
     assert_eq!(notices(&slack, "filter"), ["started"]);
 
@@ -1252,15 +1230,15 @@ fn a_failing_filter_is_one_error_until(clear_append_fails: bool) {
     assert_eq!(failures(&env, "filter"), 2);
 
     // ACME-4 is judged freshly.
-    env.write_filter_script(GATED_ADMIT);
+    env.write_filter_script(&gated_admit());
     reports(&tracker, &["ACME-1", "ACME-2", "ACME-3", "ACME-4"]);
-    run_until(&mut d, 10, |_| {}, |_| env.filter_file("running").exists());
+    run_until(&mut d, |_| {}, |_| env.filter_file("running").exists());
     let events = env.state().join("events.jsonl");
     if clear_append_fails {
         set_read_only(&events, true);
         std::fs::write(env.filter_file("gate"), "go").unwrap();
         assert!(
-            support::wait_until(10, || d.tick().is_err()),
+            support::wait_until(|| d.tick().is_err()),
             "the pass taking the fresh judgment fails on its append"
         );
         set_read_only(&events, false);
@@ -1268,7 +1246,7 @@ fn a_failing_filter_is_one_error_until(clear_append_fails: bool) {
     } else {
         std::fs::write(env.filter_file("gate"), "go").unwrap();
     }
-    run_until(&mut d, 10, |_| {}, |_| told(&env, "filter", "cleared") == 1);
+    run_until(&mut d, |_| {}, |_| told(&env, "filter", "cleared") == 1);
     for _ in 0..3 {
         d.tick().unwrap();
     }
@@ -1396,7 +1374,7 @@ fn a_credential_in_the_filters_output_never_reaches_events_the_page_or_slack_acr
     services.secrets = vec![CREDENTIAL.to_owned()];
     let mut d = started(&env, services);
 
-    run_until(&mut d, 10, |_| {}, |_| told(&env, "filter", "started") == 1);
+    run_until(&mut d, |_| {}, |_| told(&env, "filter", "started") == 1);
 
     let start = &filter_lines(&env)[0];
     assert_eq!(start["output"], format!("{pad}[masked] t"));
@@ -1445,7 +1423,6 @@ fn a_credential_in_the_filters_output_never_reaches_events_once_replaced_while_t
     reports(&tracker, &["ACME-131", "ACME-132"]);
     run_until(
         &mut d,
-        10,
         |_| assert_eq!(failures(&env, "filter"), 0, "held while Proposing"),
         |_| std::fs::read_to_string(env.filter_file("count")).is_ok_and(|n| n.trim() == "2"),
     );
@@ -2101,7 +2078,6 @@ fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_w
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| told(&env, "github-unreachable", "started") == 1,
     );
@@ -2109,7 +2085,6 @@ fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_w
     gh.unreachable.store(false, Ordering::SeqCst);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| told(&env, "github-unreachable", "cleared") == 1,
     );
@@ -2216,12 +2191,12 @@ fn a_clear_follows_its_told_m08_into_its_thread_and_the_switch_holds_back_reply_
     let mut d = started(&env, on_slack(&gh, &slack, None));
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     let (key, _) = cli_start(&env);
-    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "started") == 1);
+    run_until(&mut d, |_| {}, |_| told(&env, &key, "started") == 1);
 
     d.resume(None).unwrap();
-    run_until(&mut d, 30, |_| {}, |_| told(&env, &key, "cleared") == 1);
+    run_until(&mut d, |_| {}, |_| told(&env, &key, "cleared") == 1);
 
     let m08 = m08s(&slack);
     assert_eq!(m08.len(), 1, "{m08:?}");
@@ -2356,7 +2331,6 @@ fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_chec
     let mut d = started(&env, on_slack(&gh, &slack, Some(tracker.clone())));
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| failures(&env, "tracker-unreachable") >= 1,
     );
@@ -2366,7 +2340,6 @@ fn a_clear_whose_start_has_no_told_message_is_posted_at_top_level_without_a_chec
     tracker.unreachable.store(false, Ordering::SeqCst);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| told(&env, "tracker-unreachable", "cleared") == 1,
     );

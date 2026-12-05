@@ -318,7 +318,7 @@ impl PortClaims {
 
 /// Below the ports the system hands out for port 0 (from 32768 on Linux, 49152 on macOS), so no
 /// other server can take an app's port before its readiness probe. The start, 20000, is assumed.
-const APP_PORTS: RangeInclusive<u16> = 20000..=32767;
+pub const APP_PORTS: RangeInclusive<u16> = 20000..=32767;
 
 fn free_port(occupied: &HashSet<OsString>) -> std::io::Result<u16> {
     let mut ports = APP_PORTS;
