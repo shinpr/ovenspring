@@ -131,7 +131,6 @@ fn held_merge_told(
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-125") == Stage::HeldForOwner && pending_merge_request(d).is_some(),
     );
@@ -202,7 +201,6 @@ fn merge_approval_counts_only_from_an_owner_for_the_sha_shown_and_is_rerequested
     gh.comment(pr, "acme-dev", "Create the index concurrently.");
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| pending_merge_request(d).is_some_and(|x| x.id != first.id),
     );
@@ -227,12 +225,7 @@ fn merge_approval_counts_only_from_an_owner_for_the_sha_shown_and_is_rerequested
 
     let second_message = stub.message_of(&second.id);
     deliver(&slack, &[press_on(&second_message, "approve", OWNER)]);
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| stage(d, "ACME-125") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-125") == Stage::Merged);
     let recorded = approvals(&env);
     assert_eq!(recorded.len(), 1);
     assert_eq!(
@@ -343,7 +336,6 @@ fn unsent_decision_is_delivered_after_restart_and_resolved_by_one_answer() {
         .unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             d.decisions()
@@ -369,7 +361,6 @@ fn unsent_decision_is_delivered_after_restart_and_resolved_by_one_answer() {
     d.recover().unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| d.decisions().unwrap()[0].status == DecisionStatus::Pending,
     );
@@ -393,7 +384,6 @@ fn unsent_decision_is_delivered_after_restart_and_resolved_by_one_answer() {
     deliver(&slack, &[press_on(&posted[0], "approve", OWNER)]);
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             env.events()
@@ -479,7 +469,7 @@ fn commands_from_owners_through_a_mention_take_effect_and_nothing_else_does() {
     ticks(&mut d, 2);
     assert!(!halt.exists(), "owner !resume");
     assert!(
-        wait_until(10, || !env.records().is_empty()),
+        wait_until(|| !env.records().is_empty()),
         "the open item launches"
     );
     assert_eq!(replies_in("1800000002.000001").len(), 1);
@@ -585,7 +575,7 @@ fn preview_press_starts_the_issue_app_and_replies_with_its_local_address() {
     };
 
     deliver(&slack, &[press_on(&request, "preview", OWNER)]);
-    run_until(&mut d, 30, |_| {}, |_| replies().len() == 1);
+    run_until(&mut d, |_| {}, |_| replies().len() == 1);
     let apps = env.state().join("apps/ACME-125");
     let port = std::fs::read_to_string(apps.join("port")).unwrap();
     let port = port.trim();
@@ -607,7 +597,7 @@ fn preview_press_starts_the_issue_app_and_replies_with_its_local_address() {
     let pid = std::fs::read_to_string(apps.join("app.pid")).unwrap();
 
     deliver(&slack, &[press_on(&request, "preview", OWNER)]);
-    run_until(&mut d, 30, |_| {}, |_| replies().len() == 2);
+    run_until(&mut d, |_| {}, |_| replies().len() == 2);
     assert_eq!(replies()[1], replies()[0]);
     assert_eq!(std::fs::read_to_string(apps.join("app.pid")).unwrap(), pid);
     assert_nothing_counted(&env, &gh, "Preview approves nothing");
@@ -790,7 +780,7 @@ fn cancel_on_a_question_the_issue_waits_on_ends_it_and_its_dependent_learns_of_i
                 && x.status == DecisionStatus::Pending
         })
     };
-    run_until(&mut d, 60, |_| {}, |d| question(d).is_some());
+    run_until(&mut d, |_| {}, |d| question(d).is_some());
     let message = stub.message_of(&question(&d).unwrap().id);
     let pr = d.issue("ACME-125").unwrap().unwrap().flow.pr.unwrap();
 
@@ -849,7 +839,7 @@ fn mention_starts_a_lead_conversation_answered_in_the_same_thread() {
         &slack,
         &mention(OWNER, "why is ACME-124 waiting?", thread, None),
     );
-    run_until(&mut d, 30, |_| {}, |_| lead_replies().len() == 1);
+    run_until(&mut d, |_| {}, |_| lead_replies().len() == 1);
     assert_eq!(lead_replies(), [first_reply]);
 
     deliver(
@@ -864,7 +854,7 @@ fn mention_starts_a_lead_conversation_answered_in_the_same_thread() {
             ),
         ],
     );
-    run_until(&mut d, 30, |_| {}, |_| lead_replies().len() == 2);
+    run_until(&mut d, |_| {}, |_| lead_replies().len() == 2);
     ticks(&mut d, 3);
     assert_eq!(lead_replies(), [first_reply, second_reply]);
 
@@ -939,7 +929,6 @@ fn a_reply_to_a_design_approval_goes_back_to_the_lead_as_the_answer() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| {
             d.decisions()
@@ -977,7 +966,6 @@ fn a_reply_to_a_design_approval_goes_back_to_the_lead_as_the_answer() {
     );
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             support::scripts::filed_steps(&env, "ACME-125")
@@ -1018,7 +1006,6 @@ fn approving_a_merge_while_new_comments_are_judged_merges_nothing() {
     gh.comment(pr, "acme-dev", "Create the index concurrently.");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-125") == Stage::running(Step::ReviewResponse),
     );
@@ -1071,7 +1058,7 @@ fn one_owner_event_that_fails_does_not_drop_the_others_taken_in_with_it() {
             .into_iter()
             .find(|x| x.kind == DecisionKind::Spec && x.status == DecisionStatus::Pending)
     };
-    run_until(&mut d, 30, |_| {}, |d| question(d).is_some());
+    run_until(&mut d, |_| {}, |d| question(d).is_some());
     let asked = question(&d).unwrap();
     let answers = env.state().join("sources/answers");
     let _ = std::fs::remove_dir_all(&answers);
@@ -1171,7 +1158,6 @@ fn preparation_told(
     .unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| work_turn(d, "requirements").is_some() && preparation(&stub).is_some(),
     );
@@ -1183,6 +1169,11 @@ fn preparation_told(
 fn release(env: &Env, issue: &str, step: &str) {
     let root = env.fake_bin.parent().unwrap();
     std::fs::write(root.join(format!("release-{issue}-{step}")), "").unwrap();
+}
+
+/// A step replaced before its agent starts leaves its scripted run to the next launch.
+fn waiting_turn(d: &Daemon, env: &Env, step: &str) -> bool {
+    work_turn(d, step).is_some_and(|(name, _)| env.agent_waits_on("ACME-130", step, &name))
 }
 
 /// How many lead turns have been filed for the owner's messages.
@@ -1251,11 +1242,10 @@ fn a_question_under_a_preparation_notice_is_answered_there_and_the_step_under_wa
             Some(&thread),
         )],
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     release(&env, "ACME-130", "requirements");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| work_turn(d, "requirements").is_some_and(|(_, t)| t.contains("status: done")),
     );
@@ -1269,7 +1259,6 @@ fn a_question_under_a_preparation_notice_is_answered_there_and_the_step_under_wa
     release(&env, "none", "conversation");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-130") == Stage::running(Step::Implement),
     );
@@ -1309,18 +1298,16 @@ fn a_correction_under_a_preparation_notice_replaces_the_step_and_only_the_replac
             Some(&thread),
         )],
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     release(&env, "ACME-130", "requirements");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| work_turn(d, "requirements").is_some_and(|(_, t)| t.contains("status: done")),
     );
     release(&env, "none", "conversation");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-130") == Stage::running(Step::Implement),
     );
@@ -1446,12 +1433,7 @@ fn begun_again_after_a_told_run(
     support::request_cancel(d.store(), "ACME-130", "Not needed.");
     // The first run's work turn waits for the test; its end lets the release finish.
     release(env, "ACME-130", "requirements");
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| d.issue("ACME-130").unwrap().is_none(),
-    );
+    run_until(&mut d, |_| {}, |d| d.issue("ACME-130").unwrap().is_none());
     d.begin_issue(&IssueRecord::new(
         "ACME-130",
         "Export order history",
@@ -1475,7 +1457,6 @@ fn a_reply_under_an_earlier_runs_notice_sees_that_run_ended_and_reaches_nothing_
     };
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| preparations(&stub).len() == 2 && work_turn(d, "implement").is_some(),
     );
@@ -1505,7 +1486,6 @@ fn a_reply_under_an_earlier_runs_notice_sees_that_run_ended_and_reaches_nothing_
     );
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| thread_posts(&stub, &a_thread).iter().any(|p| p == ended),
     );
@@ -1535,7 +1515,7 @@ fn a_reply_under_an_earlier_runs_notice_sees_that_run_ended_and_reaches_nothing_
             Some(&b_thread),
         )],
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 2);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 2);
 
     let shown = shown_issue(&shown_targets(&env, &b_thread, 0), "ACME-130");
     assert_eq!(shown["stage"], json!(Stage::running(Step::Implement)));
@@ -1577,7 +1557,7 @@ fn a_reply_under_an_earlier_runs_notice_cannot_answer_the_current_runs_question(
                 && x.status == DecisionStatus::Pending
         })
     };
-    run_until(&mut d, 30, |_| {}, |d| open(d).is_some());
+    run_until(&mut d, |_| {}, |d| open(d).is_some());
     let question = open(&d).unwrap();
     more.insert(
         "conversation".into(),
@@ -1603,7 +1583,6 @@ fn a_reply_under_an_earlier_runs_notice_cannot_answer_the_current_runs_question(
     );
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| thread_posts(&stub, &a_thread).contains(&refused),
     );
@@ -1627,7 +1606,7 @@ fn a_reply_under_an_earlier_runs_notice_cannot_answer_the_current_runs_question(
         &slack,
         &mention(OWNER, "What does ACME-130 need?", elsewhere, None),
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 2);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 2);
 
     let targets = shown_targets(&env, elsewhere, 0);
     assert!(
@@ -1665,12 +1644,11 @@ fn a_change_asked_under_a_merge_request_sends_a_small_issue_back_and_its_report_
         &slack,
         &[message(OWNER, change, "1800000200.000001", Some(&thread))],
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     stub.fail("chat.postMessage", true);
     release(&env, "none", "conversation");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-125") == Stage::running(Step::Implement),
     );
@@ -1763,7 +1741,7 @@ fn question_asked(
             .into_iter()
             .find(|x| x.kind == DecisionKind::Spec && x.status == DecisionStatus::Pending)
     };
-    run_until(&mut d, 30, |_| {}, |d| open(d).is_some());
+    run_until(&mut d, |_| {}, |d| open(d).is_some());
     let question = open(&d).unwrap();
     script.insert("conversation".into(), conversation(&question));
     env.script_agents(&Value::Object(script));
@@ -1792,7 +1770,7 @@ fn a_message_written_while_the_lead_judges_another_waits_its_turn_and_only_the_j
     let second = "And how long will the export take?";
 
     deliver(&slack, &mention(OWNER, answer, thread, None));
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     deliver(
         &slack,
         &[message(OWNER, second, "1800000301.000001", Some(thread))],
@@ -1804,12 +1782,7 @@ fn a_message_written_while_the_lead_judges_another_waits_its_turn_and_only_the_j
         "the second message waits for the first one's turn"
     );
     release(&env, "none", "conversation");
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| thread_posts(&stub, thread).len() == 2,
-    );
+    run_until(&mut d, |_| {}, |_| thread_posts(&stub, thread).len() == 2);
 
     let answered = decision(&d, &question.id).answer.unwrap();
     assert_eq!(
@@ -1868,7 +1841,7 @@ fn an_answer_chosen_for_a_question_settled_meanwhile_changes_nothing_and_says_so
         &slack,
         &mention(OWNER, "Active orders only, for ACME-132.", thread, None),
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     deliver(
         &slack,
         &[message(
@@ -1880,17 +1853,11 @@ fn an_answer_chosen_for_a_question_settled_meanwhile_changes_nothing_and_says_so
     );
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| decision(d, &question.id).status == DecisionStatus::Answered,
     );
     release(&env, "none", "conversation");
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| !thread_posts(&stub, thread).is_empty(),
-    );
+    run_until(&mut d, |_| {}, |_| !thread_posts(&stub, thread).is_empty());
 
     assert_eq!(
         decision(&d, &question.id).answer.unwrap().text.as_deref(),
@@ -1947,7 +1914,7 @@ fn a_mention_judged_again_after_its_run_ended_does_not_reach_the_later_run() {
             None,
         ),
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     let mut later = d.issue("ACME-130").unwrap().unwrap();
     later.begun_at = "2099-01-01T00:00:00Z".into();
     later.answers.clear();
@@ -1957,12 +1924,7 @@ fn a_mention_judged_again_after_its_run_ended_does_not_reach_the_later_run() {
     let filed = support::scripts::filed_steps(&env, "ACME-130");
 
     release(&env, "none", "conversation");
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| !thread_posts(&stub, said).is_empty(),
-    );
+    run_until(&mut d, |_| {}, |_| !thread_posts(&stub, said).is_empty());
     ticks(&mut d, 3);
 
     assert_eq!(conversation_turns(&env), 2, "judged again");
@@ -2018,7 +1980,7 @@ fn a_kept_correction_finds_its_run_ended(change: impl FnOnce(&mut IssueRecord)) 
             Some(&thread),
         )],
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     let answers = env.state().join("sources/answers");
     let _ = std::fs::remove_dir_all(&answers);
     std::fs::write(&answers, "not a directory").unwrap();
@@ -2031,7 +1993,7 @@ fn a_kept_correction_finds_its_run_ended(change: impl FnOnce(&mut IssueRecord)) 
         .unwrap();
         !c["effect"].is_null()
     };
-    run_until(&mut d, 30, |_| {}, |_| kept());
+    run_until(&mut d, |_| {}, |_| kept());
     let mut record = d.issue("ACME-130").unwrap().unwrap();
     change(&mut record);
     d.store()
@@ -2040,12 +2002,7 @@ fn a_kept_correction_finds_its_run_ended(change: impl FnOnce(&mut IssueRecord)) 
     let filed = support::scripts::filed_steps(&env, "ACME-130");
 
     std::fs::remove_file(&answers).unwrap();
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| !thread_posts(&stub, &thread).is_empty(),
-    );
+    run_until(&mut d, |_| {}, |_| !thread_posts(&stub, &thread).is_empty());
     ticks(&mut d, 3);
 
     assert_eq!(
@@ -2080,7 +2037,7 @@ fn an_action_stopped_after_it_was_chosen_is_carried_out_once_after_a_restart() {
             Some(&thread),
         )],
     );
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     let answers = env.state().join("sources/answers");
     let _ = std::fs::remove_dir_all(&answers);
     std::fs::write(&answers, "not a directory").unwrap();
@@ -2093,7 +2050,7 @@ fn an_action_stopped_after_it_was_chosen_is_carried_out_once_after_a_restart() {
         .unwrap();
         !c["effect"].is_null()
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + support::PATIENCE;
     while !kept() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -2121,7 +2078,6 @@ fn an_action_stopped_after_it_was_chosen_is_carried_out_once_after_a_restart() {
     let mut d = restarted();
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-130") == Stage::running(Step::Implement),
     );
@@ -2129,12 +2085,7 @@ fn an_action_stopped_after_it_was_chosen_is_carried_out_once_after_a_restart() {
     drop(d);
     stub.fail("chat.postMessage", false);
     let mut d = restarted();
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| !thread_posts(&stub, &thread).is_empty(),
-    );
+    run_until(&mut d, |_| {}, |_| !thread_posts(&stub, &thread).is_empty());
     ticks(&mut d, 3);
 
     assert_eq!(
@@ -2164,7 +2115,7 @@ fn an_answer_stopped_before_its_question_was_recorded_answered_is_finished_once_
     let thread = "1800000600.000001";
     let answer = "Active orders only, for ACME-132.";
     deliver(&slack, &mention(OWNER, answer, thread, None));
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     // The decision is written through a temporary file beside it; a directory there fails the
     // write while the decision still reads.
     let blocked = env
@@ -2178,7 +2129,7 @@ fn an_answer_stopped_before_its_question_was_recorded_answered_is_finished_once_
             .filter(|s| *s == "requirements")
             .count()
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + support::PATIENCE;
     while requirements(&env) < 2 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -2200,12 +2151,7 @@ fn an_answer_stopped_before_its_question_was_recorded_answered_is_finished_once_
         ),
     );
     d.recover().unwrap();
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |_| !thread_posts(&stub, thread).is_empty(),
-    );
+    run_until(&mut d, |_| {}, |_| !thread_posts(&stub, thread).is_empty());
     ticks(&mut d, 3);
 
     let answered = decision(&d, &question.id).answer.unwrap();
@@ -2362,12 +2308,7 @@ fn correct_judgment(advance_to_quality: bool) {
     );
     d.begin_issue(&support::new_issue(key, "Export order history", vec![]))
         .unwrap();
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| work_turn(d, "review-response").is_some(),
-    );
+    run_until(&mut d, |_| {}, |d| waiting_turn(d, &env, "review-response"));
     let (original, _) = work_turn(&d, "review-response").unwrap();
     script.insert(
         "conversation".into(),
@@ -2379,7 +2320,7 @@ fn correct_judgment(advance_to_quality: bool) {
     let message = "Keep F010 and S001 declined. Keep the existing export.";
     let ts = "1800000500.000001";
     deliver(&slack, &mention(OWNER, message, ts, None));
-    run_until(&mut d, 30, |_| {}, |_| conversation_turns(&env) == 1);
+    run_until(&mut d, |_| {}, |_| conversation_turns(&env) == 1);
     let target = shown_issue(&shown_targets(&env, ts, 0), key);
     assert!(
         target["assignments"]
@@ -2393,13 +2334,12 @@ fn correct_judgment(advance_to_quality: bool) {
     let worktree = env.state().join("worktrees").join(key);
     if advance_to_quality {
         release(&env, key, "review-response");
-        run_until(&mut d, 30, |_| {}, |d| work_turn(d, "quality").is_some());
+        run_until(&mut d, |_| {}, |d| waiting_turn(d, &env, "quality"));
         assert!(worktree.join("src/optional.ts").exists());
     }
     release(&env, "none", "conversation");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             if advance_to_quality {

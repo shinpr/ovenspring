@@ -180,12 +180,12 @@ fn assert_released(env: &Env, d: &Daemon, key: &str) {
 
 /// Ticks until every folder moved aside is deleted.
 fn deleted_off_the_loop(env: &Env, d: &mut Daemon) {
-    run_until(d, 30, |_| {}, |_| removing(env).is_empty());
+    run_until(d, |_| {}, |_| removing(env).is_empty());
 }
 
 /// Ticks until `key` has `stage`, waiting on agents in between.
 fn until_stage(d: &mut Daemon, key: &str, wanted: &Stage) {
-    run_until(d, 60, |_| {}, |d| &stage(d, key) == wanted);
+    run_until(d, |_| {}, |d| &stage(d, key) == wanted);
 }
 
 /// Approves `key`'s pull request and ticks until it merges; the last tick is the one that saw it.
@@ -396,7 +396,6 @@ fn a_held_issue_the_owner_cancels_leaves_no_checkout_or_app_folder_and_keeps_its
     f.gh.review(pr_of(&f.d, "ACME-123"), "acme-lead", ReviewState::Approved);
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |d| {
             d.decisions()
@@ -457,7 +456,6 @@ fn an_issue_its_requirements_close_leaves_no_checkout_or_app_folder_and_keeps_it
         .unwrap();
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |_| agent_waits(&env, "ACME-123", "requirements"),
     );
@@ -490,7 +488,6 @@ fn an_issue_the_lead_drops_leaves_no_checkout_or_app_folder_and_keeps_its_branch
         .unwrap();
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |_| agent_waits(&env, "ACME-123", "exception"),
     );
@@ -600,10 +597,7 @@ impl HeldDeletion {
         let held = Arc::clone(self);
         Arc::new(move |folder: &Path| {
             held.entered.store(true, Ordering::SeqCst);
-            let deadline = Instant::now() + Duration::from_secs(120);
-            while !held.open.load(Ordering::SeqCst) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            support::wait_until(|| held.open.load(Ordering::SeqCst));
             let deleted = std::fs::remove_dir_all(folder);
             held.returned.store(true, Ordering::SeqCst);
             deleted
@@ -632,7 +626,6 @@ fn a_slow_deletion_does_not_hold_the_pass_and_another_issues_item_is_taken_up() 
         .unwrap();
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |d| {
             stage(d, "ACME-123") == Stage::WaitingReview
@@ -659,19 +652,14 @@ fn a_slow_deletion_does_not_hold_the_pass_and_another_issues_item_is_taken_up() 
     );
     assert!(!held.returned());
     assert!(
-        wait_until(10, || held.entered.load(Ordering::SeqCst)),
+        wait_until(|| held.entered.load(Ordering::SeqCst)),
         "the deletion starts off the loop"
     );
     assert!(!held.returned());
 
     release_agent(&env, "ACME-124", "requirements");
     let requirements = Stage::running(ovenspring_core::step::Step::Requirements);
-    run_until(
-        &mut f.d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-124") != requirements,
-    );
+    run_until(&mut f.d, |_| {}, |d| stage(d, "ACME-124") != requirements);
     assert!(!held.returned(), "the gate is still closed");
 
     held.open.store(true, Ordering::SeqCst);
@@ -685,7 +673,7 @@ fn a_slow_deletion_does_not_hold_the_pass_and_another_issues_item_is_taken_up() 
 fn gated_app(env: &Env) -> (String, PathBuf) {
     let ready = env.home.join("app-may-start");
     let start = format!(
-        r#"{} touch "$OVENSPRING_DATA_DIR/started"; {}"#,
+        r#"{}; touch "$OVENSPRING_DATA_DIR/started"; {}"#,
         support::wait_for(&ready),
         support::serve("\"$OVENSPRING_DATA_DIR\"")
     );
@@ -748,7 +736,7 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     let pressed = press_preview(&f, "ACME-123");
     f.d.tick().unwrap();
     assert!(
-        wait_until(30, || app_pid(&env, "ACME-123").is_some()),
+        wait_until(|| app_pid(&env, "ACME-123").is_some()),
         "the preview start is under way"
     );
     let pid = app_pid(&env, "ACME-123").unwrap();
@@ -759,9 +747,7 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     assert_release_waits(&env, &f.d);
     std::fs::write(&ready, "").unwrap();
     assert!(
-        wait_until(60, || app_folder(&env, "ACME-123")
-            .join("data/started")
-            .exists()),
+        wait_until(|| app_folder(&env, "ACME-123").join("data/started").exists()),
         "the preview's app starts"
     );
     assert!(ovenspring_daemon::app::alive(pid), "the preview's app runs");
@@ -772,7 +758,6 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
     };
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |d| replied(&f.channel) && d.issue("ACME-123").unwrap().is_none(),
     );
@@ -793,7 +778,7 @@ fn a_preview_that_finishes_starting_after_slack_is_removed_replies_nowhere() {
     let pressed = press_preview(&f, "ACME-123");
     f.d.tick().unwrap();
     assert!(
-        wait_until(30, || app_pid(&env, "ACME-123").is_some()),
+        wait_until(|| app_pid(&env, "ACME-123").is_some()),
         "the preview start is under way"
     );
     let mut session_only = services(f.gh.clone(), f.channel.clone(), f.tracker.clone());
@@ -803,12 +788,7 @@ fn a_preview_that_finishes_starting_after_slack_is_removed_replies_nowhere() {
     std::fs::write(&ready, "").unwrap();
     // The issue's release waits for the preview start, so its end shows the start has finished.
     cancel(&f.d, "ACME-123");
-    run_until(
-        &mut f.d,
-        60,
-        |_| {},
-        |d| d.issue("ACME-123").unwrap().is_none(),
-    );
+    run_until(&mut f.d, |_| {}, |d| d.issue("ACME-123").unwrap().is_none());
     f.d.tick().unwrap();
 
     assert_eq!(replies_to(&f.channel, &pressed.ts), Vec::<String>::new());
@@ -829,7 +809,7 @@ fn a_preview_start_still_waiting_when_its_test_is_interrupted_ends_without_start
         press_preview(&f, "ACME-123");
         f.d.tick().unwrap();
         assert!(
-            wait_until(30, || app_pid(&env, "ACME-123").is_some()),
+            wait_until(|| app_pid(&env, "ACME-123").is_some()),
             "the preview start is under way"
         );
         std::fs::write(env.dir.path().join("start-waiting"), "").unwrap();
@@ -849,7 +829,7 @@ fn a_preview_start_still_waiting_when_its_test_is_interrupted_ends_without_start
     run.interrupt();
 
     assert!(
-        wait_until(10, || !ovenspring_daemon::app::alive(pid)),
+        wait_until(|| !ovenspring_daemon::app::alive(pid)),
         "the waiting start outlived its interrupted test"
     );
     assert!(!app_folder(&env, "ACME-123").join("data/started").exists());
@@ -871,7 +851,7 @@ fn undeletable_and_waiting(env: &Env) -> (Factory, Writable) {
 /// issue, naming the folder under `removing/`.
 fn assert_released_with_one_failed_deletion(env: &Env, d: &mut Daemon) {
     assert_released(env, d, "ACME-123");
-    run_until(d, 30, |_| {}, |_| !cleanup_errors(env).is_empty());
+    run_until(d, |_| {}, |_| !cleanup_errors(env).is_empty());
     d.tick().unwrap();
     let errors = cleanup_errors(env);
     assert_eq!(errors.len(), 1, "{errors:?}");
@@ -1330,7 +1310,7 @@ fn awaiting_a_recovery(env: &Env, procedure: &str) -> Factory {
     *f.gh.refuse_pull_of.lock().unwrap() = Some("ovenspring/ACME-123".into());
     f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(&mut f.d, 60, |_| {}, |d| pending_recovery(d).is_some());
+    run_until(&mut f.d, |_| {}, |d| pending_recovery(d).is_some());
     f
 }
 
@@ -1351,15 +1331,14 @@ fn approve_the_recovery(env: &Env, f: &mut Factory) {
         user: OWNER.into(),
     });
     let working = checkout(env, "ACME-123").join("WORKING.txt");
-    run_until(&mut f.d, 30, |_| {}, |_| working.exists());
+    run_until(&mut f.d, |_| {}, |_| working.exists());
 }
 
-/// A procedure that sends its output elsewhere, works in the checkout, and waits for `go`, for at
-/// most a minute, so a failed test leaves nothing running.
+/// A procedure that sends its output elsewhere, works in the checkout, and waits for `go`.
 fn waiting_procedure(go: &Path) -> String {
     format!(
-        "#!/bin/sh\nexec >other.log 2>&1\necho working > WORKING.txt\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done\n",
-        go.display()
+        "#!/bin/sh\nexec >other.log 2>&1\necho working > WORKING.txt\n{}\n",
+        support::wait_for(go)
     )
 }
 
@@ -1392,7 +1371,7 @@ fn a_checkout_a_recovery_procedure_works_in_is_released_on_the_first_pass_after_
     assert!(checkout(&env, "ACME-123").join("WORKING.txt").exists());
     assert!(release_due(&f.d, "ACME-123"));
     std::fs::write(&go, "").unwrap();
-    run_until(&mut f.d, 30, |_| {}, |_| !recovery_ended(&env).is_empty());
+    run_until(&mut f.d, |_| {}, |_| !recovery_ended(&env).is_empty());
     assert_released(&env, &f.d, "ACME-123");
 }
 
@@ -1477,7 +1456,7 @@ fn after_a_restart_while_the_procedure_runs(env: &Env) {
     }
     assert_eq!(recovery_ended(env).len(), 1);
     std::fs::write(env.dir.path().join("go"), "").unwrap();
-    run_until(&mut d, 30, |_| {}, |_| !marker.exists());
+    run_until(&mut d, |_| {}, |_| !marker.exists());
     d.tick().unwrap();
     assert_eq!(recovery_ended(env).len(), 1, "not reported again");
     assert_released(env, &d, "ACME-123");
@@ -1526,13 +1505,13 @@ fn a_procedure_the_daemon_stopped_before_its_gate_ran_nothing_and_is_taken_as_fa
             user: OWNER.into(),
         });
         // Ends only when the parent kills this process at the paused lookup.
-        run_until(&mut f.d, 60, |_| {}, |_| false);
+        run_until(&mut f.d, |_| {}, |_| false);
         return;
     }
     let env = Env::new();
     let (gate, stall) = stopped_at_the_gate(&env, TEST);
     assert!(
-        wait_until(30, || !ovenspring_daemon::app::alive(gate)),
+        wait_until(|| !ovenspring_daemon::app::alive(gate)),
         "the gate still waits after the daemon was killed"
     );
     kill(stall);
@@ -1603,7 +1582,7 @@ fn stopped_at_the_gate(env: &Env, test: &str) -> (u32, u32) {
         .stderr(out)
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + support::PATIENCE;
     while !paused.exists() {
         let ended = run.try_wait().unwrap();
         if ended.is_some() || Instant::now() > deadline {
@@ -1707,7 +1686,6 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
         .unwrap();
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |d| {
             stage(d, "ACME-123") == Stage::WaitingReview
@@ -1717,7 +1695,7 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
     press_preview(&f, "ACME-124");
     f.d.tick().unwrap();
     assert!(
-        wait_until(30, || app_folder(&env, "ACME-124").join("app.pid").exists()),
+        wait_until(|| app_folder(&env, "ACME-124").join("app.pid").exists()),
         "ACME-124's preview start holds the lock"
     );
     let pressed = press_preview(&f, "ACME-123");
@@ -1742,7 +1720,6 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
     let ended = vec!["ACME-123 has ended, so there is nothing to preview.".to_owned()];
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |_| replies_to(&f.channel, &pressed.ts) == ended,
     );
@@ -1761,12 +1738,7 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     let earlier = posted_now();
     cancel(&f.d, "ACME-123");
-    run_until(
-        &mut f.d,
-        30,
-        |_| {},
-        |d| d.issue("ACME-123").unwrap().is_none(),
-    );
+    run_until(&mut f.d, |_| {}, |d| d.issue("ACME-123").unwrap().is_none());
     f.d.begin_issue(&ovenspring_daemon::issues::IssueRecord::new(
         "ACME-123",
         "Export",
@@ -1796,7 +1768,6 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
 
     run_until(
         &mut f.d,
-        60,
         |_| {},
         |_| {
             replies_to(&f.channel, &current.ts)

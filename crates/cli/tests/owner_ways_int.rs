@@ -211,7 +211,6 @@ fn with_only_the_session_chosen_a_decision_waits_unsent_is_approved_through_mcp_
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, KEY) == Stage::HeldForOwner && open_decision(d, DecisionKind::Merge).is_some(),
     );
@@ -229,9 +228,9 @@ fn with_only_the_session_chosen_a_decision_waits_unsent_is_approved_through_mcp_
     let listed = waiting(&mut session);
     let read = session.tool("read_request", &json!({"id": request.id}));
     let call = session.approve(&request.id, &serde_json::from_str(ACCEPT).unwrap());
-    run_until(&mut d, 30, |_| {}, |_| session.answered(call));
+    run_until(&mut d, |_| {}, |_| session.answered(call));
     let outcome = tool_outcome(&session.response(call));
-    run_until(&mut d, 60, |_| {}, |d| stage(d, KEY) == Stage::Merged);
+    run_until(&mut d, |_| {}, |d| stage(d, KEY) == Stage::Merged);
     session.close();
 
     // Assert, before the answer: no Slack prerequisite, so the factory is not "Partly on hold";
@@ -321,7 +320,6 @@ fn with_only_the_session_chosen_ready_pull_requests_preparations_pauses_and_wait
     // waiting for issues; then a pause.
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| {
             stage(d, KEY) == Stage::ReadyForOwner
@@ -477,12 +475,11 @@ fn removing_slack_from_a_running_daemon_makes_no_slack_call_on_threads_recorded_
         .unwrap();
     let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({"elicitation": {}}));
     let call = session.approve(&review.id, &serde_json::from_str(ACCEPT).unwrap());
-    run_until(&mut d, 30, |_| {}, |_| session.answered(call));
+    run_until(&mut d, |_| {}, |_| session.answered(call));
     let outcome = tool_outcome(&session.response(call));
     session.close();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| env.events().iter().any(|e| e["event"] == "agreements-pr"),
     );
@@ -637,7 +634,6 @@ fn tracker_lines(env: &Env) -> Vec<Value> {
 fn tick_until_tracker(d: &mut Daemon, env: &Env, starts: usize, clears: usize) {
     run_until(
         d,
-        60,
         |_| {},
         |_| {
             let lines = tracker_lines(env);

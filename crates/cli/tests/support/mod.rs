@@ -33,11 +33,11 @@ pub fn serve(dir: &str) -> String {
     )
 }
 
-/// A shell line that waits until `file` exists and, like [`serve`], exits once this test process
-/// is gone, so a test start command can hold its app back without outliving the test.
+/// A shell loop that waits until `file` exists and, like [`serve`], exits once this test process
+/// is gone, so a gate a test never opens leaves nothing running after the test.
 pub fn wait_for(file: &std::path::Path) -> String {
     format!(
-        "while [ ! -e '{}' ]; do kill -0 {} 2>/dev/null || exit 0; sleep 0.1; done;",
+        "while [ ! -e '{}' ]; do kill -0 {} 2>/dev/null || exit 0; sleep 0.1; done",
         file.display(),
         std::process::id()
     )
@@ -373,9 +373,14 @@ pub fn item(
     }
 }
 
-/// Polls `check` every 100 ms until it is true or `secs` pass.
-pub fn wait_until(secs: u64, mut check: impl FnMut() -> bool) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+/// How long a test waits for what it expects before it fails. Only a test that would otherwise
+/// hang reaches it, so every wait shares it and none is tuned to a machine's speed. Assumed value:
+/// the longest any test waited.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Polls `check` every 100 ms until it is true, or [`PATIENCE`] passes.
+pub fn wait_until(mut check: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + PATIENCE;
     while std::time::Instant::now() < deadline {
         if check() {
             return true;
@@ -396,7 +401,7 @@ pub struct Rerun {
 
 impl Rerun {
     /// Runs `test` with `envs` set, its output in a log beside `marker`, and returns once the run
-    /// creates `marker`. Fails, with the run's output, when the run ends first or 120 s pass.
+    /// creates `marker`. Fails, with the run's output, when the run ends first or [`PATIENCE`] passes.
     pub fn start(test: &str, envs: &[(&str, &Path)], marker: &Path) -> Rerun {
         let log = marker.with_extension("log");
         let out = std::fs::File::create(&log).unwrap();
@@ -408,7 +413,7 @@ impl Rerun {
             .spawn()
             .unwrap();
         let mut run = Rerun { child, log };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + PATIENCE;
         while !marker.exists() {
             if run.child.try_wait().unwrap().is_some() || std::time::Instant::now() > deadline {
                 run.stop();
@@ -507,8 +512,8 @@ pub fn daemon_deleting(
 pub const QUICK: ovenspring_daemon::Timing = ovenspring_daemon::Timing {
     github_poll: std::time::Duration::ZERO,
     tracker_poll: std::time::Duration::ZERO,
-    // Longer than any gated filter test waits, so only a test about the timeout reaches it.
-    filter_timeout: std::time::Duration::from_secs(60),
+    // Longer than any test waits, so only a test about the timeout reaches it.
+    filter_timeout: PATIENCE.saturating_mul(2),
     retry_wait: std::time::Duration::from_secs(1),
     bot_pending: std::time::Duration::ZERO,
     bot_absent: std::time::Duration::ZERO,
@@ -538,6 +543,15 @@ pub fn linear(tracker: Arc<recording::RecordingTracker>) -> ovenspring_daemon::C
 }
 
 impl Env {
+    /// Whether the fake agent has entered this assignment's scripted wait.
+    pub fn agent_waits_on(&self, issue: &str, step: &str, item: &str) -> bool {
+        let path = self.dir.path().join(format!("pids-{issue}-{step}.json"));
+        std::fs::read(path).is_ok_and(|bytes| {
+            let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            record["item"] == format!("{item}.md") && record["agent"].is_number()
+        })
+    }
+
     /// Writes the per-step script the fake agents follow.
     pub fn script_agents(&self, script: &serde_json::Value) {
         self.install_fake_agents();
@@ -635,14 +649,13 @@ impl Env {
 }
 
 /// Ticks the daemon until `done` holds, checking `invariant` after every tick. Panics with the
-/// event log's tail when `secs` pass first.
+/// event log's tail when [`PATIENCE`] passes first.
 pub fn run_until(
     d: &mut ovenspring_daemon::Daemon,
-    secs: u64,
     mut invariant: impl FnMut(&ovenspring_daemon::Daemon),
     mut done: impl FnMut(&ovenspring_daemon::Daemon) -> bool,
 ) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let deadline = std::time::Instant::now() + PATIENCE;
     while std::time::Instant::now() < deadline {
         d.tick().unwrap();
         invariant(d);
@@ -663,7 +676,10 @@ pub fn run_until(
         .rev()
         .map(ToString::to_string)
         .collect();
-    panic!("not done within {secs}s; last events:\n{}", tail.join("\n"));
+    panic!(
+        "not done within {PATIENCE:?}; last events:\n{}",
+        tail.join("\n")
+    );
 }
 
 /// Stops what the test's agents and apps left running, even when the test panics: every process
@@ -727,10 +743,6 @@ impl Drop for Env {
     }
 }
 
-/// How long a drop waits for an app's lock while it ends what holds it: longer than any
-/// fixture's `[app] setup` and start, which hold the lock until the app is spawned.
-const APP_PREEMPT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-
 impl Env {
     /// Takes the lock of every app the state directory could start, one for each worktree and each
     /// app already there, so no app starts under it from now on: an app that holds the lock is
@@ -760,7 +772,7 @@ fn preempt_app(dir: &Path) -> Option<std::fs::File> {
         .write(true)
         .open(dir.join("app.lock"))
         .ok()?;
-    let deadline = std::time::Instant::now() + APP_PREEMPT_WAIT;
+    let deadline = std::time::Instant::now() + PATIENCE;
     loop {
         let taken = lock.try_lock();
         // Its group, also once the lock is taken, in case an app let go of its standard input.

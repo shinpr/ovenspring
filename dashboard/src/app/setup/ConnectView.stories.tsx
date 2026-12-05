@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, spyOn, userEvent, waitFor, within } from 'storybook/test'
+import { expect, fn, mocked, spyOn, userEvent, waitFor, within } from 'storybook/test'
 import { ApiError } from '../../api/client.ts'
 import type { SetupCheck } from '../../api/types.gen.ts'
 import { ConnectView } from './ConnectView.tsx'
@@ -282,13 +282,18 @@ export const AgyChosen: Story = {
 
 /** Continue pressed while a check still answers waits for it, then saves once every block passed. */
 export const ContinueWaitsForChecks: Story = {
-  args: {
-    onCheck: fn(
-      (block: SetupCheck) =>
-        new Promise<string>((resolve) => setTimeout(() => resolve(passing(block)), 400))
-    ),
-  },
+  args: { onCheck: fn(async (block: SetupCheck) => passing(block)) },
   play: async ({ canvasElement, args }) => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mocked(args.onCheck).mockImplementation(async (block) => {
+      if (block.section === 'slack') {
+        await gate
+      }
+      return passing(block)
+    })
     const canvas = within(canvasElement)
     await expect(await canvas.findByText(/as kai/, {}, { timeout: 3000 })).toBeVisible()
     await userEvent.click(canvas.getByRole('radio', { name: 'OpenCode' }))
@@ -296,6 +301,8 @@ export const ContinueWaitsForChecks: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
     await expect(canvas.getByRole('button', { name: 'Checking…' })).toBeDisabled()
     await expect(canvas.queryByRole('alert')).toBeNull()
+    await expect(args.onSave).not.toHaveBeenCalled()
+    release()
     await waitFor(() =>
       expect(args.onSave).toHaveBeenCalledWith(expect.objectContaining({ cli: 'opencode' }))
     )

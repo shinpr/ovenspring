@@ -193,12 +193,7 @@ fn decision(d: &Daemon, id: &str) -> DecisionRecord {
 fn design_approval_posted(d: &mut Daemon) -> DecisionRecord {
     d.begin_issue(&support::new_issue("ACME-125", "Add an index", vec![]))
         .unwrap();
-    run_until(
-        d,
-        60,
-        |_| {},
-        |d| pending(d, DecisionKind::Design).is_some(),
-    );
+    run_until(d, |_| {}, |d| pending(d, DecisionKind::Design).is_some());
     pending(d, DecisionKind::Design).unwrap()
 }
 
@@ -345,7 +340,6 @@ fn a_decision_commands_and_presses_work_in_the_direct_message_and_nothing_reache
     deliver_direct(&slack, OWNER, &[press_on(&posted, "approve", OWNER)]);
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| decision(d, &request.id).answer.is_some(),
     );
@@ -410,18 +404,13 @@ fn talk_in_the_direct_message_is_routed_as_in_a_channel() {
         vec![],
     ))
     .unwrap();
-    run_until(
-        &mut d,
-        30,
-        |_| {},
-        |d| pending(d, DecisionKind::Spec).is_some(),
-    );
+    run_until(&mut d, |_| {}, |d| pending(d, DecisionKind::Spec).is_some());
     let question = pending(&d, DecisionKind::Spec).unwrap();
     let question_ts = question.message.clone().unwrap().ts;
     let top = "1800000100.000001";
 
     say(&slack, "What is ACME-132 waiting for?", top, None);
-    run_until(&mut d, 30, |_| {}, |_| !in_thread(&stub, top).is_empty());
+    run_until(&mut d, |_| {}, |_| !in_thread(&stub, top).is_empty());
     assert_eq!(the_reply_in(&stub, top)["text"], lead_reply);
 
     // The factory pauses itself and posts M-08.
@@ -447,7 +436,6 @@ fn talk_in_the_direct_message_is_routed_as_in_a_channel() {
     say(&slack, reply, "1800000102.000001", Some(&question_ts));
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| decision(d, &question.id).status == DecisionStatus::Answered,
     );
@@ -458,7 +446,7 @@ fn talk_in_the_direct_message_is_routed_as_in_a_channel() {
 
     let mentioned = format!("<@{BOT}> why did it pause?");
     say(&slack, &mentioned, "1800000103.000001", Some(&m08));
-    run_until(&mut d, 30, |_| {}, |_| !in_thread(&stub, &m08).is_empty());
+    run_until(&mut d, |_| {}, |_| !in_thread(&stub, &m08).is_empty());
     assert_eq!(conversation_turns(&env), turns + 1);
     assert_eq!(the_reply_in(&stub, &m08)["text"], pause_reply);
     assert_eq!(written_in(&stub), [direct_message_of(OWNER)]);
@@ -487,7 +475,6 @@ fn preview_pressed_in_the_direct_message_answers_in_its_thread_there() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner && ready_notice(&stub).is_some(),
     );
@@ -496,7 +483,7 @@ fn preview_pressed_in_the_direct_message_answers_in_its_thread_there() {
     let ts = notice["ts"].as_str().unwrap().to_owned();
 
     deliver_direct(&slack, OWNER, &[press_on(&notice, "preview", OWNER)]);
-    run_until(&mut d, 30, |_| {}, |_| !in_thread(&stub, &ts).is_empty());
+    run_until(&mut d, |_| {}, |_| !in_thread(&stub, &ts).is_empty());
 
     let port = std::fs::read_to_string(env.state().join("apps/ACME-123/port")).unwrap();
     let port = port.trim();
@@ -583,7 +570,6 @@ fn error_notices_start_and_clear_in_the_direct_message() {
 
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| !error_messages(&stub, "**Error: can't reach GitHub.**").is_empty(),
     );
@@ -609,7 +595,6 @@ fn error_notices_start_and_clear_in_the_direct_message() {
     gh.unreachable.store(false, Ordering::SeqCst);
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| !error_messages(&stub, "**Cleared: GitHub answers again.**").is_empty(),
     );
@@ -673,7 +658,6 @@ fn a_change_of_place_or_member_moves_what_waits_and_leaves_the_former_place_sile
     // start is in the channel, and the start gets no ✅.
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| posted_starting(&stub, CLEARED).is_some(),
     );
@@ -761,7 +745,6 @@ fn approved_through_the_session(d: &mut Daemon, id: &str) -> bool {
     .unwrap();
     run_until(
         d,
-        30,
         |_| {},
         |d| decision(d, id).status == DecisionStatus::Answered,
     );
@@ -821,7 +804,6 @@ fn waiting_in_the_channel(env: &Env) -> InTheChannel {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| ready_notices(d).contains_key("ACME-123"),
     );
@@ -835,7 +817,6 @@ fn waiting_in_the_channel(env: &Env) -> InTheChannel {
     );
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| posted_starting(&stub, UNREACHABLE).is_some(),
     );
@@ -900,7 +881,6 @@ fn moved_to(d: &mut Daemon, stub: &SlackStub, waits: &Waits, member: &str) -> Me
     let direct = direct_message_of(member);
     run_until(
         d,
-        30,
         |_| {},
         |d| {
             decision(d, &request.id)
@@ -1237,7 +1217,6 @@ fn a_new_head_after_a_refused_move_supersedes_the_merge_request_without_touching
     };
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-125") == Stage::HeldForOwner && merge_pending(d).is_some(),
     );
@@ -1260,7 +1239,6 @@ fn a_new_head_after_a_refused_move_supersedes_the_merge_request_without_touching
     gh.comment(pr, "acme-dev", "Create the index concurrently.");
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| decision(d, &first.id).status == DecisionStatus::Superseded,
     );

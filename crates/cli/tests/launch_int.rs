@@ -143,7 +143,7 @@ fn run_daemon_until_launches_end(env: &Env, cli: &str, launches: usize) {
             >= launches
     };
     assert!(
-        wait_until(60, ended),
+        wait_until(ended),
         "{cli}: the launch did not end; daemon log:\n{}\nstate: {}\nstates: {:?}",
         std::fs::read_to_string(&log).unwrap_or_default(),
         env.state().display(),
@@ -336,7 +336,7 @@ fn saved_role_settings_apply_from_that_roles_next_launch() {
     env.tracker_issue("ACME-124", "Order history", "Customers see past orders.");
     file(daemon.store(), Step::Requirements, "ACME-124");
     file(daemon.store(), Step::Implement, "ACME-123");
-    support::run_until(&mut daemon, 60, |_| {}, |_| env.records().len() >= 2);
+    support::run_until(&mut daemon, |_| {}, |_| env.records().len() >= 2);
 
     let saved = std::fs::read_to_string(&config_file).unwrap();
     assert!(
@@ -396,7 +396,7 @@ fn a_role_saved_on_agy_runs_its_next_launch_on_agy_with_skills_from_agents_skill
     assert_eq!(saved.status, 200, "{}", saved.body);
     env.tracker_issue("ACME-124", "Order history", "Customers see past orders.");
     file(daemon.store(), Step::Requirements, "ACME-124");
-    support::run_until(&mut daemon, 60, |_| {}, |_| !env.records().is_empty());
+    support::run_until(&mut daemon, |_| {}, |_| !env.records().is_empty());
 
     let config = std::fs::read_to_string(env.repo.join(".ovenspring/config.toml")).unwrap();
     assert!(config.contains("cli = \"agy\""), "{config}");
@@ -813,7 +813,6 @@ fn an_agy_launch_overloaded_once_is_relaunched_after_the_wait_and_goes_on() {
 
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             d.issue("ACME-123").unwrap().unwrap().flow.stage
@@ -894,7 +893,7 @@ fn a_resumed_agy_failure_pauses_and_keeps_the_session(run: &serde_json::Value) -
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
 
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     for _ in 0..3 {
         d.tick().unwrap();
     }
@@ -932,7 +931,7 @@ fn a_resumed_agy_turn_whose_conversation_is_unknown_starts_over_in_a_new_session
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
 
-    run_until(&mut d, 30, |_| {}, |_| agy_argvs(&env).len() == 3);
+    run_until(&mut d, |_| {}, |_| agy_argvs(&env).len() == 3);
 
     let launches = agy_argvs(&env);
     assert_eq!(
@@ -1040,7 +1039,7 @@ fn a_work_turn_resumed_after_the_files_move_to_this_machine_reads_them_from_its_
                 && x.status == ovenspring_daemon::owner::DecisionStatus::Pending
         })
     };
-    run_until(&mut d, 30, |_| {}, |d| question(d).is_some());
+    run_until(&mut d, |_| {}, |d| question(d).is_some());
     let asked = question(&d).unwrap();
 
     let path = env.repo.join(".ovenspring/config.toml");
@@ -1058,7 +1057,7 @@ fn a_work_turn_resumed_after_the_files_move_to_this_machine_reads_them_from_its_
         env.events()
     );
     channel.push_event(channel.reply_to(&asked.id, "Stripe.", "U0123456789"));
-    run_until(&mut d, 30, |_| {}, |_| env.records().len() == 2);
+    run_until(&mut d, |_| {}, |_| env.records().len() == 2);
 
     let records = env.records();
     let prepared = records[0]["prompt"].as_str().unwrap();

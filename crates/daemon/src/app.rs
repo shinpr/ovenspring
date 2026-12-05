@@ -318,7 +318,7 @@ impl PortClaims {
 
 /// Below the ports the system hands out for port 0 (from 32768 on Linux, 49152 on macOS), so no
 /// other server can take an app's port before its readiness probe. The start, 20000, is assumed.
-const APP_PORTS: RangeInclusive<u16> = 20000..=32767;
+pub const APP_PORTS: RangeInclusive<u16> = 20000..=32767;
 
 fn free_port(occupied: &HashSet<OsString>) -> std::io::Result<u16> {
     let mut ports = APP_PORTS;
@@ -501,14 +501,26 @@ mod tests {
         // Stands in for a probe's lock that a forked child inherited.
         let inherited = File::create(app.lock_path()).unwrap();
         inherited.try_lock_shared().unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
+        // A start that meets a held lock looks up the app's port to probe it.
+        let started = std::thread::scope(|scope| {
+            let start = scope.spawn(|| app.start(Duration::from_secs(120)));
+            let deadline = Instant::now() + Duration::from_secs(120);
+            while !app.dir().join("port").exists()
+                && Instant::now() < deadline
+                && !start.is_finished()
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let probed = app.dir().join("port").exists();
             drop(inherited);
+            let started = start.join().unwrap();
+            assert!(
+                probed,
+                "the start looked up the port while the lock was held"
+            );
+            started
         });
 
-        let started = app.start(Duration::from_secs(20));
-
-        release.join().unwrap();
         let answered = started
             .as_ref()
             .is_ok_and(|&port| TcpStream::connect(("127.0.0.1", port)).is_ok());

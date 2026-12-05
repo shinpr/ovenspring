@@ -215,7 +215,6 @@ fn a_waiting_pull_request_github_still_allows_merges_its_existing_head_after_ano
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::Ci && stage(d, "ACME-124") == Stage::Ci,
     );
@@ -225,7 +224,6 @@ fn a_waiting_pull_request_github_still_allows_merges_its_existing_head_after_ano
     release.store(true, Ordering::SeqCst);
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-124") == Stage::HeldForOwner,
     );
@@ -245,7 +243,6 @@ fn a_waiting_pull_request_github_still_allows_merges_its_existing_head_after_ano
     });
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-124") == Stage::BlockedOnGitHub,
     );
@@ -254,22 +251,12 @@ fn a_waiting_pull_request_github_still_allows_merges_its_existing_head_after_ano
         DecisionStatus::Answered
     );
     gh.pending_heads.lock().unwrap().clear();
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
     let merged_123 = git(&env.origin, &["rev-parse", "develop"]);
     assert_eq!(stage(&d, "ACME-124"), Stage::BlockedOnGitHub);
 
     gh.forced_merge_state.lock().unwrap().remove(&head_124);
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-124") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-124") == Stage::Merged);
     let pushes = pushed(&env, "ACME-124");
     assert_eq!(pushes.len(), 1, "ACME-124 was pushed once");
     assert_eq!(
@@ -308,7 +295,6 @@ fn a_merge_github_refuses_for_an_out_of_date_head_returns_the_issue_to_bring_in_
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |_| env.events().iter().any(|e| e["event"] == "merge-refused"),
     );
@@ -326,12 +312,7 @@ fn a_merge_github_refuses_for_an_out_of_date_head_returns_the_issue_to_bring_in_
     assert_eq!(pushed(&env, "ACME-123").len(), 1);
 
     gh.forced_merge_state.lock().unwrap().remove(&first);
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
     let hotfix = hotfix.lock().unwrap().clone();
     let all = merges(&gh);
     assert_eq!(all.len(), 2, "{all:?}");
@@ -382,20 +363,14 @@ fn a_conflict_github_reports_after_the_pull_request_opened_brings_the_base_in_th
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
     let person = push_as_person(&env, "develop", "src/ACME-123.ts", "the base's own\n");
 
-    run_until(&mut d, 60, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
+    run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
     gh.review(pr_of(&d, "ACME-123"), "acme-lead", ReviewState::Approved);
-    run_until(
-        &mut d,
-        60,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::Merged,
-    );
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
     let requests = filed_items(&env, "ACME-123", "merge-base");
     assert_eq!(requests.len(), 1);
     assert!(
@@ -441,7 +416,6 @@ fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_o
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
@@ -453,7 +427,6 @@ fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_o
     let root = env.fake_bin.parent().unwrap().to_path_buf();
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             env.records().iter().any(|r| {
@@ -473,7 +446,7 @@ fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_o
     );
     std::fs::write(root.join("release-ACME-123-review-response"), "").unwrap();
 
-    run_until(&mut d, 60, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
+    run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
     let requests = filed_items(&env, "ACME-123", "merge-base");
     assert_eq!(requests.len(), 1);
     assert!(
@@ -498,7 +471,7 @@ fn a_push_that_finds_its_pull_request_already_open_records_it_and_brings_in_no_b
     let base = push_as_person(&env, "develop", "docs/BASE.md", "the base moved\n");
     let mut d = in_daemon(&env, &gh);
 
-    run_until(&mut d, 30, |_| {}, |_| !pushed(&env, "ACME-123").is_empty());
+    run_until(&mut d, |_| {}, |_| !pushed(&env, "ACME-123").is_empty());
     assert_eq!(opened(&gh), 0);
     assert_eq!(pr_of(&d, "ACME-123"), open);
     assert!(!contains(&env, &pushed(&env, "ACME-123")[0], &base));
@@ -521,13 +494,12 @@ fn a_push_whose_recorded_pull_request_is_closed_finds_the_open_one_for_the_branc
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
     let first = pr_of(&d, "ACME-123");
     gh.close_as_owner(first);
-    run_until(&mut d, 60, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
+    run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
     let replacement = pr_of(&d, "ACME-123");
     assert_ne!(replacement, first);
     let opened_before = opened(&gh);
@@ -535,7 +507,7 @@ fn a_push_whose_recorded_pull_request_is_closed_finds_the_open_one_for_the_branc
     gh.close_as_owner(replacement);
     gh.reopen(first);
     let base = push_as_person(&env, "develop", "docs/BASE.md", "the base moved\n");
-    run_until(&mut d, 60, |_| {}, |_| pushed(&env, "ACME-123").len() == 3);
+    run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 3);
     assert_eq!(opened(&gh), opened_before);
     assert_eq!(pr_of(&d, "ACME-123"), first);
     assert!(!contains(&env, &pushed(&env, "ACME-123")[2], &base));
@@ -555,7 +527,6 @@ fn a_blocked_pull_request_waits_without_the_base_until_github_reports_it_out_of_
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
@@ -568,7 +539,6 @@ fn a_blocked_pull_request_waits_without_the_base_until_github_reports_it_out_of_
     gh.review(pr_of(&d, "ACME-123"), "acme-lead", ReviewState::Approved);
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::BlockedOnGitHub,
     );
@@ -583,7 +553,7 @@ fn a_blocked_pull_request_waits_without_the_base_until_github_reports_it_out_of_
         .lock()
         .unwrap()
         .insert(head, MergeState::Behind);
-    run_until(&mut d, 30, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
+    run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
     assert!(contains(&env, &pushed(&env, "ACME-123")[1], &base));
 }
 
@@ -607,7 +577,6 @@ fn a_pull_request_retargeted_on_github_brings_in_the_branch_github_names() {
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::HeldForOwner,
     );
@@ -615,7 +584,7 @@ fn a_pull_request_retargeted_on_github_brings_in_the_branch_github_names() {
     gh.retarget(pr_of(&d, "ACME-123"), "release");
     let release = push_as_person(&env, "release", "docs/RELEASE.md", "release moved\n");
 
-    run_until(&mut d, 30, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
+    run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
     let head = &pushed(&env, "ACME-123")[1];
     assert!(contains(&env, head, &release));
     assert!(!contains(&env, head, &develop));
@@ -636,7 +605,6 @@ fn an_agreements_opening_brings_in_the_configured_base() {
 
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| d.sprint().unwrap().unwrap().agreements_pr.is_some(),
     );
@@ -663,13 +631,12 @@ fn a_pull_request_retargeted_on_github_is_held_for_what_merging_into_that_target
     let mut d = in_daemon(&env, &gh);
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(&mut d, 60, |_| {}, |d| stage(d, "ACME-123") == Stage::Ci);
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Ci);
     gh.retarget(pr_of(&d, "ACME-123"), "release");
     release_checks.store(true, Ordering::SeqCst);
 
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| stage(d, "ACME-123") == Stage::HeldForOwner,
     );
@@ -699,7 +666,6 @@ fn an_agreements_retry_that_finds_its_pull_request_open_brings_in_no_base() {
 
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| d.sprint().unwrap().unwrap().agreements_pr.is_some(),
     );
@@ -733,7 +699,7 @@ fn an_agreements_pull_request_github_reports_out_of_date_brings_in_its_target_an
     store.write_record("sprint.json", &sprint).unwrap();
     let mut d = in_daemon(&env, &gh);
 
-    run_until(&mut d, 30, |_| {}, |_| !merges(&gh).is_empty());
+    run_until(&mut d, |_| {}, |_| !merges(&gh).is_empty());
     let merged = merges(&gh);
     assert_eq!(merged.len(), 1);
     let (number, head) = merged[0]

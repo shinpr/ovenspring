@@ -750,6 +750,9 @@ mod tests {
         assert_eq!(taken_keys(&tree, 2), ["ACME-4"]);
     }
 
+    // Bounds a stuck fixture when the filter deadline is not under test.
+    const PATIENCE: Duration = Duration::from_secs(120);
+
     fn child(script: &str, repo: &Path) -> Child {
         spawn_filter(script, repo).unwrap()
     }
@@ -758,32 +761,28 @@ mod tests {
     fn intake_judge_classifies_exit_zero_and_other_statuses() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            judge(child("exit 0", dir.path()), vec![], Duration::from_secs(1)),
+            judge(child("exit 0", dir.path()), vec![], PATIENCE),
             Outcome::Admitted
         );
         assert_eq!(
-            judge(child("exit 1", dir.path()), vec![], Duration::from_secs(1)),
+            judge(child("exit 1", dir.path()), vec![], PATIENCE),
             Outcome::failed("exited with status 1")
         );
         assert!(matches!(
             judge(
                 child("__missing_filter_interpreter__", dir.path()),
                 vec![],
-                Duration::from_secs(1),
+                PATIENCE,
             ),
             Outcome::Failed { error, output }
                 if error == "exited with status 127" && output.contains("__missing_filter_interpreter__")
         ));
         assert_eq!(
-            judge(child("exit 2", dir.path()), vec![], Duration::from_secs(1)),
+            judge(child("exit 2", dir.path()), vec![], PATIENCE),
             Outcome::Dropped(String::new())
         );
         assert_eq!(
-            judge(
-                child("kill -TERM $$", dir.path()),
-                vec![],
-                Duration::from_secs(1)
-            ),
+            judge(child("kill -TERM $$", dir.path()), vec![], PATIENCE),
             Outcome::failed("ended by signal 15")
         );
     }
@@ -798,7 +797,7 @@ mod tests {
                     dir.path()
                 ),
                 vec![],
-                Duration::from_secs(1),
+                PATIENCE,
             ),
             Outcome::Failed {
                 error: "exited with status 1".into(),
@@ -810,7 +809,7 @@ mod tests {
             judge(
                 child(&format!("printf '{long}\\n' >&2; exit 1"), dir.path()),
                 vec![],
-                Duration::from_secs(1),
+                PATIENCE,
             ),
             Outcome::Failed {
                 error: "exited with status 1".into(),
@@ -829,7 +828,7 @@ mod tests {
                     dir.path()
                 ),
                 vec![],
-                Duration::from_secs(1),
+                PATIENCE,
             ),
             Outcome::Dropped("  keep these spaces  ".into())
         );
@@ -837,7 +836,7 @@ mod tests {
             judge(
                 child("printf 'reason\\r'; exit 2", dir.path()),
                 vec![],
-                Duration::from_secs(1),
+                PATIENCE,
             ),
             Outcome::Dropped("reason\r".into())
         );
@@ -849,7 +848,7 @@ mod tests {
         let line = "r".repeat(5_000);
         let command = format!("printf '{line}\\nsecond'; exit 2");
         assert_eq!(
-            judge(child(&command, dir.path()), vec![], Duration::from_secs(1)),
+            judge(child(&command, dir.path()), vec![], PATIENCE),
             Outcome::Dropped(line)
         );
     }
@@ -860,7 +859,7 @@ mod tests {
         let absent = dir.path().join("missing");
         let outcome = spawn_filter("exit 0", &absent).map_or_else(
             |error| Outcome::failed(format!("could not start: {error}")),
-            |child| judge(child, vec![], Duration::from_secs(1)),
+            |child| judge(child, vec![], PATIENCE),
         );
         assert!(
             matches!(outcome, Outcome::Failed { error, .. } if error.starts_with("could not start: "))
@@ -891,15 +890,21 @@ mod tests {
     #[test]
     fn intake_judge_returns_when_a_descendant_holds_stdin_without_draining_it() {
         let dir = tempfile::tempdir().unwrap();
-        let command = "head -c 20 >/dev/null\nsleep 30 <&0 >/dev/null 2>&1 &\nprintf 'large issue denied\\n'\nexit 2";
-        let started = Instant::now();
-        let outcome = judge(
-            child(command, dir.path()),
-            vec![b'x'; 1024 * 1024],
-            Duration::from_secs(20),
-        );
-        assert_eq!(outcome, Outcome::Dropped("large issue denied".into()));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        // The descendant inherits stdin and cannot leave on its own before judge returns.
+        let command = "exec 3<&0\nhead -c 20 >/dev/null\nwhile [ -d gate ]; do sleep 0.1; done <&3 >/dev/null 2>&1 &\nprintf 'large issue denied\\n'\nexit 2";
+        let gate = dir.path().join("gate");
+        std::fs::create_dir(&gate).unwrap();
+        let process = child(command, dir.path());
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || send.send(judge(process, vec![b'x'; 1024 * 1024], PATIENCE)));
+            let outcome = receive.recv_timeout(PATIENCE);
+            std::fs::remove_dir(gate).unwrap();
+            assert_eq!(
+                outcome.unwrap(),
+                Outcome::Dropped("large issue denied".into())
+            );
+        });
     }
 
     fn process_exists(pid: &str) -> bool {

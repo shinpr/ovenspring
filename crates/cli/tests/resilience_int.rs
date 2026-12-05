@@ -155,7 +155,6 @@ fn answer_preparation_question(
 ) {
     run_until(
         daemon,
-        30,
         |_| {},
         |daemon| {
             daemon.issue(issue).unwrap().unwrap().flow.stage
@@ -249,7 +248,6 @@ fn a_push_that_cannot_bring_the_branch_in_stops_the_issue_for_the_lead() {
     let root = env.fake_bin.parent().unwrap().to_path_buf();
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| d.issue("ACME-123").unwrap().unwrap().flow.stage == Stage::running(Step::Quality),
     );
@@ -264,7 +262,6 @@ fn a_push_that_cannot_bring_the_branch_in_stops_the_issue_for_the_lead() {
 
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             matches!(
@@ -286,7 +283,6 @@ fn a_restart_after_a_crash_stops_the_agent_the_old_daemon_left_before_relaunchin
         .unwrap();
     run_until(
         &mut first,
-        30,
         |_| {},
         |_| pids(&env, "ACME-123", "requirements").is_some(),
     );
@@ -310,7 +306,7 @@ fn a_restart_after_a_crash_stops_the_agent_the_old_daemon_left_before_relaunchin
     );
     second.recover().unwrap();
     assert!(
-        wait_until(15, || !ovenspring_daemon::app::alive(agent)),
+        wait_until(|| !ovenspring_daemon::app::alive(agent)),
         "the agent the old daemon left still runs"
     );
     let rows = ovenspring_daemon::history::launch_rows(second.store(), None, None).unwrap();
@@ -331,7 +327,6 @@ fn a_launch_the_factory_stops_is_priced_by_what_its_session_used_until_then() {
         .unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| pids(&env, "ACME-123", "requirements").is_some(),
     );
@@ -361,7 +356,7 @@ fn a_launch_overloaded_every_time_is_retried_three_times_after_the_wait_then_pau
     );
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     let starts = launches_of(&env, "requirements-ACME-123");
     assert_eq!(starts.len(), 4, "the first launch and three retries");
     let at = |v: &Value| {
@@ -396,7 +391,7 @@ fn a_launch_overloaded_every_time_is_retried_three_times_after_the_wait_then_pau
     // The owner resumes while the provider is still overloaded: the bound counts again from
     // there, so the launch gets its three retries before the factory pauses again.
     d.resume(None).unwrap();
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     assert_eq!(
         launches_of(&env, "requirements-ACME-123").len(),
         8,
@@ -413,7 +408,6 @@ fn a_launch_overloaded_once_is_relaunched_after_the_wait_and_goes_on() {
         .unwrap();
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             d.issue("ACME-123").unwrap().unwrap().flow.stage
@@ -436,7 +430,7 @@ fn fatal_launch_failure_pauses_with_the_cause_until_resume() {
     let (mut d, channel) = setup(&env, "", &script);
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
-    run_until(&mut d, 30, |_| {}, |d| d.halt_file().exists());
+    run_until(&mut d, |_| {}, |d| d.halt_file().exists());
     assert!(
         std::fs::read_to_string(d.halt_file())
             .unwrap()
@@ -490,7 +484,6 @@ fn fatal_launch_failure_pauses_with_the_cause_until_resume() {
     // ACME-123's item runs again and finishes; ACME-124's launches.
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             ["ACME-123", "ACME-124"].iter().all(|k| {
@@ -548,7 +541,6 @@ fn an_owner_pauses_and_resumes_from_slack_and_hears_back_in_the_thread() {
     channel.push_event(command("resume", "U0123456789", "3.0"));
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| !launches_of(&env, "requirements-ACME-123").is_empty(),
     );
@@ -648,7 +640,6 @@ fn an_answered_preparation_survives_a_failed_work_item_publication() {
     restarted.recover().unwrap();
     run_until(
         &mut restarted,
-        45,
         |_| {},
         |d| {
             d.issue(key).unwrap().unwrap().flow.stage == Stage::running(Step::Implement)
@@ -721,7 +712,6 @@ fn a_published_work_item_consumes_resume_once_during_recovery() {
     restarted.recover().unwrap();
     run_until(
         &mut restarted,
-        45,
         |_| {},
         |d| {
             d.issue(key).unwrap().unwrap().flow.stage == Stage::running(Step::Implement)
@@ -804,7 +794,6 @@ fn restart_relaunches_doing_items_repairs_missing_items_and_keeps_open_pull_requ
         .unwrap();
     run_until(
         &mut first,
-        30,
         |_| {},
         |_| pids(&env, "ACME-123", "requirements").is_some(),
     );
@@ -815,9 +804,7 @@ fn restart_relaunches_doing_items_repairs_missing_items_and_keeps_open_pull_requ
     drop(first);
     for pid in [p["agent"].as_u64().unwrap(), p["child"].as_u64().unwrap()] {
         assert!(
-            wait_until(15, || !ovenspring_daemon::app::alive(
-                u32::try_from(pid).unwrap()
-            )),
+            wait_until(|| !ovenspring_daemon::app::alive(u32::try_from(pid).unwrap())),
             "{pid} still runs after the stop"
         );
     }
@@ -841,7 +828,6 @@ fn restart_relaunches_doing_items_repairs_missing_items_and_keeps_open_pull_requ
     second.recover().unwrap();
     run_until(
         &mut second,
-        60,
         |d| {
             for issue in ["ACME-123", "ACME-124", "ACME-125"] {
                 let n = d
@@ -915,7 +901,6 @@ fn a_failure_that_repeats_for_one_issue_stops_only_it_and_a_restart_resumes_it()
     let asking = |stage: &Stage| matches!(stage, Stage::LeadAsking { .. });
     run_until(
         &mut first,
-        60,
         |_| {},
         |d| {
             asking(&d.issue("ACME-123").unwrap().unwrap().flow.stage)
@@ -954,7 +939,6 @@ fn a_failure_that_repeats_for_one_issue_stops_only_it_and_a_restart_resumes_it()
     second.recover().unwrap();
     run_until(
         &mut second,
-        60,
         |_| {},
         |d| support::scripts::stage(d, "ACME-123") == Stage::Merged,
     );
@@ -1020,7 +1004,6 @@ fn stopping_on_its_pull_request(
         .unwrap();
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| pending(d, DecisionKind::Recovery).is_some(),
     );
@@ -1030,7 +1013,6 @@ fn stopping_on_its_pull_request(
 fn merged(d: &mut ovenspring_daemon::Daemon) {
     run_until(
         d,
-        60,
         |_| {},
         |d| support::scripts::stage(d, "ACME-123") == Stage::Merged,
     );
@@ -1062,7 +1044,6 @@ fn a_recovery_runs_only_the_copy_an_owner_approved_and_a_failure_returns_to_the_
     press(&channel, &first.id, Button::Approve, "U0123456789");
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| pending(d, DecisionKind::Recovery).is_some_and(|x| x.id != first.id),
     );
@@ -1098,7 +1079,7 @@ fn a_recovery_runs_only_the_copy_an_owner_approved_and_a_failure_returns_to_the_
     d.tick().unwrap();
     let worktree = env.state().join("worktrees/ACME-123");
     let ran = || std::fs::read_to_string(worktree.join("RECOVERY.txt")).unwrap_or_default();
-    assert!(wait_until(30, || ran() == "first\nsecond\n"), "{}", ran());
+    assert!(wait_until(|| ran() == "first\nsecond\n"), "{}", ran());
     assert!(!worktree.join("TAMPERED").exists());
     merged(&mut d);
 }
@@ -1112,7 +1093,6 @@ fn an_approved_procedure_naming_no_interpreter_runs_nothing_and_returns_to_the_l
     press(&channel, &request.id, Button::Approve, "U0123456789");
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             env.events()
@@ -1156,7 +1136,6 @@ fn a_procedure_still_running_when_the_factory_stops_returns_to_the_lead_unknown(
     press(&channel, &request.id, Button::Approve, "U0123456789");
     run_until(
         &mut d,
-        30,
         |_| {},
         |_| {
             env.events()
@@ -1176,7 +1155,6 @@ fn a_procedure_still_running_when_the_factory_stops_returns_to_the_lead_unknown(
     );
     run_until(
         &mut restarted,
-        30,
         |_| {},
         |_| {
             env.events()
@@ -1239,7 +1217,6 @@ fn what_a_finished_launch_left_running_ends_with_it() {
 
     run_until(
         &mut d,
-        30,
         |_| {},
         |d| {
             d.issue("ACME-123").unwrap().unwrap().flow.stage
@@ -1250,7 +1227,7 @@ fn what_a_finished_launch_left_running_ends_with_it() {
     let child = pids(&env, "ACME-123", "requirements").unwrap()["child"]
         .as_u64()
         .unwrap();
-    assert!(wait_until(15, || !ovenspring_daemon::app::alive(
+    assert!(wait_until(|| !ovenspring_daemon::app::alive(
         u32::try_from(child).unwrap()
     )));
 }
@@ -1283,7 +1260,7 @@ fn a_service_out_of_reach_is_recorded_from_its_first_failure_until_it_answers() 
             .unwrap()
             .unreachable()
     };
-    run_until(&mut d, 60, |_| {}, |d| failing(d).len() == 2);
+    run_until(&mut d, |_| {}, |d| failing(d).len() == 2);
     let first = failing(&d);
     for _ in 0..3 {
         d.tick().unwrap();
@@ -1309,7 +1286,6 @@ fn a_service_out_of_reach_is_recorded_from_its_first_failure_until_it_answers() 
         .store(false, std::sync::atomic::Ordering::SeqCst);
     run_until(
         &mut d,
-        60,
         |_| {},
         |d| support::scripts::stage(d, "ACME-123") == Stage::Merged,
     );
