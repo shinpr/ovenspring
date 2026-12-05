@@ -1,8 +1,11 @@
 //! The product running from an issue's worktree: its own port and data directory, started on
 //! demand with the repository's `[app]` commands, so issues in parallel never share a server.
 
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::net::{TcpListener, TcpStream};
+use std::ops::RangeInclusive;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, symlink};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -76,7 +79,7 @@ impl App<'_> {
             return Ok(port);
         }
         fs::create_dir_all(self.dir())?;
-        let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+        let port = free_port(&HashSet::new())?;
         fs::write(&file, format!("{port}\n"))?;
         Ok(port)
     }
@@ -290,7 +293,7 @@ impl PortClaims {
 
     fn assign(&self, app: &App<'_>) -> std::io::Result<u16> {
         let owner = app.lock_path().canonicalize()?;
-        let mut occupied = std::collections::HashSet::new();
+        let mut occupied = HashSet::new();
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let other = fs::read_link(entry.path())?;
@@ -301,17 +304,41 @@ impl PortClaims {
                 fs::remove_file(entry.path())?;
             }
         }
-        let mut port = app.port()?;
-        while port == 0
-            || occupied.contains(std::ffi::OsStr::new(&port.to_string()))
-            || TcpListener::bind(("127.0.0.1", port)).is_err()
-        {
-            port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-        }
+        let kept = app.port()?;
+        let port = if kept != 0 && !claimed(&occupied, kept) && binds(kept) {
+            kept
+        } else {
+            free_port(&occupied)?
+        };
         fs::write(app.dir().join("port"), format!("{port}\n"))?;
         symlink(owner, self.dir.join(port.to_string()))?;
         Ok(port)
     }
+}
+
+/// Below the ports the system hands out for port 0 (from 32768 on Linux, 49152 on macOS), so no
+/// other server can take an app's port before its readiness probe. The start, 20000, is assumed.
+const APP_PORTS: RangeInclusive<u16> = 20000..=32767;
+
+fn free_port(occupied: &HashSet<OsString>) -> std::io::Result<u16> {
+    let mut ports = APP_PORTS;
+    ports
+        .find(|&port| !claimed(occupied, port) && binds(port))
+        .ok_or_else(|| {
+            std::io::Error::other(format!(
+                "no port from {} to {} is free for the app",
+                APP_PORTS.start(),
+                APP_PORTS.end()
+            ))
+        })
+}
+
+fn claimed(occupied: &HashSet<OsString>, port: u16) -> bool {
+    occupied.contains(OsStr::new(&port.to_string()))
+}
+
+fn binds(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 /// Whether a GET of `url` answers 2xx or 3xx.

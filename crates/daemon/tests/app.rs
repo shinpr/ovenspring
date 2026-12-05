@@ -181,6 +181,34 @@ fn an_app_whose_port_another_process_took_starts_on_another_port() {
 }
 
 #[test]
+fn an_apps_port_is_never_one_the_system_hands_out_for_port_0() {
+    let handed_out: Vec<TcpListener> = (0..100)
+        .map(|_| TcpListener::bind(("127.0.0.1", 0)).unwrap())
+        .collect();
+    let lowest = handed_out
+        .iter()
+        .map(|l| l.local_addr().unwrap().port())
+        .min()
+        .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let config = server_config();
+    let tree = worktree(state.path(), "ACME-1");
+    let app = App {
+        state: state.path(),
+        issue: "ACME-1",
+        worktree: &tree,
+        config: &config,
+    };
+
+    let port = app.port().unwrap();
+
+    assert!(
+        port < lowest,
+        "{port} is among the ports handed out from {lowest}"
+    );
+}
+
+#[test]
 fn a_command_run_against_an_app_gets_its_port_and_data_directory() {
     let state = tempfile::tempdir().unwrap();
     let config = server_config();
