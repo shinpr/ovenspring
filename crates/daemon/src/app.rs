@@ -147,15 +147,16 @@ impl App<'_> {
             }
             std::thread::sleep(Duration::from_millis(200));
         };
+        // Liveness first: once the app has ended, whatever answers on the port is not this app.
         let deadline = Instant::now() + wait;
         while Instant::now() < deadline {
-            if self.ready(port) {
-                return Ok(port);
-            }
             if !self.running()? {
                 return Err(AppError::Exited {
                     tail: tail(&self.log_path()),
                 });
+            }
+            if self.ready(port) {
+                return Ok(port);
             }
             std::thread::sleep(Duration::from_millis(200));
         }
