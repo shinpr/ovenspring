@@ -1185,6 +1185,12 @@ fn release(env: &Env, issue: &str, step: &str) {
     std::fs::write(root.join(format!("release-{issue}-{step}")), "").unwrap();
 }
 
+/// A step replaced before its agent starts leaves its scripted run to the next launch.
+fn waiting_turn(d: &Daemon, env: &Env, step: &str) -> bool {
+    let root = env.fake_bin.parent().unwrap();
+    work_turn(d, step).is_some() && root.join(format!("pids-ACME-130-{step}.json")).exists()
+}
+
 /// How many lead turns have been filed for the owner's messages.
 fn conversation_turns(env: &Env) -> usize {
     env.events()
@@ -2366,7 +2372,7 @@ fn correct_judgment(advance_to_quality: bool) {
         &mut d,
         30,
         |_| {},
-        |d| work_turn(d, "review-response").is_some(),
+        |d| waiting_turn(d, &env, "review-response"),
     );
     let (original, _) = work_turn(&d, "review-response").unwrap();
     script.insert(
@@ -2393,7 +2399,7 @@ fn correct_judgment(advance_to_quality: bool) {
     let worktree = env.state().join("worktrees").join(key);
     if advance_to_quality {
         release(&env, key, "review-response");
-        run_until(&mut d, 30, |_| {}, |d| work_turn(d, "quality").is_some());
+        run_until(&mut d, 30, |_| {}, |d| waiting_turn(d, &env, "quality"));
         assert!(worktree.join("src/optional.ts").exists());
     }
     release(&env, "none", "conversation");
