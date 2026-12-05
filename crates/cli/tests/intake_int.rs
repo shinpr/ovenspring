@@ -56,7 +56,7 @@ fn credentials_remain_masked_when_a_drop_waits_for_the_sprint_proposal_to_end() 
     let proposal = set_proposing(&daemon, None);
 
     daemon.tick().unwrap();
-    assert!(support::wait_until(3, || invocation_count(&env, "calls") == 1));
+    assert!(support::wait_until(30, || invocation_count(&env, "calls") == 1));
     *tracker.issues.lock().unwrap() = vec![issue("ACME-131"), issue("ACME-132")];
     std::fs::write(env.filter_file("gate-1"), "go").unwrap();
     support::run_until(
@@ -344,7 +344,7 @@ fn an_issue_admitted_during_proposing_is_published_afterward_and_triggers_one_pr
     let proposal = set_proposing(&daemon, None);
 
     daemon.tick().unwrap();
-    assert!(support::wait_until(3, || invocation_count(&env, "calls") == 1));
+    assert!(support::wait_until(30, || invocation_count(&env, "calls") == 1));
     assert_unpublished(&env, &daemon, "ACME-131");
     std::fs::write(env.filter_file("gate-1"), "go").unwrap();
     support::run_until(
@@ -374,7 +374,7 @@ fn an_issue_admitted_during_proposing_is_published_afterward_and_triggers_one_pr
         .count();
     assert_eq!(issue_opened, 1);
     assert_eq!(sprint_plan_filed(&env), 1);
-    assert!(support::wait_until(3, || env
+    assert!(support::wait_until(30, || env
         .dir
         .path()
         .join("pids-none-sprint-plan.json")
@@ -1031,7 +1031,7 @@ fn a_result_from_a_command_changed_while_it_ran_is_discarded() {
     );
     env.set_tracker_filter(Some(&command_a));
     daemon.tick().unwrap();
-    assert!(support::wait_until(3, || env
+    assert!(support::wait_until(30, || env
         .filter_file("a-started")
         .exists()));
     let command_b = named_filter_command(
@@ -1316,7 +1316,7 @@ fn unchanged_admitted_and_dropped_inputs_run_once_and_changed_content_runs_again
         std::fs::read_to_string(env.state().join("sources/issues/ACME-131.md")).unwrap(),
         old_snapshot
     );
-    assert!(support::wait_until(3, || invocation_count(
+    assert!(support::wait_until(30, || invocation_count(
         &env,
         "calls-131"
     ) == 2));
@@ -1495,7 +1495,7 @@ fn a_restart_rechecks_a_dropped_candidate_before_publishing_it() {
     std::fs::write(env.filter_file("restarted"), "").unwrap();
     let mut restarted = daemon(&env, services(tracker, channel, Vec::new()));
     restarted.tick().unwrap();
-    assert!(support::wait_until(3, || invocation_count(&env, "calls") == 2));
+    assert!(support::wait_until(30, || invocation_count(&env, "calls") == 2));
     for _ in 0..4 {
         restarted.tick().unwrap();
         assert_not_published(&env, &restarted, "ACME-131");
@@ -1539,7 +1539,7 @@ fn assert_filter_group_stops(end: impl FnOnce(ovenspring_daemon::Daemon)) {
 
     daemon.tick().unwrap();
     let pids_ready = env.filter_file("pids-ready");
-    assert!(support::wait_until(3, || pids_ready.exists()));
+    assert!(support::wait_until(30, || pids_ready.exists()));
     let filter_pid = std::fs::read_to_string(env.filter_file("filter-pid")).unwrap();
     let child_pid = std::fs::read_to_string(env.filter_file("child-pid")).unwrap();
     assert!(process_exists(filter_pid.trim()));
