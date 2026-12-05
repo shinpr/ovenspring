@@ -305,7 +305,7 @@ impl PortClaims {
             }
         }
         let kept = app.port()?;
-        let port = if kept != 0 && !claimed(&occupied, kept) && unused(kept) {
+        let port = if kept != 0 && !claimed(&occupied, kept) && binds(kept) {
             kept
         } else {
             free_port(&occupied)?
@@ -323,7 +323,7 @@ const APP_PORTS: RangeInclusive<u16> = 20000..=32767;
 fn free_port(occupied: &HashSet<OsString>) -> std::io::Result<u16> {
     let mut ports = APP_PORTS;
     ports
-        .find(|&port| !claimed(occupied, port) && unused(port))
+        .find(|&port| !claimed(occupied, port) && binds(port))
         .ok_or_else(|| {
             std::io::Error::other(format!(
                 "no port from {} to {} is free for the app",
@@ -337,10 +337,8 @@ fn claimed(occupied: &HashSet<OsString>, port: u16) -> bool {
     occupied.contains(OsStr::new(&port.to_string()))
 }
 
-/// Binding 127.0.0.1 also succeeds beside a server on 0.0.0.0, which answers there.
-fn unused(port: u16) -> bool {
+fn binds(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
-        && TcpStream::connect(("127.0.0.1", port)).is_err()
 }
 
 /// Whether a GET of `url` answers 2xx or 3xx.

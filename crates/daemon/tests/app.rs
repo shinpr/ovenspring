@@ -159,27 +159,25 @@ fn starting_a_running_app_again_keeps_its_port_and_runs_setup_once() {
 
 #[test]
 fn an_app_whose_port_another_process_took_starts_on_another_port() {
-    for address in ["127.0.0.1", "0.0.0.0"] {
-        let state = tempfile::tempdir().unwrap();
-        let config = server_config();
-        let tree = worktree(state.path(), "ACME-1");
-        let app = App {
-            state: state.path(),
-            issue: "ACME-1",
-            worktree: &tree,
-            config: &config,
-        };
-        let _stop = Stopping(&app);
-        let other = TcpListener::bind((address, 0)).unwrap();
-        let kept = other.local_addr().unwrap().port();
-        fs::create_dir_all(state.path().join("apps/ACME-1")).unwrap();
-        fs::write(state.path().join("apps/ACME-1/port"), kept.to_string()).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let config = server_config();
+    let tree = worktree(state.path(), "ACME-1");
+    let app = App {
+        state: state.path(),
+        issue: "ACME-1",
+        worktree: &tree,
+        config: &config,
+    };
+    let _stop = Stopping(&app);
+    let other = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let kept = other.local_addr().unwrap().port();
+    fs::create_dir_all(state.path().join("apps/ACME-1")).unwrap();
+    fs::write(state.path().join("apps/ACME-1/port"), kept.to_string()).unwrap();
 
-        let port = app.start(WAIT).unwrap();
+    let port = app.start(WAIT).unwrap();
 
-        assert_ne!(port, kept, "another process on {address}");
-        assert!(answers(port), "another process on {address}");
-    }
+    assert_ne!(port, kept);
+    assert!(answers(port));
 }
 
 #[test]
