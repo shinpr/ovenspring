@@ -1303,6 +1303,7 @@ fn review_waiting() -> SprintState {
         failed: None,
         failure: None,
         resume: None,
+        proposed_toward: None,
     }
 }
 

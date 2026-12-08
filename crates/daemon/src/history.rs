@@ -2431,6 +2431,7 @@ mod tests {
                 failed: None,
                 failure: None,
                 resume: None,
+                proposed_toward: None,
             };
             self.store
                 .write_record(&Store::sprint_record(&sprint), &ended)

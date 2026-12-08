@@ -1080,11 +1080,15 @@ impl Daemon {
     }
 
     /// The prompt for `item`, from this version's factory files and the agreements where they are
-    /// kept.
+    /// kept. A sprint-plan launch records the goal it is given, which a rewrite is judged by.
     fn prompt_for(&self, path: &Path, item: &Item, launch: &Launch) -> Result<String, DaemonError> {
         let kept = self.kept(&launch.launch_dir);
         let role = self.config.roles.get(item.front.to);
-        let goal = Some(self.goal()?)
+        let goal = self.goal()?;
+        if item.front.step == Step::SprintPlan {
+            self.record_proposed_toward(&goal)?;
+        }
+        let goal = Some(goal)
             .filter(|g| !g.is_empty())
             .unwrap_or_else(|| "No product goal is set yet.".into());
         let purpose = self.sprint_purpose();

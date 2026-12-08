@@ -795,6 +795,7 @@ mod tests {
                     failed: None,
                     failure: None,
                     resume: None,
+                    proposed_toward: None,
                 },
             )
             .unwrap();

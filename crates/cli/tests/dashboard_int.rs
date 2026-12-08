@@ -252,6 +252,7 @@ fn write_overview_records(store: &Store) {
                 failed: None,
                 failure: None,
                 resume: None,
+                proposed_toward: None,
             },
         )
         .unwrap();
@@ -501,6 +502,7 @@ fn a_sprint_decision_waiting_on_the_owner_is_titled_by_the_sprints_purpose() {
                 failed: None,
                 failure: None,
                 resume: None,
+                proposed_toward: None,
             },
         )
         .unwrap();
@@ -543,6 +545,7 @@ fn applying_agreements(store: &Store, need_approval: bool) {
                 failed: None,
                 failure: None,
                 resume: None,
+                proposed_toward: None,
             },
         )
         .unwrap();
@@ -683,6 +686,7 @@ fn a_sprint_not_yet_running_has_no_sprint_line_whatever_its_proposal_says() {
                     failed: None,
                     failure: None,
                     resume: None,
+                    proposed_toward: None,
                 },
             )
             .unwrap();
@@ -1301,6 +1305,7 @@ fn ended_sprints_come_back_newest_first_with_their_results() {
                     failed: None,
                     failure: None,
                     resume: None,
+                    proposed_toward: None,
                 },
             )
             .unwrap();
@@ -1953,6 +1958,7 @@ fn an_unsettled_security_round_is_served_with_the_security_review_as_its_feedbac
                 failed: None,
                 failure: None,
                 resume: None,
+                proposed_toward: None,
             },
         )
         .unwrap();

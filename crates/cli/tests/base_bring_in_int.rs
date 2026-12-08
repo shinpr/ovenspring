@@ -804,6 +804,7 @@ fn applying_agreements(store: &ovenspring_store::Store, with_review: bool) {
         failed: None,
         failure: None,
         resume: None,
+        proposed_toward: None,
     };
     store.write_record("sprint.json", &sprint).unwrap();
 }

@@ -1832,6 +1832,7 @@ fn seed_events_records(store: &ovenspring_store::Store) {
         failed: None,
         failure: None,
         resume: None,
+        proposed_toward: None,
     };
     store
         .write_record(

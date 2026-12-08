@@ -52,6 +52,15 @@ impl Daemon {
         Ok(())
     }
 
+    /// Records the goal a sprint-plan launch is given, as `proposed_toward`.
+    pub(crate) fn record_proposed_toward(&self, goal: &str) -> Result<(), DaemonError> {
+        let Some(mut state) = self.sprint()? else {
+            return Ok(());
+        };
+        state.proposed_toward = Some(goal.to_owned());
+        self.save_sprint(&state)
+    }
+
     fn new_sprint_id(&self) -> Result<String, DaemonError> {
         let earlier = records::sprint_ids(&self.store)?;
         Ok(sprint_id(jiff::ZonedDateTime::now().datetime(), &earlier))
@@ -65,13 +74,19 @@ impl Daemon {
             .filter(|_| s.stage != SprintStage::Proposing)
     }
 
+    /// Begins the first sprint, or proposes again toward a goal the owner rewrote while the sprint
+    /// waits for an issue. A sprint saved before the goal was recorded proposes again once.
     pub(crate) fn maybe_begin_sprint(&mut self) -> Result<(), DaemonError> {
+        if let Some(sprint) = self.sprint()? {
+            if sprint.stage == SprintStage::WaitingForIssues
+                && sprint.proposed_toward != Some(self.goal()?)
+            {
+                self.sprint_fact(&SprintFact::GoalRewritten)?;
+            }
+            return Ok(());
+        }
         // No work starts that needs a missing connection: every issue ends in a push.
-        if self.sprint()?.is_some()
-            || self.goal()?.is_empty()
-            || !self.config.app.settled()
-            || self.services.github.is_none()
-        {
+        if self.goal()?.is_empty() || !self.config.app.settled() || self.services.github.is_none() {
             return Ok(());
         }
         let id = self.new_sprint_id()?;

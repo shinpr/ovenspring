@@ -24,8 +24,8 @@ pub enum SprintStage {
     AwaitingReviewApproval,
     /// The agreements pull request is open; the next sprint waits for its merge.
     ApplyingAgreements,
-    /// The proposal held no issue: no sprint runs until an open issue appears and the lead proposes
-    /// again.
+    /// The proposal held no issue: no sprint runs until an open issue appears or the owner rewrites
+    /// the goal, and the lead proposes again.
     WaitingForIssues,
     /// The lead is finding the way forward for what stopped the sprint (`failed`).
     Exception,
@@ -71,6 +71,10 @@ pub struct SprintState {
     pub failure: Option<String>,
     /// The stage the sprint stopped in; it returns there when it resumes.
     pub resume: Option<Box<SprintStage>>,
+    /// The product goal the lead's latest sprint-plan launch was given: a sprint waiting for an
+    /// issue under another goal proposes again toward the goal as it stands.
+    #[serde(default)]
+    pub proposed_toward: Option<String>,
 }
 
 /// The place the sprint review and its agreements checks read the working agreements and
@@ -143,6 +147,8 @@ pub enum SprintFact {
     },
     /// An issue the last proposal did not see is open on the tracker.
     IssueOpened,
+    /// The owner rewrote the product goal since the lead was last asked to propose.
+    GoalRewritten,
     /// A daemon operation for the sprint failed on two passes in a row, the agreements pull
     /// request's checks failed, or it was closed: the lead takes `operation` and what it answered.
     Stopped {
@@ -172,6 +178,7 @@ impl SprintFact {
             Self::AgreementsDropped => "AgreementsDropped",
             Self::Stuck { .. } => "Stuck",
             Self::IssueOpened => "IssueOpened",
+            Self::GoalRewritten => "GoalRewritten",
             Self::Stopped { .. } => "Stopped",
             Self::ExceptionDone(..) => "ExceptionDone",
             Self::Resume => "Resume",
@@ -238,6 +245,7 @@ pub fn begin(id: &str) -> (SprintState, Vec<SprintAction>) {
             failed: None,
             failure: None,
             resume: None,
+            proposed_toward: None,
         },
         vec![SprintAction::File(SprintStep::SprintPlan)],
     )
@@ -263,9 +271,10 @@ pub fn next(state: &SprintState, fact: &SprintFact) -> (SprintState, Vec<SprintA
             s.stage = S::Running;
             vec![A::StartIssues]
         }
-        // The owner's reply to the proposal, or a new open issue after an empty proposal.
+        // The owner's reply to the proposal, or a new open issue or a rewritten goal after an empty
+        // proposal.
         (S::AwaitingApproval, SprintFact::Replied)
-        | (S::WaitingForIssues, SprintFact::IssueOpened) => {
+        | (S::WaitingForIssues, SprintFact::IssueOpened | SprintFact::GoalRewritten) => {
             s.stage = S::Proposing;
             vec![A::File(SprintStep::SprintPlan)]
         }
@@ -471,6 +480,7 @@ mod tests {
             failed: None,
             failure: None,
             resume: None,
+            proposed_toward: None,
         }
     }
 

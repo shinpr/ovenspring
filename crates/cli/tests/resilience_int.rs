@@ -1482,6 +1482,7 @@ fn the_sprint_s_failing_operations_are_recorded_with_its_id() {
                 failed: None,
                 failure: None,
                 resume: None,
+                proposed_toward: None,
             },
         )
         .unwrap();

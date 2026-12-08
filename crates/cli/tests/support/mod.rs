@@ -628,6 +628,7 @@ impl Env {
             failed: None,
             failure: None,
             resume: None,
+            proposed_toward: None,
         };
         ovenspring_store::Store::open(self.state())
             .unwrap()
