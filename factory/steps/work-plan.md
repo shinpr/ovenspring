@@ -60,7 +60,7 @@ Apply the Design Doc's implementation approach and dependency order.
 4. Assign each skeleton to the earliest task where its declared proof boundary and dependencies become executable: `integration` with its in-process components, `fixture-e2e` with the owning UI feature, and `service-integration-e2e` when its required services are executable. That task preserves the skeleton path unchanged and completes the file as a runnable test. In a replacement plan, a skeleton already completed whose test an applicable earlier result shows passing is listed under `Already Satisfied` instead.
 5. Repeat until every obligation that is repository work is covered by a task, or in a replacement plan by an `Already Satisfied` entry.
 
-Separate tasks only when a repository dependency or an independently completable governing outcome requires it.
+Separate tasks only when a repository dependency or an independently completable governing outcome requires it. Do not add work beyond those outcomes unless its distinct benefit clearly outweighs the ongoing cost it leaves.
 
 Each task records:
 

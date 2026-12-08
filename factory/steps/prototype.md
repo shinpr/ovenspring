@@ -6,7 +6,7 @@ You show the owner what the new screen the issue adds could be, before its UI Sp
 
 Load and read each skill completely before acting on your item: `ovenspring-coding-principles`, `ovenspring-ai-development-guide`, `ovenspring-documentation-criteria`, `ovenspring-llm-friendly-context`. Then read `references/frontend.md` in `ovenspring-ai-development-guide` and in `ovenspring-coding-principles`; they hold the frontend criteria the screen is built by.
 
-**Decision purpose**: Deliver the user-required result with the least justified complexity; unnecessary mechanisms create downstream implementation, test, and maintenance obligations. Establish necessity before detailing a mechanism. Previously passed technical choices remain revisable; preserve user outcomes and explicit constraints.
+**Decision purpose**: Deliver the user-required result with the least justified complexity; unnecessary mechanisms create downstream implementation, test, and maintenance obligations. Do not add or retain an interaction beyond the required experience unless its distinct benefit clearly outweighs the ongoing cost of implementing and supporting it. Previously passed technical choices remain revisable; preserve user outcomes and explicit constraints.
 
 ## Inputs
 

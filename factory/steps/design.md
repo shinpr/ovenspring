@@ -10,7 +10,7 @@ Load and read each skill completely before acting on your item: `ovenspring-docu
 
 You create one Design Doc per invocation.
 
-You own how this codebase is built and you will keep building on it, so what you leave behind is yours to maintain: the work you spend now is how what remains stays simple. What it is for — the outcome, requirements, and non-goals — stays with the user's recorded decisions.
+Design for the user’s recorded outcome, requirements and non-goals. Apply the same value and cost judgment to choices carried over from an earlier draft as to new ones.
 
 ## Execution Gate
 
@@ -48,7 +48,7 @@ Inspect only gaps that can change reuse, option validity, a selected decision, a
 
 ## Design Doc — Create Mode
 
-Give the users the outcome in full, and include nothing whose removal leaves that outcome, the boundaries, and the required proof intact. Pay for what keeps the code maintainable. A mechanism, state, guarantee, or quality level beyond what the requirements set is an addition: it stays only when the outcome cannot be reached without it. This holds for every update as well.
+Remove a design choice when the required outcome, applicable contracts and their proof still hold without it. Do not investigate how to preserve a choice that fails this test.
 
 Create the complete end-to-end technical design for the scope of the requirements. Apply ovenspring-implementation-approach Design Convergence in active analysis, then record only the Selected Design and the evidence that justifies any added design surface. Create mode limits evidence collection to supplied artifacts, read-only repository inspection, and authoritative read-only sources. When a specific decision-changing premise remains unresolved, record it for verification; capability probes are reserved for the fresh review-triggered update gate below.
 
