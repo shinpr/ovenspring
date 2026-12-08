@@ -90,40 +90,46 @@ pub(crate) struct Judged {
     logged: bool,
 }
 
-/// Which image links not downloaded have had their turn: each is requested once per round. A
-/// round begins with its first request and ends when every such link has had its turn; the next
-/// begins only after a successful tracker read that came after the round began, so a link that
-/// keeps failing while its requests span reads never keeps another from its first request.
+/// When each image link not downloaded was last requested, counted in successful tracker reads.
+/// A link never requested goes first; a requested one is requested again only after a successful
+/// read that came after its last request, the one waiting longest first. So a failed link is
+/// requested once after each read, and one that keeps failing never keeps another from its turn.
 #[derive(Default)]
-pub(crate) struct ImageRound {
-    /// The links requested in this round, as `(key, link)`.
-    requested: HashSet<(String, String)>,
-    /// A successful tracker read came after this round began.
-    read_since: bool,
+pub(crate) struct ImageRequests {
+    /// The successful tracker reads so far.
+    reads: u64,
+    /// For each link requested, as `(key, link)`, the value of `reads` at its last request.
+    requested_at: HashMap<(String, String), u64>,
 }
 
-impl ImageRound {
+impl ImageRequests {
     pub(crate) fn tracker_read(&mut self) {
-        self.read_since = true;
+        self.reads += 1;
     }
 
-    fn requested(&self, key: &str, link: &str) -> bool {
-        self.requested.contains(&(key.to_owned(), link.to_owned()))
-    }
-
-    /// Ends the round when a read came after it began, so every link has its turn again.
-    fn begin_again(&mut self) -> bool {
-        if self.read_since {
-            self.requested.clear();
+    /// The link to request next among `pending`, the links not downloaded in read order; links
+    /// no longer pending are forgotten.
+    fn next(&mut self, pending: Vec<(String, String)>) -> Option<(String, String)> {
+        self.requested_at
+            .retain(|requested, _| pending.contains(requested));
+        let mut retry: Option<(u64, (String, String))> = None;
+        for link in pending {
+            match self.requested_at.get(&link) {
+                None => return Some(link),
+                Some(&at)
+                    if at < self.reads && retry.as_ref().is_none_or(|(oldest, _)| at < *oldest) =>
+                {
+                    retry = Some((at, link));
+                }
+                Some(_) => {}
+            }
         }
-        self.read_since
+        retry.map(|(_, link)| link)
     }
 
     fn request(&mut self, key: &str, link: &str) {
-        if self.requested.is_empty() {
-            self.read_since = false;
-        }
-        self.requested.insert((key.to_owned(), link.to_owned()));
+        self.requested_at
+            .insert((key.to_owned(), link.to_owned()), self.reads);
     }
 }
 
@@ -401,8 +407,8 @@ impl Daemon {
                 self.tracker_issues = tracker_issues;
                 self.tracker_read = true;
                 // Each successful read lets every image not downloaded be requested once more,
-                // after the links still waiting for their turn in this round.
-                self.image_round.tracker_read();
+                // after the links never requested yet.
+                self.image_requests.tracker_read();
                 self.tracker_error = None;
                 self.succeeded(ErrorKey::TrackerUnreachable, &json!({"tracker": kind}))?;
                 self.succeeded(ErrorKey::TrackerRefused, &json!({"tracker": kind}))?;
@@ -597,11 +603,11 @@ impl Daemon {
         }
     }
 
-    /// Starts the image worker, when none runs, for the first link not downloaded in the index a
-    /// current snapshot binds, selected issues' included, and not requested in the current
-    /// [`ImageRound`]. Each request is chosen from the indexes as they are when it
-    /// starts, so a link a later write or removal took away is never requested. A link the latest
-    /// read lists comes with that read's credential-free URL, when it has one.
+    /// Starts the image worker, when none runs, for the link [`ImageRequests`] picks among those
+    /// not downloaded in the indexes current snapshots bind, selected issues' included. Each
+    /// request is chosen from the indexes as they are when it starts, so a link a later write or
+    /// removal took away is never requested. A link the latest read lists comes with that read's
+    /// credential-free URL, when it has one.
     fn start_image_run(&mut self) -> Result<(), DaemonError> {
         if self.image_run.is_some() {
             return Ok(());
@@ -614,14 +620,11 @@ impl Daemon {
         else {
             return Ok(());
         };
-        let mut next = self.next_image()?;
-        if next.is_none() && self.image_round.begin_again() {
-            next = self.next_image()?;
-        }
-        let Some((key, link)) = next else {
+        let pending = self.pending_images()?;
+        let Some((key, link)) = self.image_requests.next(pending) else {
             return Ok(());
         };
-        self.image_round.request(&key, &link);
+        self.image_requests.request(&key, &link);
         let signed = self
             .tracker_issues
             .iter()
@@ -637,9 +640,9 @@ impl Daemon {
         Ok(())
     }
 
-    /// The first `(key, link)` a current snapshot's bound index lists as not downloaded and not
-    /// requested in the current round.
-    fn next_image(&self) -> Result<Option<(String, String)>, DaemonError> {
+    /// Every `(key, link)` a current snapshot's bound index lists as not downloaded, in key order.
+    fn pending_images(&self) -> Result<Vec<(String, String)>, DaemonError> {
+        let mut pending = Vec::new();
         for key in self.snapshot_keys()? {
             let snapshot = self.store.source(&format!("issues/{key}.md"));
             let folder = self.store.source(&images::folder_rel(&key));
@@ -648,13 +651,15 @@ impl Daemon {
             else {
                 continue;
             };
-            if let Some(entry) = index.entries.into_iter().find(|entry| {
-                entry.file.is_none() && !self.image_round.requested(&key, &entry.link)
-            }) {
-                return Ok(Some((key, entry.link)));
-            }
+            pending.extend(
+                index
+                    .entries
+                    .into_iter()
+                    .filter(|entry| entry.file.is_none())
+                    .map(|entry| (key.clone(), entry.link)),
+            );
         }
-        Ok(None)
+        Ok(pending)
     }
 
     /// Stores what a finished image worker downloaded, then starts the next request.

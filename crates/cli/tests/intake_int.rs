@@ -1782,6 +1782,48 @@ fn images_in_an_issue_are_stored_and_its_snapshot_names_the_index_that_lists_the
     assert_only_snapshots(&env);
 }
 
+/// Linux applies the converter's data limit to every allocation; elsewhere the drawing runs
+/// unlimited in its own process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drawing_over_the_converters_memory_budget_ends_it_and_the_daemon_stores_the_next_image() {
+    let env = Env::new();
+    let with = with_images(issue("ACME-1"), &[IMAGE_B, IMAGE_A]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![with.clone()]);
+    // Each group with opacity is drawn on a canvas-sized layer (16 MiB at 2048 × 2048) kept until
+    // its children are drawn, so 80 nested groups need more than the 1 GiB budget at once.
+    let depth = 80;
+    let layers = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048">{}<rect width="2048" height="2048" fill="red"/>{}</svg>"#,
+        r#"<g opacity="0.99">"#.repeat(depth),
+        "</g>".repeat(depth)
+    );
+    tracker.answer_image(
+        IMAGE_B,
+        ImageAnswer::Served {
+            content_type: "image/svg+xml".into(),
+            bytes: layers.into_bytes(),
+        },
+    );
+    served_png(&tracker, IMAGE_A);
+
+    run_until_stored(&mut daemon, &env, &with, IMAGE_A);
+
+    assert!(
+        image_calls_for(&tracker, IMAGE_B) >= 1,
+        "B was requested first"
+    );
+    assert_eq!(
+        index_line(&index_of(&env, &with), IMAGE_B).as_deref(),
+        Some("not downloaded")
+    );
+    assert!(!stored(&env, "ACME-1", IMAGE_B, "svg").exists());
+    assert_eq!(
+        std::fs::read(stored(&env, "ACME-1", IMAGE_A, "png")).unwrap(),
+        PNG
+    );
+}
+
 /// The key and body of each filter input in `inputs`, one JSON input per line.
 fn keys_and_bodies(inputs: &str) -> Vec<(String, String)> {
     inputs
@@ -1970,7 +2012,7 @@ fn a_failing_image_whose_request_spans_a_tracker_read_waits_behind_a_link_not_ye
     let waiting = with_images(issue("ACME-2"), &[IMAGE_B]);
     let (mut daemon, tracker, _) = image_daemon(&env, vec![failing, waiting.clone()]);
     tracker.answer_image(IMAGE_A, ImageAnswer::Refused(500));
-    served_png(&tracker, IMAGE_B);
+    tracker.answer_image(IMAGE_B, ImageAnswer::Refused(500));
     tracker.hold_image(IMAGE_A);
     tracker.hold_image(IMAGE_B);
     daemon.tick().unwrap();
@@ -1982,20 +2024,48 @@ fn a_failing_image_whose_request_spans_a_tracker_read_waits_behind_a_link_not_ye
         daemon.tick().unwrap();
     }
 
+    // No successful read from here on, so none comes after B's request.
+    tracker
+        .unreachable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
     tracker.release_image(IMAGE_A);
     support::run_until(
         &mut daemon,
         |_| {},
         |_| image_calls_for(&tracker, IMAGE_B) == 1,
     );
-
     assert_eq!(
         image_calls_for(&tracker, IMAGE_A),
         1,
         "B has its first turn before A's second"
     );
+
+    // B's failure is taken in, A has the retry the reads during its request earned, and B
+    // waits for a newer read.
     tracker.release_image(IMAGE_B);
+    support::run_until(
+        &mut daemon,
+        |_| {},
+        |_| image_calls_for(&tracker, IMAGE_A) == 2,
+    );
+    for _ in 0..5 {
+        daemon.tick().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        image_calls_for(&tracker, IMAGE_B),
+        1,
+        "B is not requested again before a read that came after its request"
+    );
+    assert_eq!(image_calls_for(&tracker, IMAGE_A), 2);
+
+    served_png(&tracker, IMAGE_B);
+    tracker
+        .unreachable
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     run_until_stored(&mut daemon, &env, &waiting, IMAGE_B);
+    assert_eq!(image_calls_for(&tracker, IMAGE_B), 2);
 }
 
 #[test]

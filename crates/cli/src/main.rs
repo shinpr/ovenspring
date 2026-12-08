@@ -140,14 +140,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn convert_image(extension: &str) -> Result<ExitCode> {
-    use std::io::Write as _;
-    let mut bytes = Vec::new();
-    std::io::stdin().read_to_end(&mut bytes)?;
-    let Some(png) = ovenspring_daemon::images::convert(extension, &bytes) else {
-        return Ok(ExitCode::FAILURE);
-    };
-    std::io::stdout().write_all(&png)?;
-    Ok(ExitCode::SUCCESS)
+    let drawn =
+        ovenspring_daemon::images::run_converter(extension, std::io::stdin(), std::io::stdout())?;
+    Ok(if drawn {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn item_set(item: &Path, assignments: &[String]) -> Result<ExitCode> {

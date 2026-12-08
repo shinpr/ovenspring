@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Cursor, Write as _};
+use std::io::{self, Cursor, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -20,6 +20,14 @@ use sha2::{Digest as _, Sha256};
 /// The longer side of a PNG drawn from an SVG, at most: a hostile SVG's declared size cannot set
 /// the canvas size, and the bound is above the size the agent CLIs scale images down to.
 const PNG_SIDE_MAX: f32 = 2048.0;
+
+/// The data memory the converter process may hold, at most: the heap and every private writable
+/// mapping. A PNG copy needs a canvas of at most 2048 × 2048 pixels (16 MiB) with the layers the
+/// renderer stacks on it, or a picture the decoder takes whole, which the `image` crate's default
+/// allocation bound and [`decodable`] keep to 512 MiB. Past this budget an allocation fails and
+/// the process ends, so a hostile image never takes the host's memory from the daemon.
+#[cfg(target_os = "linux")]
+const CONVERSION_DATA_MAX: u64 = 1024 * 1024 * 1024;
 
 const NOT_DOWNLOADED: &str = "not downloaded";
 
@@ -275,7 +283,7 @@ pub const CONVERT_COMMAND: &str = "convert-image";
 /// The PNG copy drawn by `ovenspring convert-image <extension>` in a process of its own. The
 /// image is untrusted, and drawing it can take memory or stack the renderer does not bound: an
 /// SVG nests canvases and layers, and an embedded picture is decoded whole. Whatever the drawing
-/// exhausts ends that process, not the daemon; the image is then stored without its copy.
+/// exhausts ends that process, not the daemon, and the download counts as failed.
 fn png_copy(ovenspring: &Path, extension: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     let mut child = Command::new(ovenspring)
         .args([CONVERT_COMMAND, extension])
@@ -298,10 +306,49 @@ fn converted(extension: &str) -> bool {
     matches!(extension, "svg" | "bmp" | "tiff")
 }
 
-/// The PNG copy of an image with this extension (`svg`, `bmp` or `tiff`), drawn in this process:
-/// the work of `ovenspring convert-image`, never of the daemon. None for another extension or an
-/// image that cannot be drawn.
-pub fn convert(extension: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+/// The work of `ovenspring convert-image <extension>`, never of the daemon: writes to `output` the
+/// PNG copy of the image read from `input`, false when the image cannot be drawn. On Linux it first
+/// limits this process's data memory, so a drawing that exceeds the budget ends the process; macOS
+/// refuses to lower that limit and does not apply it to mapped memory, so there the drawing runs
+/// unlimited in its own process.
+pub fn run_converter(
+    extension: &str,
+    mut input: impl Read,
+    mut output: impl io::Write,
+) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    limit_data_memory()?;
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    let Some(png) = convert(extension, &bytes) else {
+        return Ok(false);
+    };
+    output.write_all(&png)?;
+    Ok(true)
+}
+
+/// Lowers this process's data limit to [`CONVERSION_DATA_MAX`], or keeps a lower one. Linux counts
+/// the heap and private writable mappings against it, so it bounds every allocation the drawing
+/// makes.
+#[cfg(target_os = "linux")]
+fn limit_data_memory() -> io::Result<()> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let budget = getrlimit(Resource::Data)
+        .maximum
+        .map_or(CONVERSION_DATA_MAX, |hard| hard.min(CONVERSION_DATA_MAX));
+    setrlimit(
+        Resource::Data,
+        Rlimit {
+            current: Some(budget),
+            maximum: Some(budget),
+        },
+    )?;
+    Ok(())
+}
+
+/// The PNG copy of an image with this extension (`svg`, `bmp` or `tiff`). None for another
+/// extension or an image that cannot be drawn.
+fn convert(extension: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     match extension {
         "svg" => svg_png(bytes),
         _ if converted(extension) => raster_png(bytes),
@@ -334,12 +381,57 @@ pub(crate) fn extension(content_type: &str) -> Option<String> {
     })
 }
 
+/// The families tried in order for each generic family. The first is fontdb's default, a Windows
+/// and macOS font; the others are assumed values, the default fonts of common Linux hosts
+/// (DejaVu on Debian and Ubuntu, Liberation on Fedora and RHEL, Noto elsewhere).
+const SERIF_FAMILIES: [&str; 4] = [
+    "Times New Roman",
+    "DejaVu Serif",
+    "Liberation Serif",
+    "Noto Serif",
+];
+const SANS_SERIF_FAMILIES: [&str; 4] = ["Arial", "DejaVu Sans", "Liberation Sans", "Noto Sans"];
+const MONOSPACE_FAMILIES: [&str; 4] = [
+    "Courier New",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+];
+
+/// Points the generic families at installed fonts. fontdb names Windows and macOS fonts for
+/// them, and `serif` is the renderer's last resort for any family, so on a host without those
+/// fonts the text of an SVG would be left out of its copy.
+fn name_generic_families(fonts: &mut usvg::fontdb::Database) {
+    if let Some(family) = first_installed(fonts, &SERIF_FAMILIES) {
+        fonts.set_serif_family(family);
+    }
+    if let Some(family) = first_installed(fonts, &SANS_SERIF_FAMILIES) {
+        fonts.set_sans_serif_family(family);
+    }
+    if let Some(family) = first_installed(fonts, &MONOSPACE_FAMILIES) {
+        fonts.set_monospace_family(family);
+    }
+}
+
+fn first_installed(
+    fonts: &usvg::fontdb::Database,
+    families: &[&'static str],
+) -> Option<&'static str> {
+    families.iter().copied().find(|family| {
+        fonts
+            .faces()
+            .any(|face| face.families.iter().any(|(name, _)| name == family))
+    })
+}
+
 /// The SVG drawn on white with the system's fonts, scaled down to at most `PNG_SIDE_MAX` pixels
 /// on its longer side. Only `data:` content inside the SVG is drawn: an `href` to a file or a URL
 /// is neither read nor fetched, and an embedded picture too large to decode is left out.
 fn svg_png(svg: &[u8]) -> Option<Vec<u8>> {
     let mut options = usvg::Options::default();
-    Arc::make_mut(&mut options.fontdb).load_system_fonts();
+    let fonts = Arc::make_mut(&mut options.fontdb);
+    fonts.load_system_fonts();
+    name_generic_families(fonts);
     let data = usvg::ImageHrefResolver::default_data_resolver();
     options.image_href_resolver.resolve_data = Box::new(move |mime, bytes, options| {
         decodable(&bytes).then(|| data(mime, bytes, options))?

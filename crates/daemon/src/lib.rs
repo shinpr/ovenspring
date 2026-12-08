@@ -241,8 +241,8 @@ pub struct Daemon {
     pub(crate) filter_run: Option<intake::FilterRun>,
     /// The image worker currently running, if any: one at a time, off the loop.
     pub(crate) image_run: Option<std::thread::JoinHandle<images::Fetched>>,
-    /// Which image links not downloaded have had their turn.
-    pub(crate) image_round: intake::ImageRound,
+    /// When each image link not downloaded was last requested.
+    pub(crate) image_requests: intake::ImageRequests,
     /// The issue whose fresh judgment showed the filter works, until the filter's error is
     /// recorded cleared by it.
     pub(crate) filter_worked: Option<String>,
@@ -354,7 +354,7 @@ impl Daemon {
             filter_worked: None,
             filter_run: None,
             image_run: None,
-            image_round: intake::ImageRound::default(),
+            image_requests: intake::ImageRequests::default(),
             pause_announced,
             agreements_waiting: None,
             tracker_error: None,
