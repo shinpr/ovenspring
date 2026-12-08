@@ -21,15 +21,14 @@ use sha2::{Digest as _, Sha256};
 /// the canvas size, and the bound is above the size the agent CLIs scale images down to.
 const PNG_SIDE_MAX: f32 = 2048.0;
 
-/// The memory `ovenspring convert-image` may allocate, at most, on every platform: its global
-/// allocator counts the size of each live Rust allocation and fails one that would take the count
-/// past this budget, which ends the process. A PNG copy needs a canvas of at most 2048 × 2048
-/// pixels (16 MiB) with the layers the renderer stacks on it, or one picture decoded whole: a BMP
-/// or TIFF within the 512 MiB the `image` crate's default allocation bound allows, or a picture
-/// embedded in an SVG at its own size. The count is of requested sizes, so a growing buffer that
-/// the system allocator moves holds its old storage too for that moment: the process's memory can
-/// pass the budget by at most the size of the buffer being moved, below twice the budget, and a
-/// hostile image never takes the host's memory from the daemon without bound.
+/// The budget of `ovenspring convert-image`, on every platform: its global allocator counts the
+/// requested size of each live Rust allocation and fails one that would take the count past this
+/// budget, which ends the process. A PNG copy needs a canvas of at most 2048 × 2048 pixels
+/// (16 MiB) with the layers the renderer stacks on it, or one picture decoded whole: a BMP or TIFF
+/// within the 512 MiB the `image` crate's default allocation bound allows, or a picture embedded
+/// in an SVG at its own size. The count is not the process's memory: it leaves out the old storage
+/// of a growing buffer the system allocator moves, the allocator's overhead and the pages it
+/// retains, and memory outside Rust allocation requests.
 pub const CONVERSION_MEMORY_MAX: usize = 1024 * 1024 * 1024;
 
 const NOT_DOWNLOADED: &str = "not downloaded";
@@ -285,9 +284,9 @@ pub const CONVERT_COMMAND: &str = "convert-image";
 
 /// The PNG copy drawn by `ovenspring convert-image <extension>` in a process of its own. The
 /// image is untrusted, and drawing it can take memory or stack the renderer does not bound: an
-/// SVG nests canvases and layers, and an embedded picture is decoded whole. That process allocates at
-/// most [`CONVERSION_MEMORY_MAX`]; whatever the drawing exhausts ends it, not the daemon, and the
-/// download counts as failed.
+/// SVG nests canvases and layers, and an embedded picture is decoded whole. That process limits
+/// the requested sizes of its live Rust allocations to [`CONVERSION_MEMORY_MAX`]; whatever the
+/// drawing exhausts ends it, not the daemon, and the download counts as failed.
 fn png_copy(ovenspring: &Path, extension: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     let mut child = Command::new(ovenspring)
         .args([CONVERT_COMMAND, extension])
@@ -312,7 +311,8 @@ fn converted(extension: &str) -> bool {
 
 /// The work of `ovenspring convert-image <extension>`, never of the daemon: writes to `output` the
 /// PNG copy of the image read from `input`, false when the image cannot be drawn. The command
-/// limits its allocations to [`CONVERSION_MEMORY_MAX`] before it calls this.
+/// limits the requested sizes of its live Rust allocations to [`CONVERSION_MEMORY_MAX`] before it
+/// calls this.
 pub fn run_converter(
     extension: &str,
     mut input: impl Read,
