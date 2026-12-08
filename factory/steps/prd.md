@@ -55,7 +55,7 @@ PRDs focus solely on "what to build." Implementation phases and task decompositi
 ### 2. MVP Convergence
 1. State the user problem and value as observable outcomes
 2. Define the smallest coherent behavior or journey that delivers that value
-3. Keep a candidate behavior in the MVP only when removing it would break that value or a required legal, contractual, security, or compatibility obligation
+3. Write acceptance criteria for the selected outcome and existing obligations that apply to this use. Do not promote an option or a useful side effect into a requirement.
 4. Limit Future or Out of Scope to user-authored non-goals
 
 ### 3. Measurable Success Metrics
