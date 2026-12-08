@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ovenspring_integrations::channel::{
-    Channel, ChannelError, ChannelEvent, DecisionRequest, MessageRef, Notice,
+    Channel, ChannelError, ChannelEvent, ChannelFile, DecisionRequest, Image, MessageRef, Notice,
 };
 use ovenspring_integrations::http::{HttpError, Unanswered};
 use ovenspring_integrations::tracker::{Tracker, TrackerIssue, TrackerState};
@@ -50,6 +50,8 @@ pub struct RecordingChannel {
     queued: Mutex<VecDeque<ChannelEvent>>,
     /// Owner messages a test has written, which number their `ts`.
     written: AtomicU32,
+    /// The image each file id downloads as; any other file fails.
+    images: Mutex<Vec<(String, Image)>>,
 }
 
 impl RecordingChannel {
@@ -91,6 +93,14 @@ impl RecordingChannel {
             user: user.into(),
             thread,
             ts: self.owner_ts(),
+            files: vec![],
+        }
+    }
+
+    /// Makes the file `id` download as `image`.
+    pub fn serve_image(&self, id: &str, image: Image) {
+        if let Ok(mut images) = self.images.lock() {
+            images.push((id.into(), image));
         }
     }
 
@@ -161,6 +171,19 @@ impl Channel for RecordingChannel {
     fn mark_ended(&self, m: &MessageRef) -> Result<(), ChannelError> {
         self.record(Sent::Ended { ts: m.ts.clone() });
         Ok(())
+    }
+
+    fn image(&self, file: &ChannelFile) -> Result<Image, ChannelError> {
+        self.images
+            .lock()
+            .ok()
+            .and_then(|images| {
+                images
+                    .iter()
+                    .find(|(id, _)| *id == file.id)
+                    .map(|(_, image)| image.clone())
+            })
+            .ok_or_else(|| ChannelError(format!("{}: no such file", file.id)))
     }
 
     fn events(&self) -> Vec<ChannelEvent> {

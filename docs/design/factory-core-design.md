@@ -77,7 +77,6 @@ PRD R4 to R8, R10, R11, AC-002 (the factory's skills), AC-014 and AC-057.
 
 - **Restart safety**: no work lost across a restart - Source: AC-039
 - **Merge determinism**: only the exact checked commit merges - Source: AC-026
-- **Responsiveness**: the daemon acts on a changed item within 5 seconds - Source: selected in Design Convergence because the requirements leave it unset; the owner's glance must not trail the factory
 
 ## Acceptance Criteria (AC) - EARS Format
 
@@ -220,7 +219,7 @@ flowchart LR
   ext --> slack[(Slack)]
 ```
 
-One process per repository. The event loop runs every half second, well inside the 5-second responsiveness target, and reads the board, the channel's events and the timers on each pass.
+One process per repository. The event loop runs every half second and reads the board, the channel's events and the timers on each pass.
 
 ### Data Flow
 

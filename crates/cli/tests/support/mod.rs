@@ -822,7 +822,7 @@ impl ovenspring_integrations::http::Transport for ReleaseHost {
         Ok(ovenspring_integrations::http::Response {
             status: 200,
             headers: Vec::new(),
-            body: serde_json::json!({ "tag_name": self.0 }).to_string(),
+            body: serde_json::json!({ "tag_name": self.0 }).to_string().into(),
         })
     }
 }

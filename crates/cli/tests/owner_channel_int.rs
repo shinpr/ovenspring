@@ -31,7 +31,9 @@ use support::dashboard::Dashboard;
 use support::fake_github::{FakeGitHub, Planned};
 use support::recording::RecordingTracker;
 use support::scripts::{always_passing, implement_run, requiring_test, stage, straight};
-use support::slack_stub::{SlackStub, deliver, mention, message, press_on};
+use support::slack_stub::{
+    SlackStub, deliver, file_url, mention, message, png_file, press_on, with_files,
+};
 use support::{Env, daemon, run_until, wait_until};
 
 const OWNER: &str = "U0123456789";
@@ -1707,17 +1709,36 @@ fn question_asked(
     env: &Env,
     conversation: impl FnOnce(&DecisionRecord) -> Value,
 ) -> (Daemon, SlackStub, Arc<Slack<SlackStub>>, DecisionRecord) {
+    let (d, stub, slack, mut questions) =
+        questions_asked(env, &["ACME-132"], |q| conversation(&q[0]));
+    (d, stub, slack, questions.remove(0))
+}
+
+/// Each of `keys` asks the owner a question; `conversation` is the lead's turns, given the
+/// questions in the order of `keys`. Returns the daemon, its Slack and the questions.
+fn questions_asked(
+    env: &Env,
+    keys: &[&str],
+    conversation: impl FnOnce(&[DecisionRecord]) -> Value,
+) -> (
+    Daemon,
+    SlackStub,
+    Arc<Slack<SlackStub>>,
+    Vec<DecisionRecord>,
+) {
     env.configure(CONFIG);
     env.add_branch("develop");
     let mut script = Map::new();
-    script.insert(
-        "requirements@ACME-132".into(),
-        json!([{"output": {
-            "decision": "ask", "question": "Should the export include archived orders?",
-            "structuralScale": "small", "convergence": {"outcome": "Orders export as CSV"}, "evidence": "README.md"}},
-            support::scripts::requirements("ACME-132", "small")]),
-    );
-    script.insert("implement@ACME-132".into(), json!([{"hang": true}]));
+    for key in keys {
+        script.insert(
+            format!("requirements@{key}"),
+            json!([{"output": {
+                "decision": "ask", "question": "Should the export include archived orders?",
+                "structuralScale": "small", "convergence": {"outcome": "Orders export as CSV"}, "evidence": "README.md"}},
+                support::scripts::requirements(key, "small")]),
+        );
+        script.insert(format!("implement@{key}"), json!([{"hang": true}]));
+    }
     env.script_agents(&Value::Object(script.clone()));
     let stub = SlackStub::default();
     let slack = stub.channel();
@@ -1729,23 +1750,26 @@ fn question_asked(
             Arc::new(RecordingTracker::default()),
         ),
     );
-    d.begin_issue(&support::new_issue(
-        "ACME-132",
-        "Export order history",
-        vec![],
-    ))
-    .unwrap();
-    let open = |d: &Daemon| {
-        d.decisions()
-            .unwrap()
-            .into_iter()
-            .find(|x| x.kind == DecisionKind::Spec && x.status == DecisionStatus::Pending)
+    for key in keys {
+        d.begin_issue(&support::new_issue(key, "Export order history", vec![]))
+            .unwrap();
+    }
+    let open = |d: &Daemon, key: &str| {
+        d.decisions().unwrap().into_iter().find(|x| {
+            x.kind == DecisionKind::Spec
+                && x.status == DecisionStatus::Pending
+                && x.issue.as_deref() == Some(key)
+        })
     };
-    run_until(&mut d, |_| {}, |d| open(d).is_some());
-    let question = open(&d).unwrap();
-    script.insert("conversation".into(), conversation(&question));
+    run_until(
+        &mut d,
+        |_| {},
+        |d| keys.iter().all(|key| open(d, key).is_some()),
+    );
+    let questions: Vec<DecisionRecord> = keys.iter().map(|key| open(&d, key).unwrap()).collect();
+    script.insert("conversation".into(), conversation(&questions));
     env.script_agents(&Value::Object(script));
-    (d, stub, slack, question)
+    (d, stub, slack, questions)
 }
 
 fn decision(d: &Daemon, id: &str) -> DecisionRecord {
@@ -2383,4 +2407,448 @@ fn correct_judgment(advance_to_quality: bool) {
             1
         );
     }
+}
+
+// =============================================================================================
+// GH-163: images in the owner's Slack messages reach the agents
+// =============================================================================================
+//
+// Test skeleton (GH-163). Governing design: `docs/design/slack-reply-images-design.md`
+// (Acceptance Criteria "Images reach the agents", "Failures are ordinary Slack failures"; Test
+// Boundaries, Mock Boundary Decisions and Integration Verification Points; Verification Strategy,
+// Output Comparison). PRDs: `docs/prd/owner-decisions-in-slack-prd.md` AC-110;
+// `docs/prd/install-and-set-up-prd.md` AC-012. Owner's words: GH-163-prd-140 (a failed download is
+// an ordinary Slack error), GH-163-spec-144 (skip cases the agents cannot read),
+// GH-163-design-146 (download when the message is taken in).
+//
+// Harness contract for every GH-163 test (design, Mock Boundary Decisions):
+// - Real: the `Slack` adapter over `SlackStub` (its `message_event` listing rule and its `image`
+//   download with the 20 MiB `limit` and the signature check), `Daemon::tick` (`support::daemon`)
+//   with `on_reply` / `on_said` and `owner_text`, `write_source` into the test's temporary state
+//   directory, answer files, conversation records and item bodies read from that directory.
+// - Substitutes only outside the claimed boundary: Slack's file host = `SlackStub` serving
+//   `https://files.slack.com/...` URLs (PNG bytes under `content-type: application/force-download`,
+//   a `200 text/html` sign-in page, `403`, a body longer than the request's `limit`, which the stub
+//   fails as `Ureq` does) and recording every file request; GitHub = `FakeGitHub`, tracker =
+//   `RecordingTracker`, agents = the fake agent scripts, as the tests above use them.
+// - Events carry Slack file objects (`id`, `mimetype`, `mode: "hosted"`, `size`, `url_private`,
+//   `url_private_download`) built by `slack_stub::png_file`.
+// - A "reference" is the line `![image](<absolute path>)`. Expected bytes are the fixture bytes
+//   the stub served; each referenced path is checked to hold them and to be the only files under
+//   `<state>/sources/slack/`.
+//
+// Existing proof kept, not repeated: every existing test in this file and in
+// `owner_direct_message_int.rs` passes with `files: vec![]` and asserts today's answer text, item
+// body, events and order (design Output Comparison), proving messages without files are unchanged.
+//
+// Proof owned elsewhere:
+// - The listing rule (types, `size` over 20 MiB, `mode: external`, a host other than
+//   `files.slack.com`), `url_private` over `url_private_download`, files on catch-up history and
+//   `message.im` events, the download request (bearer, `limit`), signature → type, and the
+//   manifests and direct-message setup check: `crates/integrations/tests/slack_contract.rs`,
+//   GH-163 section. The direct message differs from a channel only in event parsing there; the
+//   daemon path below is the same, so it is not repeated per place.
+// - The read limit inside the real transport (exactly n bytes kept, n + 1 fails with and without
+//   `content-length`, no limit reads at most the 10 MiB default): unit test beside `Ureq::send` in
+//   `crates/integrations/src/http.rs` against a `127.0.0.1` listener.
+// - An agent viewing the stored image (L1): `crates/cli/tests/slack_images_service_e2e.rs`.
+//
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe first image";
+const SECOND_PNG: &[u8] = b"\x89PNG\r\n\x1a\nthe second image";
+
+/// Every file stored under `sources/slack/`, sorted.
+fn slack_images(env: &Env) -> Vec<std::path::PathBuf> {
+    let mut found: Vec<_> = std::fs::read_dir(env.state().join("sources/slack"))
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().path())
+        .collect();
+    found.sort();
+    found
+}
+
+/// The paths `text` references as images, in order.
+fn referenced(text: &str) -> Vec<std::path::PathBuf> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("![image](<")?.strip_suffix(">)"))
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+fn reference(path: &std::path::Path) -> String {
+    format!("![image](<{}>)", path.display())
+}
+
+/// The Answer section of decision `id`'s answer file, when it was written.
+fn answer_section(env: &Env, id: &str) -> Option<String> {
+    let text =
+        std::fs::read_to_string(env.state().join(format!("sources/answers/{id}.md"))).ok()?;
+    let (_, answer) = text.split_once("Answer:\n\n")?;
+    Some(answer.trim_end_matches('\n').to_owned())
+}
+
+/// The owner's threaded reply `text` with `files`, under the posted message `under`.
+fn reply_with(under: &Value, text: &str, ts: &str, files: &[Value]) -> Value {
+    with_files(message(OWNER, text, ts, under["ts"].as_str()), files)
+}
+
+fn channel_errors(env: &Env) -> Vec<Value> {
+    env.events()
+        .into_iter()
+        .filter(|e| e["event"] == "channel-error")
+        .collect()
+}
+
+fn conversation_record(env: &Env, thread: &str) -> Option<Value> {
+    let text = std::fs::read_to_string(env.isolated().join(format!("conversations/{thread}.json")))
+        .ok()?;
+    Some(serde_json::from_str(&text).unwrap())
+}
+
+/// The lead's conversation items, archived or still on the board, oldest first.
+fn conversation_items(env: &Env) -> Vec<String> {
+    let mut paths: Vec<_> = ["board/archive", "board/active"]
+        .iter()
+        .flat_map(|dir| {
+            std::fs::read_dir(env.state().join(dir))
+                .into_iter()
+                .flatten()
+        })
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_string_lossy().contains("-conversation-"))
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect()
+}
+
+#[test]
+fn an_owners_reply_with_text_and_a_png_answers_with_the_text_and_a_reference_to_the_stored_image() {
+    let env = Env::new();
+    let (mut d, stub, slack, question) = question_asked(&env, |_| json!([]));
+    stub.serve_file(&file_url("F0IMAGE001"), "application/force-download", PNG);
+    stub.serve_file(&file_url("F0IMAGE002"), "image/png", SECOND_PNG);
+
+    deliver(
+        &slack,
+        &[reply_with(
+            &stub.message_of(&question.id),
+            "Use this layout.",
+            "1800000400.000001",
+            &[png_file("F0IMAGE001", 1024), png_file("F0IMAGE002", 2048)],
+        )],
+    );
+    d.tick().unwrap();
+
+    let answer = answer_section(&env, &question.id).expect("the question is answered");
+    let paths = referenced(&answer);
+    assert_eq!(paths.len(), 2, "{answer}");
+    assert_eq!(
+        answer,
+        format!(
+            "Use this layout.\n\n{}\n{}",
+            reference(&paths[0]),
+            reference(&paths[1])
+        )
+    );
+    assert_eq!(
+        paths,
+        [
+            // The first 16 hex characters of each file id's SHA-256.
+            env.state().join("sources/slack/e7323385e31dbf34.png"),
+            env.state().join("sources/slack/e28283dae6ab8c97.png")
+        ],
+        "each image is stored under the name of its own Slack file id"
+    );
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), PNG);
+    assert_eq!(std::fs::read(&paths[1]).unwrap(), SECOND_PNG);
+    let mut sorted = paths.clone();
+    sorted.sort();
+    assert_eq!(slack_images(&env), sorted);
+    assert_eq!(decision(&d, &question.id).status, DecisionStatus::Answered);
+    assert_eq!(
+        stub.file_requests(),
+        [file_url("F0IMAGE001"), file_url("F0IMAGE002")],
+        "each image is downloaded once, from its url_private"
+    );
+}
+
+#[test]
+fn an_owners_reply_with_only_an_image_answers_the_question_with_the_reference() {
+    let env = Env::new();
+    let (mut d, stub, slack, question) = question_asked(&env, |_| json!([]));
+    stub.serve_file(&file_url("F0IMAGE001"), "image/png", PNG);
+
+    deliver(
+        &slack,
+        &[reply_with(
+            &stub.message_of(&question.id),
+            "",
+            "1800000410.000001",
+            &[png_file("F0IMAGE001", 1024)],
+        )],
+    );
+    d.tick().unwrap();
+
+    let answered = decision(&d, &question.id);
+    assert_eq!(answered.status, DecisionStatus::Answered);
+    let answer = answer_section(&env, &question.id).unwrap();
+    let paths = referenced(&answer);
+    assert_eq!(paths.len(), 1, "{answer}");
+    assert_eq!(answer, reference(&paths[0]));
+    assert_eq!(answered.answer.unwrap().text, Some(answer));
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), PNG);
+}
+
+#[test]
+fn an_owners_image_in_a_conversation_reaches_the_leads_item_and_the_owner_words_given_to_an_issue()
+{
+    let env = Env::new();
+    let (mut d, stub, slack, notice) = preparation_told(&env, Map::new());
+    let thread = notice["ts"].as_str().unwrap().to_owned();
+    let (first, _) = work_turn(&d, "requirements").unwrap();
+    let mut more = Map::new();
+    more.insert(
+        "conversation".into(),
+        json!([{"output": {"action": "correct", "issue": "ACME-130", "assignment": first}}]),
+    );
+    env.script_agents(&Value::Object(preparation_script(more)));
+    stub.serve_file(&file_url("F0IMAGE001"), "image/png", PNG);
+    let said = "Make it look like this";
+    let ts = "1800000420.000001";
+
+    deliver(
+        &slack,
+        &[reply_with(
+            &notice,
+            said,
+            ts,
+            &[png_file("F0IMAGE001", 1024)],
+        )],
+    );
+    run_until(
+        &mut d,
+        |_| {},
+        |_| owner_source(&env, "ACME-130", &thread, ts).exists(),
+    );
+
+    let stored = slack_images(&env);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(std::fs::read(&stored[0]).unwrap(), PNG);
+    let message = format!("{said}\n\n{}", reference(&stored[0]));
+    let items = conversation_items(&env);
+    assert_eq!(items.len(), 1);
+    let (_, handled) = items[0].split_once("## Message").unwrap();
+    assert!(handled.contains(&message), "{}", items[0]);
+    let words = std::fs::read_to_string(owner_source(&env, "ACME-130", &thread, ts)).unwrap();
+    assert!(
+        words.starts_with(&format!("# The owner's words in Slack\n\n{message}\n")),
+        "{words}"
+    );
+}
+
+#[test]
+fn an_owners_image_the_lead_routes_as_an_answer_reaches_the_answer_source() {
+    let env = Env::new();
+    let (mut d, stub, slack, question) = question_asked(
+        &env,
+        |q| json!([{"output": {"action": "answer", "decision": q.id}}]),
+    );
+    stub.serve_file(&file_url("F0IMAGE001"), "image/png", PNG);
+    let said = "On ACME-132's question: only what this shows.";
+
+    deliver(
+        &slack,
+        &mention(OWNER, said, "1800000430.000001", None)
+            .into_iter()
+            .map(|e| with_files(e, &[png_file("F0IMAGE001", 1024)]))
+            .collect::<Vec<_>>(),
+    );
+    run_until(
+        &mut d,
+        |_| {},
+        |d| decision(d, &question.id).status == DecisionStatus::Answered,
+    );
+
+    let stored = slack_images(&env);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(std::fs::read(&stored[0]).unwrap(), PNG);
+    assert_eq!(
+        answer_section(&env, &question.id).unwrap(),
+        format!("{said}\n\n{}", reference(&stored[0]))
+    );
+    assert_eq!(stub.file_requests(), [file_url("F0IMAGE001")]);
+}
+
+#[test]
+fn an_image_whose_body_exceeds_the_limit_is_logged_and_the_text_and_a_later_reply_go_on_in_the_same_pass()
+ {
+    let env = Env::new();
+    let (mut d, stub, slack, questions) =
+        questions_asked(&env, &["ACME-132", "ACME-133"], |_| json!([]));
+    let (a, b) = (&questions[0], &questions[1]);
+    let over_limit = [PNG, &vec![0; 20 * 1024 * 1024]].concat();
+    stub.serve_file(&file_url("F0IMAGE001"), "image/png", &over_limit);
+
+    deliver(
+        &slack,
+        &[
+            reply_with(
+                &stub.message_of(&a.id),
+                "Text part",
+                "1800000440.000001",
+                &[png_file("F0IMAGE001", 1024)],
+            ),
+            reply_with(
+                &stub.message_of(&b.id),
+                "Second answer",
+                "1800000441.000001",
+                &[],
+            ),
+        ],
+    );
+    d.tick().unwrap();
+
+    let errors = channel_errors(&env);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["file"], "F0IMAGE001");
+    let error = errors[0]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.starts_with("Slack file download:") && error.contains("exceeds the limit"),
+        "the owner is told why the image was not taken in: {error:?}"
+    );
+    assert_eq!(answer_section(&env, &a.id).as_deref(), Some("Text part"));
+    assert_eq!(slack_images(&env), [] as [std::path::PathBuf; 0]);
+    assert_eq!(
+        answer_section(&env, &b.id).as_deref(),
+        Some("Second answer")
+    );
+    assert_eq!(decision(&d, &b.id).status, DecisionStatus::Answered);
+}
+
+#[test]
+fn an_image_only_message_whose_image_is_not_an_image_is_not_taken_in() {
+    let env = Env::new();
+    let (mut d, stub, slack, question) =
+        question_asked(&env, |_| json!([{"output": {"reply": "Here."}}]));
+    let sign_in = b"<!DOCTYPE html><html><body>Sign in to Slack</body></html>";
+    stub.serve_file(&file_url("F0IMAGE001"), "text/html", sign_in);
+    stub.serve_file(&file_url("F0IMAGE002"), "text/html", sign_in);
+    let mention_ts = "1800000451.000001";
+
+    deliver(
+        &slack,
+        &[reply_with(
+            &stub.message_of(&question.id),
+            "",
+            "1800000450.000001",
+            &[png_file("F0IMAGE001", 1024)],
+        )],
+    );
+    deliver(
+        &slack,
+        &mention(OWNER, "", mention_ts, None)
+            .into_iter()
+            .map(|e| with_files(e, &[png_file("F0IMAGE002", 1024)]))
+            .collect::<Vec<_>>(),
+    );
+    ticks(&mut d, 3);
+
+    let errors: Vec<(Value, Value)> = channel_errors(&env)
+        .into_iter()
+        .map(|e| (e["file"].clone(), e["error"].clone()))
+        .collect();
+    let not_an_image = json!("Slack file download: not a viewable image");
+    assert_eq!(
+        errors,
+        [
+            (json!("F0IMAGE001"), not_an_image.clone()),
+            (json!("F0IMAGE002"), not_an_image)
+        ]
+    );
+    assert_eq!(answer_section(&env, &question.id), None);
+    assert_eq!(decision(&d, &question.id).status, DecisionStatus::Pending);
+    assert_eq!(conversation_record(&env, mention_ts), None);
+    assert_eq!(conversation_turns(&env), 0);
+    assert_eq!(slack_images(&env), [] as [std::path::PathBuf; 0]);
+}
+
+#[test]
+fn no_file_is_requested_for_a_strangers_image_or_an_owners_image_the_daemon_does_not_take_in() {
+    use ovenspring_integrations::channel::{Channel, Notice, NoticeKind};
+
+    let env = Env::new();
+    let (mut d, stub, slack, question) = question_asked(&env, |_| json!([]));
+    stub.serve_file(&file_url("F0IMAGE001"), "image/png", PNG);
+    stub.serve_file(&file_url("F0IMAGE002"), "image/png", PNG);
+    let error = slack
+        .post_notice(&Notice {
+            kind: NoticeKind::ErrorStarted,
+            issue: None,
+            text: "**Error: GitHub isn't answering.**".into(),
+            preview: false,
+            marker: None,
+            thread: None,
+            origin: None,
+        })
+        .unwrap();
+
+    deliver(
+        &slack,
+        &[
+            with_files(
+                message(
+                    STRANGER,
+                    "Like this",
+                    "1800000460.000001",
+                    stub.message_of(&question.id)["ts"].as_str(),
+                ),
+                &[png_file("F0IMAGE001", 1024)],
+            ),
+            with_files(
+                message(OWNER, "Is it fixed?", "1800000461.000001", Some(&error.ts)),
+                &[png_file("F0IMAGE002", 1024)],
+            ),
+        ],
+    );
+    ticks(&mut d, 3);
+
+    assert_eq!(stub.file_requests(), [] as [String; 0]);
+    assert_eq!(decision(&d, &question.id).status, DecisionStatus::Pending);
+    assert_eq!(conversation_turns(&env), 0);
+    assert_eq!(slack_images(&env), [] as [std::path::PathBuf; 0]);
+}
+
+#[test]
+fn a_bare_mention_with_no_files_opens_a_conversation_as_before() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&json!({"conversation": [{"output": {"reply": "Here."}}]}));
+    let stub = SlackStub::default();
+    let slack = stub.channel();
+    let mut d = daemon(
+        &env,
+        slack_services(
+            Arc::new(always_passing(&env, requiring_test())),
+            slack.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    let thread = "1800000470.000001";
+
+    deliver(&slack, &mention(OWNER, "", thread, None));
+    run_until(&mut d, |_| {}, |_| thread_posts(&stub, thread).len() == 1);
+
+    let record = conversation_record(&env, thread).expect("a conversation is opened");
+    let turns = record["turns"].as_array().unwrap();
+    assert_eq!(
+        (&turns[0]["who"], &turns[0]["text"]),
+        (&json!(OWNER), &json!(""))
+    );
+    assert_eq!(thread_posts(&stub, thread), ["Here."]);
+    assert_eq!(stub.file_requests(), [] as [String; 0]);
 }

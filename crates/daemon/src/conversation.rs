@@ -14,7 +14,9 @@ use ovenspring_core::config::Role;
 use ovenspring_core::item::{Front, Item, Status};
 use ovenspring_core::output::{ConversationOutput, StepOutput};
 use ovenspring_core::step::Step;
-use ovenspring_integrations::channel::{MessageRef, NoticeKind, Place, Subject, ThreadRoot};
+use ovenspring_integrations::channel::{
+    ChannelFile, MessageRef, NoticeKind, Place, Subject, ThreadRoot,
+};
 use ovenspring_store::item_name;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -135,6 +137,8 @@ pub(crate) struct Said<'a> {
     pub mentioned: bool,
     /// What the thread is about, when it is under a factory message the owner may discuss.
     pub opening: Option<&'a Opening>,
+    /// The images the channel listed on the message, requested only once it is taken in.
+    pub files: &'a [ChannelFile],
 }
 
 /// The notices whose threads are the owner's to discuss; the others report on the factory itself.
@@ -195,9 +199,12 @@ impl Daemon {
         if c.turns.iter().any(|t| t.ts.as_deref() == Some(said.ts)) {
             return Ok(());
         }
+        let Some(text) = self.owner_text(said)? else {
+            return Ok(());
+        };
         c.turns.push(Turn {
             who: said.user.into(),
-            text: said.text.into(),
+            text,
             at: jiff::Timestamp::now().to_string(),
             ts: Some(said.ts.into()),
             undelivered: false,
@@ -238,7 +245,7 @@ impl Daemon {
         )?;
         let targets = self.write_source(
             &format!("conversations/{name}-targets.json"),
-            &serde_json::to_string_pretty(&exposed.shown()).unwrap_or_default(),
+            serde_json::to_string_pretty(&exposed.shown()).unwrap_or_default(),
         )?;
         let mut thread = Vec::new();
         if let Some(root) = &c.root {

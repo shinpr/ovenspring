@@ -305,7 +305,7 @@ impl Daemon {
             let printed = fs::read_to_string(&log).unwrap_or_default();
             let source = self.write_source(
                 &format!("recoveries/{}.log", r.decision),
-                &format!("# What the recovery procedure printed\n\n```\n{printed}\n```\n"),
+                format!("# What the recovery procedure printed\n\n```\n{printed}\n```\n"),
             )?;
             match &r.key {
                 Some(key) => {

@@ -407,10 +407,10 @@ impl Daemon {
                 };
                 match verdict {
                     Some(Verdict::Admitted) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), &issue.render())?;
+                        self.write_source(&format!("issues/{}.md", issue.key), issue.render())?;
                     }
                     Some(Verdict::Failed(failure)) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), &issue.render())?;
+                        self.write_source(&format!("issues/{}.md", issue.key), issue.render())?;
                         if self.unlogged(&issue.key) {
                             self.failed(ErrorKey::Filter, failure.of_issue(&issue.key))?;
                             self.mark_logged(&issue.key);
@@ -428,7 +428,7 @@ impl Daemon {
                         }
                     }
                     None if self.provisional.contains(&issue.key) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), &issue.render())?;
+                        self.write_source(&format!("issues/{}.md", issue.key), issue.render())?;
                     }
                     None => {}
                 }
