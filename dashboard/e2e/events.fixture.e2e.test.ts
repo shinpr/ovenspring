@@ -554,8 +554,10 @@ test.describe('Events match the binding prototype in every golden state', () => 
     await prototype(reference, 'open')
     await product(page, 'open')
 
-    const ours = await lineBoxes(page.locator('li[id^="event-"]'))
-    expectSameColumns(ours, await lineBoxes(reference.locator('li.ev')), '600px')
+    const expected = await lineBoxes(reference.locator('li.ev'))
+    await expect(lines(page)).toHaveCount(expected.length)
+    const ours = await lineBoxes(lines(page))
+    expectSameColumns(ours, expected, '600px')
     ours.forEach(([, subject, sentence], i) => {
       expect(
         (subject?.y ?? 0) + (subject?.height ?? 0),
