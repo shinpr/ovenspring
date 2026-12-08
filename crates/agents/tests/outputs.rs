@@ -500,8 +500,13 @@ fn every_step_file_has_samples_and_names_skills_that_exist() {
 
     for step in &files {
         let text = std::fs::read_to_string(factory().join(format!("steps/{step}.md"))).unwrap();
+        let required = text
+            .split_once("## Required skills\n")
+            .expect("required skills section")
+            .1;
+        let required = required.split("\n## ").next().unwrap();
         assert!(
-            text.contains("## Required skills\n\nLoad and read "),
+            !skill_mentions(required).is_empty(),
             "steps/{step}.md has no required skills"
         );
         for (skill, reference) in skill_mentions(&text) {

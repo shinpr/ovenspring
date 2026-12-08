@@ -47,14 +47,14 @@ Judge the material surfaces in `implementationFiles` against these criteria:
 
 Consider a failure that could pass a shallow happy-path check when it can change the judgment. Inspect an adjacent case when repository evidence shows that it shares the changed cause, contract, or state boundary and leaving it unchanged would keep the same in-scope failure active. Require additional internal-detail or edge-case tests only when a requirement, preserved behavior, observed defect class, applicable quality dimension, or evidence-backed material risk makes them part of the current proof.
 
-Verify candidate problems against supporting and contradicting evidence, consolidate candidates only when one correction resolves the same cause, and choose the verdict after the review is complete.
+Explain in the finding what promised result would remain unmet if the behavior stayed as it is, or why the benefit to users or maintainers substantially outweighs the ongoing cost of the additional guarantee. Reproducing an edge case or citing an acceptance criterion alone does not establish either. Verify candidate problems against supporting and contradicting evidence, consolidate candidates only when one correction resolves the same cause, and choose the verdict after the review is complete.
 
 ## Correction Re-review
 
 When `prior_feedback` is present, reconcile exactly those received items against the current implementation and governing evidence:
 
-1. Mark an applied finding `resolved` when the evidence shows that the correction delivers the behavior required by the original finding. Otherwise mark it `maintained` and identify the specific gap in the correction or its evidence.
-2. Mark a declined item `withdrawn` when current evidence no longer supports it; otherwise mark it `maintained` with current evidence.
+1. For a factory finding, compare keeping the original demand with dropping it and removing the mechanism introduced solely to satisfy it. Use the code to establish what each choice means for users or maintainers. Mark a satisfied demand `resolved`. To mark an open demand `maintained`, explain in `evidence` why the benefit users or maintainers gain only by keeping it substantially outweighs the additional medium- and long-term cost of operating, maintaining and testing it. Never count benefits both choices deliver or the effort to implement the patch. Withdraw the demand if that return is marginal or unsupported, even after a previous apply. A failure in the attempted correction alone cannot justify maintaining it.
+2. When checking an applied request from a human pull request reviewer, judge the correction against that request: resolve it when satisfied or maintain it with the specific remaining gap.
 3. Emit exactly one `prior_feedback_reconciliation` entry for every received ID.
 4. Derive the verdict only from these reconciliation entries and write the correction re-review output.
 

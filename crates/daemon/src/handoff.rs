@@ -377,8 +377,19 @@ fn corrected_checks(record: &IssueRecord) -> Vec<String> {
 fn maintained_findings(record: &IssueRecord, key: &str) -> Option<Vec<Value>> {
     let output = record.raw_output(key)?;
     is_recheck(&output).then(|| {
+        let code_review = matches!(
+            Review::try_from(key.to_owned()),
+            Ok(Review::CodeReview { .. })
+        );
         maintained(&output)
-            .map(|m| json!({"id": m.get("id"), "remaining": m.get("evidence")}))
+            .map(|m| {
+                let id = m["id"].as_str().unwrap_or_default();
+                if code_review && let Value::Object(mut fields) = finding(record, key, id) {
+                    fields.insert("remaining".into(), m["evidence"].clone());
+                    return Value::Object(fields);
+                }
+                json!({"id": id, "remaining": m.get("evidence")})
+            })
             .collect()
     })
 }
@@ -974,7 +985,7 @@ mod tests {
     #[test]
     fn a_round_hands_each_reviews_findings_and_each_maintained_applied_finding() {
         let dir = tempfile::tempdir().unwrap();
-        let output = dir.path().join("security-review.json");
+        let output = dir.path().join("code-review-3.json");
         std::fs::write(
             &output,
             json!({"status": "pass", "findings": [], "prior_feedback_reconciliation": [
@@ -992,7 +1003,7 @@ mod tests {
             Review::CodeReview { unit: 2 },
         ]
         .into();
-        record.flow.round.maintained = [Review::SecurityReview].into();
+        record.flow.round.maintained = [Review::CodeReview { unit: 3 }].into();
         record.findings.insert(
             "code-review/1".into(),
             vec![json!({"id": "F001"}), json!({"id": "F002"})],
@@ -1000,11 +1011,20 @@ mod tests {
         record
             .findings
             .insert("code-review/2".into(), vec![json!({"id": "F001"})]);
+        record.findings.insert(
+            "code-review/3".into(),
+            vec![json!({"id": "F009", "basis": "AC-1"})],
+        );
         record
             .outputs
-            .insert("security-review".into(), output.display().to_string());
+            .insert("code-review/3".into(), output.display().to_string());
 
-        let handed: Vec<(String, String)> = handed(&record)
+        let findings = handed(&record);
+        assert_eq!(
+            findings.last().unwrap().1,
+            json!({"id": "F009", "basis": "AC-1", "remaining": "still open", "review": "code-review/3"})
+        );
+        let handed: Vec<(String, String)> = findings
             .into_iter()
             .map(|(key, f)| (key, f["id"].as_str().unwrap().to_owned()))
             .collect();
@@ -1014,7 +1034,7 @@ mod tests {
                 ("code-review/1", "F001"),
                 ("code-review/1", "F002"),
                 ("code-review/2", "F001"),
-                ("security-review", "F009"),
+                ("code-review/3", "F009"),
             ]
             .map(|(k, id)| (k.to_owned(), id.to_owned()))
         );

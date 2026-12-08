@@ -37,7 +37,7 @@ jobs:
           cargo clippy --workspace --all-targets --all-features -- -D warnings
           cargo test --workspace
           cargo build --release
-          cargo deny check
+          python3 .github/scripts/check-dependencies.py
           cargo machete
 
   dashboard:
