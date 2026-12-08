@@ -715,12 +715,14 @@ fn linear_lists_uploads_in_image_syntax_and_fetches_them_with_the_api_authorizat
     let second = "https://uploads.linear.app/4f1c/5e6f/7a8b.png";
     let third = "https://uploads.linear.app/4f1c/9c0d/1e2f.png";
     let notes = "https://uploads.linear.app/4f1c/3a4b/5c6d.png";
+    let unclosed = "https://uploads.linear.app/4f1c/7e8f/9a0b.png";
+    let unbracketed = "https://uploads.linear.app/4f1c/1c2d/3e4f.png";
     let mut issue = linear_issue("ACME-7", &json!([]));
     issue["description"] = json!(format!(
         "Broken:\n\n![a]({first})\n\nExpected ![b](<{second}>)\nLogo ![logo](https://example.com/logo.png), see [notes]({notes})"
     ));
     issue["comments"] = json!({"nodes": [
-        {"body": format!("Again ![a]({first}) and ![c]({third})"), "user": {"name": "Dana"}}
+        {"body": format!("Again ![a]({first}) and ![c]({third})\nUnfinished ![d]({unclosed} and ![e](<{unbracketed})"), "user": {"name": "Dana"}}
     ]});
     let t = Recorded::new()
         .on(
@@ -756,7 +758,7 @@ fn linear_lists_uploads_in_image_syntax_and_fetches_them_with_the_api_authorizat
             link: link.into(),
             signed: None
         }),
-        "once per link in image syntax, description first; a plain link or another host is not listed"
+        "once per link in complete image syntax, description first; a plain link, an unclosed form or another host is not listed"
     );
     assert_eq!(fetched.body, PNG_BYTES);
     assert_eq!(fetched.header("content-type"), Some("image/png"));

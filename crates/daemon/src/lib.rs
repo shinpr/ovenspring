@@ -239,7 +239,7 @@ pub struct Daemon {
     /// The one filter command currently running, if any.
     pub(crate) filter_run: Option<intake::FilterRun>,
     /// The image worker currently running, if any: one at a time, off the loop.
-    pub(crate) image_run: Option<std::thread::JoinHandle<Vec<images::Fetched>>>,
+    pub(crate) image_run: Option<std::thread::JoinHandle<images::Fetched>>,
     /// The image links requested since the tracker was last read, as `(key, link)`: each is
     /// requested again only after the next successful read.
     pub(crate) image_attempted: HashSet<(String, String)>,

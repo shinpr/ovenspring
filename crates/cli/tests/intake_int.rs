@@ -1973,11 +1973,8 @@ fn a_pending_image_request_holds_neither_the_pass_nor_another_issues_publication
     *tracker.issues.lock().unwrap() = vec![first.clone()];
     served_png(&tracker, IMAGE_A);
     tracker.hold_image(IMAGE_A);
-    let mut services = services(
-        tracker.clone(),
-        Arc::new(RecordingChannel::default()),
-        Vec::new(),
-    );
+    let channel = Arc::new(RecordingChannel::default());
+    let mut services = services(tracker.clone(), channel.clone(), Vec::new());
     // The sprint plan launches in the base checkout, which is fetched with the GitHub connection.
     services.github = Some(Arc::new(always_passing(&env, BranchRules::default())));
     let mut daemon = daemon(&env, services);
@@ -2011,6 +2008,35 @@ fn a_pending_image_request_holds_neither_the_pass_nor_another_issues_publication
         index_line(&index_of(&env, &first), IMAGE_A).as_deref(),
         Some("not downloaded")
     );
+    // The owner's message is taken in while the request is still held.
+    channel.push_event(ChannelEvent::Command {
+        name: "pause".into(),
+        args: String::new(),
+        user: "U0123456789".into(),
+        at: Some(ovenspring_integrations::channel::MessageRef {
+            channel: "C0123456789".into(),
+            ts: "1.0".into(),
+            permalink: None,
+            place: ovenspring_integrations::channel::Place::Channel("C0123456789".into()),
+        }),
+    });
+    let started = std::time::Instant::now();
+    daemon.tick().unwrap();
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "the pass took {took:?}"
+    );
+    assert!(
+        daemon.halt_file().exists(),
+        "the owner's !pause is taken in"
+    );
+    assert_eq!(
+        image_calls_for(&tracker, IMAGE_A),
+        1,
+        "still the one held request"
+    );
+    std::fs::remove_file(daemon.halt_file()).unwrap();
     tracker.release_image(IMAGE_A);
     run_until_stored(&mut daemon, &env, &first, IMAGE_A);
     daemon.stop_launches();
@@ -2096,10 +2122,11 @@ fn a_selected_issue_held_after_its_image_failed_still_gets_the_image_and_keeps_i
 
 #[test]
 fn an_image_result_whose_link_left_the_current_snapshot_writes_nothing() {
-    // Case 1: the text changes so only B remains.
+    // Case 1: the text changes so only B remains; C, listed behind the held request for A, is
+    // removed before that request ends, so it is never requested.
     let env = Env::new();
-    let both = with_images(issue("ACME-1"), &[IMAGE_A, IMAGE_B]);
-    let (mut daemon, tracker, _) = image_daemon(&env, vec![both]);
+    let all = with_images(issue("ACME-1"), &[IMAGE_A, IMAGE_C, IMAGE_B]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![all]);
     served_png(&tracker, IMAGE_A);
     served_png(&tracker, IMAGE_B);
     tracker.hold_image(IMAGE_A);
@@ -2116,6 +2143,7 @@ fn an_image_result_whose_link_left_the_current_snapshot_writes_nothing() {
     run_until_stored(&mut daemon, &env, &only_b, IMAGE_B);
     assert!(!stored(&env, "ACME-1", IMAGE_A, "png").exists());
     assert_eq!(index_line(&index_of(&env, &only_b), IMAGE_A), None);
+    assert_eq!(image_calls_for(&tracker, IMAGE_C), 0);
 
     // Case 2: the filter drops the issue while A is held. ACME-2's image B is requested only
     // once the run holding A has been taken in, so B stored shows that result was handled.

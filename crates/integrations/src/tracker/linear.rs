@@ -415,16 +415,20 @@ impl<T: Transport> Tracker for Linear<T> {
     }
 }
 
-/// The links to Linear's file storage in markdown image syntax, `![alt](url)` or
-/// `![alt](<url>)`, in order. One inside a code span is listed too: it is still the issue's own
-/// upload, and listing it changes no text.
+/// The links to Linear's file storage in complete markdown image syntax, `![alt](url)` or
+/// `![alt](<url>)`, in order; an unclosed form displays no image, so it lists none. One inside a
+/// code span is listed too: it is still the issue's own upload, and listing it changes no text.
 fn uploads(text: &str) -> impl Iterator<Item = &str> {
     text.match_indices("![").filter_map(move |(at, _)| {
         let rest = text.get(at + 2..)?;
         let (_alt, target) = rest.split_once(']')?;
         let target = target.strip_prefix('(')?;
-        let target = target.strip_prefix('<').unwrap_or(target);
+        let (target, close) = match target.strip_prefix('<') {
+            Some(target) => (target, ">)"),
+            None => (target, ")"),
+        };
         let link = link_at(target);
-        (link.starts_with(UPLOADS) && TrackerImage::hosted(link)).then_some(link)
+        let closed = target.get(link.len()..)?.starts_with(close);
+        (closed && link.starts_with(UPLOADS) && TrackerImage::hosted(link)).then_some(link)
     })
 }

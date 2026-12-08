@@ -1976,6 +1976,66 @@ fn a_merged_issue_leaves_neither_its_snapshot_nor_its_images_after_the_release()
 }
 
 #[test]
+fn a_held_run_keeps_its_image_folder_when_its_issue_leaves_the_tracker_list() {
+    let env = Env::new();
+    let mut script = straight("ACME-123");
+    // A change to the agent instructions always waits for the owner, who holds it.
+    let mut run = implement_run("AGENTS.md");
+    run["files"] = json!([{"path": PAGE, "content": "<!doctype html>\n<p>Export</p>\n"}]);
+    script.insert("implement@ACME-123".into(), json!([run]));
+    let mut f = factory(&env, "", script);
+    *f.tracker.issues.lock().unwrap() = vec![tracked(&[IMAGE])];
+    serve(&f.tracker, b"\x89PNG\r\n\x1a\nthe export page");
+    run_until(
+        &mut f.d,
+        |_| {},
+        |_| stored_image(&env, "ACME-123").is_some(),
+    );
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+    f.gh.review(pr_of(&f.d, "ACME-123"), "acme-lead", ReviewState::Approved);
+    run_until(
+        &mut f.d,
+        |_| {},
+        |d| {
+            d.decisions()
+                .unwrap()
+                .iter()
+                .any(|x| x.kind == DecisionKind::Merge && x.status == DecisionStatus::Pending)
+        },
+    );
+    let request =
+        f.d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == DecisionKind::Merge && x.status == DecisionStatus::Pending)
+            .unwrap();
+    f.channel.push_event(ChannelEvent::Action {
+        decision: request.id,
+        button: Button::Hold,
+        user: OWNER.into(),
+    });
+    until_stage(&mut f.d, "ACME-123", &Stage::Held);
+    let folder = contents(&image_folder(&env, "ACME-123"));
+    f.tracker.issues.lock().unwrap().clear();
+
+    for _ in 0..3 {
+        f.d.tick().unwrap();
+    }
+
+    assert_eq!(
+        f.d.issue("ACME-123").unwrap().unwrap().flow.stage,
+        Stage::Held
+    );
+    assert_eq!(
+        contents(&image_folder(&env, "ACME-123")),
+        folder,
+        "the run's release, not intake, moves the folder"
+    );
+}
+
+#[test]
 fn a_failed_ending_save_keeps_the_image_folder_in_place() {
     let env = Env::new();
     let mut f = image_stored_and_waiting(&env, b"\x89PNG\r\n\x1a\nthe export page");
@@ -2088,7 +2148,13 @@ fn an_issue_admitted_again_without_its_image_after_a_failed_release_leaves_no_im
     let (mut f, unmovable) =
         merged_with_a_failed_image_release(&env, b"\x89PNG\r\n\x1a\nthe export page");
     let image_free = tracked(&[]);
-    *f.tracker.issues.lock().unwrap() = vec![image_free.clone()];
+    // A newly listed issue behind it shows the failed move holds up no other publication.
+    let other = TrackerIssue {
+        key: "ACME-200".into(),
+        url: "https://github.com/acme/shop/issues/200".into(),
+        ..tracked(&[])
+    };
+    *f.tracker.issues.lock().unwrap() = vec![image_free.clone(), other.clone()];
 
     f.d.tick().unwrap();
 
@@ -2099,6 +2165,21 @@ fn an_issue_admitted_again_without_its_image_after_a_failed_release_leaves_no_im
     assert!(
         image_folder(&env, "ACME-123").exists(),
         "the move still fails"
+    );
+    assert_eq!(
+        std::fs::read_to_string(snapshot(&env, "ACME-200")).unwrap(),
+        other.render()
+    );
+    let open: Vec<&str> = f.d.open_issues().iter().map(|i| i.key.as_str()).collect();
+    assert_eq!(
+        open,
+        ["ACME-123", "ACME-200"],
+        "both published snapshots are open"
+    );
+    assert!(
+        env.events().iter().any(|e| e["event"] == "tracker-issues"
+            && e["open"] == json!(["ACME-123", "ACME-200"])),
+        "the open list is recorded"
     );
 
     drop(unmovable);

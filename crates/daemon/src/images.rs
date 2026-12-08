@@ -18,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 
 /// The longer side of a PNG drawn from an SVG, at most: a hostile SVG's declared size cannot set
 /// the daemon's memory use, and the bound is above the size the agent CLIs scale images down to.
-const PNG_SIDE_MAX: u32 = 2048;
+const PNG_SIDE_MAX: f32 = 2048.0;
 
 const NOT_DOWNLOADED: &str = "not downloaded";
 
@@ -232,16 +232,14 @@ pub(crate) struct Fetched {
     pub(crate) download: Option<Download>,
 }
 
-/// Downloads and converts each image of `work`, by issue key, with the tracker's own access. It
-/// runs on its own thread and touches no file: the loop stores what it returns.
-pub(crate) fn fetch(tracker: &Arc<dyn Tracker>, work: Vec<(String, TrackerImage)>) -> Vec<Fetched> {
-    work.into_iter()
-        .map(|(key, image)| Fetched {
-            download: download(tracker.as_ref(), &image),
-            key,
-            link: image.link,
-        })
-        .collect()
+/// Downloads and converts `image` of the issue `key` with the tracker's own access. It runs on
+/// its own thread and touches no file: the loop stores what it returns.
+pub(crate) fn fetch(tracker: &dyn Tracker, key: String, image: TrackerImage) -> Fetched {
+    Fetched {
+        download: download(tracker, &image),
+        key,
+        link: image.link,
+    }
 }
 
 /// A 2xx `image/*` answer, with the PNG copy an SVG, BMP or TIFF image needs; none when the
@@ -291,29 +289,46 @@ pub(crate) fn extension(content_type: &str) -> Option<String> {
 
 /// The SVG drawn on white with the system's fonts, scaled down to at most `PNG_SIDE_MAX` pixels
 /// on its longer side. Only `data:` content inside the SVG is drawn: an `href` to a file or a URL
-/// is neither read nor fetched.
+/// is neither read nor fetched, and an embedded picture too large to decode is left out.
 fn svg_png(svg: &[u8]) -> Option<Vec<u8>> {
     let mut options = usvg::Options::default();
     Arc::make_mut(&mut options.fontdb).load_system_fonts();
+    let data = usvg::ImageHrefResolver::default_data_resolver();
+    options.image_href_resolver.resolve_data = Box::new(move |mime, bytes, options| {
+        decodable(&bytes).then(|| data(mime, bytes, options))?
+    });
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     let tree = usvg::Tree::from_data(svg, &options).ok()?;
-    let drawn = tree.size().to_int_size();
-    let size = if drawn.width().max(drawn.height()) <= PNG_SIDE_MAX {
-        drawn
-    } else if drawn.width() >= drawn.height() {
-        drawn.scale_to_width(PNG_SIDE_MAX)?
-    } else {
-        drawn.scale_to_height(PNG_SIDE_MAX)?
-    };
+    let declared = tree.size();
+    // One uniform scale from the longer side, so the whole drawing fits the canvas whichever side
+    // is longer.
+    let scale = (PNG_SIDE_MAX / declared.width().max(declared.height())).min(1.0);
+    let size = declared.to_int_size().scale_by(scale)?;
     let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height())?;
     pixmap.fill(tiny_skia::Color::WHITE);
-    let scale = size.to_size().width() / tree.size().width();
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
     pixmap.encode_png().ok()
+}
+
+/// Whether a picture embedded in an SVG decodes within the allocation the `image` crate allows
+/// a BMP or TIFF by default (`image::Limits`), judged from its header before it is decoded: the
+/// renderer decodes it at its own size, whatever the canvas. Nested SVG data is drawn on the
+/// canvas, so it passes.
+fn decodable(bytes: &[u8]) -> bool {
+    const DECODED_BYTES_MAX: u64 = 512 * 1024 * 1024;
+    match imagesize::blob_size(bytes) {
+        Ok(size) => {
+            (size.width as u64)
+                .saturating_mul(size.height as u64)
+                .saturating_mul(4)
+                <= DECODED_BYTES_MAX
+        }
+        Err(_) => true,
+    }
 }
 
 /// A BMP or TIFF image encoded as PNG.
@@ -386,6 +401,29 @@ mod tests {
         let png = png_of(&svg_png(svg).unwrap());
         assert_eq!(png.dimensions(), (2048, 1024));
         assert_eq!(rgb(*png.get_pixel(1000, 500)), [0, 0, 255]);
+    }
+
+    #[test]
+    fn a_tall_svg_is_scaled_by_its_height_and_keeps_its_bottom() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="3000"><rect width="20" height="3000" fill="white"/><rect y="2900" width="20" height="100" fill="red"/></svg>"#;
+        let png = png_of(&svg_png(svg).unwrap());
+        assert_eq!(png.dimensions(), (14, 2048));
+        assert_eq!(rgb(*png.get_pixel(7, 2040)), [255, 0, 0], "the bottom mark");
+        assert_eq!(rgb(*png.get_pixel(7, 100)), [255, 255, 255]);
+    }
+
+    #[test]
+    fn an_embedded_picture_is_decodable_only_within_the_image_crates_allocation_bound() {
+        let small = solid([255, 0, 0], image::ImageFormat::Png);
+        let mut huge = small.clone();
+        // The IHDR chunk's width and height, as the header declares them.
+        huge[16..24].copy_from_slice(&[0, 0, 0x2e, 0xe0, 0, 0, 0x2e, 0xe0]);
+        assert!(decodable(&small));
+        assert!(!decodable(&huge), "12000 x 12000 decodes to over 512 MiB");
+        assert!(
+            decodable(b"<svg/>"),
+            "nested SVG data is drawn on the canvas"
+        );
     }
 
     #[test]
