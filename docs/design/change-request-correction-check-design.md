@@ -191,7 +191,7 @@ Direct Impact:
   - crates/core/src/phase.rs (Upcoming::CorrectionThenReplies; following for the check)
   - crates/daemon/src/pulls.rs (new_comments returns NewComments)
   - crates/daemon/src/handoff.rs (check and gap output keys; check inputs; gap findings)
-  - crates/daemon/src/issues.rs (owe_replies keyed to the batch judgment; references; request texts; check_reconciliation rejects a withdrawn applied entry from code-review)
+  - crates/daemon/src/issues.rs (owe_replies keyed to the batch judgment; references; request texts; check_reconciliation rejects withdrawal of an applied human change request)
   - dashboard/src/lib/vocabulary.ts, dashboard/src/api/types.gen.ts
   - crates/cli/tests/support/fake_github.rs, crates/integrations/tests/github_contract.rs (constructors, fixture)
   - docs/design/factory-core-design.md, docs/design/correction-under-way-design.md, docs/design/owner-interface-design.md (the passages in Implementation Order, item 6)
@@ -201,7 +201,7 @@ Indirect Impact:
   - record.outputs gains keys "comments-check" (the check's output) and "comments-check-judgment" (the gap correction's judgment)
   - one more code-review launch per checked batch (launch log, run history rows)
 No Ripple Effect:
-  - the review round, its code-review/security-review keys and rechecks, except that a code-review recheck marking an applied finding withdrawn now fails as the check does (the same rule of code-review.md)
+  - the review round, its code-review/security-review keys and rechecks
   - document checks and test-review correction loops
   - the push, CI, bot wait, gate, reviewer re-request (pulls.rs review_standing / push)
   - factory/steps/code-review.md and every other step file
@@ -324,7 +324,7 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
    - `Blocked` → `step_failed(s, Step::CodeReview)`;
    - `Findings` → `step_failed(s, Step::CodeReview)`. The daemon never delivers this for the check: the item names a `prior_feedback` handoff, so `check_reconciliation` turns any output carrying new findings into `Fact::Stuck` before the flow sees it. The arm exists because the match is exhaustive.
 
-   The check's output boundary is the existing validator (`read_output` → `check_reconciliation`, `issues.rs:1213-1288`). It gains one rule: when the item's step is `code-review`, an entry with `prior_disposition: "apply"` and `status: "withdrawn"` is rejected ("an applied finding must be resolved or maintained"). This is the rule `code-review.md` § Correction Re-review already gives the code reviewer, which reserves `withdrawn` for declined items. Without it, such an entry reaches `reconciled` as `Clear` and starts `quality` with the applied finding unjudged (finding I003). The rule is keyed to the step, not to the check, because the step file's rule is the same for the review round's code-review rechecks, where the same answer would also read as `Clear`. Document review steps allow `withdrawn` for applied items under Factory Rules, Review scope, so their rechecks are unchanged. An output that leaves out the reconciliation, answers only some received ids, repeats or adds an id, gives a `maintained` entry no remaining condition, marks an applied finding `withdrawn` (code-review), or carries new findings is logged as `unreadable-output` and becomes `Fact::Stuck { step: CodeReview }`. That goes through the existing `step_failed` to the lead's exception, and `quality` does not start. A failed output is not kept (`take_finished`), and the check's inputs are rebuilt from the batch judgment and the recorded change, neither of which the exception changes. So a retry gets the same review subject.
+   The check's output boundary is the existing validator (`read_output` → `check_reconciliation`, `issues.rs:1213-1288`). An applied human change request must be resolved or maintained. The validator identifies it from the filed finding’s `change_request` field. Otherwise a withdrawn request would reach `reconciled` as `Clear` and start `quality` without satisfying the human request (finding I003). Factory reviewers can withdraw their own demands on re-review. An output that leaves out the reconciliation, answers only some received ids, repeats or adds an id, gives a `maintained` entry no remaining condition, marks an applied human change request `withdrawn`, or carries new findings is logged as `unreadable-output` and becomes `Fact::Stuck { step: CodeReview }`. That goes through the existing `step_failed` to the lead's exception, and `quality` does not start. A failed output is not kept (`take_finished`), and the check's inputs are rebuilt from the batch judgment and the recorded change, neither of which the exception changes. So a retry gets the same review subject.
 
    `retry`: an arm before the round's matches `Cause::Step { step: Step::CodeReview }` while `change_request_check == Some(Filed)` and reruns `run(s, Step::CodeReview)`. That is the same check, not a second one.
 
@@ -378,7 +378,7 @@ Added design surfaces:
   - **Current evidence**: The check's reconciliation must be read for the gap correction without overwriting the batch's findings or the review round's `code-review` output. The gap correction's judgment must be kept without replacing the batch judgment, which `owe_replies`, quality's `executor_applied` and the check's `prior_feedback` read under `review-response` (finding I002).
   - **Lower-surface insufficiency**: Keeping the check under `code-review` collides with the round's key, which `review_scope` reads. Keeping it under `comments` would let a stray findings result replace the batch's findings, and `owe_replies` reads those. Keeping the gap judgment under `review-response` drops the resolved applied findings from quality's scope. Merging the two judgments in `executor_applied` instead would add a second reading rule there, where a separate key reuses the `TEST_REVIEW_JUDGMENT` pattern.
   - **Subtraction result**: AC3 (quality's scope) and AC7 fail.
-- **Addition**: the `withdrawn`-on-`apply` rule in `check_reconciliation` for `code-review` items.
+- **Addition**: the `withdrawn`-on-`apply` rule in `check_reconciliation` for applied human change requests checked by `code-review`.
   - **Current evidence**: GH-58 § Desired behavior lets the work go to `quality` only when the correction is sufficient or its gap was addressed. `check_reconciliation` and `reconciled` let a withdrawn applied entry through as `Clear` (finding I003).
   - **Lower-surface insufficiency**: The step file already states the rule, but an agent's output is not trusted to follow it. Mapping such an entry to `MaintainedApply` in `reconciled` would send the gap correction a finding with no remaining condition. Applying the rule to every check would change the document reviews' contract, which allows withdrawing an applied finding.
   - **Subtraction result**: AC4 fails for an output that withdraws an applied finding.

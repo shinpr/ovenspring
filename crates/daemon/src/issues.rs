@@ -2501,17 +2501,14 @@ fn comment_correction_request(record: &IssueRecord, step: Step) -> Option<String
 }
 
 /// Whether a recheck's output answers each of its filed `prior_feedback` entries once, and
-/// nothing else: each maintained entry with its remaining condition, and, from `code-review`, each
-/// applied one resolved or maintained.
+/// nothing else: each maintained entry with its remaining condition, and each applied human
+/// change request resolved or maintained.
 fn answers_each_filed_finding(
     step: Step,
     entries: &[serde_json::Value],
     raw: &serde_json::Value,
 ) -> Result<(), String> {
-    let mut expected: Vec<_> = entries
-        .iter()
-        .map(|e| (&e["id"], &e["disposition"]))
-        .collect();
+    let mut expected: Vec<_> = entries.iter().collect();
     let answers = raw["prior_feedback_reconciliation"]
         .as_array()
         .ok_or("missing reconciliation for prior feedback")?;
@@ -2519,12 +2516,13 @@ fn answers_each_filed_finding(
         let pair = (&answer["id"], &answer["prior_disposition"]);
         let index = expected
             .iter()
-            .position(|entry| *entry == pair)
+            .position(|entry| (&entry["id"], &entry["disposition"]) == pair)
             .ok_or("unexpected or repeated reconciliation entry")?;
-        expected.swap_remove(index);
-        // code-review reserves `withdrawn` for a declined finding; an applied one is resolved
-        // or maintained, or `quality` would start with it unjudged.
+        let filed = expected.swap_remove(index);
         if step == Step::CodeReview
+            && filed
+                .pointer("/evidence/finding/change_request")
+                .is_some_and(serde_json::Value::is_string)
             && answer["prior_disposition"] == "apply"
             && answer["status"] == "withdrawn"
         {
@@ -2728,9 +2726,9 @@ mod tests {
     }
 
     #[test]
-    fn a_code_review_recheck_must_resolve_or_maintain_each_applied_finding() {
+    fn a_code_review_can_withdraw_its_own_finding_but_must_check_an_applied_human_request() {
         let filed = [
-            json!({"id": "review-301", "disposition": "apply"}),
+            json!({"id": "review-301", "disposition": "apply", "evidence": {"finding": {"change_request": "review-301"}}}),
             json!({"id": "review-comment-100", "disposition": "apply"}),
         ];
         let answer = |id: &str, status: &str| json!({"id": id, "prior_disposition": "apply", "status": status, "evidence": "e"});
@@ -2747,6 +2745,14 @@ mod tests {
         ] {
             assert!(answers_each_filed_finding(Step::CodeReview, &filed, &refused).is_err());
         }
+        assert_eq!(
+            answers_each_filed_finding(
+                Step::CodeReview,
+                &filed[1..],
+                &output(vec![answer("review-comment-100", "withdrawn")])
+            ),
+            Ok(())
+        );
         assert_eq!(
             answers_each_filed_finding(Step::DesignReview, &filed, &withdrawn),
             Ok(())

@@ -2,7 +2,9 @@
 
 ## Required skills
 
-Load and read each skill completely before acting on your item: `ovenspring-coding-principles`, `ovenspring-testing-principles`, `ovenspring-ai-development-guide`, `ovenspring-implementation-approach`, `ovenspring-external-resource-context`.
+For a review response, decide the dispositions first. The implementation instructions below, including preparation, checks and verification, apply only to work you accept.
+
+For implementation work, load and read each skill completely before starting: `ovenspring-coding-principles`, `ovenspring-testing-principles`, `ovenspring-ai-development-guide`, `ovenspring-implementation-approach`, `ovenspring-external-resource-context`.
 
 ## Preparation
 
