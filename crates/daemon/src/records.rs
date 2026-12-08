@@ -7,7 +7,7 @@ use std::fs;
 use ovenspring_core::config::{Cli, Permissions, Role};
 use ovenspring_core::flow::Stage;
 use ovenspring_core::phase::Phase;
-use ovenspring_core::sprint::{ReviewRecord, SprintStage, SprintState};
+use ovenspring_core::sprint::{ReviewRecord, SprintState};
 use ovenspring_core::step::Step;
 use ovenspring_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -234,22 +234,13 @@ pub fn goal(store: &Store) -> Result<String, DaemonError> {
 }
 
 /// Sets the product goal; the change is logged with the old and the new text. The text
-/// is trimmed and must not be empty. A sprint waiting for an issue that does not know the goal it
-/// was proposed toward (saved by a release that did not record it) is given the old goal first,
-/// so the rewrite is seen as one however late the daemon's next pass comes.
+/// is trimmed and must not be empty.
 pub fn set_goal(store: &Store, text: &str) -> Result<(), DaemonError> {
     let new = text.trim();
     if new.is_empty() {
         return Err(DaemonError::Invalid("a goal cannot be empty".into()));
     }
     let old = goal(store)?;
-    if let Some(mut waiting) = sprint(store)?
-        && waiting.stage == SprintStage::WaitingForIssues
-        && waiting.proposed_toward.is_none()
-    {
-        waiting.proposed_toward = Some(old.clone());
-        store.write_record(SPRINT, &waiting)?;
-    }
     store.write_text("goal.md", &format!("{new}\n"))?;
     event(store, &json!({"event": "goal-set", "old": old, "new": new}))
 }

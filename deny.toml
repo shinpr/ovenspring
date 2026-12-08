@@ -5,11 +5,6 @@ ignore = [
   # makes it an optional default feature but is still inside the publish-age quarantine
   # (.cargo/config.toml). Remove this entry when rmcp moves to 3.12.1+ with default features off.
   { id = "RUSTSEC-2026-0543", reason = "unmaintained chrono required by rmcp 3.11.0" },
-  # serde_json's only patched release, 1.0.157 (published 2026-12-07), is inside the publish-age
-  # quarantine (.cargo/config.toml) until 2026-12-14. Remove both entries by moving Cargo.lock to
-  # serde_json 1.0.157+ once it clears the quarantine.
-  { id = "RUSTSEC-2026-0649", reason = "patched serde_json 1.0.157 still in publish-age quarantine" },
-  { id = "RUSTSEC-2026-0650", reason = "patched serde_json 1.0.157 still in publish-age quarantine" },
 ]
 
 [bans]

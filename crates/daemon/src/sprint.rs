@@ -75,12 +75,11 @@ impl Daemon {
     }
 
     /// Begins the first sprint, or proposes again toward a goal the owner rewrote while the sprint
-    /// waits for an issue.
+    /// waits for an issue. A sprint saved before the goal was recorded proposes again once.
     pub(crate) fn maybe_begin_sprint(&mut self) -> Result<(), DaemonError> {
         if let Some(sprint) = self.sprint()? {
             if sprint.stage == SprintStage::WaitingForIssues
-                && let Some(toward) = sprint.proposed_toward
-                && toward != self.goal()?
+                && sprint.proposed_toward != Some(self.goal()?)
             {
                 self.sprint_fact(&SprintFact::GoalRewritten)?;
             }
