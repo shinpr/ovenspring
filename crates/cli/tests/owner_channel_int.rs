@@ -2449,7 +2449,7 @@ fn correct_judgment(advance_to_quality: bool) {
 //   GH-163 section. The direct message differs from a channel only in event parsing there; the
 //   daemon path below is the same, so it is not repeated per place.
 // - The read limit inside the real transport (exactly n bytes kept, n + 1 fails with and without
-//   `content-length`, no limit reads whole): unit test beside `Ureq::send` in
+//   `content-length`, no limit reads at most the 10 MiB default): unit test beside `Ureq::send` in
 //   `crates/integrations/src/http.rs` against a `127.0.0.1` listener.
 // - An agent viewing the stored image (L1): `crates/cli/tests/slack_images_service_e2e.rs`.
 //
@@ -2466,15 +2466,6 @@ fn slack_images(env: &Env) -> Vec<std::path::PathBuf> {
         .collect();
     found.sort();
     found
-}
-
-/// Where the image with Slack file id `id` is stored: `sources/slack/` and the first 16 hex
-/// characters of the id's SHA-256, so each id has its own file whatever reply carries it.
-fn stored_path(env: &Env, id: &str, extension: &str) -> std::path::PathBuf {
-    use sha2::{Digest, Sha256};
-    let name = ovenspring_store::hex(Sha256::digest(id.as_bytes()).iter().take(8));
-    env.state()
-        .join(format!("sources/slack/{name}.{extension}"))
 }
 
 /// The paths `text` references as images, in order.
@@ -2566,8 +2557,9 @@ fn an_owners_reply_with_text_and_a_png_answers_with_the_text_and_a_reference_to_
     assert_eq!(
         paths,
         [
-            stored_path(&env, "F0IMAGE001", "png"),
-            stored_path(&env, "F0IMAGE002", "png")
+            // The first 16 hex characters of each file id's SHA-256.
+            env.state().join("sources/slack/e7323385e31dbf34.png"),
+            env.state().join("sources/slack/e28283dae6ab8c97.png")
         ],
         "each image is stored under the name of its own Slack file id"
     );

@@ -1030,7 +1030,6 @@ dependencies = [
  "ovenspring-store",
  "rmcp",
  "serde_json",
- "sha2",
  "signal-hook",
  "tempfile",
  "tokio",

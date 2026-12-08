@@ -31,10 +31,13 @@ pub struct Request {
     pub body: Option<serde_json::Value>,
     /// Bytes sent as they are when there is no JSON body, such as a file's content.
     pub raw: Option<Vec<u8>>,
-    /// The most body bytes the transport reads; a longer body is an `HttpError`. None reads the
-    /// whole body.
+    /// The most body bytes the transport reads; a longer body is an `HttpError`. None reads at
+    /// most `DEFAULT_LIMIT`.
     pub limit: Option<u64>,
 }
+
+/// The most body bytes read for a request without its own limit: ureq's default.
+const DEFAULT_LIMIT: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
@@ -185,12 +188,10 @@ impl Transport for Ureq {
                 )
             })
             .collect();
-        // Without a limit, bodies come only from the services the factory is configured with,
-        // and an image can be larger than ureq's default 10 MB limit.
         let body = res
             .body_mut()
             .with_config()
-            .limit(request.limit.unwrap_or(u64::MAX))
+            .limit(request.limit.unwrap_or(DEFAULT_LIMIT))
             .read_to_vec()
             .map_err(|e| {
                 HttpError::transient(
@@ -363,21 +364,23 @@ mod tests {
     }
 
     #[test]
-    fn without_a_limit_a_body_over_it_is_returned_whole() {
-        let body = bytes(LIMIT + 1);
+    fn without_a_limit_a_body_over_the_default_limit_is_an_error() {
+        let result = fetch(None, &bytes(DEFAULT_LIMIT + 1), false);
 
-        let response = fetch(None, &body, false).unwrap();
-
-        assert!(response.body == body, "the body is returned whole");
+        assert!(
+            matches!(result, Err(HttpError::Transient { .. })),
+            "{result:?}"
+        );
     }
 
     #[test]
-    fn a_redirected_request_carries_no_authorization_and_a_large_binary_body_is_read_whole() {
+    fn a_redirected_request_carries_no_authorization_and_a_binary_body_within_a_limit_above_the_default_is_read_whole()
+     {
         let first = TcpListener::bind("127.0.0.1:0").unwrap();
         let second = TcpListener::bind("127.0.0.1:0").unwrap();
         let target = format!("http://{}/image", second.local_addr().unwrap());
         let url = format!("http://{}/start", first.local_addr().unwrap());
-        // Over ureq's 10 MB default, and not UTF-8.
+        // Over the default limit, within the request's own, and not UTF-8.
         let image: Vec<u8> = bytes(11 * 1024 * 1024);
         let redirecting = serve_once(
             first,
@@ -398,7 +401,7 @@ mod tests {
         let response = Ureq::new()
             .send(&Request {
                 headers: vec![("authorization".into(), "Bearer secret".into())],
-                ..get(url, None)
+                ..get(url, Some(u64::try_from(image.len()).unwrap()))
             })
             .unwrap();
 
