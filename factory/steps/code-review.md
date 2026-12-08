@@ -108,4 +108,4 @@ Correction re-review:
 - [ ] Every unfulfilled acceptance criterion has one corresponding finding
 - [ ] Every emitted finding requires correction under the Findings Boundary
 - [ ] Applicable repository quality dimensions were checked against their cited evidence
-- [ ] Review breadth and proposed corrections remain within the outcome
+- [ ] Findings remain within the outcome

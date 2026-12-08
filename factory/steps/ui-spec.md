@@ -58,7 +58,7 @@ Before decomposing screens into components, read `references/frontend.md` in the
 
 Use `ui_analysis` and applicable `codebase_analysis` as the primary evidence. Inspect repository gaps only when they can change reuse, an in-scope component/state contract, or verification.
 
-Apply evidenced `simplifications` when their recorded condition holds; otherwise leave them as candidates rather than adding UI scope.
+Apply evidenced `simplifications` when their recorded condition holds; otherwise leave them as candidates. Do not specify an additional interaction or state unless its distinct benefit clearly outweighs the ongoing cost of supporting and testing it.
 
 1. **Identify reusable components**
    - Use the supplied focus areas and representative same-responsibility components
