@@ -678,6 +678,8 @@ impl Daemon {
         self.settle_part("taking in the owner's responses from their session", r)?;
         let r = self.take_cancels();
         self.settle_part("canceling the issues the owner canceled", r)?;
+        let r = self.record_unknown_proposed_toward();
+        self.settle_part("recording the goal a waiting sprint was proposed toward", r)?;
         let r = self.announce_pause();
         self.settle_part("announcing the pause", r)?;
         let r = self.remind_owner(jiff::Timestamp::now());

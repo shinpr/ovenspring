@@ -74,23 +74,29 @@ impl Daemon {
             .filter(|_| s.stage != SprintStage::Proposing)
     }
 
+    /// Gives a waiting sprint saved before the goal was recorded the goal as it stands, so a later
+    /// rewrite is judged by it. Runs on every pass, paused or not and the tracker read or not, so a rewrite saved
+    /// while the tracker is unreachable is not taken as the goal the lead proposed toward.
+    pub(crate) fn record_unknown_proposed_toward(&self) -> Result<(), DaemonError> {
+        let Some(mut sprint) = self.sprint()? else {
+            return Ok(());
+        };
+        if sprint.stage != SprintStage::WaitingForIssues || sprint.proposed_toward.is_some() {
+            return Ok(());
+        }
+        sprint.proposed_toward = Some(self.goal()?);
+        self.save_sprint(&sprint)
+    }
+
     /// Begins the first sprint, or proposes again toward a goal the owner rewrote while the sprint
     /// waits for an issue.
     pub(crate) fn maybe_begin_sprint(&mut self) -> Result<(), DaemonError> {
-        if let Some(mut sprint) = self.sprint()? {
-            if sprint.stage != SprintStage::WaitingForIssues {
-                return Ok(());
-            }
-            let goal = self.goal()?;
-            match sprint.proposed_toward.as_deref() {
-                Some(toward) if toward != goal => self.sprint_fact(&SprintFact::GoalRewritten)?,
-                Some(_) => {}
-                // Saved before the goal was recorded: what the lead proposed toward is unknown,
-                // so the goal as it stands is what a later rewrite is judged by.
-                None => {
-                    sprint.proposed_toward = Some(goal);
-                    self.save_sprint(&sprint)?;
-                }
+        if let Some(sprint) = self.sprint()? {
+            if sprint.stage == SprintStage::WaitingForIssues
+                && let Some(toward) = sprint.proposed_toward
+                && toward != self.goal()?
+            {
+                self.sprint_fact(&SprintFact::GoalRewritten)?;
             }
             return Ok(());
         }

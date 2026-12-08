@@ -1274,6 +1274,56 @@ fn a_sprint_waiting_from_before_the_goal_was_recorded_proposes_again_only_on_a_r
 }
 
 #[test]
+fn a_goal_rewritten_while_the_tracker_is_unreachable_after_an_upgrade_proposes_toward_it() {
+    let env = Env::new();
+    let mut script = Map::new();
+    script.insert(
+        "sprint-plan".into(),
+        json!([{"output": plan(&[])}, {"output": plan(&[])}]),
+    );
+    let (mut d, _, _, _) = setup(&env, "", &script, vec![]);
+    let waiting = |d: &Daemon| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::WaitingForIssues)
+    };
+    run_until(&mut d, |_| {}, waiting);
+    drop(d);
+    // The sprint as a release that did not record the goal saved it.
+    let record = env.state().join("sprint.json");
+    let mut saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    saved
+        .as_object_mut()
+        .unwrap()
+        .remove("proposed_toward")
+        .unwrap();
+    std::fs::write(&record, saved.to_string()).unwrap();
+
+    let (mut d, _, tracker) = start(&env, vec![], Arc::new(RecordingChannel::default()));
+    tracker
+        .unreachable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    d.tick().unwrap();
+    let new_goal = "Let returning customers save several addresses";
+    d.set_goal(new_goal).unwrap();
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+    assert_eq!(prompts_of(&env, "sprint-plan").len(), 1);
+
+    tracker
+        .unreachable
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    run_until(
+        &mut d,
+        |_| {},
+        |_| prompts_of(&env, "sprint-plan").len() == 2,
+    );
+    assert!(prompts_of(&env, "sprint-plan")[1].contains(new_goal));
+}
+
+#[test]
 fn an_issue_a_person_holds_is_left_to_them_and_the_factorys_own_work_goes_on() {
     let env = Env::new();
     let mut script = Map::new();
