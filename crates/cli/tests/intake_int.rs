@@ -1964,6 +1964,41 @@ fn a_failed_image_is_requested_once_after_each_successful_tracker_read_and_not_b
 }
 
 #[test]
+fn a_failing_image_whose_request_spans_a_tracker_read_waits_behind_a_link_not_yet_requested() {
+    let env = Env::new();
+    let failing = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let waiting = with_images(issue("ACME-2"), &[IMAGE_B]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![failing, waiting.clone()]);
+    tracker.answer_image(IMAGE_A, ImageAnswer::Refused(500));
+    served_png(&tracker, IMAGE_B);
+    tracker.hold_image(IMAGE_A);
+    tracker.hold_image(IMAGE_B);
+    daemon.tick().unwrap();
+    assert!(support::wait_until(
+        || image_calls_for(&tracker, IMAGE_A) == 1
+    ));
+    // Successful reads while A's request is held.
+    for _ in 0..3 {
+        daemon.tick().unwrap();
+    }
+
+    tracker.release_image(IMAGE_A);
+    support::run_until(
+        &mut daemon,
+        |_| {},
+        |_| image_calls_for(&tracker, IMAGE_B) == 1,
+    );
+
+    assert_eq!(
+        image_calls_for(&tracker, IMAGE_A),
+        1,
+        "B has its first turn before A's second"
+    );
+    tracker.release_image(IMAGE_B);
+    run_until_stored(&mut daemon, &env, &waiting, IMAGE_B);
+}
+
+#[test]
 fn a_pending_image_request_holds_neither_the_pass_nor_another_issues_publication() {
     let env = Env::new();
     env.script_agents(&json!({"sprint-plan": [{"hang": true}]}));

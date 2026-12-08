@@ -20,7 +20,7 @@ pub mod errors;
 pub mod events;
 pub(crate) mod handoff;
 pub mod history;
-pub(crate) mod images;
+pub mod images;
 pub(crate) mod intake;
 pub mod issues;
 pub mod overview;
@@ -153,7 +153,8 @@ const LAUNCH_KNOWLEDGE: &str = "knowledge";
 #[derive(Clone)]
 pub struct Paths {
     pub repo: PathBuf,
-    /// The `ovenspring` executable agents and hooks call.
+    /// The `ovenspring` executable agents and hooks call, and the daemon draws images' PNG copies
+    /// with.
     pub ovenspring: PathBuf,
     /// Directories put first on launches' `PATH`, after the executable's own.
     pub agent_path: Vec<PathBuf>,
@@ -240,9 +241,8 @@ pub struct Daemon {
     pub(crate) filter_run: Option<intake::FilterRun>,
     /// The image worker currently running, if any: one at a time, off the loop.
     pub(crate) image_run: Option<std::thread::JoinHandle<images::Fetched>>,
-    /// The image links requested since the tracker was last read, as `(key, link)`: each is
-    /// requested again only after the next successful read.
-    pub(crate) image_attempted: HashSet<(String, String)>,
+    /// Which image links not downloaded have had their turn.
+    pub(crate) image_round: intake::ImageRound,
     /// The issue whose fresh judgment showed the filter works, until the filter's error is
     /// recorded cleared by it.
     pub(crate) filter_worked: Option<String>,
@@ -354,7 +354,7 @@ impl Daemon {
             filter_worked: None,
             filter_run: None,
             image_run: None,
-            image_attempted: HashSet::new(),
+            image_round: intake::ImageRound::default(),
             pause_announced,
             agreements_waiting: None,
             tracker_error: None,

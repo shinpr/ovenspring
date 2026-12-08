@@ -90,6 +90,43 @@ pub(crate) struct Judged {
     logged: bool,
 }
 
+/// Which image links not downloaded have had their turn: each is requested once per round. A
+/// round begins with its first request and ends when every such link has had its turn; the next
+/// begins only after a successful tracker read that came after the round began, so a link that
+/// keeps failing while its requests span reads never keeps another from its first request.
+#[derive(Default)]
+pub(crate) struct ImageRound {
+    /// The links requested in this round, as `(key, link)`.
+    requested: HashSet<(String, String)>,
+    /// A successful tracker read came after this round began.
+    read_since: bool,
+}
+
+impl ImageRound {
+    pub(crate) fn tracker_read(&mut self) {
+        self.read_since = true;
+    }
+
+    fn requested(&self, key: &str, link: &str) -> bool {
+        self.requested.contains(&(key.to_owned(), link.to_owned()))
+    }
+
+    /// Ends the round when a read came after it began, so every link has its turn again.
+    fn begin_again(&mut self) -> bool {
+        if self.read_since {
+            self.requested.clear();
+        }
+        self.read_since
+    }
+
+    fn request(&mut self, key: &str, link: &str) {
+        if self.requested.is_empty() {
+            self.read_since = false;
+        }
+        self.requested.insert((key.to_owned(), link.to_owned()));
+    }
+}
+
 pub(crate) struct FilterRun {
     key: String,
     hash: [u8; 32],
@@ -363,8 +400,9 @@ impl Daemon {
                 }
                 self.tracker_issues = tracker_issues;
                 self.tracker_read = true;
-                // Each successful read lets every image not downloaded be requested once more.
-                self.image_attempted.clear();
+                // Each successful read lets every image not downloaded be requested once more,
+                // after the links still waiting for their turn in this round.
+                self.image_round.tracker_read();
                 self.tracker_error = None;
                 self.succeeded(ErrorKey::TrackerUnreachable, &json!({"tracker": kind}))?;
                 self.succeeded(ErrorKey::TrackerRefused, &json!({"tracker": kind}))?;
@@ -412,8 +450,7 @@ impl Daemon {
             .sprint()?
             .is_some_and(|sprint| sprint.stage == SprintStage::Proposing);
         let issues = self.tracker_issues.clone();
-        // The image folders to move aside once the snapshots and the open list are settled, so a
-        // failed move holds up neither.
+        // The image folders to move aside once the snapshots and the open list are settled.
         let mut aside = Vec::new();
         if !proposing {
             for (issue, hash) in &issues {
@@ -483,23 +520,25 @@ impl Daemon {
         if opened {
             self.sprint_fact(&ovenspring_core::sprint::SprintFact::IssueOpened)?;
         }
-        let moved = self.move_aside(&aside);
+        self.move_aside(&aside)?;
         self.start_next_filter_run()?;
-        self.start_image_run()?;
-        moved
+        self.start_image_run()
     }
 
-    /// Moves the image folder of each key aside, when it exists. Each is tried; the first failure
-    /// is returned, and the next pass that removes or writes the key's snapshot tries again.
+    /// Moves the image folder of each key aside, when it exists. A failed move is a
+    /// `cleanup-error`, not a failure of the pass: the folder binds no snapshot, so its files
+    /// count as nothing, and the next pass that removes or writes the key's snapshot tries again.
     fn move_aside(&self, keys: &[String]) -> Result<(), DaemonError> {
-        let mut first = Ok(());
         for key in keys {
             let folder = self.store.source(&images::folder_rel(key));
             if let Err(e) = self.discard(("issue", key), &folder) {
-                first = first.and(Err(StoreError::io(&folder)(e).into()));
+                self.cleanup_error(
+                    ("issue", key),
+                    &format!("moving {} aside: {e}", folder.display()),
+                )?;
             }
         }
-        first
+        Ok(())
     }
 
     /// Writes the snapshot of an unselected issue. With images, the index for its text is written
@@ -559,8 +598,8 @@ impl Daemon {
     }
 
     /// Starts the image worker, when none runs, for the first link not downloaded in the index a
-    /// current snapshot binds, selected issues' included, and not requested since the last
-    /// successful tracker read. Each request is chosen from the indexes as they are when it
+    /// current snapshot binds, selected issues' included, and not requested in the current
+    /// [`ImageRound`]. Each request is chosen from the indexes as they are when it
     /// starts, so a link a later write or removal took away is never requested. A link the latest
     /// read lists comes with that read's credential-free URL, when it has one.
     fn start_image_run(&mut self) -> Result<(), DaemonError> {
@@ -575,10 +614,14 @@ impl Daemon {
         else {
             return Ok(());
         };
-        let Some((key, link)) = self.next_image()? else {
+        let mut next = self.next_image()?;
+        if next.is_none() && self.image_round.begin_again() {
+            next = self.next_image()?;
+        }
+        let Some((key, link)) = next else {
             return Ok(());
         };
-        self.image_attempted.insert((key.clone(), link.clone()));
+        self.image_round.request(&key, &link);
         let signed = self
             .tracker_issues
             .iter()
@@ -587,14 +630,15 @@ impl Daemon {
             .find(|image| image.link == link)
             .and_then(|image| image.signed.clone());
         let image = TrackerImage { link, signed };
+        let ovenspring = self.paths.ovenspring.clone();
         self.image_run = Some(std::thread::spawn(move || {
-            images::fetch(tracker.as_ref(), key, image)
+            images::fetch(tracker.as_ref(), &ovenspring, key, image)
         }));
         Ok(())
     }
 
     /// The first `(key, link)` a current snapshot's bound index lists as not downloaded and not
-    /// requested since the last successful tracker read.
+    /// requested in the current round.
     fn next_image(&self) -> Result<Option<(String, String)>, DaemonError> {
         for key in self.snapshot_keys()? {
             let snapshot = self.store.source(&format!("issues/{key}.md"));
@@ -605,10 +649,7 @@ impl Daemon {
                 continue;
             };
             if let Some(entry) = index.entries.into_iter().find(|entry| {
-                entry.file.is_none()
-                    && !self
-                        .image_attempted
-                        .contains(&(key.clone(), entry.link.clone()))
+                entry.file.is_none() && !self.image_round.requested(&key, &entry.link)
             }) {
                 return Ok(Some((key, entry.link)));
             }
@@ -817,13 +858,12 @@ impl Daemon {
         let _ = run.handle.join();
     }
 
-    /// Removes the snapshot of each issue the tracker no longer reports open, so a reader never
-    /// takes an old state for the current one. An issue the factory is still working on keeps its
-    /// snapshot: its steps read the requester's words from it. So does an issue in the current
-    /// proposal not yet begun in this sprint: approving it takes the title and URL from that
-    /// snapshot. An issue the tracker no longer reports open adds its image folder to `aside`
-    /// unless it has a working record: a run's release moves that folder, whether or not the run
-    /// resumes first.
+    /// Removes the snapshot of each issue the tracker no longer reports open, and adds its image
+    /// folder to `aside`, so a reader never takes an old state for the current one. An issue with
+    /// a working record keeps both, a held one included: its steps read the requester's words and
+    /// images from them when it resumes, and the run's ending save and release remove them. So
+    /// does an issue in the current proposal not yet begun in this sprint: approving it takes the
+    /// title and URL from that snapshot.
     fn forget_closed_sources(
         &self,
         open: &[&str],
@@ -836,15 +876,9 @@ impl Daemon {
             if open.contains(&key.as_str()) {
                 continue;
             }
-            let record = self.issue(&key)?;
-            let record_is_unfinished = record
-                .as_ref()
-                .is_some_and(|record| !record.flow.stage.is_finished());
-            if !record_is_unfinished && !records::proposed_unbegun(&self.store, &key)? {
+            if !self.selected(&key)? {
                 self.remove_snapshot(&key)?;
-                if record.is_none() {
-                    aside.push(key);
-                }
+                aside.push(key);
             }
         }
         Ok(())

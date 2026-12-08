@@ -1976,7 +1976,7 @@ fn a_merged_issue_leaves_neither_its_snapshot_nor_its_images_after_the_release()
 }
 
 #[test]
-fn a_held_run_keeps_its_image_folder_when_its_issue_leaves_the_tracker_list() {
+fn a_held_run_keeps_its_snapshot_and_image_folder_when_its_issue_leaves_the_tracker_list() {
     let env = Env::new();
     let mut script = straight("ACME-123");
     // A change to the agent instructions always waits for the owner, who holds it.
@@ -2017,7 +2017,11 @@ fn a_held_run_keeps_its_image_folder_when_its_issue_leaves_the_tracker_list() {
         user: OWNER.into(),
     });
     until_stage(&mut f.d, "ACME-123", &Stage::Held);
+    let selected = std::fs::read_to_string(snapshot(&env, "ACME-123")).unwrap();
     let folder = contents(&image_folder(&env, "ACME-123"));
+    let [index] = <[PathBuf; 1]>::try_from(indexes(&image_folder(&env, "ACME-123"))).unwrap();
+    let index_name = index.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(selected.contains(&index_name), "{selected}");
     f.tracker.issues.lock().unwrap().clear();
 
     for _ in 0..3 {
@@ -2027,6 +2031,11 @@ fn a_held_run_keeps_its_image_folder_when_its_issue_leaves_the_tracker_list() {
     assert_eq!(
         f.d.issue("ACME-123").unwrap().unwrap().flow.stage,
         Stage::Held
+    );
+    assert_eq!(
+        std::fs::read_to_string(snapshot(&env, "ACME-123")).unwrap(),
+        selected,
+        "the resumable run keeps the snapshot that binds its index"
     );
     assert_eq!(
         contents(&image_folder(&env, "ACME-123")),
@@ -2155,8 +2164,22 @@ fn an_issue_admitted_again_without_its_image_after_a_failed_release_leaves_no_im
         ..tracked(&[])
     };
     *f.tracker.issues.lock().unwrap() = vec![image_free.clone(), other.clone()];
+    let failures_before = image_cleanup_errors(&env).len();
 
+    // Two publication passes: a failure that only leaves an unbound folder never counts as a
+    // failed tracker read, so it never pauses the factory.
     f.d.tick().unwrap();
+    f.d.tick().unwrap();
+
+    assert!(image_cleanup_errors(&env).len() > failures_before);
+    assert!(
+        env.events()
+            .iter()
+            .all(|e| e["event"] != "operation-failed"),
+        "{:?}",
+        env.events()
+    );
+    assert!(!f.d.halt_file().exists(), "the factory is not paused");
 
     assert_eq!(
         std::fs::read_to_string(snapshot(&env, "ACME-123")).unwrap(),

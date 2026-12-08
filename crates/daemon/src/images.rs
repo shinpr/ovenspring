@@ -8,8 +8,9 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Write as _};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use ovenspring_integrations::tracker::{Tracker, TrackerImage};
@@ -17,7 +18,7 @@ use resvg::{tiny_skia, usvg};
 use sha2::{Digest as _, Sha256};
 
 /// The longer side of a PNG drawn from an SVG, at most: a hostile SVG's declared size cannot set
-/// the daemon's memory use, and the bound is above the size the agent CLIs scale images down to.
+/// the canvas size, and the bound is above the size the agent CLIs scale images down to.
 const PNG_SIDE_MAX: f32 = 2048.0;
 
 const NOT_DOWNLOADED: &str = "not downloaded";
@@ -232,11 +233,17 @@ pub(crate) struct Fetched {
     pub(crate) download: Option<Download>,
 }
 
-/// Downloads and converts `image` of the issue `key` with the tracker's own access. It runs on
-/// its own thread and touches no file: the loop stores what it returns.
-pub(crate) fn fetch(tracker: &dyn Tracker, key: String, image: TrackerImage) -> Fetched {
+/// Downloads `image` of the issue `key` with the tracker's own access, and has `ovenspring`, the
+/// executable at that path, draw the PNG copy it needs. It runs on its own thread and touches no
+/// file: the loop stores what it returns.
+pub(crate) fn fetch(
+    tracker: &dyn Tracker,
+    ovenspring: &Path,
+    key: String,
+    image: TrackerImage,
+) -> Fetched {
     Fetched {
-        download: download(tracker, &image),
+        download: download(tracker, ovenspring, &image),
         key,
         link: image.link,
     }
@@ -244,22 +251,62 @@ pub(crate) fn fetch(tracker: &dyn Tracker, key: String, image: TrackerImage) -> 
 
 /// A 2xx `image/*` answer, with the PNG copy an SVG, BMP or TIFF image needs; none when the
 /// request, the content type or the conversion fails.
-fn download(tracker: &dyn Tracker, image: &TrackerImage) -> Option<Download> {
+fn download(tracker: &dyn Tracker, ovenspring: &Path, image: &TrackerImage) -> Option<Download> {
     let response = tracker.image(image).ok()?;
     if !(200..300).contains(&response.status) {
         return None;
     }
     let extension = extension(response.header("content-type")?)?;
-    let png = match extension.as_str() {
-        "svg" => Some(svg_png(&response.body)?),
-        "bmp" | "tiff" => Some(raster_png(&response.body)?),
-        _ => None,
+    let png = if converted(&extension) {
+        Some(png_copy(ovenspring, &extension, &response.body)?)
+    } else {
+        None
     };
     Some(Download {
         extension,
         bytes: response.body,
         png,
     })
+}
+
+/// The subcommand of `ovenspring` that draws a PNG copy: [`convert`] on stdin to stdout.
+pub const CONVERT_COMMAND: &str = "convert-image";
+
+/// The PNG copy drawn by `ovenspring convert-image <extension>` in a process of its own. The
+/// image is untrusted, and drawing it can take memory or stack the renderer does not bound: an
+/// SVG nests canvases and layers, and an embedded picture is decoded whole. Whatever the drawing
+/// exhausts ends that process, not the daemon; the image is then stored without its copy.
+fn png_copy(ovenspring: &Path, extension: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut child = Command::new(ovenspring)
+        .args([CONVERT_COMMAND, extension])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // The child reads all of its input before it writes, so writing first cannot block on it.
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(bytes).is_ok());
+    let output = child.wait_with_output().ok()?;
+    (written && output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
+}
+
+/// Whether an image with this extension gets a PNG copy.
+fn converted(extension: &str) -> bool {
+    matches!(extension, "svg" | "bmp" | "tiff")
+}
+
+/// The PNG copy of an image with this extension (`svg`, `bmp` or `tiff`), drawn in this process:
+/// the work of `ovenspring convert-image`, never of the daemon. None for another extension or an
+/// image that cannot be drawn.
+pub fn convert(extension: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    match extension {
+        "svg" => svg_png(bytes),
+        _ if converted(extension) => raster_png(bytes),
+        _ => None,
+    }
 }
 
 /// The file extension of an `image/<subtype>` content type: `jpeg` is `jpg`, `svg+xml` is `svg`,
@@ -303,7 +350,10 @@ fn svg_png(svg: &[u8]) -> Option<Vec<u8>> {
     // One uniform scale from the longer side, so the whole drawing fits the canvas whichever side
     // is longer.
     let scale = (PNG_SIDE_MAX / declared.width().max(declared.height())).min(1.0);
-    let size = declared.to_int_size().scale_by(scale)?;
+    // `to_int_size` keeps at least one pixel on a side scaled below one, so a narrow drawing
+    // still gets a canvas.
+    let size = tiny_skia::Size::from_wh(declared.width() * scale, declared.height() * scale)?
+        .to_int_size();
     let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height())?;
     pixmap.fill(tiny_skia::Color::WHITE);
     resvg::render(
@@ -382,6 +432,39 @@ mod tests {
         out.into_inner()
     }
 
+    /// An executable at `dir/ovenspring` running `body` as a shell script.
+    fn converter(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("ovenspring");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_png_copy_is_what_the_convert_command_writes_for_the_image_on_its_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let ovenspring = converter(
+            dir.path(),
+            r#"input=$(cat); printf '%s %s %s' "$1" "$2" "$input""#,
+        );
+        assert_eq!(
+            png_copy(&ovenspring, "svg", b"<svg/>").as_deref(),
+            Some(b"convert-image svg <svg/>".as_slice())
+        );
+    }
+
+    #[test]
+    fn a_drawing_that_ends_its_process_gives_no_copy_and_the_caller_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        // As the system ends a process that exhausts its memory, or Rust one that overflows its
+        // stack.
+        let killed = converter(dir.path(), "cat >/dev/null; kill -KILL $$");
+        assert_eq!(png_copy(&killed, "svg", b"<svg/>"), None);
+        let failed = converter(dir.path(), "cat >/dev/null; printf partial; exit 1");
+        assert_eq!(png_copy(&failed, "tiff", b"II*\0"), None);
+    }
+
     #[test]
     fn an_svg_with_text_is_drawn_to_a_png_showing_the_text() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text x="5" y="70" font-size="60" font-family="sans-serif" fill="black">Hi</text></svg>"#;
@@ -405,11 +488,19 @@ mod tests {
 
     #[test]
     fn a_tall_svg_is_scaled_by_its_height_and_keeps_its_bottom() {
-        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="3000"><rect width="20" height="3000" fill="white"/><rect y="2900" width="20" height="100" fill="red"/></svg>"#;
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="3000"><rect width="20" height="3000" fill="white"/><rect y="2990" width="20" height="10" fill="red"/></svg>"#;
         let png = png_of(&svg_png(svg).unwrap());
         assert_eq!(png.dimensions(), (14, 2048));
-        assert_eq!(rgb(*png.get_pixel(7, 2040)), [255, 0, 0], "the bottom mark");
-        assert_eq!(rgb(*png.get_pixel(7, 100)), [255, 255, 255]);
+        assert_eq!(rgb(*png.get_pixel(7, 2045)), [255, 0, 0], "the bottom mark");
+        assert_eq!(rgb(*png.get_pixel(7, 2030)), [255, 255, 255]);
+    }
+
+    #[test]
+    fn a_narrow_svg_whose_short_side_scales_below_a_pixel_keeps_one_pixel() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="10000"><rect width="1" height="10000" fill="red"/></svg>"#;
+        let png = png_of(&svg_png(svg).unwrap());
+        assert_eq!(png.dimensions(), (1, 2048));
+        assert_eq!(rgb(*png.get_pixel(0, 2000))[0], 255, "the drawing is there");
     }
 
     #[test]
