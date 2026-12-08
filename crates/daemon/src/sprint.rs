@@ -65,13 +65,19 @@ impl Daemon {
             .filter(|_| s.stage != SprintStage::Proposing)
     }
 
+    /// Begins the first sprint, or proposes again toward a goal the owner rewrote while the sprint
+    /// waits for an issue.
     pub(crate) fn maybe_begin_sprint(&mut self) -> Result<(), DaemonError> {
+        if let Some(sprint) = self.sprint()? {
+            if sprint.stage == SprintStage::WaitingForIssues
+                && sprint.proposed_toward.as_deref() != Some(self.goal()?.as_str())
+            {
+                self.sprint_fact(&SprintFact::GoalRewritten)?;
+            }
+            return Ok(());
+        }
         // No work starts that needs a missing connection: every issue ends in a push.
-        if self.sprint()?.is_some()
-            || self.goal()?.is_empty()
-            || !self.config.app.settled()
-            || self.services.github.is_none()
-        {
+        if self.goal()?.is_empty() || !self.config.app.settled() || self.services.github.is_none() {
             return Ok(());
         }
         let id = self.new_sprint_id()?;
@@ -132,9 +138,13 @@ impl Daemon {
     }
 
     fn file_sprint_step(&self, filed: SprintStep) -> Result<(), DaemonError> {
-        let Some(state) = self.sprint()? else {
+        let Some(mut state) = self.sprint()? else {
             return Ok(());
         };
+        if filed == SprintStep::SprintPlan {
+            state.proposed_toward = Some(self.goal()?);
+            self.save_sprint(&state)?;
+        }
         let step = filed.step();
         let name = self.new_item_name(&format!("{step}-sprint-{}", state.id));
         let root = self.store.root();

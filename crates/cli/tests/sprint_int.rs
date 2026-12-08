@@ -1137,6 +1137,63 @@ fn a_proposal_with_no_issue_tells_the_owner_what_is_missing_and_proposes_again_w
 }
 
 #[test]
+fn a_goal_rewritten_while_waiting_for_an_issue_proposes_toward_it_from_the_issues_already_open() {
+    let env = Env::new();
+    let mut script = Map::new();
+    script.insert(
+        "sprint-plan".into(),
+        json!([{"output": plan(&[])}, {"output": plan(&[("ACME-126", &[])])}]),
+    );
+    let (mut d, _, _, _) = setup(&env, "", &script, vec![issue("ACME-126", &[])]);
+    let waiting = |d: &Daemon| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::WaitingForIssues)
+    };
+    run_until(&mut d, |_| {}, waiting);
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+    assert!(waiting(&d), "the unchanged goal proposes nothing new");
+
+    let new_goal = "Let returning customers save several addresses";
+    d.set_goal(new_goal).unwrap();
+    run_until(
+        &mut d,
+        |_| {},
+        |d| {
+            d.sprint()
+                .unwrap()
+                .is_some_and(|s| s.stage == SprintStage::AwaitingApproval)
+        },
+    );
+    let proposals = prompts_of(&env, "sprint-plan");
+    assert_eq!(proposals.len(), 2);
+    assert!(proposals[1].contains(new_goal) && !proposals[1].contains(GOAL));
+    // The issue already open reaches the second proposal through the issues its item names.
+    let item = std::path::Path::new(
+        proposals[1]
+            .lines()
+            .find_map(|l| l.strip_prefix("- Your item: "))
+            .unwrap(),
+    );
+    let archived = env
+        .state()
+        .join("board/archive")
+        .join(item.file_name().unwrap());
+    let text = std::fs::read_to_string(item)
+        .or_else(|_| std::fs::read_to_string(&archived))
+        .unwrap();
+    let issues = env.state().join("sources/issues");
+    let refs = text.lines().find_map(|l| l.strip_prefix("refs: ")).unwrap();
+    let named = refs
+        .split(", ")
+        .find(|r| std::fs::canonicalize(r).ok() == std::fs::canonicalize(&issues).ok())
+        .unwrap_or_else(|| panic!("{refs}"));
+    assert!(std::path::Path::new(named).join("ACME-126.md").exists());
+}
+
+#[test]
 fn an_issue_a_person_holds_is_left_to_them_and_the_factorys_own_work_goes_on() {
     let env = Env::new();
     let mut script = Map::new();
