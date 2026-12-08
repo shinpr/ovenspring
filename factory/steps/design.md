@@ -102,8 +102,7 @@ Update requested sections and dependent statements. Judge `correction_findings` 
 
 Write to the path in your item's `out` field one of:
 
-- Create: `{"status":"completed","documentType":"DesignDoc","path":"path"}`
-- Update: `{"status":"completed","documentType":"DesignDoc","path":"existing path"}`
+- Create or update: `{"status":"completed","documentType":"DesignDoc","path":"<new or existing document path>","approvals":[<kinds of change in the resulting design, as defined above>]}`. For a correction, include the dispositions required by Factory Rules.
 - Blocking condition: `{"status":"blocked","reason":"contradiction, unresolved decision-changing premise, or exact unusable input"}`
 
 ## Completion Check
