@@ -91,17 +91,23 @@ pub struct GoalRequest {
     text: String,
 }
 
+// Saving the goal can write the sprint record, so it holds the lock the daemon's pass runs under:
+// neither overwrites what the other just wrote.
 async fn put_goal(State(shared): State<Arc<Shared>>, Json(body): Json<GoalRequest>) -> Response {
-    let store = &shared.context.store;
-    match records::set_goal(store, &body.text) {
-        Ok(()) => match records::goal(store) {
-            Ok(goal) => Json(GoalSaved { goal }).into_response(),
-            Err(e) => internal(&e),
-        },
-        Err(DaemonError::Invalid(message)) => refuse(
+    let saved = tokio::task::spawn_blocking(move || {
+        shared.with_connection_writes(|| {
+            let store = &shared.context.store;
+            records::set_goal(store, &body.text).and_then(|()| records::goal(store))
+        })
+    })
+    .await;
+    match saved {
+        Ok(Ok(goal)) => Json(GoalSaved { goal }).into_response(),
+        Ok(Err(DaemonError::Invalid(message))) => refuse(
             StatusCode::BAD_REQUEST,
             BTreeMap::from([("text".to_owned(), message)]),
         ),
+        Ok(Err(e)) => internal(&e),
         Err(e) => internal(&e),
     }
 }

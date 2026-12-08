@@ -1304,7 +1304,7 @@ fn a_goal_rewritten_while_the_tracker_is_unreachable_after_an_upgrade_proposes_t
     tracker
         .unreachable
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    d.tick().unwrap();
+    // The owner saves the goal before the restarted daemon's first pass.
     let new_goal = "Let returning customers save several addresses";
     d.set_goal(new_goal).unwrap();
     for _ in 0..3 {
