@@ -71,8 +71,8 @@ pub struct SprintState {
     pub failure: Option<String>,
     /// The stage the sprint stopped in; it returns there when it resumes.
     pub resume: Option<Box<SprintStage>>,
-    /// The product goal as it stood when the lead was last asked to propose: a sprint waiting for
-    /// an issue under another goal proposes again toward the goal as it stands.
+    /// The product goal the lead's latest sprint-plan launch was given: a sprint waiting for an
+    /// issue under another goal proposes again toward the goal as it stands.
     #[serde(default)]
     pub proposed_toward: Option<String>,
 }
@@ -698,24 +698,6 @@ mod tests {
         let (s, actions) = next(&s, &SprintFact::IssueOpened);
         assert_eq!(s.stage, SprintStage::Proposing);
         assert_eq!(actions, vec![SprintAction::File(SprintStep::SprintPlan)]);
-    }
-
-    #[test]
-    fn a_rewritten_goal_proposes_again_only_while_waiting_for_an_issue() {
-        let (s, actions) = next(
-            &at(SprintStage::WaitingForIssues),
-            &SprintFact::GoalRewritten,
-        );
-        assert_eq!(
-            (s.stage, actions),
-            (
-                SprintStage::Proposing,
-                vec![SprintAction::File(SprintStep::SprintPlan)]
-            )
-        );
-        // A rewrite does not stop the sprint that runs; the next proposal reads the goal as it stands.
-        let (s, actions) = next(&at(SprintStage::Running), &SprintFact::GoalRewritten);
-        assert_eq!((s.stage, actions), (SprintStage::Running, vec![]));
     }
 
     fn exception_output(action: ExceptionAction) -> ExceptionOutput {

@@ -1194,6 +1194,86 @@ fn a_goal_rewritten_while_waiting_for_an_issue_proposes_toward_it_from_the_issue
 }
 
 #[test]
+fn a_proposal_relaunched_after_a_rewrite_waits_on_the_goal_it_was_given() {
+    let env = Env::new();
+    let mut script = Map::new();
+    script.insert(
+        "sprint-plan".into(),
+        json!([{"fail": "overloaded"}, {"output": plan(&[])}, {"output": plan(&[])}]),
+    );
+    let (mut d, _, _, _) = setup(&env, "[roles.lead]\ncli = \"codex\"\n", &script, vec![]);
+    run_until(
+        &mut d,
+        |_| {},
+        |_| prompts_of(&env, "sprint-plan").len() == 1,
+    );
+    let new_goal = "Let returning customers save several addresses";
+    d.set_goal(new_goal).unwrap();
+    let waiting = |d: &Daemon| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::WaitingForIssues)
+    };
+    run_until(&mut d, |_| {}, waiting);
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+
+    let proposals = prompts_of(&env, "sprint-plan");
+    assert_eq!(
+        proposals.len(),
+        2,
+        "the lead already proposed toward the goal as it stands"
+    );
+    assert!(proposals[1].contains(new_goal));
+    assert!(waiting(&d));
+}
+
+#[test]
+fn a_sprint_waiting_from_before_the_goal_was_recorded_proposes_again_only_on_a_rewrite() {
+    let env = Env::new();
+    let mut script = Map::new();
+    script.insert(
+        "sprint-plan".into(),
+        json!([{"output": plan(&[])}, {"output": plan(&[])}]),
+    );
+    let (mut d, _, _, _) = setup(&env, "", &script, vec![]);
+    let waiting = |d: &Daemon| {
+        d.sprint()
+            .unwrap()
+            .is_some_and(|s| s.stage == SprintStage::WaitingForIssues)
+    };
+    run_until(&mut d, |_| {}, waiting);
+    let record = env.state().join("sprint.json");
+    let mut saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    saved
+        .as_object_mut()
+        .unwrap()
+        .remove("proposed_toward")
+        .unwrap();
+    std::fs::write(&record, saved.to_string()).unwrap();
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+    assert_eq!(
+        prompts_of(&env, "sprint-plan").len(),
+        1,
+        "the unchanged goal proposes nothing new"
+    );
+    assert!(waiting(&d));
+
+    let new_goal = "Let returning customers save several addresses";
+    d.set_goal(new_goal).unwrap();
+    run_until(
+        &mut d,
+        |_| {},
+        |_| prompts_of(&env, "sprint-plan").len() == 2,
+    );
+    assert!(prompts_of(&env, "sprint-plan")[1].contains(new_goal));
+}
+
+#[test]
 fn an_issue_a_person_holds_is_left_to_them_and_the_factorys_own_work_goes_on() {
     let env = Env::new();
     let mut script = Map::new();
