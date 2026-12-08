@@ -80,7 +80,7 @@ Your evidence becomes the `scopeEvidence` and `costEvidence` fields of the outpu
 
 ## The orchestrator's judgment
 
-Use the issue's problem and the existing user-facing contract to interpret its requested change. Attribute any added interaction to a need supported by those sources. If the change as requested meets the existing commitment, proceed. An additional behavior belongs in scope or in a question only if omitting it would break an identifiable promise to users. Interpret each promise under the conditions governing the feature it belongs to. Treat the visibility or convenience lost on purpose as part of the trade-off. If two supported needs really conflict, settle that point with the owner before work proceeds. A possibility raised by the factory alone belongs neither in the scope nor in a question.
+Use the issue and the existing contract for the affected feature to determine the smallest scope that delivers the requested outcome. Do not propose a further guarantee unless the evidence already at hand shows its distinct benefit clearly outweighs its ongoing cost. Ask the owner only when two supported needs actually conflict or the requested outcome depends on a choice only the owner can make.
 
 Build and judge the `convergence` record with the ovenspring-requirement-convergence skill. Run its hearing protocol at the requirements stop point. Collect evidence again only when an answer changes the repository analysis target or scope evidence; otherwise update the convergence and Structural Scale judgment directly.
 

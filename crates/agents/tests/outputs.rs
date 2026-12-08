@@ -425,7 +425,7 @@ fn a_quality_result_keeps_each_verification_limit_its_prompt_reports() {
         json!({
             "status": "verification_incomplete",
             "missingPrerequisites": [{"type": "running_service", "description": "No test database",
-                "affectedTests": ["e2e/orders"], "resolutionSteps": []}],
+                "affectedTests": ["e2e/orders"]}],
             "separateResponsibilityFailures": [{"command": "pnpm lint", "file": "src/legacy.ts",
                 "evidence": "lint fails on src/legacy.ts:4", "owningBoundary": "the legacy module"}]
         }),

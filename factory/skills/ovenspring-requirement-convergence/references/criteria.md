@@ -6,7 +6,7 @@ Judgment rules for the four convergence fields. Read when eliciting or evaluatin
 
 One observable result the change must produce, not a feature list.
 
-A requirement that cannot be traced to the outcome is excess: drop it, or have the user widen the outcome to cover it.
+Drop a candidate that does not serve the requested outcome.
 
 ## requirements[] — layer separation
 
@@ -17,13 +17,13 @@ A requirement that cannot be traced to the outcome is excess: drop it, or have t
 
 Evaluation requests, speculative ideas, and prescribed mechanisms stay in active request context as candidates. `requirements[]` and durable requirement/design documents receive only candidates explicitly promoted by the user to `desired-future`; an accepted ADR may retain evaluated options as decision history.
 
-Flattening current state, desired future, and candidates into one requirement list makes a bloated plan look coherent because every item then reads as equally required. Label each build-relevant item; ask when its current-state or desired-future role is unclear rather than inferring it.
+Flattening current state, desired future, and candidates into one requirement list makes a bloated plan look coherent because every item then reads as equally required. A symptom explains why the requested outcome matters. Once that outcome removes the symptom, do not turn the same wording into a further guarantee for circumstances in which the change cannot deliver it. Ask only if delivering the outcome itself requires the owner to choose.
 
 An item is build-relevant when the repository change can satisfy it. A precondition held outside that change, such as legal or policy review, contract execution, release execution, or organizational approval, enters `requirements[]` only when the user's wording raises it. The owner's part (Factory Rules, When the owner decides) enters the hearing whether or not their wording raises it.
 
 ## nonGoals[]
 
-Ask about an exclusion when a concrete, unresolved scope choice changes what users will get.
+Record the user's stated exclusions. Silence about other cases adds no decision.
 
 ## cost
 
