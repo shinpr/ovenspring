@@ -19,8 +19,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ovenspring_agents::guard::GuardRules;
 use ovenspring_store::{SetRequest, Store, StoreError};
 
-/// Counts every allocation of this process, so `convert-image` can cap the memory a drawing takes
-/// on every platform; it sets no limit for any other command.
+/// Counts the size of each live Rust allocation of this process, so `convert-image` can cap the
+/// memory a drawing takes on every platform; it sets no limit for any other command.
 #[global_allocator]
 static ALLOCATOR: cap::Cap<System> = cap::Cap::new(System, usize::MAX);
 

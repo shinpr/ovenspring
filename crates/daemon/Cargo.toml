@@ -10,7 +10,6 @@ workspace = true
 
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["bmp", "png", "tiff"] }
-imagesize = "0.15.0"
 jiff = "1.0.1"
 ovenspring-agents = { version = "0.8.1", path = "../agents" }
 ovenspring-core = { version = "0.8.1", path = "../core" }

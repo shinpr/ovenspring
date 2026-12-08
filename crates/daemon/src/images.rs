@@ -21,12 +21,15 @@ use sha2::{Digest as _, Sha256};
 /// the canvas size, and the bound is above the size the agent CLIs scale images down to.
 const PNG_SIDE_MAX: f32 = 2048.0;
 
-/// The memory `ovenspring convert-image` may hold, at most: its allocator counts every allocation
-/// the process makes, on every platform. A PNG copy needs a canvas of at most 2048 × 2048 pixels
-/// (16 MiB) with the layers the renderer stacks on it, or a picture the decoder takes whole, which
-/// the `image` crate's default allocation bound and [`decodable`] keep to 512 MiB. Past this
-/// budget an allocation fails and the process ends, so a hostile image never takes the host's
-/// memory from the daemon.
+/// The memory `ovenspring convert-image` may allocate, at most, on every platform: its global
+/// allocator counts the size of each live Rust allocation and fails one that would take the count
+/// past this budget, which ends the process. A PNG copy needs a canvas of at most 2048 × 2048
+/// pixels (16 MiB) with the layers the renderer stacks on it, or one picture decoded whole: a BMP
+/// or TIFF within the 512 MiB the `image` crate's default allocation bound allows, or a picture
+/// embedded in an SVG at its own size. The count is of requested sizes, so a growing buffer that
+/// the system allocator moves holds its old storage too for that moment: the process's memory can
+/// pass the budget by at most the size of the buffer being moved, below twice the budget, and a
+/// hostile image never takes the host's memory from the daemon without bound.
 pub const CONVERSION_MEMORY_MAX: usize = 1024 * 1024 * 1024;
 
 const NOT_DOWNLOADED: &str = "not downloaded";
@@ -282,7 +285,7 @@ pub const CONVERT_COMMAND: &str = "convert-image";
 
 /// The PNG copy drawn by `ovenspring convert-image <extension>` in a process of its own. The
 /// image is untrusted, and drawing it can take memory or stack the renderer does not bound: an
-/// SVG nests canvases and layers, and an embedded picture is decoded whole. That process holds at
+/// SVG nests canvases and layers, and an embedded picture is decoded whole. That process allocates at
 /// most [`CONVERSION_MEMORY_MAX`]; whatever the drawing exhausts ends it, not the daemon, and the
 /// download counts as failed.
 fn png_copy(ovenspring: &Path, extension: &str, bytes: &[u8]) -> Option<Vec<u8>> {
@@ -404,16 +407,12 @@ fn first_installed(
 
 /// The SVG drawn on white with the system's fonts, scaled down to at most `PNG_SIDE_MAX` pixels
 /// on its longer side. Only `data:` content inside the SVG is drawn: an `href` to a file or a URL
-/// is neither read nor fetched, and an embedded picture too large to decode is left out.
+/// is neither read nor fetched.
 fn svg_png(svg: &[u8]) -> Option<Vec<u8>> {
     let mut options = usvg::Options::default();
     let fonts = Arc::make_mut(&mut options.fontdb);
     fonts.load_system_fonts();
     name_generic_families(fonts);
-    let data = usvg::ImageHrefResolver::default_data_resolver();
-    options.image_href_resolver.resolve_data = Box::new(move |mime, bytes, options| {
-        decodable(&bytes).then(|| data(mime, bytes, options))?
-    });
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     let tree = usvg::Tree::from_data(svg, &options).ok()?;
     let declared = tree.size();
@@ -432,23 +431,6 @@ fn svg_png(svg: &[u8]) -> Option<Vec<u8>> {
         &mut pixmap.as_mut(),
     );
     pixmap.encode_png().ok()
-}
-
-/// Whether a picture embedded in an SVG decodes within the allocation the `image` crate allows
-/// a BMP or TIFF by default (`image::Limits`), judged from its header before it is decoded: the
-/// renderer decodes it at its own size, whatever the canvas. Nested SVG data is drawn on the
-/// canvas, so it passes.
-fn decodable(bytes: &[u8]) -> bool {
-    const DECODED_BYTES_MAX: u64 = 512 * 1024 * 1024;
-    match imagesize::blob_size(bytes) {
-        Ok(size) => {
-            (size.width as u64)
-                .saturating_mul(size.height as u64)
-                .saturating_mul(4)
-                <= DECODED_BYTES_MAX
-        }
-        Err(_) => true,
-    }
 }
 
 /// A BMP or TIFF image encoded as PNG.
@@ -571,20 +553,6 @@ mod tests {
         let png = png_of(&svg_png(svg).unwrap());
         assert_eq!(png.dimensions(), (1, 2048));
         assert_eq!(rgb(*png.get_pixel(0, 2000))[0], 255, "the drawing is there");
-    }
-
-    #[test]
-    fn an_embedded_picture_is_decodable_only_within_the_image_crates_allocation_bound() {
-        let small = solid([255, 0, 0], image::ImageFormat::Png);
-        let mut huge = small.clone();
-        // The IHDR chunk's width and height, as the header declares them.
-        huge[16..24].copy_from_slice(&[0, 0, 0x2e, 0xe0, 0, 0, 0x2e, 0xe0]);
-        assert!(decodable(&small));
-        assert!(!decodable(&huge), "12000 x 12000 decodes to over 512 MiB");
-        assert!(
-            decodable(b"<svg/>"),
-            "nested SVG data is drawn on the canvas"
-        );
     }
 
     #[test]
