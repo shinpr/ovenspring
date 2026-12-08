@@ -227,6 +227,8 @@ pub enum ChannelEvent {
         mentioned: bool,
         /// The thread's root when this bot posted it.
         root: Option<ThreadRoot>,
+        /// The images attached to the message that the agents can open, in the channel's order.
+        files: Vec<ChannelFile>,
     },
     /// A reply in a decision's thread: `thread` is the decision's message, `ts` the reply's own.
     Reply {
@@ -235,6 +237,8 @@ pub enum ChannelEvent {
         user: String,
         thread: MessageRef,
         ts: String,
+        /// The images attached to the reply that the agents can open, in the channel's order.
+        files: Vec<ChannelFile>,
     },
     /// A command: the bot's mention followed by `!name`.
     Command {
@@ -244,6 +248,24 @@ pub enum ChannelEvent {
         /// Where to answer: the command's own message, or its thread's root when sent in a thread.
         at: Option<MessageRef>,
     },
+}
+
+/// An image attached to an owner's message, listed by the channel; [`Channel::image`] downloads
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelFile {
+    /// The channel's id for the file.
+    pub id: String,
+    /// Where the channel serves the file's contents.
+    pub url: String,
+}
+
+/// A downloaded image the agents can open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`, as the bytes themselves show.
+    pub content_type: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -265,6 +287,10 @@ pub trait Channel: Send + Sync {
     fn mark_ended(&self, m: &MessageRef) -> Result<(), ChannelError>;
     /// Events received since the last call, oldest first.
     fn events(&self) -> Vec<ChannelEvent>;
+    /// Downloads one image a received message listed. A channel without files refuses.
+    fn image(&self, _file: &ChannelFile) -> Result<Image, ChannelError> {
+        Err(ChannelError("no files in this channel".into()))
+    }
     /// Whether the owner can be reached at all; false while no Slack tokens are held.
     fn connected(&self) -> bool {
         true

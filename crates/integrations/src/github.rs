@@ -327,6 +327,7 @@ impl<T: Transport> GitHubApi<T> {
             ],
             body,
             raw: None,
+            limit: None,
         }
     }
 
@@ -643,7 +644,7 @@ impl<T: Transport> GitHub for GitHubApi<T> {
 }
 
 fn decode<D: DeserializeOwned>(res: &Response) -> Result<D, HttpError> {
-    serde_json::from_str(&res.body)
+    serde_json::from_slice(&res.body)
         .map_err(|e| HttpError::Decode(format!("unexpected GitHub response: {e}")))
 }
 

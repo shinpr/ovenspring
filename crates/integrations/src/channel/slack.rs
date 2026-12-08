@@ -19,8 +19,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Button, Channel, ChannelError, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice,
-    NoticeKind, NoticeMarker, Origin, Place, Subject, ThreadRoot,
+    Button, Channel, ChannelError, ChannelEvent, ChannelFile, DecisionKind, DecisionRequest, Image,
+    MessageRef, Notice, NoticeKind, NoticeMarker, Origin, Place, Subject, ThreadRoot,
 };
 use crate::http::{HttpError, Method, Request, Response, Transport, check};
 
@@ -34,6 +34,13 @@ const CLOCK_MARGIN_SECONDS: i64 = 3600;
 const HISTORY_PAGE_LIMIT: &str = "200";
 /// Slack's limit for the text of all `markdown` blocks in one message.
 const MARKDOWN_MAX: usize = 12_000;
+/// The image types every agent CLI the factory launches shows to its model.
+const VIEWABLE_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// The largest image every agent CLI the factory launches opens (OpenCode's ceiling, the smallest
+/// documented), and so the most one image download reads.
+const IMAGE_MAX_BYTES: u64 = 20 * 1024 * 1024;
+/// The only host the bot token is sent to for a file, as Slack advises.
+const FILE_HOST: &str = "files.slack.com";
 
 /// What Socket Mode delivered, before thread replies are matched to their decisions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +51,8 @@ pub enum Raw {
         text: String,
         ts: String,
         thread_ts: Option<String>,
+        /// Its images the agents can open, in Slack's order.
+        files: Vec<ChannelFile>,
     },
     /// The bot's mention followed by `!name`.
     Command {
@@ -59,6 +68,8 @@ pub enum Raw {
         text: String,
         ts: String,
         thread_ts: Option<String>,
+        /// Its images the agents can open, in Slack's order.
+        files: Vec<ChannelFile>,
     },
     Action {
         action: String,
@@ -123,11 +134,12 @@ fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
-/// Who sent a message, and where it is.
+/// Who sent a message, where it is, and the images it carries.
 struct Sent {
     user: String,
     ts: String,
     thread_ts: Option<String>,
+    files: Vec<ChannelFile>,
 }
 
 fn message_event(
@@ -152,6 +164,7 @@ fn message_event(
         user: str_at(e, "user")?.to_owned(),
         ts: str_at(e, "ts")?.to_owned(),
         thread_ts: str_at(e, "thread_ts").map(str::to_owned),
+        files: viewable_images(e),
     };
     let text = str_at(e, "text").unwrap_or_default();
     if conversation.direct {
@@ -163,9 +176,59 @@ fn message_event(
             text: text.to_owned(),
             ts: sent.ts,
             thread_ts: sent.thread_ts,
+            files: sent.files,
         });
     }
     Some(mention_event(sent, text, bot_user))
+}
+
+/// The files of a message the agents can open and the bot token may fetch: Slack-hosted PNG,
+/// JPEG, GIF or WebP images no larger than [`IMAGE_MAX_BYTES`], served from [`FILE_HOST`] over
+/// `https`, by their `url_private`.
+fn viewable_images(event: &Value) -> Vec<ChannelFile> {
+    event
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| {
+            str_at(f, "mode") != Some("external")
+                && str_at(f, "mimetype").is_some_and(|t| VIEWABLE_IMAGE_TYPES.contains(&t))
+                && f.get("size")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|size| size <= IMAGE_MAX_BYTES)
+        })
+        .filter_map(|f| {
+            let url = str_at(f, "url_private").filter(|url| on_file_host(url))?;
+            Some(ChannelFile {
+                id: str_at(f, "id")?.to_owned(),
+                url: url.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Whether `url` is `https` and its authority is exactly [`FILE_HOST`]: no other host, port or
+/// user part.
+fn on_file_host(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        == Some(FILE_HOST)
+}
+
+/// The type of a viewable image, from the signature its bytes start with.
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 /// A message in the direct message. One that starts with `!name` is a command, whatever it says
@@ -183,6 +246,7 @@ fn direct_message_event(sent: Sent, text: &str, bot_user: &str) -> Raw {
         user,
         ts,
         thread_ts,
+        files,
     } = sent;
     match thread_ts {
         None => Raw::Mention {
@@ -190,12 +254,14 @@ fn direct_message_event(sent: Sent, text: &str, bot_user: &str) -> Raw {
             text: text.to_owned(),
             ts,
             thread_ts: None,
+            files,
         },
         Some(_) => Raw::Message {
             user,
             text: text.to_owned(),
             ts,
             thread_ts,
+            files,
         },
     }
 }
@@ -215,6 +281,7 @@ fn mention_event(sent: Sent, text: &str, bot_user: &str) -> Raw {
         text: said.to_owned(),
         ts: sent.ts,
         thread_ts: sent.thread_ts,
+        files: sent.files,
     }
 }
 
@@ -423,7 +490,7 @@ pub fn channel_manifest() -> Value {
         "features": { "bot_user": { "display_name": APP_NAME, "always_online": true } },
         "oauth_config": { "scopes": { "bot": [
             "app_mentions:read", "channels:history", "groups:history",
-            "chat:write", "files:write", "users:read", "reactions:write"
+            "chat:write", "files:write", "users:read", "reactions:write", "files:read"
         ] } },
         "settings": {
             "event_subscriptions": { "bot_events": ["app_mention", "message.channels", "message.groups"] },
@@ -450,7 +517,8 @@ pub fn direct_message_manifest() -> Value {
             }
         },
         "oauth_config": { "scopes": { "bot": [
-            "chat:write", "files:write", "im:history", "im:write", "reactions:write", "users:read"
+            "chat:write", "files:read", "files:write", "im:history", "im:write", "reactions:write",
+            "users:read"
         ] } },
         "settings": {
             "event_subscriptions": { "bot_events": ["message.im"] },
@@ -683,6 +751,7 @@ impl<T: Transport> Slack<T> {
             headers: vec![("authorization".into(), format!("Bearer {app_token}"))],
             body: Some(json!({})),
             raw: None,
+            limit: None,
         };
         let app_token_refused = |why: String| SlackRefusal {
             part: SlackPart::AppToken,
@@ -693,7 +762,7 @@ impl<T: Transport> Slack<T> {
             .send(&request)
             .and_then(|r| check(&request, r))
             .map_err(|e| e.to_string())
-            .and_then(|r| serde_json::from_str::<Value>(&r.body).map_err(|e| e.to_string()))
+            .and_then(|r| serde_json::from_slice::<Value>(&r.body).map_err(|e| e.to_string()))
             .map_err(app_token_refused)?;
         if opened.get("ok").and_then(Value::as_bool) != Some(true) {
             let why = str_at(&opened, "error").unwrap_or("unexpected answer");
@@ -798,7 +867,7 @@ impl<T: Transport> Slack<T> {
         body: Option<Value>,
     ) -> Result<Value, ChannelError> {
         let response = self.send_api(method, query, body)?;
-        serde_json::from_str(&response.body)
+        serde_json::from_slice(&response.body)
             .map_err(|e| ChannelError(format!("Slack {method}: {e}")))
     }
 
@@ -828,6 +897,7 @@ impl<T: Transport> Slack<T> {
             headers: vec![("authorization".into(), format!("Bearer {}", self.bot_token))],
             body,
             raw: None,
+            limit: None,
         };
         self.transport
             .send(&request)
@@ -868,6 +938,7 @@ impl<T: Transport> Slack<T> {
             headers: Vec::new(),
             body: None,
             raw: Some(content.as_bytes().to_vec()),
+            limit: None,
         };
         self.transport
             .send(&request)
@@ -1090,6 +1161,7 @@ impl<T: Transport> Slack<T> {
                 text,
                 ts,
                 thread_ts: None,
+                files,
             } => Some(ChannelEvent::Said {
                 text,
                 user,
@@ -1097,6 +1169,7 @@ impl<T: Transport> Slack<T> {
                 ts,
                 mentioned: true,
                 root: None,
+                files,
             }),
             Raw::Message {
                 thread_ts: None, ..
@@ -1106,12 +1179,14 @@ impl<T: Transport> Slack<T> {
                 ref text,
                 ref ts,
                 thread_ts: Some(ref parent),
+                ref files,
             }
             | Raw::Mention {
                 ref user,
                 ref text,
                 ref ts,
                 thread_ts: Some(ref parent),
+                ref files,
             } => match self.root_of(parent) {
                 Ok(Root {
                     decision: Some(decision),
@@ -1122,6 +1197,7 @@ impl<T: Transport> Slack<T> {
                     user: user.clone(),
                     thread: at(parent.clone()),
                     ts: ts.clone(),
+                    files: files.clone(),
                 }),
                 Ok(Root {
                     decision: None,
@@ -1133,6 +1209,7 @@ impl<T: Transport> Slack<T> {
                     ts: ts.clone(),
                     mentioned: matches!(raw, Raw::Mention { .. }),
                     root: posted,
+                    files: files.clone(),
                 }),
                 Err(e) => {
                     eprintln!("ovenspring: {e}; the message is read again later");
@@ -1209,9 +1286,9 @@ fn ok_value(method: &str, value: Value) -> Result<Value, ChannelError> {
 }
 
 /// A Web API answer's body when it is `ok`.
-fn ok_answer(method: &str, body: &str) -> Result<Value, ChannelError> {
+fn ok_answer(method: &str, body: &[u8]) -> Result<Value, ChannelError> {
     let value =
-        serde_json::from_str(body).map_err(|e| ChannelError(format!("Slack {method}: {e}")))?;
+        serde_json::from_slice(body).map_err(|e| ChannelError(format!("Slack {method}: {e}")))?;
     ok_value(method, value)
 }
 
@@ -1439,6 +1516,32 @@ impl<T: Transport> Channel for Slack<T> {
         }
         events
     }
+
+    /// Downloads the file's `url_private` with the bot token, reading at most
+    /// [`IMAGE_MAX_BYTES`]. The answer is accepted by the image signature its bytes start with,
+    /// not by its `content-type`: Slack serves correct downloads as `application/force-download`,
+    /// and a sign-in page as `200 text/html`.
+    fn image(&self, file: &ChannelFile) -> Result<Image, ChannelError> {
+        let request = Request {
+            method: Method::Get,
+            url: file.url.clone(),
+            headers: vec![("authorization".into(), format!("Bearer {}", self.bot_token))],
+            body: None,
+            raw: None,
+            limit: Some(IMAGE_MAX_BYTES),
+        };
+        let response = self
+            .transport
+            .send(&request)
+            .and_then(|r| check(&request, r))
+            .map_err(|e| ChannelError(format!("Slack file download: {e}")))?;
+        let content_type = image_type(&response.body)
+            .ok_or_else(|| ChannelError("Slack file download: not a viewable image".into()))?;
+        Ok(Image {
+            content_type: content_type.to_owned(),
+            bytes: response.body,
+        })
+    }
 }
 
 /// The two tokens Socket Mode needs: the app-level token opens the connection, the bot token
@@ -1568,13 +1671,14 @@ fn get(api: &WebApi<'_>, method: &str, query: &[(&str, &str)]) -> Result<Value, 
         headers: vec![("authorization".into(), format!("Bearer {}", api.bot_token))],
         body: None,
         raw: None,
+        limit: None,
     };
     let response = api
         .transport
         .send(&request)
         .and_then(|r| check(&request, r))
         .map_err(|e: HttpError| format!("{method}: {e}"))?;
-    let v: Value = serde_json::from_str(&response.body).map_err(|e| format!("{method}: {e}"))?;
+    let v: Value = serde_json::from_slice(&response.body).map_err(|e| format!("{method}: {e}"))?;
     if v.get("ok").and_then(Value::as_bool) == Some(false) {
         return Err(format!(
             "{method}: {}",
@@ -1596,12 +1700,13 @@ fn api_field(
         headers: vec![("authorization".into(), format!("Bearer {token}"))],
         body: Some(json!({})),
         raw: None,
+        limit: None,
     };
     let response = transport
         .send(&request)
         .and_then(|r| check(&request, r))
         .map_err(|e: HttpError| format!("{method}: {e}"))?;
-    let v: Value = serde_json::from_str(&response.body).map_err(|e| format!("{method}: {e}"))?;
+    let v: Value = serde_json::from_slice(&response.body).map_err(|e| format!("{method}: {e}"))?;
     str_at(&v, key).map(str::to_owned).ok_or_else(|| {
         format!(
             "{method}: {}",
@@ -1625,13 +1730,14 @@ fn open_direct_message(
         headers: vec![("authorization".into(), format!("Bearer {token}"))],
         body: Some(json!({"users": member})),
         raw: None,
+        limit: None,
     };
     let response = transport
         .send(&request)
         .and_then(|r| check(&request, r))
         .map_err(|e: HttpError| format!("conversations.open: {e}"))?;
     let opened: Value =
-        serde_json::from_str(&response.body).map_err(|e| format!("conversations.open: {e}"))?;
+        serde_json::from_slice(&response.body).map_err(|e| format!("conversations.open: {e}"))?;
     if opened.get("ok").and_then(Value::as_bool) != Some(true) {
         let why = str_at(&opened, "error").unwrap_or("unknown error");
         return Err(format!("conversations.open: {why}"));

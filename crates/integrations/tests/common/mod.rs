@@ -13,7 +13,7 @@ pub struct Route {
     body_has: Option<String>,
     status: u16,
     headers: Vec<(String, String)>,
-    body: String,
+    body: Vec<u8>,
 }
 
 /// Answers each request from a list of recorded exchanges, in any order, and keeps what was sent.
@@ -37,7 +37,7 @@ impl Recorded {
             body_has: None,
             status,
             headers: Vec::new(),
-            body: body.to_string(),
+            body: body.to_string().into_bytes(),
         });
         self
     }
@@ -58,7 +58,7 @@ impl Recorded {
             body_has: None,
             status: 200,
             headers,
-            body: body.to_string(),
+            body: body.to_string().into_bytes(),
         });
         self
     }
@@ -71,8 +71,37 @@ impl Recorded {
             body_has: Some(has.to_owned()),
             status: 200,
             headers: Vec::new(),
-            body: body.to_string(),
+            body: body.to_string().into_bytes(),
         });
+        self
+    }
+
+    /// A request to `url` answered with 200, `headers` and `body` as they are, such as an image's
+    /// bytes or rendered HTML.
+    pub fn on_bytes(
+        mut self,
+        (method, url): (Method, &str),
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Recorded {
+        let headers = headers
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        self.routes.push(Route {
+            method,
+            url: url.to_owned(),
+            body_has: None,
+            status: 200,
+            headers,
+            body: body.to_vec(),
+        });
+        self
+    }
+
+    /// The route added last answers with `status` instead.
+    pub fn status(mut self, status: u16) -> Recorded {
+        self.routes.last_mut().expect("a route to answer").status = status;
         self
     }
 

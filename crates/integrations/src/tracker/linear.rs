@@ -196,9 +196,10 @@ impl<T: Transport> Linear<T> {
             headers: vec![("authorization".into(), auth)],
             body: Some(json!({"query": query, "variables": variables})),
             raw: None,
+            limit: None,
         };
         let response = check(&request, self.transport.send(&request)?)?;
-        let value: Value = serde_json::from_str(&response.body)
+        let value: Value = serde_json::from_slice(&response.body)
             .map_err(|e| HttpError::Decode(format!("unexpected Linear response: {e}")))?;
         if let Some(errors) = value.get("errors").and_then(Value::as_array) {
             let limited = errors.iter().any(|e| {

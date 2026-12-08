@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 pub const API: &str = "https://slack.test/api";
 pub const CHANNEL: &str = "C0123456789";
 pub const BOT: &str = "U0BOT00001";
+/// Where Slack serves the files it hosts.
+pub const FILES: &str = "https://files.slack.com/";
 
 /// One Web API call: the method and its body or query.
 #[derive(Debug, Clone)]
@@ -33,6 +35,8 @@ struct State {
     losing: BTreeSet<String>,
     /// The latest `ts` given, in microseconds since the epoch.
     last_ts: u64,
+    /// What Slack's file host answers `200` with for each URL: `content-type` and body.
+    served: BTreeMap<String, (String, Vec<u8>)>,
 }
 
 #[derive(Clone, Default)]
@@ -51,6 +55,9 @@ fn query(url: &str) -> Value {
 
 impl Transport for SlackStub {
     fn send(&self, request: &Request) -> Result<Response, HttpError> {
+        if request.url.starts_with(FILES) {
+            return self.download(request);
+        }
         let path = request.url.strip_prefix(API).unwrap_or(&request.url);
         let method = path
             .trim_start_matches('/')
@@ -87,7 +94,40 @@ impl Transport for SlackStub {
         Ok(Response {
             status: 200,
             headers: Vec::new(),
-            body: body.to_string(),
+            body: body.to_string().into(),
+        })
+    }
+}
+
+impl SlackStub {
+    /// Slack's file host: what [`SlackStub::serve_file`] set for the URL, or `404`. A body longer
+    /// than the request's `limit` fails as the real transport's read does.
+    fn download(&self, request: &Request) -> Result<Response, HttpError> {
+        let mut st = self.0.lock().unwrap();
+        st.calls.push(Call {
+            method: request.url.clone(),
+            args: Value::Null,
+        });
+        let Some((content_type, body)) = st.served.get(&request.url).cloned() else {
+            return Ok(Response {
+                status: 404,
+                headers: Vec::new(),
+                body: b"file_not_found".to_vec(),
+            });
+        };
+        if request
+            .limit
+            .is_some_and(|limit| u64::try_from(body.len()).unwrap_or(u64::MAX) > limit)
+        {
+            return Err(HttpError::transient(
+                Unanswered::NoConnection,
+                format!("GET {}: the body exceeds the limit", request.url),
+            ));
+        }
+        Ok(Response {
+            status: 200,
+            headers: vec![("content-type".into(), content_type)],
+            body,
         })
     }
 }
@@ -252,6 +292,24 @@ impl SlackStub {
         }
     }
 
+    /// Makes Slack's file host answer `url` with `200`, `content_type` and `body`.
+    pub fn serve_file(&self, url: &str, content_type: &str, body: &[u8]) {
+        self.0
+            .lock()
+            .unwrap()
+            .served
+            .insert(url.into(), (content_type.into(), body.to_vec()));
+    }
+
+    /// Every request to Slack's file host, by URL, in the order received.
+    pub fn file_requests(&self) -> Vec<String> {
+        self.requests()
+            .into_iter()
+            .map(|c| c.method)
+            .filter(|url| url.starts_with(FILES))
+            .collect()
+    }
+
     /// Every Web API call, in the order Slack received them.
     pub fn requests(&self) -> Vec<Call> {
         self.0.lock().unwrap().calls.clone()
@@ -367,4 +425,22 @@ pub fn direct_message(member: &str, text: &str, ts: &str, thread_ts: Option<&str
     let mut said = said(member, text, ts, thread_ts);
     said["channel_type"] = json!("im");
     event_in(&direct_message_of(member), "message", said)
+}
+
+/// Where Slack serves the contents of file `id`, its `url_private`.
+pub fn file_url(id: &str) -> String {
+    format!("{FILES}files-pri/T0TEAM0001-{id}/image.png")
+}
+
+/// A PNG of `size` bytes Slack hosts, as a message's `files` lists it.
+pub fn png_file(id: &str, size: u64) -> Value {
+    json!({"id": id, "name": "image.png", "mimetype": "image/png", "filetype": "png",
+           "mode": "hosted", "size": size, "url_private": file_url(id),
+           "url_private_download": format!("{}/download", file_url(id))})
+}
+
+/// `envelope`'s message event, carrying `files` as Slack lists them.
+pub fn with_files(mut envelope: Value, files: &[Value]) -> Value {
+    envelope["payload"]["event"]["files"] = json!(files);
+    envelope
 }

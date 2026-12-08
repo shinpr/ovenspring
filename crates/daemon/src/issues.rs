@@ -915,7 +915,7 @@ impl Daemon {
                         "handoffs/{name}-{}.json",
                         field.to_lowercase().replace(' ', "-")
                     ),
-                    &serde_json::to_string_pretty(&v).unwrap_or_default(),
+                    serde_json::to_string_pretty(&v).unwrap_or_default(),
                 )?,
             };
             let _ = write!(request, "\n{field}: {value}");
@@ -2168,12 +2168,27 @@ impl Daemon {
         &self.open_issues
     }
 
-    pub(crate) fn write_source(&self, rel: &str, text: &str) -> Result<String, DaemonError> {
+    /// Writes `sources/<rel>` whole: the content is staged in `sources/staging/`, which no step
+    /// reads, and renamed over the target, so a reader finds the old or the new content and a
+    /// failed write leaves nothing beside the target.
+    pub(crate) fn write_source(
+        &self,
+        rel: &str,
+        content: impl AsRef<[u8]>,
+    ) -> Result<String, DaemonError> {
         let path: &Path = &self.store.source(rel);
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(StoreError::io(dir))?;
         }
-        fs::write(path, text).map_err(StoreError::io(path))?;
+        let staging = self.store.source("staging");
+        fs::create_dir_all(&staging).map_err(StoreError::io(&staging))?;
+        // One name: every source is written on the loop, one write at a time.
+        let staged = staging.join("source");
+        fs::write(&staged, content).map_err(StoreError::io(&staged))?;
+        if let Err(e) = fs::rename(&staged, path) {
+            let _ = fs::remove_file(&staged);
+            return Err(StoreError::io(path)(e).into());
+        }
         Ok(path.display().to_string())
     }
 }

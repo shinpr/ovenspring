@@ -349,6 +349,7 @@ fn http_ok(url: &str) -> bool {
         headers: vec![],
         body: None,
         raw: None,
+        limit: None,
     };
     Ureq::new()
         .send(&request)

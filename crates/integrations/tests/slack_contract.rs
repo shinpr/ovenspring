@@ -19,8 +19,8 @@ use ovenspring_integrations::channel::slack::{
     channel_manifest, decision_blocks, direct_message_manifest, notice_blocks, parse_envelope,
 };
 use ovenspring_integrations::channel::{
-    Button, Channel, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
-    NoticeMarker, Origin, Place, Subject, ThreadRoot,
+    Button, Channel, ChannelEvent, ChannelFile, DecisionKind, DecisionRequest, Image, MessageRef,
+    Notice, NoticeKind, NoticeMarker, Origin, Place, Subject, ThreadRoot,
 };
 use ovenspring_integrations::http::{HttpError, Method, Request, Response, Transport, Unanswered};
 use serde_json::{Value, json};
@@ -56,7 +56,8 @@ fn messages_in_the_channel_reach_the_daemon_and_everything_else_is_only_acknowle
                 user: "U1".into(),
                 text: "No, active orders only.".into(),
                 ts: "2.0".into(),
-                thread_ts: Some("1.0".into())
+                thread_ts: Some("1.0".into()),
+                files: vec![],
             }],
         }
     );
@@ -150,6 +151,7 @@ fn a_command_is_the_bots_mention_followed_by_a_bang_name_and_plain_text_never_is
                 text: "what is left?".into(),
                 ts: "5.0".into(),
                 thread_ts: None,
+                files: vec![],
             }],
         ),
         (
@@ -160,6 +162,7 @@ fn a_command_is_the_bots_mention_followed_by_a_bang_name_and_plain_text_never_is
                 text: "<@U0OTHER001> <@U0BOT00001> !pause".into(),
                 ts: "6.0".into(),
                 thread_ts: None,
+                files: vec![],
             }],
         ),
         (
@@ -170,6 +173,7 @@ fn a_command_is_the_bots_mention_followed_by_a_bang_name_and_plain_text_never_is
                 text: "<@U0BOT000019> !pause <@U0BOT00001>".into(),
                 ts: "7.0".into(),
                 thread_ts: None,
+                files: vec![],
             }],
         ),
         (
@@ -185,6 +189,7 @@ fn a_command_is_the_bots_mention_followed_by_a_bang_name_and_plain_text_never_is
                 text: "!pause right now".into(),
                 ts: "9.0".into(),
                 thread_ts: None,
+                files: vec![],
             }],
         ),
     ];
@@ -671,6 +676,15 @@ fn an_unmarked_notice_is_posted_without_metadata_and_without_reading_the_channel
     assert_eq!(body["text"], "GitHub isn't answering.");
 }
 
+fn in_channel(ts: &str) -> MessageRef {
+    MessageRef {
+        channel: CHANNEL.into(),
+        ts: ts.into(),
+        permalink: None,
+        place: Place::Channel(CHANNEL.into()),
+    }
+}
+
 #[test]
 fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answered_where_sent() {
     let t = Recorded::new().on(
@@ -685,6 +699,7 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
             text: "No, active orders only.".into(),
             ts: "2.0".into(),
             thread_ts: Some("1.0".into()),
+            files: vec![],
         },
         Raw::Command {
             name: "pause".into(),
@@ -698,12 +713,14 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
             text: "!pause right now".into(),
             ts: "4.0".into(),
             thread_ts: None,
+            files: vec![],
         },
         Raw::Mention {
             user: "U1".into(),
             text: "and archived ones too".into(),
             ts: "5.0".into(),
             thread_ts: Some("1.0".into()),
+            files: vec![],
         },
         Raw::Command {
             name: "status".into(),
@@ -717,16 +734,10 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
             text: "what is left?".into(),
             ts: "7.0".into(),
             thread_ts: None,
+            files: vec![],
         },
     ]);
-    let at = |ts: &str| {
-        Some(MessageRef {
-            channel: CHANNEL.into(),
-            ts: ts.into(),
-            permalink: None,
-            place: Place::Channel(CHANNEL.into()),
-        })
-    };
+    let at = |ts: &str| Some(in_channel(ts));
     assert_eq!(
         s.events(),
         [
@@ -736,6 +747,7 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
                 user: "U1".into(),
                 thread: at("1.0").unwrap(),
                 ts: "2.0".into(),
+                files: vec![],
             },
             ChannelEvent::Command {
                 name: "pause".into(),
@@ -749,6 +761,7 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
                 user: "U1".into(),
                 thread: at("1.0").unwrap(),
                 ts: "5.0".into(),
+                files: vec![],
             },
             ChannelEvent::Command {
                 name: "status".into(),
@@ -763,6 +776,7 @@ fn replies_find_their_decision_with_or_without_a_mention_and_commands_are_answer
                 ts: "7.0".into(),
                 mentioned: true,
                 root: None,
+                files: vec![],
             },
         ]
     );
@@ -798,6 +812,7 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
         text: text.into(),
         ts: ts.into(),
         thread_ts: Some(thread.into()),
+        files: vec![],
     };
     s.inbox().lock().unwrap().extend([
         message("8.0", "7.0", "and the export?"),
@@ -807,6 +822,7 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
             text: "one more".into(),
             ts: "11.0".into(),
             thread_ts: Some("7.0".into()),
+            files: vec![],
         },
         message("13.0", "12.0", "under a deleted message"),
     ]);
@@ -826,6 +842,7 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
                 ts: "8.0".into(),
                 mentioned: false,
                 root: None,
+                files: vec![],
             },
             ChannelEvent::Said {
                 text: "one more".into(),
@@ -834,6 +851,7 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
                 ts: "11.0".into(),
                 mentioned: true,
                 root: None,
+                files: vec![],
             },
             ChannelEvent::Said {
                 text: "under a deleted message".into(),
@@ -847,6 +865,7 @@ fn messages_in_other_threads_reach_the_daemon_as_said_and_one_slack_cannot_look_
                 ts: "13.0".into(),
                 mentioned: false,
                 root: None,
+                files: vec![],
             },
         ]
     );
@@ -996,6 +1015,7 @@ fn owner_reply(ts: &str, thread: &str) -> Raw {
         text: "That assumption is wrong.".into(),
         ts: ts.into(),
         thread_ts: Some(thread.into()),
+        files: vec![],
     }
 }
 
@@ -1067,6 +1087,7 @@ fn a_notice_open_to_discussion_carries_its_origin_which_a_reply_reads_back_after
                     }
                 )),
             }),
+            files: vec![],
         }]
     );
 }
@@ -1197,14 +1218,13 @@ fn a_check_mark_without_the_reaction_permission_is_an_error() {
 }
 
 #[test]
-fn the_channels_manifest_is_exactly_the_one_0_7_2_asks_for() {
-    // Copied from `app_manifest` at v0.7.2: an owner who keeps the channel reinstalls nothing.
-    let released = json!({
+fn the_channels_manifest_asks_for_exactly_the_channel_scopes_reading_images_included() {
+    let expected = json!({
         "display_information": { "name": "Oven Spring" },
         "features": { "bot_user": { "display_name": "Oven Spring", "always_online": true } },
         "oauth_config": { "scopes": { "bot": [
             "app_mentions:read", "channels:history", "groups:history",
-            "chat:write", "files:write", "users:read", "reactions:write"
+            "chat:write", "files:write", "users:read", "reactions:write", "files:read"
         ] } },
         "settings": {
             "event_subscriptions": { "bot_events": ["app_mention", "message.channels", "message.groups"] },
@@ -1215,7 +1235,7 @@ fn the_channels_manifest_is_exactly_the_one_0_7_2_asks_for() {
         }
     });
 
-    assert_eq!(channel_manifest(), released);
+    assert_eq!(channel_manifest(), expected);
 }
 
 #[test]
@@ -1233,7 +1253,8 @@ fn the_direct_messages_manifest_asks_only_for_what_a_direct_message_needs() {
                 }
             },
             "oauth_config": { "scopes": { "bot": [
-                "chat:write", "files:write", "im:history", "im:write", "reactions:write", "users:read"
+                "chat:write", "files:read", "files:write", "im:history", "im:write",
+                "reactions:write", "users:read"
             ] } },
             "settings": {
                 "event_subscriptions": { "bot_events": ["message.im"] },
@@ -1482,13 +1503,15 @@ fn what_arrived_while_no_connection_was_open_is_read_when_one_opens() {
                 user: "U1".into(),
                 text: "No drafts.".into(),
                 ts: "120.0".into(),
-                thread_ts: Some("50.0".into())
+                thread_ts: Some("50.0".into()),
+                files: vec![],
             },
             Raw::Message {
                 user: "U1".into(),
                 text: "Is ACME-3 next?".into(),
                 ts: "150.0".into(),
-                thread_ts: None
+                thread_ts: None,
+                files: vec![],
             },
         ]
     );
@@ -1732,6 +1755,7 @@ fn what_the_owner_sends_in_the_direct_message_means_what_its_channel_counterpart
                 ts: "5.0".into(),
                 mentioned: true,
                 root: None,
+                files: vec![],
             },
             ChannelEvent::Reply {
                 decision: "ACME-123-spec-2".into(),
@@ -1739,6 +1763,7 @@ fn what_the_owner_sends_in_the_direct_message_means_what_its_channel_counterpart
                 user: MEMBER.into(),
                 thread: in_direct_message("1.0"),
                 ts: "6.0".into(),
+                files: vec![],
             },
             ChannelEvent::Said {
                 text: "ok".into(),
@@ -1750,6 +1775,7 @@ fn what_the_owner_sends_in_the_direct_message_means_what_its_channel_counterpart
                     text: "Paused: GitHub isn't answering. Send me `!resume`.".into(),
                     notice: None,
                 }),
+                files: vec![],
             },
         ]
     );
@@ -1770,6 +1796,7 @@ fn in_the_direct_message_a_mention_reads_as_in_a_channel_and_a_command_works_in_
                 text: "and the export?".into(),
                 ts: "9.0".into(),
                 thread_ts: Some("1.0".into()),
+                files: vec![],
             },
         ),
         (
@@ -1802,6 +1829,7 @@ fn in_the_direct_message_a_mention_reads_as_in_a_channel_and_a_command_works_in_
                 text: "<@U0OTHER001> <@U0BOT00001> !pause".into(),
                 ts: "9.0".into(),
                 thread_ts: None,
+                files: vec![],
             },
         ),
     ];
@@ -2132,13 +2160,14 @@ fn what_arrived_in_the_direct_message_while_no_connection_was_open_is_read_by_it
                 text: "Is ACME-3 next?".into(),
                 ts: "150.0".into(),
                 thread_ts: None,
+                files: vec![],
             },
         ]
     );
 }
 
 const DIRECT_MESSAGE_SCOPES: &str =
-    "chat:write,files:write,im:history,im:write,reactions:write,users:read";
+    "chat:write,files:read,files:write,im:history,im:write,reactions:write,users:read";
 
 /// Slack's answers for the direct message's check, with the bot token holding `scopes`.
 fn direct_check_routes(scopes: &str) -> Recorded {
@@ -2184,9 +2213,11 @@ fn the_direct_messages_check_refuses_a_token_without_its_scopes_before_any_furth
         why: "The app cannot message you directly. Paste the manifest for a direct message into the app and reinstall it.".into(),
     };
     for scopes in [
-        "files:write,im:history,im:write,reactions:write,users:read",
+        "files:read,files:write,im:history,im:write,reactions:write,users:read",
         "",
-        "channels:history,files:write,im:history,im:write,reactions:write,users:read",
+        "channels:history,files:read,files:write,im:history,im:write,reactions:write,users:read",
+        // The list before reading images: an app installed from it is asked to reinstall.
+        "chat:write,files:write,im:history,im:write,reactions:write,users:read",
     ] {
         let t = direct_check_routes(scopes);
 
@@ -2299,6 +2330,359 @@ fn the_direct_messages_check_names_the_member_the_direct_message_or_the_token_sl
         assert_eq!(
             direct_slack(&t).check_setup("xapp-fixture-0001", MEMBER),
             Err(refusal)
+        );
+    }
+}
+
+// =============================================================================================
+// GH-163: the images an owner's message carries, and the scope to read them
+// =============================================================================================
+//
+// Test skeleton (GH-163). Governing design: `docs/design/slack-reply-images-design.md`
+// (Acceptance Criteria "Images reach the agents" fifth and seventh bullets, "Failures" first and
+// second bullets, "Permissions"; Verification Strategy, Verification method and Early
+// Verification Point). PRDs: `docs/prd/owner-decisions-in-slack-prd.md` AC-110, AC-035;
+// `docs/prd/install-and-set-up-prd.md` AC-107.
+//
+// Tests C1 and C2 are added in the adapter task (design Implementation Order step 2); the
+// manifest and setup-check changes in the manifests task (step 4). Harness: the real `Slack`
+// adapter, `parse_envelope` / `catch_up` and `Slack::image` over `Recorded` (Slack's documented
+// file object and download answers); no live workspace. Fixture file objects carry `id`,
+// `mimetype`, `mode`, `size`, `url_private` and `url_private_download`, as Slack documents.
+//
+// Test C1. AC-110 (design AC "Images reach the agents" fifth and seventh bullets; FR1 listing).
+// Test C2. AC-110, finding I002 (design AC "Failures" first and second bullets; Data Contracts
+// `Channel::image`).
+
+const MIB: u64 = 1024 * 1024;
+
+/// A file object as Slack documents it, hosted by Slack unless `mode` says otherwise.
+fn file_object(id: &str, mimetype: &str, size: u64, url_private: &str) -> Value {
+    json!({"id": id, "name": format!("{id}.bin"), "mimetype": mimetype, "mode": "hosted",
+           "size": size, "url_private": url_private,
+           "url_private_download": format!("{url_private}?download=1")})
+}
+
+fn hosted_url(id: &str, name: &str) -> String {
+    format!("https://files.slack.com/files-pri/T0TEAM0001-{id}/{name}")
+}
+
+fn png_object(id: &str, size: u64) -> Value {
+    file_object(id, "image/png", size, &hosted_url(id, "shot.png"))
+}
+
+fn listed(id: &str, name: &str) -> ChannelFile {
+    ChannelFile {
+        id: id.into(),
+        url: hosted_url(id, name),
+    }
+}
+
+/// The files of one message: a PNG of exactly 20 MiB, then every kind of file the agents cannot
+/// open or the token must not reach, then an in-range JPEG.
+fn mixed_files() -> Value {
+    let mut external = png_object("F0EXTERNAL", MIB);
+    external["mode"] = json!("external");
+    json!([
+        png_object("F0PNG00001", 20 * MIB),
+        file_object(
+            "F0HEIC0001",
+            "image/heic",
+            MIB,
+            &hosted_url("F0HEIC0001", "photo.heic")
+        ),
+        file_object(
+            "F0PDF00001",
+            "application/pdf",
+            MIB,
+            &hosted_url("F0PDF00001", "spec.pdf")
+        ),
+        png_object("F0BIGPNG01", 20 * MIB + 1),
+        external,
+        file_object(
+            "F0EVILHOST",
+            "image/png",
+            MIB,
+            "https://files.slack.com.evil.test/files-pri/T0TEAM0001-F0EVILHOST/shot.png"
+        ),
+        file_object(
+            "F0PLAINHTT",
+            "image/png",
+            MIB,
+            "http://files.slack.com/files-pri/T0TEAM0001-F0PLAINHTT/shot.png"
+        ),
+        file_object(
+            "F0JPEG0001",
+            "image/jpeg",
+            2 * MIB,
+            &hosted_url("F0JPEG0001", "photo.jpg")
+        ),
+    ])
+}
+
+fn mixed_listed() -> Vec<ChannelFile> {
+    vec![
+        listed("F0PNG00001", "shot.png"),
+        listed("F0JPEG0001", "photo.jpg"),
+    ]
+}
+
+fn files_of(raw: &[Raw]) -> Vec<Vec<ChannelFile>> {
+    raw.iter()
+        .map(|r| match r {
+            Raw::Message { files, .. } | Raw::Mention { files, .. } => files.clone(),
+            other @ (Raw::Command { .. } | Raw::Action { .. }) => {
+                panic!("not a message: {other:?}")
+            }
+        })
+        .collect()
+}
+
+fn no_file_request(t: &Recorded) -> bool {
+    t.sent().iter().all(|r| !r.url.contains("files.slack.com"))
+}
+
+#[test]
+fn a_message_lists_only_the_slack_hosted_images_agents_can_open_by_their_url_private() {
+    let channel_message = |subtype: Option<&str>, files: Value| {
+        let mut e = json!({"type": "message", "channel": CHANNEL, "user": "U1",
+                           "text": "Like this.", "ts": "2.0", "thread_ts": "1.0", "files": files});
+        if let Some(subtype) = subtype {
+            e["subtype"] = json!(subtype);
+        }
+        parse_envelope(&message_envelope(&e), CHANNEL, false, BOT).events
+    };
+
+    for subtype in [None, Some("file_share")] {
+        assert_eq!(
+            files_of(&channel_message(
+                subtype,
+                json!([png_object("F0PNG00001", 20 * MIB)])
+            )),
+            [vec![listed("F0PNG00001", "shot.png")]],
+            "a PNG of exactly 20 MiB, subtype {subtype:?}"
+        );
+    }
+    for excluded in &mixed_files().as_array().unwrap()[1..7] {
+        assert_eq!(
+            files_of(&channel_message(None, json!([excluded]))),
+            [Vec::<ChannelFile>::new()],
+            "not listed: {excluded}"
+        );
+    }
+    assert_eq!(
+        files_of(&channel_message(Some("file_share"), mixed_files())),
+        [mixed_listed()],
+        "every listable image, in Slack's order"
+    );
+
+    let mention = json!({"type": "app_mention", "channel": CHANNEL, "user": "U1",
+                         "text": "<@U0BOT00001> like this", "ts": "3.0", "files": mixed_files()});
+    assert_eq!(
+        files_of(&parse_envelope(&message_envelope(&mention), CHANNEL, false, BOT).events),
+        [mixed_listed()],
+        "a mention"
+    );
+
+    let mut im = json!({"type": "message", "subtype": "file_share", "channel": DIRECT,
+                        "channel_type": "im", "user": MEMBER, "text": "", "ts": "4.0",
+                        "files": mixed_files()});
+    assert_eq!(
+        files_of(&parse_envelope(&message_envelope(&im), DIRECT, true, BOT).events),
+        [mixed_listed()],
+        "a top-level message in the direct message"
+    );
+    im["thread_ts"] = json!("1.0");
+    assert_eq!(
+        files_of(&parse_envelope(&message_envelope(&im), DIRECT, true, BOT).events),
+        [mixed_listed()],
+        "a reply in the direct message"
+    );
+
+    let history = json!({"ok": true, "messages": [
+        {"type": "message", "user": "U1", "text": "", "ts": "150.0", "files": mixed_files()},
+        {"type": "message", "bot_id": "B1", "text": "ACME-2: which layout?", "ts": "50.0",
+         "reply_count": 1, "latest_reply": "120.0"}
+    ]});
+    let replies = json!({"ok": true, "messages": [
+        {"type": "message", "bot_id": "B1", "text": "ACME-2: which layout?", "ts": "50.0"},
+        {"type": "message", "user": "U1", "text": "This one.", "ts": "120.0", "thread_ts": "50.0",
+         "files": mixed_files()}
+    ]});
+    let t = Recorded::new()
+        .on(
+            (Method::Get, &format!("{API}/conversations.history?channel={CHANNEL}&limit=200")),
+            200,
+            &history,
+        )
+        .on(
+            (Method::Get, &format!("{API}/conversations.replies?channel={CHANNEL}&ts=50.0&oldest=100.000000&limit=200")),
+            200,
+            &replies,
+        );
+    let api = WebApi {
+        transport: &&t,
+        base: API,
+        bot_token: "xoxb-fixture-0001",
+    };
+    let missed = catch_up(
+        &api,
+        Conversation {
+            id: CHANNEL,
+            direct: false,
+        },
+        BOT,
+        "100.000000",
+    )
+    .unwrap();
+    assert_eq!(
+        files_of(&missed),
+        [mixed_listed(), mixed_listed()],
+        "read back from replies and history"
+    );
+    assert!(no_file_request(&t), "catch-up requests no file");
+}
+
+#[test]
+fn the_daemon_receives_a_messages_listed_images_on_its_reply_or_said() {
+    let decision_root = json!([{"ts": "1.0", "metadata": {"event_type": "ovenspring_decision",
+                                "event_payload": {"id": "ACME-123-spec-2"}}}]);
+    // A thread the factory started that asks no decision: replies continue a conversation.
+    let conversation_root = json!([{"type": "message", "bot_id": "B0BOT00001", "user": BOT,
+                                    "text": "the factory", "ts": "5.0"}]);
+    let t = Recorded::new()
+        .on(
+            (Method::Get, &root_lookup("1.0")),
+            200,
+            &history(&decision_root),
+        )
+        .on(
+            (Method::Get, &root_lookup("5.0")),
+            200,
+            &history(&conversation_root),
+        )
+        .on(
+            (Method::Post, &format!("{API}/auth.test")),
+            200,
+            &json!({"ok": true, "user_id": BOT}),
+        );
+    let s = slack(&t);
+    let reply = json!({"type": "message", "subtype": "file_share", "channel": CHANNEL,
+                       "user": "U1", "text": "", "ts": "2.0", "thread_ts": "1.0",
+                       "files": mixed_files()});
+    let mention = json!({"type": "app_mention", "channel": CHANNEL, "user": "U1",
+                         "text": "<@U0BOT00001> like this", "ts": "3.0", "files": mixed_files()});
+    let continued = json!({"type": "message", "subtype": "file_share", "channel": CHANNEL,
+                           "user": "U1", "text": "and this", "ts": "6.0", "thread_ts": "5.0",
+                           "files": mixed_files()});
+    for e in [reply, mention, continued] {
+        s.inbox()
+            .lock()
+            .unwrap()
+            .extend(parse_envelope(&message_envelope(&e), CHANNEL, false, BOT).events);
+    }
+
+    let files: Vec<(&str, Vec<ChannelFile>)> = s
+        .events()
+        .into_iter()
+        .map(|e| match e {
+            ChannelEvent::Reply { files, .. } => ("reply", files),
+            ChannelEvent::Said {
+                files, root: None, ..
+            } => ("mention", files),
+            ChannelEvent::Said {
+                files,
+                root: Some(_),
+                ..
+            } => ("conversation reply", files),
+            other @ (ChannelEvent::Action { .. }
+            | ChannelEvent::Preview { .. }
+            | ChannelEvent::Command { .. }) => panic!("unexpected {other:?}"),
+        })
+        .collect();
+
+    assert_eq!(
+        files,
+        [
+            ("reply", mixed_listed()),
+            ("mention", mixed_listed()),
+            ("conversation reply", mixed_listed())
+        ]
+    );
+    assert!(no_file_request(&t), "taking events requests no file");
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
+const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01";
+const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00";
+const WEBP: &[u8] = b"RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00";
+const SIGN_IN: &[u8] = b"<!DOCTYPE html><html><body>Sign in to Slack</body></html>";
+
+#[test]
+fn image_downloads_url_private_with_the_bearer_token_and_accepts_it_by_its_leading_bytes() {
+    let file = listed("F0PNG00001", "shot.png");
+    let served = |content_type: &str, body: &[u8]| {
+        Recorded::new().on_bytes(
+            (Method::Get, &file.url),
+            &[("content-type", content_type)],
+            body,
+        )
+    };
+    let image = |content_type: &str, bytes: &[u8]| {
+        Some(Image {
+            content_type: content_type.into(),
+            bytes: bytes.to_vec(),
+        })
+    };
+    let cases = [
+        (
+            "PNG as a forced download",
+            served("application/force-download", PNG),
+            image("image/png", PNG),
+        ),
+        (
+            "PNG as image/png",
+            served("image/png", PNG),
+            image("image/png", PNG),
+        ),
+        (
+            "JPEG",
+            served("application/octet-stream", JPEG),
+            image("image/jpeg", JPEG),
+        ),
+        (
+            "GIF",
+            served("application/octet-stream", GIF),
+            image("image/gif", GIF),
+        ),
+        (
+            "WebP",
+            served("application/octet-stream", WEBP),
+            image("image/webp", WEBP),
+        ),
+        (
+            "a sign-in page",
+            served("text/html; charset=utf-8", SIGN_IN),
+            None,
+        ),
+        // An image body, so only the status can refuse it.
+        ("403", served("image/png", PNG).status(403), None),
+    ];
+    for (case, t, expected) in cases {
+        let got = slack(&t).image(&file);
+
+        assert_eq!(got.as_ref().ok(), expected.as_ref(), "{case}: {got:?}");
+        assert_eq!(
+            t.sent(),
+            [Request {
+                method: Method::Get,
+                url: file.url.clone(),
+                headers: vec![("authorization".into(), "Bearer xoxb-fixture-0001".into())],
+                body: None,
+                raw: None,
+                limit: Some(20 * MIB),
+            }],
+            "{case}: one bearer GET of url_private, read to at most 20 MiB"
         );
     }
 }
