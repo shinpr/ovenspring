@@ -9,6 +9,7 @@
     )
 )]
 
+use std::alloc::System;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -17,6 +18,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use ovenspring_agents::guard::GuardRules;
 use ovenspring_store::{SetRequest, Store, StoreError};
+
+/// Counts every allocation of this process, so `convert-image` can cap the memory a drawing takes
+/// on every platform; it sets no limit for any other command.
+#[global_allocator]
+static ALLOCATOR: cap::Cap<System> = cap::Cap::new(System, usize::MAX);
 
 mod app_cmd;
 mod daemon_cmd;
@@ -140,6 +146,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn convert_image(extension: &str) -> Result<ExitCode> {
+    // An allocation past the budget fails and ends this process before the drawing takes the
+    // memory; the daemon counts that as a failed conversion.
+    ALLOCATOR
+        .set_limit(ovenspring_daemon::images::CONVERSION_MEMORY_MAX)
+        .map_err(|()| anyhow!("the converter already holds more than its memory budget"))?;
     let drawn =
         ovenspring_daemon::images::run_converter(extension, std::io::stdin(), std::io::stdout())?;
     Ok(if drawn {

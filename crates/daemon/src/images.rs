@@ -21,13 +21,13 @@ use sha2::{Digest as _, Sha256};
 /// the canvas size, and the bound is above the size the agent CLIs scale images down to.
 const PNG_SIDE_MAX: f32 = 2048.0;
 
-/// The data memory the converter process may hold, at most: the heap and every private writable
-/// mapping. A PNG copy needs a canvas of at most 2048 × 2048 pixels (16 MiB) with the layers the
-/// renderer stacks on it, or a picture the decoder takes whole, which the `image` crate's default
-/// allocation bound and [`decodable`] keep to 512 MiB. Past this budget an allocation fails and
-/// the process ends, so a hostile image never takes the host's memory from the daemon.
-#[cfg(target_os = "linux")]
-const CONVERSION_DATA_MAX: u64 = 1024 * 1024 * 1024;
+/// The memory `ovenspring convert-image` may hold, at most: its allocator counts every allocation
+/// the process makes, on every platform. A PNG copy needs a canvas of at most 2048 × 2048 pixels
+/// (16 MiB) with the layers the renderer stacks on it, or a picture the decoder takes whole, which
+/// the `image` crate's default allocation bound and [`decodable`] keep to 512 MiB. Past this
+/// budget an allocation fails and the process ends, so a hostile image never takes the host's
+/// memory from the daemon.
+pub const CONVERSION_MEMORY_MAX: usize = 1024 * 1024 * 1024;
 
 const NOT_DOWNLOADED: &str = "not downloaded";
 
@@ -282,8 +282,9 @@ pub const CONVERT_COMMAND: &str = "convert-image";
 
 /// The PNG copy drawn by `ovenspring convert-image <extension>` in a process of its own. The
 /// image is untrusted, and drawing it can take memory or stack the renderer does not bound: an
-/// SVG nests canvases and layers, and an embedded picture is decoded whole. Whatever the drawing
-/// exhausts ends that process, not the daemon, and the download counts as failed.
+/// SVG nests canvases and layers, and an embedded picture is decoded whole. That process holds at
+/// most [`CONVERSION_MEMORY_MAX`]; whatever the drawing exhausts ends it, not the daemon, and the
+/// download counts as failed.
 fn png_copy(ovenspring: &Path, extension: &str, bytes: &[u8]) -> Option<Vec<u8>> {
     let mut child = Command::new(ovenspring)
         .args([CONVERT_COMMAND, extension])
@@ -307,17 +308,13 @@ fn converted(extension: &str) -> bool {
 }
 
 /// The work of `ovenspring convert-image <extension>`, never of the daemon: writes to `output` the
-/// PNG copy of the image read from `input`, false when the image cannot be drawn. On Linux it first
-/// limits this process's data memory, so a drawing that exceeds the budget ends the process; macOS
-/// refuses to lower that limit and does not apply it to mapped memory, so there the drawing runs
-/// unlimited in its own process.
+/// PNG copy of the image read from `input`, false when the image cannot be drawn. The command
+/// limits its allocations to [`CONVERSION_MEMORY_MAX`] before it calls this.
 pub fn run_converter(
     extension: &str,
     mut input: impl Read,
     mut output: impl io::Write,
 ) -> io::Result<bool> {
-    #[cfg(target_os = "linux")]
-    limit_data_memory()?;
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes)?;
     let Some(png) = convert(extension, &bytes) else {
@@ -325,25 +322,6 @@ pub fn run_converter(
     };
     output.write_all(&png)?;
     Ok(true)
-}
-
-/// Lowers this process's data limit to [`CONVERSION_DATA_MAX`], or keeps a lower one. Linux counts
-/// the heap and private writable mappings against it, so it bounds every allocation the drawing
-/// makes.
-#[cfg(target_os = "linux")]
-fn limit_data_memory() -> io::Result<()> {
-    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-    let budget = getrlimit(Resource::Data)
-        .maximum
-        .map_or(CONVERSION_DATA_MAX, |hard| hard.min(CONVERSION_DATA_MAX));
-    setrlimit(
-        Resource::Data,
-        Rlimit {
-            current: Some(budget),
-            maximum: Some(budget),
-        },
-    )?;
-    Ok(())
 }
 
 /// The PNG copy of an image with this extension (`svg`, `bmp` or `tiff`). None for another

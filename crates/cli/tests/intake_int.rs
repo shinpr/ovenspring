@@ -1782,9 +1782,6 @@ fn images_in_an_issue_are_stored_and_its_snapshot_names_the_index_that_lists_the
     assert_only_snapshots(&env);
 }
 
-/// Linux applies the converter's data limit to every allocation; elsewhere the drawing runs
-/// unlimited in its own process.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_drawing_over_the_converters_memory_budget_ends_it_and_the_daemon_stores_the_next_image() {
     let env = Env::new();
