@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::http::HttpError;
+use crate::http::{HttpError, Response};
 
 pub mod github;
 pub mod linear;
@@ -30,6 +30,48 @@ pub struct TrackerIssue {
     pub parent: Option<String>,
     /// The tracker reports at least one sub-issue, open or closed.
     pub has_sub_issues: bool,
+    /// The images the tracker hosts in the description and comments, once per link, in order of
+    /// first appearance, description first. They are not part of the text the filter reads.
+    pub images: Vec<TrackerImage>,
+}
+
+/// An image the tracker hosts, as one read of the issue found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackerImage {
+    /// The image's URL exactly as written in the issue's text: stable across reads of the same
+    /// text, it is the key the image is filed, listed and retried by.
+    pub link: String,
+    /// A URL from this read that serves the image with no credential (GitHub); it may change on
+    /// every read.
+    pub signed: Option<String>,
+}
+
+/// Where the images a tracker hosts are linked from in an issue's text, as exact URL prefixes.
+const IMAGE_LINK_PREFIXES: [&str; 3] = [
+    "https://github.com/user-attachments/assets/",
+    "https://user-images.githubusercontent.com/",
+    "https://uploads.linear.app/",
+];
+
+impl TrackerImage {
+    /// Whether `link` can be an image a tracker hosts: a URL on one of the trackers' upload
+    /// prefixes, holding no whitespace and none of `<>()"'`. A link read back from anywhere but a
+    /// tracker read must pass this before anything is requested for it.
+    pub fn hosted(link: &str) -> bool {
+        IMAGE_LINK_PREFIXES
+            .iter()
+            .any(|prefix| link.len() > prefix.len() && link.starts_with(prefix))
+            && link_at(link) == link
+    }
+}
+
+/// The link that starts `text`: everything before the first whitespace or any of `<>()"'`, none
+/// of which a link the factory keeps may hold.
+pub(crate) fn link_at(text: &str) -> &str {
+    let end = text
+        .find(|c: char| c.is_whitespace() || "<>()\"'".contains(c))
+        .unwrap_or(text.len());
+    text.get(..end).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,4 +160,8 @@ pub trait Tracker: Send + Sync {
     /// and no conditional update.
     fn start(&self, key: &str) -> Result<(), HttpError>;
     fn set_state(&self, key: &str, state: TrackerState) -> Result<(), HttpError>;
+    /// The image's bytes and `content-type`, fetched with the tracker's own access; a 2xx answer.
+    /// A link this tracker does not fetch is an error without a request. It may wait on the
+    /// network, so it is never called on the daemon's loop.
+    fn image(&self, image: &TrackerImage) -> Result<Response, HttpError>;
 }

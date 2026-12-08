@@ -1242,7 +1242,7 @@ impl Daemon {
     fn write_answer(&self, d: &DecisionRecord, answer: &str) -> Result<String, DaemonError> {
         self.write_source(
             &format!("answers/{}.md", d.id),
-            &format!(
+            format!(
                 "# The owner's answer\n\nQuestion:\n\n{}\n\nAnswer:\n\n{answer}\n",
                 d.text
             ),

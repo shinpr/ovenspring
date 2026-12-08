@@ -296,9 +296,9 @@ filter_run: Option<FilterRun>,          // FilterRun { key, hash, command /* the
 | Issue | Snapshot | Judged? |
 |---|---|---|
 | selected | left as it is | no |
-| candidate, verdict `Admitted` (no filter included) or `Failed` | written with `render()` (as today) | no |
+| candidate, verdict `Admitted` (no filter included) or `Failed` | written with `render()` (as today), followed by a blank line and the pointer line only when the issue has images the tracker hosts (`docs/design/tracker-issue-images-design.md` § Data Contracts, Snapshot and index) | no |
 | candidate, verdict `Dropped` | removed if present | no |
-| candidate, no verdict, key in `provisional` | written with `render()` (as without a filter) | yes |
+| candidate, no verdict, key in `provisional` | written with `render()` (as without a filter), followed by a blank line and the pointer line only when the issue has images the tracker hosts (`docs/design/tracker-issue-images-design.md` § Data Contracts, Snapshot and index) | yes |
 | candidate, no verdict, not provisional | left as it is (absent stays absent; existing keeps its earlier content) | yes |
 
    When the pass acts on a `Dropped` or `Failed` verdict whose `logged` is false, it records `filter-dropped`, or `filter-failed` through `Daemon::failed(ErrorKey::Filter)` (a start or repeat of the filter's error, with `output` present only when stderr printed a line), and sets `logged`; the snapshot is removed before the event is recorded, and a failed event write leaves `logged` false so the next pass records it. The `filter-dropped` reason is the verdict's reason as stored, already masked when the run was taken (Taking a run), so a credential replaced while the verdict waits for the pass, for example until the sprint leaves `Proposing`, is still masked. A verdict the pass never acts on (its key became selected first, or its content changed) records nothing, so each event describes a decision intake took.
@@ -549,7 +549,7 @@ N/A — no database; files under the state directory are asserted directly.
 
 - **Comparison input**: the issue fixtures of `crates/cli/tests/sprint_int.rs` (tracker poll tests around lines 1044-1108) with no filter configured.
 - **Expected output fields**: each `sources/issues/<key>.md` text; `open_issues()` keys; `tracker-issues` events.
-- **Diff method**: the existing assertions keep passing; snapshot text equals `render()` of the same `TrackerIssue` (unchanged function).
+- **Diff method**: the existing assertions keep passing; snapshot text equals `render()` of the same `TrackerIssue` (unchanged function) for an issue without images the tracker hosts; an issue with such images has `render()`, a blank line and the pointer line (`docs/design/tracker-issue-images-design.md` § Data Contracts, Snapshot and index).
 - **Transformation pipeline coverage**: tracker JSON → `TrackerIssue` (contract tests, now with `author`); `TrackerIssue` → stdin JSON (`judge` stdin test); `TrackerIssue` → `render()` → snapshot (existing tests, unchanged output); snapshot → `heading` → issue record (`heading` unit test, selected-content integration test).
 
 ## Design Boundaries

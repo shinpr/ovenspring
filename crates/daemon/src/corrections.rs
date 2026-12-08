@@ -648,7 +648,7 @@ impl Daemon {
                 c.thread.replace('.', "-"),
                 ts.replace('.', "-")
             ),
-            &owner_words(c, message),
+            owner_words(c, message),
         )
     }
 

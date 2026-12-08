@@ -20,6 +20,7 @@ pub mod errors;
 pub mod events;
 pub(crate) mod handoff;
 pub mod history;
+pub(crate) mod images;
 pub(crate) mod intake;
 pub mod issues;
 pub mod overview;
@@ -237,6 +238,11 @@ pub struct Daemon {
     pub(crate) provisional: HashSet<String>,
     /// The one filter command currently running, if any.
     pub(crate) filter_run: Option<intake::FilterRun>,
+    /// The image worker currently running, if any: one at a time, off the loop.
+    pub(crate) image_run: Option<std::thread::JoinHandle<Vec<images::Fetched>>>,
+    /// The image links requested since the tracker was last read, as `(key, link)`: each is
+    /// requested again only after the next successful read.
+    pub(crate) image_attempted: HashSet<(String, String)>,
     /// The issue whose fresh judgment showed the filter works, until the filter's error is
     /// recorded cleared by it.
     pub(crate) filter_worked: Option<String>,
@@ -347,6 +353,8 @@ impl Daemon {
             provisional: HashSet::new(),
             filter_worked: None,
             filter_run: None,
+            image_run: None,
+            image_attempted: HashSet::new(),
             pause_announced,
             agreements_waiting: None,
             tracker_error: None,
@@ -691,6 +699,8 @@ impl Daemon {
         }
         let r = self.take_filter_run();
         self.settle_part("taking in a finished tracker filter", r)?;
+        let r = self.take_image_run();
+        self.settle_part("taking in downloaded issue images", r)?;
         let r = self.consume_finished();
         self.settle_part("taking in finished steps", r)?;
         let r = self.schedule();

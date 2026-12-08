@@ -693,7 +693,7 @@ impl<T: Transport> Slack<T> {
             .send(&request)
             .and_then(|r| check(&request, r))
             .map_err(|e| e.to_string())
-            .and_then(|r| serde_json::from_str::<Value>(&r.body).map_err(|e| e.to_string()))
+            .and_then(|r| serde_json::from_slice::<Value>(&r.body).map_err(|e| e.to_string()))
             .map_err(app_token_refused)?;
         if opened.get("ok").and_then(Value::as_bool) != Some(true) {
             let why = str_at(&opened, "error").unwrap_or("unexpected answer");
@@ -798,7 +798,7 @@ impl<T: Transport> Slack<T> {
         body: Option<Value>,
     ) -> Result<Value, ChannelError> {
         let response = self.send_api(method, query, body)?;
-        serde_json::from_str(&response.body)
+        serde_json::from_slice(&response.body)
             .map_err(|e| ChannelError(format!("Slack {method}: {e}")))
     }
 
@@ -1209,9 +1209,9 @@ fn ok_value(method: &str, value: Value) -> Result<Value, ChannelError> {
 }
 
 /// A Web API answer's body when it is `ok`.
-fn ok_answer(method: &str, body: &str) -> Result<Value, ChannelError> {
+fn ok_answer(method: &str, body: &[u8]) -> Result<Value, ChannelError> {
     let value =
-        serde_json::from_str(body).map_err(|e| ChannelError(format!("Slack {method}: {e}")))?;
+        serde_json::from_slice(body).map_err(|e| ChannelError(format!("Slack {method}: {e}")))?;
     ok_value(method, value)
 }
 
@@ -1574,7 +1574,7 @@ fn get(api: &WebApi<'_>, method: &str, query: &[(&str, &str)]) -> Result<Value, 
         .send(&request)
         .and_then(|r| check(&request, r))
         .map_err(|e: HttpError| format!("{method}: {e}"))?;
-    let v: Value = serde_json::from_str(&response.body).map_err(|e| format!("{method}: {e}"))?;
+    let v: Value = serde_json::from_slice(&response.body).map_err(|e| format!("{method}: {e}"))?;
     if v.get("ok").and_then(Value::as_bool) == Some(false) {
         return Err(format!(
             "{method}: {}",
@@ -1601,7 +1601,7 @@ fn api_field(
         .send(&request)
         .and_then(|r| check(&request, r))
         .map_err(|e: HttpError| format!("{method}: {e}"))?;
-    let v: Value = serde_json::from_str(&response.body).map_err(|e| format!("{method}: {e}"))?;
+    let v: Value = serde_json::from_slice(&response.body).map_err(|e| format!("{method}: {e}"))?;
     str_at(&v, key).map(str::to_owned).ok_or_else(|| {
         format!(
             "{method}: {}",
@@ -1631,7 +1631,7 @@ fn open_direct_message(
         .and_then(|r| check(&request, r))
         .map_err(|e: HttpError| format!("conversations.open: {e}"))?;
     let opened: Value =
-        serde_json::from_str(&response.body).map_err(|e| format!("conversations.open: {e}"))?;
+        serde_json::from_slice(&response.body).map_err(|e| format!("conversations.open: {e}"))?;
     if opened.get("ok").and_then(Value::as_bool) != Some(true) {
         let why = str_at(&opened, "error").unwrap_or("unknown error");
         return Err(format!("conversations.open: {why}"));

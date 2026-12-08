@@ -288,6 +288,10 @@ pub trait GitHub {
     fn set_pull_body(&self, number: u64, body: &str) -> Result<(), HttpError>;
 }
 
+const MEDIA_JSON: &str = "application/vnd.github+json";
+/// JSON whose text fields also come rendered as HTML, where GitHub puts signed image links.
+const MEDIA_FULL_JSON: &str = "application/vnd.github.full+json";
+
 pub struct GitHubApi<T> {
     transport: T,
     api: String,
@@ -316,18 +320,18 @@ impl<T: Transport> GitHubApi<T> {
         )
     }
 
-    fn request(&self, method: Method, url: String, body: Option<serde_json::Value>) -> Request {
-        Request {
-            method,
-            url,
-            headers: vec![
-                ("authorization".into(), format!("Bearer {}", self.token)),
-                ("accept".into(), "application/vnd.github+json".into()),
-                ("x-github-api-version".into(), "2022-11-28".into()),
-            ],
-            body,
-            raw: None,
-        }
+    /// The API's headers, asking for `accept`.
+    fn headers(&self, accept: &str) -> Vec<(String, String)> {
+        vec![
+            ("authorization".into(), format!("Bearer {}", self.token)),
+            ("accept".into(), accept.into()),
+            ("x-github-api-version".into(), "2022-11-28".into()),
+        ]
+    }
+
+    fn send(&self, req: &Request) -> Result<Response, HttpError> {
+        let res = self.transport.send(req)?;
+        check(req, res)
     }
 
     pub(crate) fn call(
@@ -336,9 +340,34 @@ impl<T: Transport> GitHubApi<T> {
         url: String,
         body: Option<serde_json::Value>,
     ) -> Result<Response, HttpError> {
-        let req = self.request(method, url, body);
-        let res = self.transport.send(&req)?;
-        check(&req, res)
+        self.send(&Request {
+            method,
+            url,
+            headers: self.headers(MEDIA_JSON),
+            body,
+            raw: None,
+        })
+    }
+
+    /// GET with no credential, for content GitHub serves outside its API to anyone holding the
+    /// URL, such as a signed image link.
+    pub(crate) fn fetch_without_credential(&self, url: &str) -> Result<Response, HttpError> {
+        self.send(&Request {
+            method: Method::Get,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: None,
+            raw: None,
+        })
+    }
+
+    /// The HTML GitHub renders from `text` as it would in this repository.
+    pub(crate) fn render_markdown(&self, text: &str) -> Result<String, HttpError> {
+        let context = format!("{}/{}", self.repo.owner, self.repo.name);
+        let body = serde_json::json!({"text": text, "mode": "gfm", "context": context});
+        let res = self.call(Method::Post, format!("{}/markdown", self.api), Some(body))?;
+        String::from_utf8(res.body)
+            .map_err(|e| HttpError::Decode(format!("unexpected GitHub markdown render: {e}")))
     }
 
     pub(crate) fn get<D: DeserializeOwned>(&self, url: String) -> Result<D, HttpError> {
@@ -364,11 +393,31 @@ impl<T: Transport> GitHubApi<T> {
 
     /// Every page of a list, following `Link: rel="next"`.
     pub(crate) fn get_all<D: DeserializeOwned>(&self, url: &str) -> Result<Vec<D>, HttpError> {
+        self.get_all_accepting(url, MEDIA_JSON)
+    }
+
+    /// Every page of a list whose text fields come both raw and rendered (`body` and
+    /// `body_html`).
+    pub(crate) fn get_all_full<D: DeserializeOwned>(&self, url: &str) -> Result<Vec<D>, HttpError> {
+        self.get_all_accepting(url, MEDIA_FULL_JSON)
+    }
+
+    fn get_all_accepting<D: DeserializeOwned>(
+        &self,
+        url: &str,
+        accept: &str,
+    ) -> Result<Vec<D>, HttpError> {
         let sep = if url.contains('?') { '&' } else { '?' };
         let mut next = Some(format!("{url}{sep}per_page=100"));
         let mut out = Vec::new();
         while let Some(url) = next.take() {
-            let res = self.call(Method::Get, url, None)?;
+            let res = self.send(&Request {
+                method: Method::Get,
+                url,
+                headers: self.headers(accept),
+                body: None,
+                raw: None,
+            })?;
             let mut page: Vec<D> = decode(&res)?;
             out.append(&mut page);
             next = res.header("link").and_then(next_link);
@@ -643,7 +692,7 @@ impl<T: Transport> GitHub for GitHubApi<T> {
 }
 
 fn decode<D: DeserializeOwned>(res: &Response) -> Result<D, HttpError> {
-    serde_json::from_str(&res.body)
+    serde_json::from_slice(&res.body)
         .map_err(|e| HttpError::Decode(format!("unexpected GitHub response: {e}")))
 }
 

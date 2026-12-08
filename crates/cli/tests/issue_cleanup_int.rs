@@ -20,15 +20,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ovenspring_core::flow::Stage;
+use ovenspring_core::item::Status;
+use ovenspring_core::output::SprintPlanOutput;
+use ovenspring_core::step::Step;
 use ovenspring_daemon::Daemon;
 use ovenspring_daemon::owner::DecisionStatus;
 use ovenspring_integrations::channel::{Button, ChannelEvent, DecisionKind, MessageRef};
 use ovenspring_integrations::github::{GitHub as _, ReviewState};
+use ovenspring_integrations::tracker::{TrackerImage, TrackerIssue};
 use serde_json::{Map, Value, json};
 use support::dashboard::Dashboard;
 use support::fake_github::FakeGitHub;
 use support::http::Response;
-use support::recording::{RecordingChannel, RecordingTracker, Sent};
+use support::recording::{ImageAnswer, RecordingChannel, RecordingTracker, Sent};
 use support::scripts::{
     always_passing, history_entry, implement_run, requiring_test, stage, straight,
 };
@@ -1776,4 +1780,333 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
         },
     );
     assert!(app_folder(&env, "ACME-123").join("app.pid").exists());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The images of a tracker issue after its run ends
+// ---------------------------------------------------------------------------------------------
+
+const IMAGE: &str =
+    "https://github.com/user-attachments/assets/0a0a0a0a-1111-4222-8333-944455556666";
+
+fn snapshot(env: &Env, key: &str) -> PathBuf {
+    env.state().join(format!("sources/issues/{key}.md"))
+}
+
+fn image_folder(env: &Env, key: &str) -> PathBuf {
+    env.state().join(format!("sources/issue-images/{key}"))
+}
+
+/// ACME-123 as the tracker lists it, showing `images`.
+fn tracked(images: &[&str]) -> TrackerIssue {
+    TrackerIssue {
+        key: "ACME-123".into(),
+        title: "Export".into(),
+        body: "Export the orders as shown.".into(),
+        url: "https://github.com/acme/shop/issues/123".into(),
+        state: "open".into(),
+        images: images
+            .iter()
+            .map(|link| TrackerImage {
+                link: (*link).into(),
+                signed: None,
+            })
+            .collect(),
+        ..TrackerIssue::default()
+    }
+}
+
+fn serve(tracker: &RecordingTracker, bytes: &[u8]) {
+    tracker.answer_image(
+        IMAGE,
+        ImageAnswer::Served {
+            content_type: "image/png".into(),
+            bytes: bytes.to_vec(),
+        },
+    );
+}
+
+/// The `index-*.md` files in `folder`.
+fn indexes(folder: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("index-"))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What the one index in `key`'s folder says for `IMAGE`: a path, or `not downloaded`.
+fn index_line(env: &Env, key: &str) -> Option<String> {
+    let [index] = <[PathBuf; 1]>::try_from(indexes(&image_folder(env, key))).ok()?;
+    std::fs::read_to_string(index)
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(&format!("- {IMAGE}: "))
+                .map(str::to_owned)
+        })
+}
+
+/// The file the index names for `IMAGE`, once it is stored.
+fn stored_image(env: &Env, key: &str) -> Option<PathBuf> {
+    index_line(env, key)
+        .filter(|line| line != "not downloaded")
+        .map(PathBuf::from)
+}
+
+/// Every file in `dir` with its content, by name.
+fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().into_string().unwrap(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Clears write permission on a folder until dropped, so nothing can be renamed out of it or
+/// removed from it.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn new(dir: PathBuf) -> ReadOnly {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        ReadOnly(dir)
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// The tracker lists ACME-123 open with `IMAGE` served as `bytes`; intake publishes it and stores
+/// the image, and the factory then runs it until its pull request waits for review.
+fn image_stored_and_waiting(env: &Env, bytes: &[u8]) -> Factory {
+    let mut f = factory(env, "", straight("ACME-123"));
+    *f.tracker.issues.lock().unwrap() = vec![tracked(&[IMAGE])];
+    serve(&f.tracker, bytes);
+    run_until(
+        &mut f.d,
+        |_| {},
+        |_| stored_image(env, "ACME-123").is_some(),
+    );
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+    f
+}
+
+/// As [`image_stored_and_waiting`], then merged with the release unable to move the image folder
+/// aside; the folder stays unmovable while the returned guard lives.
+fn merged_with_a_failed_image_release(env: &Env, bytes: &[u8]) -> (Factory, ReadOnly) {
+    let mut f = image_stored_and_waiting(env, bytes);
+    let unmovable = ReadOnly::new(env.state().join("sources/issue-images"));
+    approve_and_merge(&mut f, "ACME-123");
+    assert!(f.d.issue("ACME-123").unwrap().is_none(), "released");
+    (f, unmovable)
+}
+
+fn image_cleanup_errors(env: &Env) -> Vec<Value> {
+    let folder = image_folder(env, "ACME-123").display().to_string();
+    cleanup_errors(env)
+        .into_iter()
+        .filter(|e| e["issue"] == "ACME-123" && e["error"].as_str().unwrap().contains(&folder))
+        .collect()
+}
+
+/// A next sprint begins proposing; ticks until its `sprint-plan` item is filed, and returns it.
+fn enter_proposing(f: &mut Factory) -> PathBuf {
+    let (state, _) = ovenspring_core::sprint::begin("20261201-0900");
+    f.d.store().write_record("sprint.json", &state).unwrap();
+    let sprint_plan = |d: &Daemon| {
+        d.store().active_items().unwrap().into_iter().find(|path| {
+            d.store()
+                .read_item(path)
+                .is_ok_and(|item| item.front.step == Step::SprintPlan)
+        })
+    };
+    run_until(&mut f.d, |_| {}, |d| sprint_plan(d).is_some());
+    sprint_plan(&f.d).unwrap()
+}
+
+/// The lead's waiting `sprint-plan` launch finishes proposing nothing, and the daemon takes it in.
+fn propose_nothing(f: &mut Factory, env: &Env, item: &Path) {
+    let out = f.d.store().read_item(item).unwrap().front.out;
+    let plan = SprintPlanOutput {
+        purpose: "Nothing to deliver yet".into(),
+        key_results: Vec::new(),
+        issues: Vec::new(),
+        message: "No issue is proposed.".into(),
+    };
+    std::fs::write(out, serde_json::to_vec(&plan).unwrap()).unwrap();
+    f.d.store()
+        .update_item(item, |item| item.front.status = Status::Done)
+        .unwrap();
+    release_agent(env, "none", "sprint-plan");
+    run_until(&mut f.d, |_| {}, |_| !item.exists());
+}
+
+#[test]
+fn a_merged_issue_leaves_neither_its_snapshot_nor_its_images_after_the_release() {
+    let env = Env::new();
+    let mut f = image_stored_and_waiting(&env, b"\x89PNG\r\n\x1a\nthe export page");
+
+    approve_and_merge(&mut f, "ACME-123");
+
+    assert_released(&env, &f.d, "ACME-123");
+    assert!(!snapshot(&env, "ACME-123").exists());
+    assert!(!image_folder(&env, "ACME-123").exists());
+    deleted_off_the_loop(&env, &mut f.d);
+    assert_eq!(cleanup_errors(&env), Vec::<Value>::new());
+}
+
+#[test]
+fn a_failed_ending_save_keeps_the_image_folder_in_place() {
+    let env = Env::new();
+    let mut f = image_stored_and_waiting(&env, b"\x89PNG\r\n\x1a\nthe export page");
+    let folder = contents(&image_folder(&env, "ACME-123"));
+    let snapshot_path = snapshot(&env, "ACME-123").display().to_string();
+    let save_failed = |env: &Env| {
+        env.events().iter().any(|e| {
+            e["event"] == "operation-failed"
+                && e["issue"] == "ACME-123"
+                && e["error"].as_str().unwrap().contains(&snapshot_path)
+        })
+    };
+
+    {
+        let _unremovable = ReadOnly::new(env.state().join("sources/issues"));
+        f.gh.review(pr_of(&f.d, "ACME-123"), "acme-lead", ReviewState::Approved);
+        run_until(&mut f.d, |_| {}, |_| save_failed(&env));
+    }
+
+    let record = f.d.issue("ACME-123").unwrap().unwrap();
+    assert!(!record.flow.stage.has_ended(), "{:?}", record.flow.stage);
+    assert!(!record.release_due);
+    assert!(snapshot(&env, "ACME-123").exists());
+    assert_eq!(contents(&image_folder(&env, "ACME-123")), folder);
+}
+
+#[test]
+fn a_failed_image_folder_release_is_reported_and_reaches_neither_the_planner_nor_the_issue_admitted_again()
+ {
+    let env = Env::new();
+    let (mut f, _unmovable) =
+        merged_with_a_failed_image_release(&env, b"\x89PNG\r\n\x1a\nthe first export page");
+    let old_image = stored_image(&env, "ACME-123").unwrap();
+    let [old_index] = <[PathBuf; 1]>::try_from(indexes(&image_folder(&env, "ACME-123"))).unwrap();
+
+    let sprint_plan = enter_proposing(&mut f);
+
+    assert_eq!(
+        image_cleanup_errors(&env).len(),
+        1,
+        "{:?}",
+        cleanup_errors(&env)
+    );
+    let issues = env.state().join("sources/issues");
+    let refs = f.d.store().read_item(&sprint_plan).unwrap().front.refs;
+    assert!(refs.iter().any(|r| Path::new(r) == issues), "{refs:?}");
+    let leftover = image_folder(&env, "ACME-123");
+    assert!(leftover.exists(), "the move failed, so the folder stays");
+    assert!(
+        refs.iter()
+            .all(|r| !leftover.starts_with(r) && !Path::new(r).starts_with(&leftover)),
+        "no ref exposes the ended run's image folder: {refs:?}"
+    );
+    let names: Vec<String> = std::fs::read_dir(&issues)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(!names.contains(&"ACME-123.md".to_owned()), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|name| Path::new(name).extension().is_some_and(|ext| ext == "md")),
+        "{names:?}"
+    );
+
+    let new_bytes = b"\x89PNG\r\n\x1a\nthe second export page";
+    let edited = TrackerIssue {
+        body: "Export the orders and the refunds as shown.".into(),
+        ..tracked(&[IMAGE])
+    };
+    *f.tracker.issues.lock().unwrap() = vec![edited];
+    serve(&f.tracker, new_bytes);
+    f.tracker.hold_image(IMAGE);
+    let calls_before = f.tracker.image_calls().len();
+    propose_nothing(&mut f, &env, &sprint_plan);
+    run_until(
+        &mut f.d,
+        |_| {},
+        |_| f.tracker.image_calls().len() > calls_before,
+    );
+
+    assert!(snapshot(&env, "ACME-123").exists(), "admitted again");
+    assert_eq!(
+        index_line(&env, "ACME-123").as_deref(),
+        Some("not downloaded")
+    );
+    assert!(!old_image.exists(), "the old file is pruned");
+    assert!(!old_index.exists(), "the ended run's index is pruned");
+    assert_eq!(indexes(&image_folder(&env, "ACME-123")).len(), 1);
+    assert_eq!(
+        std::fs::read_dir(image_folder(&env, "ACME-123"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    f.tracker.release_image(IMAGE);
+    run_until(
+        &mut f.d,
+        |_| {},
+        |_| stored_image(&env, "ACME-123").is_some(),
+    );
+    let stored = stored_image(&env, "ACME-123").unwrap();
+    assert_eq!(std::fs::read(stored).unwrap(), new_bytes);
+}
+
+#[test]
+fn an_issue_admitted_again_without_its_image_after_a_failed_release_leaves_no_image_folder() {
+    let env = Env::new();
+    let (mut f, unmovable) =
+        merged_with_a_failed_image_release(&env, b"\x89PNG\r\n\x1a\nthe export page");
+    let image_free = tracked(&[]);
+    *f.tracker.issues.lock().unwrap() = vec![image_free.clone()];
+
+    f.d.tick().unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(snapshot(&env, "ACME-123")).unwrap(),
+        image_free.render()
+    );
+    assert!(
+        image_folder(&env, "ACME-123").exists(),
+        "the move still fails"
+    );
+
+    drop(unmovable);
+    f.d.tick().unwrap();
+
+    assert!(!image_folder(&env, "ACME-123").exists());
+    assert_eq!(
+        std::fs::read_to_string(snapshot(&env, "ACME-123")).unwrap(),
+        image_free.render()
+    );
 }

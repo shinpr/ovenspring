@@ -15,9 +15,9 @@ mod common;
 
 use common::Recorded;
 use ovenspring_integrations::github::{GitHubApi, RepoId};
-use ovenspring_integrations::http::{HttpError, Method, Unanswered};
+use ovenspring_integrations::http::{HttpError, Method, Request, Unanswered};
 use ovenspring_integrations::tracker::linear::Linear;
-use ovenspring_integrations::tracker::{Tracker, TrackerComment, TrackerState};
+use ovenspring_integrations::tracker::{Tracker, TrackerComment, TrackerImage, TrackerState};
 use serde_json::json;
 
 const LINEAR: &str = "https://linear.test/graphql";
@@ -518,4 +518,267 @@ fn linear_reads_each_issues_parent_and_sub_issues_from_one_25_issue_page() {
             "{selection} missing from {query}"
         );
     }
+}
+
+// GH-162: the adapters list the images the tracker hosts and fetch one with the tracker's own access.
+// Governing design: docs/design/tracker-issue-images-design.md (Main Components, Tracker adapters;
+// Data Contracts, Tracker::image; Verification Strategy). Entry: `GitHubApi` and `Linear` over `Recorded`
+// with a bytes route added; each test asserts the recorded requests and their headers.
+
+fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+const UPLOAD: &str =
+    "https://github.com/user-attachments/assets/bf7a8d03-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+const LEGACY: &str = "https://user-images.githubusercontent.com/1732117/178804202-7f4c7f75-aaaa-4bbb-8ccc-0123456789ab.png";
+const COMMENT_UPLOAD: &str =
+    "https://github.com/user-attachments/assets/20e1b8a7-1234-4567-89ab-cdef01234567";
+const OTHER_UPLOAD: &str =
+    "https://github.com/user-attachments/assets/0f0e0d0c-0b0a-4909-8807-060504030201";
+const SIGNED: &str = "https://private-user-images.githubusercontent.com/42/512-bf7a8d03-1c2d-4e5f-8a9b-0c1d2e3f4a5b.png?jwt=eyJ.a&v=1";
+/// Bytes that are not UTF-8, as an image's are.
+const PNG_BYTES: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00];
+
+#[test]
+fn github_reads_issues_and_comments_as_full_json_and_pairs_each_signed_image_with_its_upload_link()
+{
+    let body = format!(
+        "Steps:\n![screen]({UPLOAD})\nBefore: ![old]({LEGACY})\nLogo: ![logo](https://example.com/logo.png)"
+    );
+    let body_html = format!(
+        "<p>Steps:<br><a href=\"x\"><img src=\"https://private-user-images.githubusercontent.com/42/512-bf7a8d03-1c2d-4e5f-8a9b-0c1d2e3f4a5b.png?jwt=eyJ.a&amp;v=1\" alt=\"screen\" style=\"max-width: 100%;\"></a>\nBefore: <img src=\"{LEGACY}\" alt=\"old\">\nLogo: <img src=\"https://camo.githubusercontent.com/abc\" alt=\"logo\" data-canonical-src=\"https://example.com/logo.png\"></p>"
+    );
+    // A plain link to another upload comes first, so pairing by position would give the wrong link.
+    let comment = format!(
+        "Unlike [the draft]({OTHER_UPLOAD}), same as above ![again]({UPLOAD}) and ![zoom]({COMMENT_UPLOAD})"
+    );
+    let comment_html = "<p>Unlike <a href=\"https://github.com/user-attachments/assets/0f0e0d0c-0b0a-4909-8807-060504030201\">the draft</a>, same as above <img src=\"https://private-user-images.githubusercontent.com/42/512-bf7a8d03-1c2d-4e5f-8a9b-0c1d2e3f4a5b.png?jwt=eyJ.b\" alt=\"again\"> and <img src=\"https://private-user-images.githubusercontent.com/42/513-20e1b8a7-1234-4567-89ab-cdef01234567.png?jwt=eyJ.c\" alt=\"zoom\"></p>";
+    let t = Recorded::new()
+        .on((Method::Get, &format!("{REPO}/issues?state=open&per_page=100")), 200, &json!([
+            {"repository_url": REPO, "number": 12, "title": "Export", "body": body, "body_html": body_html,
+             "html_url": "https://github.com/acme/storefront/issues/12", "state": "open", "labels": [], "comments": 1,
+             "issue_dependencies_summary": {"blocked_by": 0, "blocking": 0}}
+        ]))
+        .on((Method::Get, &format!("{REPO}/issues/12/comments?per_page=100")), 200, &json!([
+            {"id": 1, "user": {"login": "dana"}, "body": comment, "body_html": comment_html}
+        ]));
+
+    let issues = github(&t).open_issues().unwrap();
+
+    let reads = t.sent();
+    assert_eq!(reads.len(), 2);
+    for read in &reads {
+        assert_eq!(
+            header(read, "accept"),
+            Some("application/vnd.github.full+json"),
+            "{}",
+            read.url
+        );
+    }
+    assert_eq!(
+        issues[0].images,
+        [
+            TrackerImage { link: UPLOAD.into(), signed: Some(SIGNED.into()) },
+            TrackerImage { link: LEGACY.into(), signed: None },
+            TrackerImage {
+                link: COMMENT_UPLOAD.into(),
+                signed: Some("https://private-user-images.githubusercontent.com/42/513-20e1b8a7-1234-4567-89ab-cdef01234567.png?jwt=eyJ.c".into()),
+            },
+        ],
+        "once per link, description first; an image on another host is not listed"
+    );
+    assert_eq!(issues[0].body, body, "the raw text, not the rendered one");
+    assert_eq!(issues[0].comments[0].body, comment);
+}
+
+#[test]
+fn github_fetches_a_signed_or_legacy_image_without_authorization() {
+    let t = Recorded::new()
+        .on_bytes(
+            (Method::Get, SIGNED),
+            &[("content-type", "image/png")],
+            PNG_BYTES,
+        )
+        .on_bytes(
+            (Method::Get, LEGACY),
+            &[("content-type", "image/png")],
+            PNG_BYTES,
+        );
+    let gh = github(&t);
+
+    let from_signed = gh
+        .image(&TrackerImage {
+            link: UPLOAD.into(),
+            signed: Some(SIGNED.into()),
+        })
+        .unwrap();
+    let from_legacy = gh
+        .image(&TrackerImage {
+            link: LEGACY.into(),
+            signed: None,
+        })
+        .unwrap();
+    let elsewhere = gh.image(&TrackerImage {
+        link: "https://example.com/logo.png".into(),
+        signed: None,
+    });
+    let signed_elsewhere = gh.image(&TrackerImage {
+        link: UPLOAD.into(),
+        signed: Some("https://example.com/logo.png".into()),
+    });
+
+    assert_eq!(from_signed.body, PNG_BYTES);
+    assert_eq!(from_signed.header("content-type"), Some("image/png"));
+    assert_eq!(from_legacy.body, PNG_BYTES);
+    assert!(elsewhere.is_err(), "a link on another host is not fetched");
+    assert!(
+        signed_elsewhere.is_err(),
+        "a signed link off GitHub's image storage is not fetched"
+    );
+    let sent = t.sent();
+    let urls: Vec<&str> = sent.iter().map(|r| r.url.as_str()).collect();
+    assert_eq!(urls, [SIGNED, LEGACY], "nothing else was requested");
+    for request in &sent {
+        assert_eq!(request.method, Method::Get);
+        assert_eq!(header(request, "authorization"), None, "{}", request.url);
+    }
+}
+
+#[test]
+fn github_renders_an_upload_link_without_a_signed_url_through_the_markdown_api_before_fetching() {
+    let fresh = "https://private-user-images.githubusercontent.com/42/512-bf7a8d03-1c2d-4e5f-8a9b-0c1d2e3f4a5b.png?jwt=eyJ.fresh&v=2";
+    let rendered = "<p><a href=\"x\"><img src=\"https://private-user-images.githubusercontent.com/42/512-bf7a8d03-1c2d-4e5f-8a9b-0c1d2e3f4a5b.png?jwt=eyJ.fresh&amp;v=2\" alt=\"\" style=\"max-width: 100%;\"></a></p>";
+    let markdown = (Method::Post, "https://api.test/markdown");
+    let html = [("content-type", "text/html")];
+    let t = Recorded::new()
+        .on_bytes(markdown, &html, rendered.as_bytes())
+        .on_bytes(
+            (Method::Get, fresh),
+            &[("content-type", "image/png")],
+            PNG_BYTES,
+        );
+    let unsigned = Recorded::new().on_bytes(
+        markdown,
+        &html,
+        b"<p><img src=\"https://camo.githubusercontent.com/abc\" alt=\"\"></p>",
+    );
+    let stored = TrackerImage {
+        link: UPLOAD.into(),
+        signed: None,
+    };
+
+    let image = github(&t).image(&stored).unwrap();
+    let not_signed = github(&unsigned).image(&stored);
+
+    assert_eq!(image.body, PNG_BYTES);
+    let sent = t.sent();
+    assert_eq!(
+        sent.len(),
+        2,
+        "one render and one image GET; no issue or comments read"
+    );
+    let render = &sent[0];
+    assert_eq!((render.method, render.url.as_str()), markdown);
+    assert_eq!(
+        render.body,
+        Some(
+            json!({"text": format!("![]({UPLOAD})"), "mode": "gfm", "context": "acme/storefront"})
+        )
+    );
+    assert_eq!(header(render, "authorization"), Some("Bearer tok"));
+    assert_eq!(
+        header(render, "accept"),
+        Some("application/vnd.github+json")
+    );
+    let get = &sent[1];
+    assert_eq!((get.method, get.url.as_str()), (Method::Get, fresh));
+    assert_eq!(header(get, "authorization"), None);
+    assert!(
+        not_signed.is_err(),
+        "render HTML without a signed link is a failed attempt"
+    );
+    assert_eq!(
+        unsigned.sent().len(),
+        1,
+        "no image GET without a signed link"
+    );
+}
+
+#[test]
+fn linear_lists_uploads_in_image_syntax_and_fetches_them_with_the_api_authorization() {
+    let first = "https://uploads.linear.app/4f1c/0a2b/3c4d.png";
+    let second = "https://uploads.linear.app/4f1c/5e6f/7a8b.png";
+    let third = "https://uploads.linear.app/4f1c/9c0d/1e2f.png";
+    let notes = "https://uploads.linear.app/4f1c/3a4b/5c6d.png";
+    let mut issue = linear_issue("ACME-7", &json!([]));
+    issue["description"] = json!(format!(
+        "Broken:\n\n![a]({first})\n\nExpected ![b](<{second}>)\nLogo ![logo](https://example.com/logo.png), see [notes]({notes})"
+    ));
+    issue["comments"] = json!({"nodes": [
+        {"body": format!("Again ![a]({first}) and ![c]({third})"), "user": {"name": "Dana"}}
+    ]});
+    let t = Recorded::new()
+        .on(
+            (Method::Post, LINEAR),
+            200,
+            &json!({"data": {"issues": {
+                "nodes": [issue],
+                "pageInfo": {"hasNextPage": false, "endCursor": null}
+            }}}),
+        )
+        .on_bytes(
+            (Method::Get, first),
+            &[("content-type", "image/png")],
+            PNG_BYTES,
+        );
+    let tracker = linear(&t);
+
+    let issues = tracker.open_issues().unwrap();
+    let fetched = tracker
+        .image(&TrackerImage {
+            link: first.into(),
+            signed: None,
+        })
+        .unwrap();
+    let elsewhere = tracker.image(&TrackerImage {
+        link: "https://example.com/logo.png".into(),
+        signed: None,
+    });
+
+    assert_eq!(
+        issues[0].images,
+        [first, second, third].map(|link| TrackerImage {
+            link: link.into(),
+            signed: None
+        }),
+        "once per link in image syntax, description first; a plain link or another host is not listed"
+    );
+    assert_eq!(fetched.body, PNG_BYTES);
+    assert_eq!(fetched.header("content-type"), Some("image/png"));
+    assert!(
+        elsewhere.is_err(),
+        "a link off Linear's file storage is not fetched"
+    );
+    let sent = t.sent();
+    assert_eq!(
+        sent.len(),
+        2,
+        "one query and one image GET; nothing for the other host"
+    );
+    let (query, get) = (&sent[0], &sent[1]);
+    let selection = query.body.as_ref().unwrap()["query"].as_str().unwrap();
+    assert!(
+        selection.contains("identifier title description url")
+            && selection.contains("comments { nodes { body user { name } } }"),
+        "OpenIssues asks for the description and the comment bodies the images are listed from: {selection}"
+    );
+    assert_eq!(header(query, "public-file-urls-expire-in"), None);
+    assert_eq!((get.method, get.url.as_str()), (Method::Get, first));
+    assert_eq!(header(get, "authorization"), Some("lin_api_fixture0001"));
+    assert_eq!(header(get, "authorization"), header(query, "authorization"));
 }

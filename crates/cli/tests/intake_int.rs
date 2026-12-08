@@ -22,9 +22,9 @@ use ovenspring_core::step::Step;
 use ovenspring_daemon::owner::DecisionStatus;
 use ovenspring_integrations::channel::{Button, ChannelEvent, DecisionKind};
 use ovenspring_integrations::github::BranchRules;
-use ovenspring_integrations::tracker::{TrackerComment, TrackerIssue};
+use ovenspring_integrations::tracker::{TrackerComment, TrackerImage, TrackerIssue};
 use serde_json::json;
-use support::recording::{RecordingChannel, RecordingTracker};
+use support::recording::{ImageAnswer, RecordingChannel, RecordingTracker};
 use support::scripts::always_passing;
 use support::{Env, daemon, daemon_timed, item as new_item};
 
@@ -1518,4 +1518,869 @@ fn assert_filter_group_stops(end: impl FnOnce(ovenspring_daemon::Daemon)) {
             .status();
     }
     assert!(stopped, "the command process group stops with the daemon");
+}
+
+// GH-162: images in a tracker issue reach the agents.
+// Governing design: docs/design/tracker-issue-images-design.md (Acceptance Criteria; Test Boundaries,
+// Integration Verification Points; Verification Strategy, Output Comparison).
+// Entry: the real `Daemon` driven by `tick()`, so `poll_tracker`, `intake_pass`, `start_image_run` and
+// `take_image_run` run as composed in production, with the worker on its own thread.
+// Substitutes: `RecordingTracker` only. The file system, the image worker thread, the PNG conversion
+// and the filter command stay real.
+// Owned elsewhere: naming, index parsing, the binding check and the conversion pixels in
+// `crates/daemon/src/images.rs` unit tests; redirect authorization and byte bodies in the
+// `crates/integrations/src/http.rs` test; GitHub/Linear parsing and requests in
+// `crates/integrations/tests/tracker_contract.rs`; run end and I005 in `issue_cleanup_int.rs`.
+
+const IMAGE_A: &str =
+    "https://github.com/user-attachments/assets/0a0a0a0a-1111-4222-8333-944455556666";
+const IMAGE_B: &str = "https://uploads.linear.app/acme/b/screenshot.png";
+const IMAGE_C: &str = "https://uploads.linear.app/acme/c/sign-in";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot a real picture";
+
+/// The first 16 hex characters of the SHA-256 of `bytes`.
+fn h16(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .take(8)
+        .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"))
+}
+
+fn with_images(mut issue: TrackerIssue, links: &[&str]) -> TrackerIssue {
+    issue.images = links
+        .iter()
+        .map(|link| TrackerImage {
+            link: (*link).into(),
+            signed: None,
+        })
+        .collect();
+    issue
+}
+
+fn image_folder(env: &Env, key: &str) -> std::path::PathBuf {
+    env.state().join(format!("sources/issue-images/{key}"))
+}
+
+fn snapshot_of(env: &Env, key: &str) -> String {
+    std::fs::read_to_string(env.state().join(format!("sources/issues/{key}.md"))).unwrap()
+}
+
+/// The index `issue`'s snapshot names: `index-<h16>.md` for its `render()`.
+fn index_of(env: &Env, issue: &TrackerIssue) -> std::path::PathBuf {
+    image_folder(env, &issue.key).join(format!("index-{}.md", h16(issue.render().as_bytes())))
+}
+
+/// The snapshot of an issue with images: `render()`, a blank line and the pointer line.
+fn pointed_snapshot(env: &Env, issue: &TrackerIssue) -> String {
+    format!(
+        "{}\n\nThe images in this issue are listed as local files in {}.\n",
+        issue.render(),
+        index_of(env, issue).display()
+    )
+}
+
+/// Where the image at `link` is stored for `key`, with `extension`.
+fn stored(env: &Env, key: &str, link: &str, extension: &str) -> std::path::PathBuf {
+    image_folder(env, key).join(format!("{}.{extension}", h16(link.as_bytes())))
+}
+
+/// What the index at `index` says for `link`: a path, `not downloaded`, or none without a line.
+fn index_line(index: &Path, link: &str) -> Option<String> {
+    std::fs::read_to_string(index)
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("- {link}: ")).map(str::to_owned))
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn assert_only_snapshots(env: &Env) {
+    let names = names_in(&env.state().join("sources/issues"));
+    assert!(
+        names
+            .iter()
+            .all(|name| Path::new(name).extension().is_some_and(|ext| ext == "md")),
+        "sources/issues/ holds only snapshots: {names:?}"
+    );
+}
+
+fn served_png(tracker: &RecordingTracker, link: &str) {
+    tracker.answer_image(
+        link,
+        ImageAnswer::Served {
+            content_type: "image/png".into(),
+            bytes: PNG.to_vec(),
+        },
+    );
+}
+
+fn image_calls_for(tracker: &RecordingTracker, link: &str) -> usize {
+    tracker
+        .image_calls()
+        .iter()
+        .filter(|image| image.link == link)
+        .count()
+}
+
+/// A daemon with no filter whose tracker lists `issues`.
+fn image_daemon(
+    env: &Env,
+    issues: Vec<TrackerIssue>,
+) -> (
+    ovenspring_daemon::Daemon,
+    Arc<RecordingTracker>,
+    Arc<RecordingChannel>,
+) {
+    env.configure("");
+    let tracker = Arc::new(RecordingTracker::default());
+    *tracker.issues.lock().unwrap() = issues;
+    let channel = Arc::new(RecordingChannel::default());
+    let daemon = daemon(env, services(tracker.clone(), channel.clone(), Vec::new()));
+    (daemon, tracker, channel)
+}
+
+/// Ticks until the index `issue`'s snapshot names gives a file for `link`.
+fn run_until_stored(
+    daemon: &mut ovenspring_daemon::Daemon,
+    env: &Env,
+    issue: &TrackerIssue,
+    link: &str,
+) {
+    let index = index_of(env, issue);
+    support::run_until(
+        daemon,
+        |_| {},
+        |_| index_line(&index, link).is_some_and(|line| line != "not downloaded"),
+    );
+}
+
+/// The lead selects `key`: a proposal naming it waits for the owner's approval.
+fn select(daemon: &mut ovenspring_daemon::Daemon, key: &str) {
+    let proposal = set_proposing(daemon, None);
+    complete_sprint_plan(daemon, &proposal, &plan(&[key]));
+    assert_eq!(
+        daemon.sprint().unwrap().unwrap().stage,
+        SprintStage::AwaitingApproval
+    );
+}
+
+/// Clears write permission on a folder until dropped, so a rename into it fails.
+struct ReadOnly(std::path::PathBuf);
+
+impl ReadOnly {
+    fn new(dir: std::path::PathBuf) -> ReadOnly {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        ReadOnly(dir)
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// The content of every file in `dir`, by name.
+fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    names_in(dir)
+        .into_iter()
+        .map(|name| {
+            let content = std::fs::read(dir.join(&name)).unwrap();
+            (name, content)
+        })
+        .collect()
+}
+
+#[test]
+fn images_in_an_issue_are_stored_and_its_snapshot_names_the_index_that_lists_them() {
+    let env = Env::new().with_spaced_state();
+    assert!(env.state().to_str().unwrap().contains("state dir/"));
+    let mut with = issue("ACME-1");
+    with.body = format!(
+        "See ![shot][upload] and [open original][upload].\n\n`![shot][upload]`\n\n```\n![shot][upload]\n```\n\n    ![shot][upload]\n\n[upload]: {IMAGE_A}"
+    );
+    with.comments = vec![
+        TrackerComment {
+            author: "Designer".into(),
+            body: format!("The diagram: ![diagram]({IMAGE_B})"),
+        },
+        TrackerComment {
+            author: "Reviewer".into(),
+            body: format!("![login]({IMAGE_C})"),
+        },
+    ];
+    let with = with_images(with, &[IMAGE_A, IMAGE_B, IMAGE_C]);
+    let without = issue("ACME-2");
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![with.clone(), without.clone()]);
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><text x="2" y="30" font-size="30">Hi</text></svg>"#;
+    served_png(&tracker, IMAGE_A);
+    tracker.answer_image(
+        IMAGE_B,
+        ImageAnswer::Served {
+            content_type: "image/svg+xml".into(),
+            bytes: svg.to_vec(),
+        },
+    );
+    tracker.answer_image(
+        IMAGE_C,
+        ImageAnswer::Served {
+            content_type: "text/html; charset=utf-8".into(),
+            bytes: b"<html>Sign in</html>".to_vec(),
+        },
+    );
+
+    run_until_stored(&mut daemon, &env, &with, IMAGE_B);
+    run_until_stored(&mut daemon, &env, &with, IMAGE_A);
+
+    assert_eq!(snapshot_of(&env, "ACME-1"), pointed_snapshot(&env, &with));
+    let index = std::fs::read_to_string(index_of(&env, &with)).unwrap();
+    let lines: Vec<&str> = index
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            format!(
+                "- {IMAGE_A}: {}",
+                stored(&env, "ACME-1", IMAGE_A, "png").display()
+            ),
+            format!(
+                "- {IMAGE_B}: {}",
+                stored(&env, "ACME-1", IMAGE_B, "png").display()
+            ),
+            format!("- {IMAGE_C}: not downloaded"),
+        ]
+    );
+    assert_eq!(
+        std::fs::read(stored(&env, "ACME-1", IMAGE_A, "png")).unwrap(),
+        PNG
+    );
+    assert_eq!(
+        std::fs::read(stored(&env, "ACME-1", IMAGE_B, "svg")).unwrap(),
+        svg
+    );
+    let copy = std::fs::read(stored(&env, "ACME-1", IMAGE_B, "png")).unwrap();
+    let decoded = image::load_from_memory_with_format(&copy, image::ImageFormat::Png)
+        .expect("the SVG's copy decodes as a PNG");
+    assert!(decoded.width() > 0 && decoded.height() > 0);
+    assert_eq!(snapshot_of(&env, "ACME-2"), without.render());
+    assert!(!image_folder(&env, "ACME-2").exists());
+    assert_only_snapshots(&env);
+}
+
+/// The key and body of each filter input in `inputs`, one JSON input per line.
+fn keys_and_bodies(inputs: &str) -> Vec<(String, String)> {
+    inputs
+        .lines()
+        .map(|line| {
+            let input: serde_json::Value = serde_json::from_str(line).unwrap();
+            (
+                input["key"].as_str().unwrap().to_owned(),
+                input["body"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_filter_verdict_publishes_an_issue_with_an_image_as_today_and_a_later_pass_stores_the_image() {
+    let env = Env::new();
+    env.script_agents(&json!({"sprint-plan": [{"hang": true}]}));
+    let script = &format!(
+        "input=$(cat)\nprintf '%s\\n' \"$input\" >> .ovenspring/calls\ncase \"$input\" in *ACME-2*) {gate}; printf 'x\\n' > .ovenspring/judged-2; exit 2;; esac\nexit 0\n",
+        gate = wait_for_gate("gate-2")
+    );
+    // Each read carries a new signed URL for the same link, as GitHub's does.
+    let read = |n: usize| -> Vec<TrackerIssue> {
+        ["ACME-1", "ACME-2"]
+            .iter()
+            .map(|key| {
+                let mut listed = with_images(issue(key), &[IMAGE_A]);
+                listed.body = format!("Body of {key}: ![shot]({IMAGE_A})");
+                listed.images[0].signed = Some(format!(
+                    "https://private-user-images.githubusercontent.com/1/a.png?jwt={key}-{n}"
+                ));
+                listed
+            })
+            .collect()
+    };
+    let (mut daemon, tracker, channel) = filtered_daemon(&env, script, read(0), Vec::new());
+    let mut with_github = services(tracker.clone(), channel, Vec::new());
+    // The proposal an opened issue starts launches in the base checkout, fetched with GitHub.
+    with_github.github = Some(Arc::new(always_passing(&env, BranchRules::default())));
+    daemon.replace_services(with_github);
+    served_png(&tracker, IMAGE_A);
+    let mut first = with_images(issue("ACME-1"), &[IMAGE_A]);
+    first.body = format!("Body of ACME-1: ![shot]({IMAGE_A})");
+    let no_image_for_acme_2 = |tracker: &RecordingTracker| {
+        assert!(!image_folder(&env, "ACME-2").exists());
+        assert!(tracker.image_calls().iter().all(|image| {
+            !image
+                .signed
+                .as_deref()
+                .unwrap_or_default()
+                .contains("ACME-2")
+        }));
+    };
+    let proposal = set_proposing(&daemon, None);
+    let mut reads = 0;
+    support::run_until(
+        &mut daemon,
+        |daemon| {
+            reads += 1;
+            *tracker.issues.lock().unwrap() = read(reads);
+            assert_unpublished(&env, daemon, "ACME-1");
+            no_image_for_acme_2(&tracker);
+        },
+        |_| invocation_count(&env, "calls") == 2,
+    );
+    assert!(
+        tracker.image_calls().is_empty(),
+        "nothing unpublished is downloaded"
+    );
+
+    complete_sprint_plan(&mut daemon, &proposal, &plan(&[]));
+
+    assert_eq!(snapshot_of(&env, "ACME-1"), pointed_snapshot(&env, &first));
+    assert_eq!(
+        index_line(&index_of(&env, &first), IMAGE_A).as_deref(),
+        Some("not downloaded")
+    );
+    assert!(has_open_issue(&daemon, "ACME-1"));
+    let issue_opened = env
+        .events()
+        .iter()
+        .filter(|event| event["event"] == "sprint-fact" && event["fact"] == "IssueOpened")
+        .count();
+    assert_eq!(issue_opened, 1);
+    assert!(
+        env.events()
+            .iter()
+            .any(|event| event["event"] == "tracker-issues" && event["open"] == json!(["ACME-1"])),
+        "the published issue is announced as today"
+    );
+    run_until_stored(&mut daemon, &env, &first, IMAGE_A);
+    std::fs::write(env.filter_file("gate-2"), "go").unwrap();
+    assert!(support::wait_until(|| env.filter_file("judged-2").exists()));
+    for _ in 0..5 {
+        reads += 1;
+        *tracker.issues.lock().unwrap() = read(reads);
+        daemon.tick().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    daemon.stop_launches();
+
+    let inputs = std::fs::read_to_string(env.filter_file("calls")).unwrap();
+    let bodies = keys_and_bodies(&inputs);
+    assert_eq!(
+        bodies,
+        ["ACME-1", "ACME-2"]
+            .map(|key| (key.to_owned(), format!("Body of {key}: ![shot]({IMAGE_A})"))),
+        "the filter ran once per issue on its tracker text, image included"
+    );
+    assert!(!inputs.contains("jwt"));
+    no_image_for_acme_2(&tracker);
+    assert_not_published(&env, &daemon, "ACME-2");
+}
+
+#[test]
+fn a_failed_image_is_requested_once_after_each_successful_tracker_read_and_not_before() {
+    let env = Env::new();
+    env.configure("");
+    let listed = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let tracker = Arc::new(RecordingTracker::default());
+    *tracker.issues.lock().unwrap() = vec![listed.clone()];
+    tracker.answer_image(IMAGE_A, ImageAnswer::Refused(500));
+    let channel = Arc::new(RecordingChannel::default());
+    let mut timing = support::QUICK;
+    timing.tracker_poll = std::time::Duration::from_secs(60);
+    let mut daemon = daemon_timed(
+        &env,
+        services(tracker.clone(), channel.clone(), Vec::new()),
+        timing,
+    );
+
+    daemon.tick().unwrap();
+    assert!(support::wait_until(
+        || image_calls_for(&tracker, IMAGE_A) == 1
+    ));
+    for _ in 0..5 {
+        daemon.tick().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(image_calls_for(&tracker, IMAGE_A), 1);
+    assert!(
+        !env.events()
+            .iter()
+            .any(|event| event["event"] == "tracker-error"
+                || event["event"] == "service-unreachable")
+    );
+
+    tracker
+        .unreachable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    daemon.replace_services(services(tracker.clone(), channel.clone(), Vec::new()));
+    for _ in 0..3 {
+        daemon.tick().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        image_calls_for(&tracker, IMAGE_A),
+        1,
+        "a failed read retries nothing"
+    );
+
+    // The successful read comes from another tracker that serves the image, so the first
+    // request stays refused however late it reads its answer.
+    let later = Arc::new(RecordingTracker::default());
+    *later.issues.lock().unwrap() = vec![listed.clone()];
+    served_png(&later, IMAGE_A);
+    daemon.replace_services(services(later.clone(), channel, Vec::new()));
+    run_until_stored(&mut daemon, &env, &listed, IMAGE_A);
+    for _ in 0..3 {
+        daemon.tick().unwrap();
+    }
+
+    assert_eq!(image_calls_for(&tracker, IMAGE_A), 1);
+    assert_eq!(image_calls_for(&later, IMAGE_A), 1);
+    assert_eq!(
+        std::fs::read(stored(&env, "ACME-1", IMAGE_A, "png")).unwrap(),
+        PNG
+    );
+}
+
+#[test]
+fn a_pending_image_request_holds_neither_the_pass_nor_another_issues_publication() {
+    let env = Env::new();
+    env.script_agents(&json!({"sprint-plan": [{"hang": true}]}));
+    env.configure("");
+    let first = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let tracker = Arc::new(RecordingTracker::default());
+    *tracker.issues.lock().unwrap() = vec![first.clone()];
+    served_png(&tracker, IMAGE_A);
+    tracker.hold_image(IMAGE_A);
+    let mut services = services(
+        tracker.clone(),
+        Arc::new(RecordingChannel::default()),
+        Vec::new(),
+    );
+    // The sprint plan launches in the base checkout, which is fetched with the GitHub connection.
+    services.github = Some(Arc::new(always_passing(&env, BranchRules::default())));
+    let mut daemon = daemon(&env, services);
+    daemon.tick().unwrap();
+    assert!(support::wait_until(
+        || image_calls_for(&tracker, IMAGE_A) == 1
+    ));
+    let proposal = set_proposing(&daemon, None);
+    tracker.issues.lock().unwrap().push(issue("ACME-2"));
+
+    let started = std::time::Instant::now();
+    complete_sprint_plan(&mut daemon, &proposal, &plan(&[]));
+    let took = started.elapsed();
+
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "the pass took {took:?}"
+    );
+    assert!(
+        !daemon.store().active_items().unwrap().contains(&proposal),
+        "the finished sprint-plan item is taken in"
+    );
+    assert_eq!(
+        sprint_plan_filed(&env),
+        1,
+        "ACME-2's opening proposes again"
+    );
+    assert_eq!(snapshot_of(&env, "ACME-2"), issue("ACME-2").render());
+    assert!(has_open_issue(&daemon, "ACME-2"));
+    assert_eq!(
+        index_line(&index_of(&env, &first), IMAGE_A).as_deref(),
+        Some("not downloaded")
+    );
+    tracker.release_image(IMAGE_A);
+    run_until_stored(&mut daemon, &env, &first, IMAGE_A);
+    daemon.stop_launches();
+    assert_eq!(
+        std::fs::read(stored(&env, "ACME-1", IMAGE_A, "png")).unwrap(),
+        PNG
+    );
+}
+
+#[test]
+fn a_selected_issue_held_after_its_image_failed_still_gets_the_image_and_keeps_its_snapshot() {
+    for image_removed in [false, true] {
+        let env = Env::new();
+        let mut first = with_images(issue("ACME-1"), &[IMAGE_A]);
+        first.images[0].signed =
+            Some("https://private-user-images.githubusercontent.com/1/a.png?jwt=first".into());
+        env.configure("");
+        let tracker = Arc::new(RecordingTracker::default());
+        *tracker.issues.lock().unwrap() = vec![first.clone()];
+        // The tracker is read once at the start and again only when the test asks, so no request
+        // carrying the first read's URL is made after the read in which the issue is held.
+        let mut timing = support::QUICK;
+        timing.tracker_poll = std::time::Duration::from_secs(60);
+        let channel = Arc::new(RecordingChannel::default());
+        let mut daemon = daemon_timed(
+            &env,
+            services(tracker.clone(), channel.clone(), Vec::new()),
+            timing,
+        );
+        tracker.answer_image(IMAGE_A, ImageAnswer::Refused(500));
+        daemon.tick().unwrap();
+        assert!(support::wait_until(
+            || image_calls_for(&tracker, IMAGE_A) == 1
+        ));
+        daemon.tick().unwrap();
+        let snapshot = snapshot_of(&env, "ACME-1");
+        let index_before = std::fs::read_to_string(index_of(&env, &first)).unwrap();
+        select(&mut daemon, "ACME-1");
+        // The later read comes from another tracker that serves the image, so the first request
+        // stays refused however late it reads its answer.
+        let later = Arc::new(RecordingTracker::default());
+        {
+            let mut issue = first.clone();
+            issue.held = true;
+            if image_removed {
+                issue.images.clear();
+                issue.body = "The image is gone.".into();
+            }
+            *later.issues.lock().unwrap() = vec![issue];
+        }
+        served_png(&later, IMAGE_A);
+        daemon.replace_services(services(later.clone(), channel, Vec::new()));
+
+        run_until_stored(&mut daemon, &env, &first, IMAGE_A);
+
+        assert_eq!(image_calls_for(&tracker, IMAGE_A), 1);
+        assert_eq!(image_calls_for(&later, IMAGE_A), 1);
+        assert_eq!(
+            snapshot_of(&env, "ACME-1"),
+            snapshot,
+            "removed: {image_removed}"
+        );
+        let last = later.image_calls().last().cloned().unwrap();
+        assert_eq!(last.link, IMAGE_A);
+        assert_eq!(last.signed, None, "removed: {image_removed}");
+        let expected = index_before.replace(
+            &format!("- {IMAGE_A}: not downloaded"),
+            &format!(
+                "- {IMAGE_A}: {}",
+                stored(&env, "ACME-1", IMAGE_A, "png").display()
+            ),
+        );
+        assert_eq!(
+            std::fs::read_to_string(index_of(&env, &first)).unwrap(),
+            expected
+        );
+        assert_eq!(
+            std::fs::read(stored(&env, "ACME-1", IMAGE_A, "png")).unwrap(),
+            PNG
+        );
+    }
+}
+
+#[test]
+fn an_image_result_whose_link_left_the_current_snapshot_writes_nothing() {
+    // Case 1: the text changes so only B remains.
+    let env = Env::new();
+    let both = with_images(issue("ACME-1"), &[IMAGE_A, IMAGE_B]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![both]);
+    served_png(&tracker, IMAGE_A);
+    served_png(&tracker, IMAGE_B);
+    tracker.hold_image(IMAGE_A);
+    daemon.tick().unwrap();
+    assert!(support::wait_until(
+        || image_calls_for(&tracker, IMAGE_A) == 1
+    ));
+    let mut only_b = with_images(issue("ACME-1"), &[IMAGE_B]);
+    only_b.body = "Only B now".into();
+    *tracker.issues.lock().unwrap() = vec![only_b.clone()];
+    daemon.tick().unwrap();
+    assert_eq!(snapshot_of(&env, "ACME-1"), pointed_snapshot(&env, &only_b));
+    tracker.release_image(IMAGE_A);
+    run_until_stored(&mut daemon, &env, &only_b, IMAGE_B);
+    assert!(!stored(&env, "ACME-1", IMAGE_A, "png").exists());
+    assert_eq!(index_line(&index_of(&env, &only_b), IMAGE_A), None);
+
+    // Case 2: the filter drops the issue while A is held. ACME-2's image B is requested only
+    // once the run holding A has been taken in, so B stored shows that result was handled.
+    let env = Env::new();
+    let script =
+        "input=$(cat)\ncase \"$input\" in *drop-me*) printf 'dropped\\n'; exit 2;; esac\nexit 0\n";
+    let listed = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let other = with_images(issue("ACME-2"), &[IMAGE_B]);
+    let (mut daemon, tracker, _) =
+        filtered_daemon(&env, script, vec![listed, other.clone()], Vec::new());
+    served_png(&tracker, IMAGE_A);
+    served_png(&tracker, IMAGE_B);
+    tracker.hold_image(IMAGE_A);
+    support::run_until(
+        &mut daemon,
+        |_| {},
+        |_| {
+            image_calls_for(&tracker, IMAGE_A) == 1
+                && env.state().join("sources/issues/ACME-2.md").exists()
+        },
+    );
+    tracker.issues.lock().unwrap()[0].body = "drop-me".into();
+    support::run_until(
+        &mut daemon,
+        |_| {},
+        |_| issue_filter_events(&env, "filter-dropped", "ACME-1").len() == 1,
+    );
+    assert!(!image_folder(&env, "ACME-1").exists());
+    // While Proposing, no pass removes the dropped issue's files again, so a write the result
+    // made would stay.
+    set_proposing(&daemon, None);
+    tracker.release_image(IMAGE_A);
+    support::run_until(
+        &mut daemon,
+        |_| assert!(!image_folder(&env, "ACME-1").exists()),
+        |_| {
+            index_line(&index_of(&env, &other), IMAGE_B)
+                .is_some_and(|line| line != "not downloaded")
+        },
+    );
+    assert_eq!(image_calls_for(&tracker, IMAGE_A), 1);
+    assert!(!env.state().join("sources/issues/ACME-1.md").exists());
+}
+
+#[test]
+fn a_failed_snapshot_write_after_the_new_index_never_lets_that_index_act_once_selected() {
+    let env = Env::new();
+    let with_a = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![with_a.clone()]);
+    tracker.answer_image(IMAGE_A, ImageAnswer::Refused(500));
+    daemon.tick().unwrap();
+    assert!(support::wait_until(
+        || image_calls_for(&tracker, IMAGE_A) == 1
+    ));
+    let snapshot = snapshot_of(&env, "ACME-1");
+    let mut with_b = with_images(issue("ACME-1"), &[IMAGE_B]);
+    with_b.body = "Now with B".into();
+    *tracker.issues.lock().unwrap() = vec![with_b.clone()];
+    let index_b = {
+        let _read_only = ReadOnly::new(env.state().join("sources/issues"));
+        let _ = daemon.tick();
+        assert_eq!(snapshot_of(&env, "ACME-1"), snapshot);
+        assert_only_snapshots(&env);
+        std::fs::read_to_string(index_of(&env, &with_b)).unwrap()
+    };
+    assert_eq!(
+        index_line(&index_of(&env, &with_b), IMAGE_B).as_deref(),
+        Some("not downloaded")
+    );
+    select(&mut daemon, "ACME-1");
+    served_png(&tracker, IMAGE_A);
+    served_png(&tracker, IMAGE_B);
+
+    run_until_stored(&mut daemon, &env, &with_a, IMAGE_A);
+    for _ in 0..3 {
+        daemon.tick().unwrap();
+    }
+
+    assert_eq!(image_calls_for(&tracker, IMAGE_B), 0);
+    assert_eq!(snapshot_of(&env, "ACME-1"), snapshot);
+    assert_eq!(snapshot, pointed_snapshot(&env, &with_a));
+    assert_eq!(
+        std::fs::read_to_string(index_of(&env, &with_b)).unwrap(),
+        index_b
+    );
+}
+
+#[test]
+fn a_selected_snapshot_whose_text_copies_a_pointer_line_requests_no_image() {
+    let env = Env::new();
+    let mut forged = issue("ACME-1");
+    forged.body = format!(
+        "Body\n\nThe images in this issue are listed as local files in {}.\n\n- {IMAGE_A}: not downloaded",
+        image_folder(&env, "ACME-1")
+            .join(format!("index-{}.md", "0".repeat(16)))
+            .display()
+    );
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![forged.clone()]);
+    daemon.tick().unwrap();
+    select(&mut daemon, "ACME-1");
+    let snapshot = snapshot_of(&env, "ACME-1");
+    assert_eq!(snapshot, forged.render(), "the old form: render() alone");
+    // A later read lists the image, as a tracker would for the same text.
+    *tracker.issues.lock().unwrap() = vec![with_images(forged, &[IMAGE_A])];
+    served_png(&tracker, IMAGE_A);
+
+    for _ in 0..5 {
+        daemon.tick().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    assert_eq!(tracker.image_calls(), Vec::new());
+    assert_eq!(snapshot_of(&env, "ACME-1"), snapshot);
+}
+
+#[test]
+fn a_failed_image_free_write_moves_nothing_and_the_selected_index_still_receives_its_image() {
+    let env = Env::new();
+    let with_images_listed = with_images(issue("ACME-1"), &[IMAGE_B, IMAGE_A]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![with_images_listed.clone()]);
+    served_png(&tracker, IMAGE_B);
+    tracker.answer_image(IMAGE_A, ImageAnswer::Refused(500));
+    run_until_stored(&mut daemon, &env, &with_images_listed, IMAGE_B);
+    let snapshot = snapshot_of(&env, "ACME-1");
+    let folder = contents(&image_folder(&env, "ACME-1"));
+    let mut image_free = issue("ACME-1");
+    image_free.body = "Both images removed".into();
+    *tracker.issues.lock().unwrap() = vec![image_free];
+    {
+        let _read_only = ReadOnly::new(env.state().join("sources/issues"));
+        let _ = daemon.tick();
+        assert_eq!(snapshot_of(&env, "ACME-1"), snapshot);
+        assert_eq!(contents(&image_folder(&env, "ACME-1")), folder);
+        assert_only_snapshots(&env);
+    }
+    select(&mut daemon, "ACME-1");
+    let calls_before = tracker.image_calls().len();
+    served_png(&tracker, IMAGE_A);
+
+    run_until_stored(&mut daemon, &env, &with_images_listed, IMAGE_A);
+
+    assert!(
+        tracker.image_calls()[calls_before..]
+            .iter()
+            .all(|image| image.link == IMAGE_A)
+    );
+    assert_eq!(snapshot_of(&env, "ACME-1"), snapshot);
+    assert_eq!(
+        std::fs::read(stored(&env, "ACME-1", IMAGE_A, "png")).unwrap(),
+        PNG
+    );
+}
+
+#[test]
+fn an_image_free_rewrite_moves_the_image_folder_aside_after_the_snapshot_is_written() {
+    let env = Env::new();
+    let listed = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![listed.clone()]);
+    served_png(&tracker, IMAGE_A);
+    run_until_stored(&mut daemon, &env, &listed, IMAGE_A);
+    let mut image_free = issue("ACME-1");
+    image_free.body = "No image any more".into();
+    *tracker.issues.lock().unwrap() = vec![image_free.clone()];
+
+    daemon.tick().unwrap();
+
+    assert_eq!(snapshot_of(&env, "ACME-1"), image_free.render());
+    assert!(!image_folder(&env, "ACME-1").exists());
+}
+
+#[test]
+fn a_failed_snapshot_write_keeps_the_previous_pair_and_the_next_write_prunes_what_is_unnamed() {
+    let env = Env::new();
+    let with_a = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![with_a.clone()]);
+    served_png(&tracker, IMAGE_A);
+    run_until_stored(&mut daemon, &env, &with_a, IMAGE_A);
+    let folder = image_folder(&env, "ACME-1");
+    std::fs::write(folder.join("x.part"), "partial").unwrap();
+    let snapshot = snapshot_of(&env, "ACME-1");
+    let held = contents(&folder);
+    let mut with_both = with_images(issue("ACME-1"), &[IMAGE_A, IMAGE_B]);
+    with_both.body = "Now with B too".into();
+    *tracker.issues.lock().unwrap() = vec![with_both.clone()];
+    tracker.answer_image(IMAGE_B, ImageAnswer::Refused(500));
+    {
+        let _read_only = ReadOnly::new(env.state().join("sources/issues"));
+        let _ = daemon.tick();
+        assert_eq!(snapshot_of(&env, "ACME-1"), snapshot);
+        let now = contents(&folder);
+        assert!(held.iter().all(|file| now.contains(file)), "{now:?}");
+        assert_only_snapshots(&env);
+    }
+
+    daemon.tick().unwrap();
+
+    assert_eq!(
+        snapshot_of(&env, "ACME-1"),
+        pointed_snapshot(&env, &with_both)
+    );
+    let index_name = index_of(&env, &with_both)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut expected = vec![format!("{}.png", h16(IMAGE_A.as_bytes())), index_name];
+    expected.sort();
+    assert_eq!(names_in(&folder), expected);
+    assert_eq!(
+        index_line(&index_of(&env, &with_both), IMAGE_A),
+        Some(stored(&env, "ACME-1", IMAGE_A, "png").display().to_string())
+    );
+}
+
+#[test]
+fn a_drop_during_proposing_keeps_the_snapshot_and_images_until_proposing_ends() {
+    let env = Env::new();
+    // ACME-2 is judged only once ACME-1's verdict has been taken in: one judgment runs at a time.
+    let script = &format!(
+        "input=$(cat)\nprintf 'x\\n' >> .ovenspring/calls\ncase \"$input\" in *drop-me*) {gate}; printf 'dropped\\n'; exit 2;; *ACME-2*) printf 'dropped\\n'; exit 2;; esac\nexit 0\n",
+        gate = wait_for_gate("gate")
+    );
+    let listed = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let (mut daemon, tracker, _) = filtered_daemon(&env, script, vec![listed.clone()], Vec::new());
+    served_png(&tracker, IMAGE_A);
+    run_until_stored(&mut daemon, &env, &listed, IMAGE_A);
+    tracker.issues.lock().unwrap()[0].body = "drop-me".into();
+    support::run_until(
+        &mut daemon,
+        |_| {},
+        |_| invocation_count(&env, "calls") == 2,
+    );
+    let proposal = set_proposing(&daemon, None);
+    tracker.issues.lock().unwrap().push(issue("ACME-2"));
+    std::fs::write(env.filter_file("gate"), "go").unwrap();
+    support::run_until(
+        &mut daemon,
+        |_| {},
+        |_| invocation_count(&env, "calls") == 3,
+    );
+    assert!(env.state().join("sources/issues/ACME-1.md").exists());
+    assert!(image_folder(&env, "ACME-1").exists());
+    assert!(stored(&env, "ACME-1", IMAGE_A, "png").exists());
+
+    complete_sprint_plan(&mut daemon, &proposal, &plan(&[]));
+
+    assert!(!env.state().join("sources/issues/ACME-1.md").exists());
+    assert!(!image_folder(&env, "ACME-1").exists());
+}
+
+#[test]
+fn an_issue_closed_outside_a_run_takes_its_images_and_a_folder_left_without_a_snapshot_goes_too() {
+    let env = Env::new();
+    let listed = with_images(issue("ACME-1"), &[IMAGE_A]);
+    let (mut daemon, tracker, _) = image_daemon(&env, vec![listed.clone()]);
+    served_png(&tracker, IMAGE_A);
+    run_until_stored(&mut daemon, &env, &listed, IMAGE_A);
+    let orphan = image_folder(&env, "ACME-9");
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::write(orphan.join("0000000000000000.png"), PNG).unwrap();
+    tracker.issues.lock().unwrap().clear();
+
+    daemon.tick().unwrap();
+
+    assert!(!env.state().join("sources/issues/ACME-1.md").exists());
+    assert!(!image_folder(&env, "ACME-1").exists());
+    assert!(!orphan.exists());
 }

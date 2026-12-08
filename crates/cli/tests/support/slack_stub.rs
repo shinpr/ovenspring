@@ -87,7 +87,7 @@ impl Transport for SlackStub {
         Ok(Response {
             status: 200,
             headers: Vec::new(),
-            body: body.to_string(),
+            body: body.to_string().into(),
         })
     }
 }

@@ -182,7 +182,7 @@ fn latest_release(sources: &Sources) -> Result<Version, String> {
         .and_then(|r| http::check(&request, r))
         .map_err(|e| e.to_string())?;
     let release: serde_json::Value =
-        serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&response.body).map_err(|e| e.to_string())?;
     let tag = release
         .get("tag_name")
         .and_then(serde_json::Value::as_str)

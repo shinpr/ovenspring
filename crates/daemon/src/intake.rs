@@ -1,16 +1,17 @@
 //! The tracker read, filter judgment and publication of issue snapshots.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead as _, Read, Write as _};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ovenspring_core::sprint::SprintStage;
-use ovenspring_integrations::tracker::{TrackerComment, TrackerIssue};
+use ovenspring_integrations::tracker::{TrackerComment, TrackerImage, TrackerIssue};
 use ovenspring_store::StoreError;
 use serde::Serialize;
 use serde_json::json;
@@ -18,8 +19,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::app::stop_group;
 use crate::errors::{ErrorKey, Failure, cut, out_of_reach, refused_cause};
-use crate::records;
 use crate::{Daemon, DaemonError};
+use crate::{images, records};
 
 /// How a run of the filter command ended, as the command said it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +207,23 @@ fn spawn_filter(command: &str, repo: &Path) -> std::io::Result<Child> {
 /// The most of stderr's first line kept, in bytes: the failure's text is cut far shorter.
 const STDERR_LINE_MAX: u64 = 4 * 1024;
 
+/// The entry names in `dir`, none when it does not exist.
+fn names_in(dir: &Path) -> Result<Vec<String>, DaemonError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(StoreError::io(dir)(e).into()),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(StoreError::io(dir))?;
+        if let Some(name) = entry.file_name().to_str() {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// Runs the command's child without blocking the daemon's polling thread.
 fn judge(mut child: Child, input: Vec<u8>, limit: Duration) -> Outcome {
     let deadline = Instant::now() + limit;
@@ -345,6 +363,8 @@ impl Daemon {
                 }
                 self.tracker_issues = tracker_issues;
                 self.tracker_read = true;
+                // Each successful read lets every image not downloaded be requested once more.
+                self.image_attempted.clear();
                 self.tracker_error = None;
                 self.succeeded(ErrorKey::TrackerUnreachable, &json!({"tracker": kind}))?;
                 self.succeeded(ErrorKey::TrackerRefused, &json!({"tracker": kind}))?;
@@ -407,20 +427,17 @@ impl Daemon {
                 };
                 match verdict {
                     Some(Verdict::Admitted) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), &issue.render())?;
+                        self.publish_snapshot(issue)?;
                     }
                     Some(Verdict::Failed(failure)) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), &issue.render())?;
+                        self.publish_snapshot(issue)?;
                         if self.unlogged(&issue.key) {
                             self.failed(ErrorKey::Filter, failure.of_issue(&issue.key))?;
                             self.mark_logged(&issue.key);
                         }
                     }
                     Some(Verdict::Dropped(reason)) => {
-                        let path = self.store.source(&format!("issues/{}.md", issue.key));
-                        if path.exists() {
-                            fs::remove_file(&path).map_err(StoreError::io(&path))?;
-                        }
+                        self.unpublish(&issue.key)?;
                         if self.unlogged(&issue.key) {
                             self.event(&json!({"event": "filter-dropped", "issue": issue.key,
                                                "url": issue.url, "reason": reason}))?;
@@ -428,7 +445,7 @@ impl Daemon {
                         }
                     }
                     None if self.provisional.contains(&issue.key) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), &issue.render())?;
+                        self.publish_snapshot(issue)?;
                     }
                     None => {}
                 }
@@ -462,7 +479,177 @@ impl Daemon {
         if opened {
             self.sprint_fact(&ovenspring_core::sprint::SprintFact::IssueOpened)?;
         }
-        self.start_next_filter_run()
+        self.start_next_filter_run()?;
+        self.start_image_run()
+    }
+
+    /// Writes the snapshot of an unselected issue. With images, the index for its text is written
+    /// first, the snapshot names it, and the folder is pruned to what that index names; a failure
+    /// at any step leaves the previous snapshot bound to its own index with every file it names.
+    /// Without images, the snapshot is `render()` alone, and the image folder is moved aside after
+    /// it is written.
+    fn publish_snapshot(&self, issue: &TrackerIssue) -> Result<(), DaemonError> {
+        let snapshot = format!("issues/{}.md", issue.key);
+        let folder_rel = images::folder_rel(&issue.key);
+        let folder = self.store.source(&folder_rel);
+        let render = issue.render();
+        if issue.images.is_empty() {
+            self.write_source(&snapshot, &render)?;
+            return self
+                .discard(("issue", &issue.key), &folder)
+                .map_err(|e| StoreError::io(&folder)(e).into());
+        }
+        // Only the index the current snapshot binds counts as stored: a folder that outlived its
+        // snapshot counts as nothing.
+        let previous = images::bound_index(&self.store.source(&snapshot), &folder)
+            .map_err(StoreError::io(&folder))?;
+        let entries: Vec<images::Entry> = issue
+            .images
+            .iter()
+            .map(|image| images::Entry {
+                link: image.link.clone(),
+                file: previous
+                    .as_ref()
+                    .and_then(|index| index.file_of(&image.link))
+                    .map(Path::to_path_buf),
+            })
+            .collect();
+        let (text, name) = images::snapshot_with_pointer(&render, &folder);
+        let index = images::Index { name, entries };
+        let listing = images::render_index(&index.entries);
+        if fs::read_to_string(folder.join(&index.name)).ok().as_deref() != Some(listing.as_str()) {
+            self.write_source(&format!("{folder_rel}/{}", index.name), &listing)?;
+        }
+        self.write_source(&snapshot, &text)?;
+        images::prune(&folder, &index).map_err(StoreError::io(&folder))?;
+        Ok(())
+    }
+
+    /// Removes the snapshot of `key` (one already gone counts as removed), then moves its image
+    /// folder aside.
+    fn unpublish(&self, key: &str) -> Result<(), DaemonError> {
+        let path = self.store.source(&format!("issues/{key}.md"));
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(StoreError::io(&path)(e).into());
+            }
+            Ok(()) | Err(_) => {}
+        }
+        let folder = self.store.source(&images::folder_rel(key));
+        self.discard(("issue", key), &folder)
+            .map_err(|e| StoreError::io(&folder)(e).into())
+    }
+
+    /// Starts the image worker, when none runs, for every link not downloaded in the index a
+    /// current snapshot binds, selected issues' included, and not requested since the last
+    /// successful tracker read. A link the latest read lists comes with that read's credential-free
+    /// URL, when it has one.
+    fn start_image_run(&mut self) -> Result<(), DaemonError> {
+        if self.image_run.is_some() {
+            return Ok(());
+        }
+        let Some(tracker) = self
+            .services
+            .tracker
+            .as_ref()
+            .map(|tracker| Arc::clone(&tracker.client))
+        else {
+            return Ok(());
+        };
+        let mut work = Vec::new();
+        for key in self.snapshot_keys()? {
+            let snapshot = self.store.source(&format!("issues/{key}.md"));
+            let folder = self.store.source(&images::folder_rel(&key));
+            let Some(index) =
+                images::bound_index(&snapshot, &folder).map_err(StoreError::io(&snapshot))?
+            else {
+                continue;
+            };
+            for entry in index.entries {
+                if entry.file.is_some()
+                    || !self
+                        .image_attempted
+                        .insert((key.clone(), entry.link.clone()))
+                {
+                    continue;
+                }
+                let signed = self
+                    .tracker_issues
+                    .iter()
+                    .filter(|(issue, _)| issue.key == key)
+                    .flat_map(|(issue, _)| &issue.images)
+                    .find(|image| image.link == entry.link)
+                    .and_then(|image| image.signed.clone());
+                work.push((
+                    key.clone(),
+                    TrackerImage {
+                        link: entry.link,
+                        signed,
+                    },
+                ));
+            }
+        }
+        if !work.is_empty() {
+            self.image_run = Some(std::thread::spawn(move || images::fetch(&tracker, work)));
+        }
+        Ok(())
+    }
+
+    /// Stores what a finished image worker downloaded, then starts the next one.
+    pub(crate) fn take_image_run(&mut self) -> Result<(), DaemonError> {
+        if !self.image_run.as_ref().is_some_and(JoinHandle::is_finished) {
+            return Ok(());
+        }
+        let Some(run) = self.image_run.take() else {
+            return Ok(());
+        };
+        // A worker that panicked stored nothing: its links are requested after the next read.
+        for fetched in run.join().unwrap_or_default() {
+            self.store_image(fetched)?;
+        }
+        self.start_image_run()
+    }
+
+    /// Writes a downloaded image and fills its line, only while the index the key's current
+    /// snapshot binds still lists the link as not downloaded; otherwise the bytes are discarded.
+    fn store_image(&self, fetched: images::Fetched) -> Result<(), DaemonError> {
+        let Some(download) = fetched.download else {
+            return Ok(());
+        };
+        let snapshot = self.store.source(&format!("issues/{}.md", fetched.key));
+        let folder_rel = images::folder_rel(&fetched.key);
+        let Some(mut index) = images::bound_index(&snapshot, &self.store.source(&folder_rel))
+            .map_err(StoreError::io(&snapshot))?
+        else {
+            return Ok(());
+        };
+        if !index.awaits(&fetched.link) {
+            return Ok(());
+        }
+        let mut stored = Vec::new();
+        for (name, bytes) in download.files(&fetched.link) {
+            stored.push(self.write_source(&format!("{folder_rel}/{name}"), bytes)?);
+        }
+        // The last file is the one agents open: the PNG copy when there is one.
+        let Some(shown) = stored.pop() else {
+            return Ok(());
+        };
+        index.fill(&fetched.link, &PathBuf::from(shown));
+        self.write_source(
+            &format!("{folder_rel}/{}", index.name),
+            images::render_index(&index.entries),
+        )?;
+        Ok(())
+    }
+
+    /// The keys of the snapshots under `sources/issues/`.
+    fn snapshot_keys(&self) -> Result<Vec<String>, DaemonError> {
+        let mut keys = names_in(&self.store.source("issues"))?
+            .into_iter()
+            .filter_map(|name| name.strip_suffix(".md").map(str::to_owned))
+            .collect::<Vec<_>>();
+        keys.sort();
+        Ok(keys)
     }
 
     /// Whether the verdict for `key` is still to be recorded: each judgment is logged once.
@@ -615,25 +802,18 @@ impl Daemon {
     /// proposal not yet begun in this sprint: approving it takes the title and URL from that
     /// snapshot.
     fn forget_closed_sources(&self, open: &[&str]) -> Result<(), DaemonError> {
-        let dir = self.store.source("issues");
-        let entries = fs::read_dir(&dir).map_err(StoreError::io(&dir))?;
-        for entry in entries {
-            let path = entry.map_err(StoreError::io(&dir))?.path();
-            let Some(key) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_suffix(".md"))
-            else {
-                continue;
-            };
-            if open.contains(&key) {
+        // An image folder left without a snapshot (a failed move) goes with the snapshots.
+        let mut keys: BTreeSet<String> = self.snapshot_keys()?.into_iter().collect();
+        keys.extend(names_in(&self.store.source(images::FOLDER))?);
+        for key in keys {
+            if open.contains(&key.as_str()) {
                 continue;
             }
             let record_is_unfinished = self
-                .issue(key)?
+                .issue(&key)?
                 .is_some_and(|record| !record.flow.stage.is_finished());
-            if !record_is_unfinished && !records::proposed_unbegun(&self.store, key)? {
-                fs::remove_file(&path).map_err(StoreError::io(&path))?;
+            if !record_is_unfinished && !records::proposed_unbegun(&self.store, &key)? {
+                self.unpublish(&key)?;
             }
         }
         Ok(())

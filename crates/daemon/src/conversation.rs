@@ -238,7 +238,7 @@ impl Daemon {
         )?;
         let targets = self.write_source(
             &format!("conversations/{name}-targets.json"),
-            &serde_json::to_string_pretty(&exposed.shown()).unwrap_or_default(),
+            serde_json::to_string_pretty(&exposed.shown()).unwrap_or_default(),
         )?;
         let mut thread = Vec::new();
         if let Some(root) = &c.root {

@@ -90,7 +90,7 @@ A team that splits an issue into sub-issues on GitHub Issues or Linear sees the 
 - [ ] **If** a read issue is held by a person, **then** it shall still count as a read parent for depth and exclusion, and shall itself not be a candidate.
 - [ ] **When** the tree rule excludes an issue, intake shall not run the filter command on it, not publish it, not count it as open, and remove its snapshot once no proposal is being written, unless the factory works on it or it is proposed and unbegun (as for a held issue today).
 - [ ] (ubiquitous) The tracker adapters shall add no tracker write and no per-issue request for intake; Linear's issue list shall be read 25 issues per page.
-- [ ] **If** every read issue has no parent and no sub-issues, **then** intake shall produce the same candidates, snapshots and filter inputs as today.
+- [ ] **If** every read issue has no parent and no sub-issues, **then** intake shall produce the same candidates, snapshots and filter inputs as today, where a snapshot follows the shared snapshot contract (`docs/design/tracker-issue-images-design.md` § Data Contracts, Snapshot and index).
 
 ### Depth setting (AC-089)
 

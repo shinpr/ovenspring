@@ -1,15 +1,15 @@
 //! The owner's channel and the tracker as the tests play them: what the factory sent or asked is
 //! kept, and the events and issues a test gives are handed out.
 
-use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex};
 
 use ovenspring_integrations::channel::{
     Channel, ChannelError, ChannelEvent, DecisionRequest, MessageRef, Notice,
 };
-use ovenspring_integrations::http::{HttpError, Unanswered};
-use ovenspring_integrations::tracker::{Tracker, TrackerIssue, TrackerState};
+use ovenspring_integrations::http::{HttpError, Response, Unanswered};
+use ovenspring_integrations::tracker::{Tracker, TrackerImage, TrackerIssue, TrackerState};
 
 /// The tests' configured channel: a message posted elsewhere is a former place's.
 use super::slack_stub::CHANNEL;
@@ -186,11 +186,54 @@ pub struct RecordingTracker {
     pub unreachable: std::sync::atomic::AtomicBool,
     /// While set, reading the open issues is refused, as with a revoked key.
     pub refused: std::sync::atomic::AtomicBool,
+    /// How `image` answers each link; a link without an answer is refused with 404.
+    pub image_answers: Mutex<HashMap<String, ImageAnswer>>,
+    /// Every `image` request, recorded as it arrives, before any hold.
+    pub image_calls: Mutex<Vec<TrackerImage>>,
+    /// Links whose `image` request waits until the test releases it.
+    held_images: Mutex<HashSet<String>>,
+    released: Condvar,
+}
+
+/// How [`RecordingTracker`] answers an `image` request.
+#[derive(Debug, Clone)]
+pub enum ImageAnswer {
+    /// A 200 answer with this `content-type` and these bytes.
+    Served {
+        content_type: String,
+        bytes: Vec<u8>,
+    },
+    /// The tracker refuses with this HTTP status.
+    Refused(u16),
 }
 
 impl RecordingTracker {
     pub fn calls(&self) -> Vec<(String, String)> {
         self.calls.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// Answers `image` for `link` with `answer` from now on.
+    pub fn answer_image(&self, link: &str, answer: ImageAnswer) {
+        self.image_answers
+            .lock()
+            .unwrap()
+            .insert(link.to_owned(), answer);
+    }
+
+    /// The next `image` requests for `link` wait until [`Self::release_image`], or at most
+    /// [`super::PATIENCE`].
+    pub fn hold_image(&self, link: &str) {
+        self.held_images.lock().unwrap().insert(link.to_owned());
+    }
+
+    /// Lets the waiting and later `image` requests for `link` answer.
+    pub fn release_image(&self, link: &str) {
+        self.held_images.lock().unwrap().remove(link);
+        self.released.notify_all();
+    }
+
+    pub fn image_calls(&self) -> Vec<TrackerImage> {
+        self.image_calls.lock().unwrap().clone()
     }
 
     fn record(&self, key: &str, what: String) {
@@ -232,5 +275,39 @@ impl Tracker for RecordingTracker {
     fn set_state(&self, key: &str, state: TrackerState) -> Result<(), HttpError> {
         self.record(key, format!("state: {state:?}"));
         Ok(())
+    }
+
+    fn image(&self, image: &TrackerImage) -> Result<Response, HttpError> {
+        self.image_calls.lock().unwrap().push(image.clone());
+        // A hold ends after PATIENCE, so a daemon that waits on the request fails its test's
+        // assertions instead of hanging it.
+        let held = self.held_images.lock().unwrap();
+        drop(
+            self.released
+                .wait_timeout_while(held, super::PATIENCE, |held| held.contains(&image.link))
+                .unwrap(),
+        );
+        let answer = self.image_answers.lock().unwrap().get(&image.link).cloned();
+        match answer {
+            Some(ImageAnswer::Served {
+                content_type,
+                bytes,
+            }) => Ok(Response {
+                status: 200,
+                headers: vec![("content-type".into(), content_type)],
+                body: bytes,
+            }),
+            Some(ImageAnswer::Refused(status)) => Err(refused_image(image, status)),
+            None => Err(refused_image(image, 404)),
+        }
+    }
+}
+
+fn refused_image(image: &TrackerImage, status: u16) -> HttpError {
+    HttpError::Status {
+        method: "GET",
+        url: image.link.clone(),
+        status,
+        message: "refused by the test".into(),
     }
 }
