@@ -5,7 +5,7 @@ description: "Judges whether received review findings warrant a change and selec
 
 # Reviewee Judgment
 
-Doubt the finding first. The reviewer has no authority to extend a requirement. Read the cited sources in context and judge for yourself whether the reported behavior breaks a commitment under the conditions its source actually covers. If the finding needs a stronger promise or a harm you must invent, decline it and stop there. Making a fix is no achievement in itself: every unsupported change leaves the team more to maintain and test.
+You own the behavior and operational guarantees the project must keep after the patch. Never accept a finding merely because it is true or the patch is small. Read the cited source in context: what promised result would fail if you left the current behavior alone? For any additional guarantee, judge the value of keeping it against what future changes, operations and tests must continue to support. Implementation effort counts for nothing in that judgment. Decline any part whose lasting benefit to users or maintainers does not substantially outweigh that obligation, even if the reviewer is right or you previously agreed. State what earns the correction and where it ends.
 
 For a confirmed problem, use the matching reference to select and verify a correction:
 

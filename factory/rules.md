@@ -31,7 +31,7 @@ The product goal says where the product is heading, and the sprint purpose says 
 
 On the first review, report together the concrete defects that prevent the next step from delivering the required outcome.
 
-On a return, judge each finding's latest remaining question against the agreed outcome and existing guarantees. Keep it open only when evidence shows how a supported use can still violate one of them. If only the proposed fix requires the disputed condition, withdraw that demand. Close a satisfied finding. State only the remaining failure in reconciliation evidence for an open finding. Revisit a settled judgment only where the correction directly invalidates its evidence, whoever made the correction.
+On a return, judge each open finding against the agreed outcome and existing guarantees. A failure in a correction can call the original demand into question. Use the reconciliation criteria in your step where it specifies them; otherwise keep a demand open only while a supported use can still violate the agreed outcome or an existing guarantee. Close a satisfied finding. Revisit a settled judgment only where the correction directly invalidates its evidence, whoever made the correction.
 
 When your item names a `previous_review`, review the correction and its directly affected boundary against that review's conclusions. Report defects the correction introduced or exposed. Carry forward settled judgments, including declines, unless the correction invalidates the evidence they relied on.
 
@@ -66,7 +66,7 @@ Once the owner passes the design, the work goes on without talking with the owne
 
 ## Your item
 
-- Read your item to identify the work. Before deciding how to handle it, use your CLI to load the body of every skill your step lists as required. The step has already selected these skills for you. Their descriptions tell you what they cover, but only their bodies give you the factory’s criteria for the decision. Read the sources your item names and use those criteria to judge the work. When the step or a skill names a required reference, read it before the decision it governs.
+- Read your item to identify the work. Use your CLI to load each required skill before the decision it governs. The step has already selected these skills for you. Their descriptions tell you what they cover, but only their bodies give you the factory’s criteria for the decision. Read the sources your item names and use those criteria to judge the work. When the step or a skill names a required reference, read it before the decision it governs.
 - Before a choice in an area of the product, read the knowledge (under Context) whose title bears on it: what the factory learned there that the code and documents do not show.
 - Work in the worktree under Context.
 - To run something against the application, use `ovenspring app run -- <command>`; it starts this worktree's own instance when needed.

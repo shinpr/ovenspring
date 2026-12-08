@@ -23,8 +23,8 @@ pre-push:
       # commands at this repository.
       run: env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE cargo test --workspace
     - name: rust dependencies
-      glob: ["*Cargo.toml", "Cargo.lock", "deny.toml"]
-      run: cargo deny check && cargo machete
+      glob: ["*Cargo.toml", "Cargo.lock", "deny.toml", ".cargo/config.toml", ".github/scripts/check-dependencies.py"]
+      run: python3 .github/scripts/check-dependencies.py && cargo machete
     - name: dashboard checks
       root: dashboard/
       glob: "*"

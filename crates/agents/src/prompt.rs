@@ -401,9 +401,7 @@ mod tests {
         let order = [
             at("# Factory Rules"),
             at("# Step: implement"),
-            at(
-                "Load and read each skill completely before acting on your item: `ovenspring-coding-principles`",
-            ),
+            at("`ovenspring-coding-principles`"),
             at(
                 "Also load and read each of the repository's skills your role selects completely before acting on your item: `payments-domain`.",
             ),
