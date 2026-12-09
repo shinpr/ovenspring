@@ -986,7 +986,7 @@ impl Daemon {
             Some(_) => self.continuation_for(path, item, &launch.launch_dir)?,
             None => self.prompt_for(path, item, &launch)?,
         };
-        let spec = backend::command(&launch, &self.codex_user);
+        let spec = self.command_for(&launch)?;
         spec.write_files()?;
 
         // A launch that does not start read nothing: the review's place stays as it was.
@@ -1038,6 +1038,21 @@ impl Daemon {
             }),
         )?;
         Ok(())
+    }
+
+    /// The command that starts `launch`. A commit the agent makes (a merge of the base, a
+    /// cherry-pick) is the factory's, so it carries the connected account as the daemon's own
+    /// commits do. Without a GitHub connection no commit reaches GitHub, and there is no account
+    /// to carry.
+    fn command_for(&self, launch: &Launch) -> Result<backend::CommandSpec, DaemonError> {
+        let mut spec = backend::command(launch, &self.codex_user);
+        if let Some(github) = &self.services.github {
+            let account = github.viewer()?;
+            spec.env.extend(
+                worktree::identity_env(&account).map(|(name, value)| (name.to_string(), value)),
+            );
+        }
+        Ok(spec)
     }
 
     /// What `item`'s launch is attributed to as it starts: the phase of the issue it works on, and

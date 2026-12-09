@@ -451,3 +451,81 @@ fn a_token_github_refuses_stops_the_issue_instead_of_retrying_as_unreachable() {
     assert!(filed_steps(&env, "ACME-123").contains(&"exception".to_owned()));
     assert!(no_github_unreachable_start(&env), "{:?}", env.events());
 }
+
+// ---------------------------------------------------------------------------------------------
+// The agent's own Git configuration names another person, as the owner's would on their machine.
+#[test]
+fn a_merge_an_agent_makes_in_its_step_carries_the_token_account() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let mut script = straight("ACME-123");
+    script.insert(
+        "implement@ACME-123".into(),
+        json!([{"wait": true, "change": {"path": "src/ACME-123.ts", "content": "export\n"},
+                "git": [["fetch", "-q", "origin", "develop"], ["merge", "-q", "--no-ff", "--no-edit", "FETCH_HEAD"]],
+                "output": {"status": "completed", "taskName": "export", "changeSummary": "Merge at $SHA",
+                           "testsAdded": [], "requiresTestReview": false, "newTestsPassed": true}}]),
+    );
+    env.script_agents(&Value::Object(script));
+    let mut d = daemon_connected_to(&env, env.origin.to_str().unwrap());
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    let root = env.fake_bin.parent().unwrap().to_path_buf();
+    run_until(
+        &mut d,
+        |_| {},
+        |_| {
+            env.records().iter().any(|r| {
+                r["prompt"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("-implement-ACME-123")
+            })
+        },
+    );
+    let person = commit_to_base_as_person(&env, "docs/NOTE.md");
+    std::fs::write(root.join("release-ACME-123-implement"), "").unwrap();
+
+    run_until(
+        &mut d,
+        |_| {},
+        |d| d.issue("ACME-123").unwrap().unwrap().pushed_sha.is_some(),
+    );
+
+    // The agent's own merge, as its output names the head it left: the push that opens the
+    // pull request would merge the base too, and its merge must not stand in for this one.
+    let agents_merge = agents_head(&env, "implement-ACME-123");
+    let pushed = d.issue("ACME-123").unwrap().unwrap().pushed_sha.unwrap();
+    assert_eq!(
+        git(&env.origin, &["rev-parse", &format!("{agents_merge}^2")]),
+        person,
+        "the agent's head is not its merge of the base"
+    );
+    git(
+        &env.origin,
+        &["merge-base", "--is-ancestor", &agents_merge, &pushed],
+    );
+    assert_eq!(
+        git(&env.origin, &["log", "-1", IDENTITY, &agents_merge]),
+        ACCOUNT_IN_BOTH_ROLES
+    );
+}
+
+/// The head the agent of the item ending in `item` left, from the last word of its output's
+/// `changeSummary` (the fake agent's `$SHA`).
+fn agents_head(env: &Env, item: &str) -> String {
+    let output = std::fs::read_dir(env.state().join("outputs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_str().unwrap().ends_with(&format!("-{item}.json")))
+        .unwrap_or_else(|| panic!("no output of {item}"));
+    let output: Value = serde_json::from_str(&std::fs::read_to_string(output).unwrap()).unwrap();
+    output["changeSummary"]
+        .as_str()
+        .unwrap()
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .to_owned()
+}
