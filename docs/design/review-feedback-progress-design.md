@@ -13,7 +13,7 @@ When a review loop ends without settling its findings, the issue goes to the lea
 
 ### Prerequisite ADRs
 
-- `docs/adr/ADR-0005-file-board-and-state-outside-repository.md`: issue records and `events.jsonl` live in the state directory. The new `Cause` variant is written there, so records saved before the change must still load (see Migration Strategy).
+- `docs/adr/ADR-0005-file-board-and-state-outside-repository.md`: issue records and `events.jsonl` live in the state directory. The new `Cause` variant is written there, so records saved before the change must still load (see Existing Data and Work at Upgrade).
 - `docs/adr/ADR-0002-embedded-web-dashboard.md`: the dashboard reads the daemon's JSON API through the generated `dashboard/src/api/types.gen.ts`.
 
 ### External Resources Used
@@ -299,24 +299,7 @@ System Invariants:
 | Business logic | Review blocked or stuck | `CheckResult::Blocked`, `Fact::Stuck`, `round.stuck` | Unchanged: lead exception | Shown as a problem (FR3) |
 | Infrastructure | State written by a newer binary read by an older one | serde rejects unknown tag `unsettled` | None added (see Risks) | Older binary cannot load that issue until upgraded again |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice: one slice through core → dashboard → UI Spec.
-**Selection Reason**: The outcome is one display change. Each layer's part is small and only observable end to end, and the generated TS type couples the Rust and dashboard sides in one build.
-
-### Technical Dependencies and Implementation Order
-
-1. **Core cause and feedback**: `Cause::Unsettled`, the four callers, the or-patterns in `retry`, Display, `phase.rs:stopped_phase` and `issues.rs:exception_request`; `IssueState::feedback()`; `Position.feedback` in `overview.rs`. Regenerate `types.gen.ts` (`OVENSPRING_WRITE_TYPES=1 cargo test -p ovenspring-server`).
-   - Technical Reason: everything downstream reads the recorded cause. Flow tests prove the riskiest premise: that exactly the four callers are the unsettled ones, GH-9's path is among them, and the round state at each round exit makes `feedback()` name the security review alone when only it holds findings.
-   - Prerequisites: none.
-2. **Dashboard rule and wording**: `failure`, `activityWords`, `agentAtWork(p)`, `problemWords(Failure)`, the two guards, `statusRun` and its two callers (`NowPage` follow, `IssueView` role and follow), fixtures for the issue states (existing Position literals gain `feedback: []`), `vocabulary.test.ts` cases, the fixture-e2e test.
-   - Prerequisites: 1 (generated type).
-3. **UI Spec rows**: § Status vocabulary "Any" row, GlanceRow "In progress" row and IssueNow "In progress" row. Each gains "Addressing <review> feedback" in normal styling, and failures keep "<step name> stopped" in `color-fail`.
-   - Prerequisites: 2 (wording settled).
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 No migration. Existing records and event lines hold only `Cause::Step` and the other existing tags, which parse unchanged and keep their failure meaning. An issue sitting in an exception recorded before the change keeps showing as a problem until the lead acts on it. `Position` is derived on each request.
 
@@ -368,11 +351,11 @@ No migration. Existing records and event lines hold only `Cause::Step` and the o
     - Next review: a running design-review with activity `reviewing-the-design`. The issue page shows "Reviewer is reviewing the design".
     - Failed review: `problem` is `{cause: 'step', step: 'design-review'}` and `feedback` is `[]`. The issue page shows "The lead is handling a problem: Design review stopped" with the `fail` class (kept, as the owner asked).
     - Owner wait is not repeated in the browser: section `you` for `LeadAsking{Unsettled}` is owned by the `crates/daemon/src/overview.rs` unit test, and the issue page's `you` branch (`IssueView.tsx` `NowLine`, unchanged by this work; the ask text is the existing `ASK` lookup, "Answer a question" for `answer-question`) by the existing `IssueView.stories.tsx` `WaitingForYou` story.
-- **Verification timing**: core and overview tests after step 1; vocabulary and fixture-e2e after step 2.
+- **Verification timing**: core and overview tests with the core cause and feedback; vocabulary and fixture-e2e with the dashboard rule and wording.
 
 ### Early Verification Point
 
-- **First verification target**: the flow tests of step 1.
+- **First verification target**: the flow tests of the core cause and feedback.
 - **Success criteria**: GH-9's MaintainedApply scenario ends in `Unsettled { step: DesignReview }` with `feedback() == [DesignReview]`. The security-only round ends with `feedback() == [SecurityReview]` and retries into `security-review`. The could-not-run scenario ends in `Cause::Step`.
 - **Failure response**: if a path cannot be classified at its call site, for example because one caller covers both cases, or the round state does not name the outstanding reviews at an exit (so the names would have to be stored), return to this design before building the dashboard rule.
 

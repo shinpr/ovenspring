@@ -211,14 +211,14 @@ Invariants:
 
 ### Amended Merged Documents
 
-`docs/design/issue-filter-design.md` (main, d89d764) describes snapshot publication with the unchanged `render()`. This design owns the snapshot format change, so step 3 amends its text on main:
+`docs/design/issue-filter-design.md` (main, d89d764) describes snapshot publication with the unchanged `render()`. This design owns the snapshot format change, so it amends that text:
 
 - Selected Design, Publication pass table: the two rows "written with `render()` (as today)" and "written with `render()` (as without a filter)" add ", with the issue's tracker images (`tracker-issue-images-design.md`)".
 - Output Comparison, Diff method: "snapshot text equals `render()` of the same `TrackerIssue` (unchanged function)" becomes "snapshot text equals `render()` of the same `TrackerIssue`; an issue with stored tracker images also gets their references, as `tracker-issue-images-design.md` (Data Contracts, snapshot) specifies". Its Transformation pipeline coverage ("unchanged output") gains the same exception.
 
 Its filter rules, verdicts and publication moments are unchanged.
 
-`docs/design/issue-tree-intake-design.md` (main) states, for the same flat issue list, today's snapshots, no per-issue request for intake, and an unedited `render`. Step 3 amends its text on main:
+`docs/design/issue-tree-intake-design.md` (main) states, for the same flat issue list, today's snapshots, no per-issue request for intake, and an unedited `render`. This design amends that text:
 
 - Acceptance Criteria, Tree rule (AC-088): "The tracker adapters shall add no tracker write and no per-issue request for intake" becomes "The tree rule shall add no tracker write and no per-issue request to read the tree"; "the same candidates, snapshots and filter inputs as today" becomes "the same candidates and filter inputs as today, and snapshots in today's format (with an issue's tracker images as `tracker-issue-images-design.md` specifies)".
 - Code Inspection Evidence (`TrackerIssue::render` "Snapshot text; unchanged") and Fact Disposition Table (`render` "is not edited; snapshots do not change"): add "by the tree rule; its tracker image references are `tracker-issue-images-design.md`'s".
@@ -232,22 +232,9 @@ Its tree rule, depth setting and tracker list requests are unchanged.
 | External | 404, 401, timeout, body over 20 MiB, a sign-in page, Markdown HTML without a signed link | `HttpError` / `image_type` | one `tracker-image-error` per failed link per pass; retried next pass since no file exists | the link stays in the text as today; other images and the snapshot are written; the reference appears on the pass the download succeeds |
 | Infrastructure | write to `sources/` fails | `write_source` error | propagated as other snapshot write failures | as for any snapshot write failure |
 
-## Implementation Plan
+### Existing Data and Work at Upgrade
 
-### Implementation Approach
-
-**Selected Approach**: Vertical slice on `origin/main`. **Selection Reason**: one value unit (an image in a GitHub issue reaches the snapshot) proves every layer; Linear adds only its adapter method.
-
-### Technical Dependencies and Implementation Order
-
-1. **Reset the branch to main** — remove the previous GH-162 implementation (Migration Strategy). Prerequisite for everything else.
-2. **`image.rs` move + `Image::extension`, `stored_image` uses it** — shared rule both trackers need.
-3. **`image_links`, `render(&stored)`, GitHub `Tracker::image` (Markdown render + signed GET), `publish_snapshot`, `remove_snapshot`, `RecordingTracker` images, and the `issue-filter-design.md` and `issue-tree-intake-design.md` amendments (Amended Merged Documents)** — first vertical slice (AC1, AC1a, AC3–AC7, the run-ending removal proof).
-4. **Linear `Tracker::image`** and its daemon test over the real adapter (AC2).
-
-### Migration Strategy
-
-The baseline is `origin/main`, which already holds GH-163's byte bodies, read limits and redirect handling. The branch `ovenspring/GH-162` carries an earlier implementation (SVG/BMP/TIFF conversion, snapshot index, worker thread, Markdown-API re-signing, staged-write failure handling) that this design does not keep. The first task merges `origin/main`, restores main's version of every path in `git diff --name-only origin/main...HEAD` other than this document (`docs/design/issue-filter-design.md` and `docs/design/issue-tree-intake-design.md` included, so step 3 amends main's text), deletes files that exist only on the branch (`crates/daemon/src/images.rs` among them), and commits, citing the owner's PR #170 review `review-6250708990`. No state migration: existing snapshots are rewritten on the next pass.
+No state migration: existing snapshots are rewritten on the next pass.
 
 ## Security Considerations
 

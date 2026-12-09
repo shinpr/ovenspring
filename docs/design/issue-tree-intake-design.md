@@ -288,32 +288,7 @@ Validation: serde u32 (negative, non-integer or above 4294967295 refused at pars
 | External | Linear rejects the query (field or complexity) | `HttpError::Decode` from `query` | Existing tracker-error path (`TrackerRefused`) | Existing tracker error on Now and as an error notice |
 | Data | Cyclic parent chain | Walk exceeds read count | Exclude the issues on the cycle | Those issues are not taken in |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice, riskiest first.
-**Selection Reason**: the rule is only useful once both adapters feed it; the tracker-neutral rule is the representative outcome, so it is proved first. Both adapters' field semantics are settled (owner's answer on unreported links; GitHub schema and samples; Linear schema and published complexity rule), leaving only the live Linear run as a non-gating check.
-
-### Technical Dependencies and Implementation Order
-
-1. **`TrackerIssue` fields and `taken_in` with unit tests**
-   - Technical Reason: the tracker-neutral contract everything else feeds
-   - Prerequisites / Dependent Elements: none / adapters, `poll_tracker`
-2. **GitHub and Linear adapter mapping with contract tests**
-   - Technical Reason: produce the fields from recorded responses
-   - Prerequisites / Dependent Elements: step 1
-3. **`TrackerConfig.depth`, `check_shape`, `poll_tracker` integration, intake integration tests**
-   - Technical Reason: delivers AC-088/AC-089 in the daemon
-   - Prerequisites / Dependent Elements: steps 1–2
-4. **Settings API, dashboard row, generated types, fixture**
-   - Technical Reason: owner sets the depth
-   - Prerequisites / Dependent Elements: step 3
-5. **GUIDE and UI spec**
-   - Technical Reason: AC-089 guide statement
-   - Prerequisites / Dependent Elements: steps 3–4 (wording matches the built behavior)
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 No data migration. Existing `config.toml` files parse with depth 1; the first Settings or setup write adds `depth = 1`. On upgrade, intake narrows to each tree's top issue (owner's settled choice, AC-089); work already proposed or under way keeps its snapshot through `selected` (AC-074). An older binary refuses a config that contains `depth` (`deny_unknown_fields`) and keeps its last config, as for any key added before.
 
@@ -351,12 +326,12 @@ N/A — no database; the only persisted change is a defaulted config key covered
 
 - **Correctness definition**: for one tracker read and depth, intake's candidates are exactly the issues AC-088 takes in that no person holds, and nothing else about intake changes.
 - **Verification method**: `taken_in` unit tests with literal expected key sets; adapter contract tests over recorded responses; one daemon integration test through `poll_tracker`.
-- **Verification timing**: unit and contract tests with steps 1–2; integration with step 3.
+- **Verification timing**: unit and contract tests with the `TrackerIssue` fields and the adapter mapping; integration with `poll_tracker`.
 
 ### Early Verification Point
 
-- **First verification target**: `taken_in` unit tests with step 1, the representative outcome every tracker feeds. The Linear query's acceptance is decided by Linear's published complexity rule at 25 per page (Assumed Behaviors), not by a live run.
-- **Live check (when reachable)**: one Linear poll with the changed `OPEN_ISSUES` through `ovenspring app run` after step 2. Success: no tracker-error event, an issue with a sub-issue reads `has_sub_issues` true, and a top-level issue reads `subIssueSortOrder: null` (so top issues are not mistaken for children of a hidden parent). When no Linear workspace is reachable from the executor, record it as unchecked in the result; the contract test fixes the request shape.
+- **First verification target**: `taken_in` unit tests, the representative outcome every tracker feeds. The Linear query's acceptance is decided by Linear's published complexity rule at 25 per page (Assumed Behaviors), not by a live run.
+- **Live check (when reachable)**: one Linear poll with the changed `OPEN_ISSUES` through `ovenspring app run` once both adapters map the fields. Success: no tracker-error event, an issue with a sub-issue reads `has_sub_issues` true, and a top-level issue reads `subIssueSortOrder: null` (so top issues are not mistaken for children of a hidden parent). When no Linear workspace is reachable from the executor, record it as unchecked in the result; the contract test fixes the request shape.
 - **Failure response**: a refusal of the 25-per-page query by a service that does not follow its published rule, or of the added fields → return to this design with the error text.
 
 ### Output Comparison

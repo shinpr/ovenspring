@@ -16,7 +16,7 @@ agy makes the lexicographically first workspace path its working directory. The 
 - `docs/prd/oven-spring-product-wide-prd.md`: Antigravity is one of the agent backends (System context, Dependencies). Security: credentials never enter the repository, logs, downloads or prompts.
 - `docs/prd/factory-recovery-prd.md`: AC-037. A provider overload is retried a bounded number of times; any other failure pauses the factory.
 - `docs/prd/install-and-set-up-prd.md`: AC-065. Setup chooses the CLI every role starts on, and AC-091 places agy's notice there too.
-- `docs/adr/ADR-0006-agent-launch-permissions-and-guard.md`: auto mode by default, bypass as one setting, a `PreToolUse` hook calling `ovenspring hook` for the deterministic boundaries, and project-scoped launches. This design applies the same decision to a fourth adapter and delivers the hook through the launch directory's `hooks.json`. The ADR's Decision Details and Architecture Impact are updated to name agy (Implementation Order step 7). The decision itself does not change.
+- `docs/adr/ADR-0006-agent-launch-permissions-and-guard.md`: auto mode by default, bypass as one setting, a `PreToolUse` hook calling `ovenspring hook` for the deterministic boundaries, and project-scoped launches. This design applies the same decision to a fourth adapter and delivers the hook through the launch directory's `hooks.json`. The ADR's Decision Details and Architecture Impact are updated to name agy. The decision itself does not change.
 - `docs/adr/ADR-0003` (via ADR-0006): skills reach agents through each CLI's own skill loading from the worktree. agy reads `.agents/skills`, where the factory already writes its skills.
 - `docs/design/factory-core-design.md`: the launch contract (Agent CLIs table, launch rules, guard rules, skills placement, usage and cost). Updated with this design: its CLI tables name agy; its permission criterion, MCP paragraph, skills paragraph, P2 probe, transient-failure source and new-session criterion state agy's differences, each pointing here.
 - `docs/design/owner-interface-design.md`: `GET /skills` returns one entry per CLI; updated with this design to include `agy` (`.agents/skills`). The effort choices are dashboard constants.
@@ -566,40 +566,7 @@ Output:
 | Hook failure | rules unreadable, stdin or `toolCall` unreadable | `Err` in `main.rs:hook` | Deny in agy's form | Calls denied; visible in the agent's result |
 | Infrastructure | writing a launch-directory file or a workspace link fails | `fs::write`/`create_dir_all`/symlink/rename error in `Daemon::launch` | Propagate as a launch error (as other file writes) | The item's launch fails and is reported |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Hybrid. First the closed-set foundation (`Cli::Agy`, `ErrorKey`, `Skills`), then the guard path, which is proven against the real agy in bypass. Then the remaining vertical slice through stream, daemon routing, dashboard and documents.
-**Selection Reason**: every layer matches exhaustively on `Cli`, so the value must exist first. The guard and the working directory carry the most risk. The real-CLI probe checks them with the factory's real command as soon as the adapter and hook exist, before the rest is built.
-
-### Technical Dependencies and Implementation Order
-
-#### Required Implementation Order (in dependency order, one entry per component/feature)
-
-1. **`Cli::Agy` and its exhaustive matches** (core, errors, settings Skills, daemon `codex_readable`, ts-rs regeneration)
-   - Technical Reason: every later step matches on it
-   - Prerequisites / Dependent Elements: none / all
-2. **Hook revision** (`hook.rs` `decide_agy` and shared checks, `main.rs --cli agy`)
-   - Technical Reason: the launch's `hooks.json` calls it
-   - Prerequisites / Dependent Elements: none / step 3
-3. **agy adapter** (`command`, workspace links, launch-directory files, `mcp::agy_config`, `assets::manifest_skills`) and **daemon file writing** (parent directories, links)
-   - Technical Reason: produces the launch the probe runs
-   - Prerequisites / Dependent Elements: steps 1-2 / step 4
-4. **Real-CLI probe for agy** (`probe_cli.rs` gains `("agy", Cli::Agy)`), run with `OVENSPRING_PROBE_MODES` covering bypass and auto
-   - Technical Reason: the early verification point for the guard and the working directory with the factory's real files. Failure returns to the design gate
-   - Prerequisites / Dependent Elements: step 3 / steps 5-7
-5. **Stream reader and failure routing** (`read_agy_event`, `AGY_ERROR`, `Outcome.recorded`, `finished`)
-   - Technical Reason: session resume, usage and AC-037
-   - Prerequisites / Dependent Elements: step 1 / step 6
-6. **Integration test** (`launch_int` agy cases with the fake agent installed as `agy`)
-   - Technical Reason: proves an item reaches done on agy, the files' placement, and the daemon's failure routing
-   - Prerequisites / Dependent Elements: steps 3, 5
-7. **Dashboard and documents** (RoleEditor, ConnectView, AgentsSettings, vocabulary, stories; GUIDE, ADR-0006)
-   - Technical Reason: AC-091 and the owner-facing statements
-   - Prerequisites / Dependent Elements: step 1
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 None required. All values are additive. Existing configurations, records and error lines parse unchanged. Existing launch directories are untouched; agy's files appear only in new agy launch directories.
 
@@ -642,7 +609,7 @@ N/A. No database. Persisted values (`config.toml`, `launches.jsonl`, error lines
 
 - **Correctness definition**: an agy launch is built from the same prompt and role settings and works in the worktree. It stops what the hook stops on Claude Code and Codex, and it keeps out image generation and agy's built-in browser. It loads exactly the factory's and the selected repository skills, plus what AC-091 names, and receives the allowed servers in working form. agy failures route as AC-037 says, and commits and change snapshots are as without agy.
 - **Verification method**: unit tests on the pure parts (command, hook, stream, mcp). The `launch_int` integration test for daemon wiring and failure routing. The opt-in real-CLI probe for agy's behavior.
-- **Verification timing**: the probe runs right after the adapter and hook exist (Implementation Order step 4), before the stream reader, the routing and the dashboard.
+- **Verification timing**: the probe runs right after the adapter and hook exist, before the stream reader, the routing and the dashboard.
 
 ### Early Verification Point
 
@@ -672,7 +639,7 @@ N/A. No database. Persisted values (`config.toml`, `launches.jsonl`, error lines
 
 | Risk | Impact | Probability | Mitigation |
 |------|--------|-------------|------------|
-| A later agy version stops loading the linked launch directory's hook in bypass (observed on 1.5.22, row I001 (third review)) | High | Low | The real-CLI probe in bypass and auto (Implementation Order step 4) runs with the real hook before the remaining work. A failure returns to the design gate |
+| A later agy version stops loading the linked launch directory's hook in bypass (observed on 1.5.22, row I001 (third review)) | High | Low | The real-CLI probe in bypass and auto runs with the real hook before the remaining work. A failure returns to the design gate |
 | A worktree path contains a character agy reads as a pattern in an `exclude` entry | Low | Low | Paths with spaces matched exactly (row I004 (third review)), and `^`, `.` and `*` did not act as patterns. The real-CLI probe's `/skills` check runs in the factory's worktree path |
 | A later agy version changes the unknown-conversation wording | Low | Medium | A changed wording records the failure, so the factory pauses with agy's message and keeps the conversation. It never discards one |
 | The `AGY_ERROR` fields change from the observed names (`status`, `error_code`, `code_kind`) | Medium | Low | An unknown shape falls back to Fatal, which pauses the factory with the line's text rather than retrying wrongly. The unit fixtures use the shapes captured upstream |

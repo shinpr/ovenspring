@@ -457,32 +457,7 @@ System Invariants:
 | Snapshot write/remove | I/O error | `StoreError` | Propagated to `settle_part`, as today | As today |
 | Filter run thread | panics | `join` returns `Err` | Result discarded; the content is judged again by a later run | None |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice: the end-to-end drop path first (config → author → judge → run → pass → event), then the transition, freeze, selection and sprint-start rules on the same pass.
-**Selection Reason**: The riskiest premise is that asynchronous judgment can sit in front of publication without the lead or `IssueOpened` seeing dropped text; one daemon-level test proves it before the selection rules build on it.
-
-### Technical Dependencies and Implementation Order
-
-1. **`TrackerIssue.author` and `TrackerConfig.filter`** (integrations, core, server setup, generated types)
-   - Technical Reason: the stdin JSON and the setting everything else reads
-   - Prerequisites / Dependent Elements: none / intake
-2. **`judge`** with `Timing::filter_timeout`
-   - Technical Reason: the owner's contract; unit-testable alone
-   - Prerequisites / Dependent Elements: 1 / run
-3. **Intake pass**: verdicts, one run at a time, `take_filter_run` with voiding, publication, events (the reason masked at the take with the run's `secrets`, which `replace_services` extends while the run is held), `filter_changed` with provisional keys, `stop_filter`
-   - Technical Reason: the outcome; early verification point
-   - Prerequisites / Dependent Elements: 1, 2 / 4
-4. **Selection, the `Proposing` freeze, the pass on leaving `Proposing`, the extended keep-condition, and sprint start from the snapshot** (`TrackerIssue::heading`)
-   - Technical Reason: AC-074 and AC-015; uses the pass from 3
-   - Prerequisites / Dependent Elements: 3
-5. **Guide**
-   - Technical Reason: states the contract as built
-   - Prerequisites / Dependent Elements: 1-4
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 No data migration. Existing `config.toml` files parse unchanged. On the first start after upgrading, existing snapshots stay; selected issues' snapshots freeze from then on.
 
@@ -537,7 +512,7 @@ N/A — no database; files under the state directory are asserted directly.
 
 - **Correctness definition**: the `filter-dropped` reason equals the command's first line with only held credentials and token-format words replaced by `[masked]`; for the same tracker issues, without a filter or with a command that admits everything, the published snapshots equal today's for candidates outside `Proposing`; selected issues' snapshots, and their records' title and URL, keep the content they had at proposal; with a steady filter, only admitted or failed content is ever written, and dropped content is never present at a tick boundary after its verdict; after a command is set or changed, unjudged candidates are published as without a filter until judged; every filter event matches a verdict the pass applied.
 - **Verification method**: daemon-level integration tests at `tick` with the real store and real scripts; unit tests on `judge` and `heading`; existing `sprint_int.rs` passing unchanged except for struct literals.
-- **Verification timing**: after step 3 (early point), then after each later step.
+- **Verification timing**: after the intake pass (early point), then after selection and sprint start.
 
 ### Early Verification Point
 

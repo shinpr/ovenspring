@@ -571,30 +571,7 @@ The row follows `ErrorNoticesRow`: name "Coding agent session"; applies "Applies
 | External | `mark_resolved` fails | As today | Logged `channel-error`, not retried | Slack message keeps buttons; decision answered |
 | Protocol | Malformed JSON-RPC message | rmcp transport | Handled by the SDK | CLI shows the error |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Hybrid. First a protocol slice that proves the riskiest external contracts on the MCP side: the Codex status resource, the approval form, and a resource read while the form is open. Then vertical value slices: responses applied end to end, approval records, launch exclusion, Settings and guide.
-**Selection Reason**: the CLI contracts (Codex's one-second read, its envelope, elicitation through the SDK) are the premises that would send the design back. The daemon handlers are reused and low-risk.
-
-### Technical Dependencies and Implementation Order
-
-1. **Config toggle + `session::requests` / `status_line` + `ovenspring status-line` + the `rmcp` server with `waiting`, `read_request`, the status resource, and the MCP side of `respond` (validation against `offers`, the form gate, the approval form, `session::submit`, the result wait)**
-   - Technical Reason: the earliest proof of AC-092/093/094, the Codex envelope, and the form round trip up to the request file (Early Verification Point).
-   - Prerequisites / Dependent Elements: `OwnerWait.decision`, `owner::documents`, `owner::ready_text`, `channel::buttons`, `lock_held` visible in the crate.
-2. **`By` + handler revisions + `take_session_responses` (read and delete each request, gate from config.toml, dispatch, write its result) + the session preview's open-decision check at dispatch and under the lock**
-   - Technical Reason: AC-096 effects through the existing handlers.
-   - Prerequisites: 1.
-3. **Approval through `press` with `By::Mcp` + approval record + export + gate merge**
-   - Technical Reason: AC-097, AC-032, AC-046, AC-028.
-   - Prerequisites: 2.
-4. **Launch exclusion (`mcp.rs`, `OVENSPRING_LAUNCH` refusal)**
-   - Technical Reason: AC-064. It is independent of 2–3 but must land in the same pull request.
-5. **Settings row (server section, dashboard row, story, types), UI Spec row, GUIDE registration section**
-   - Prerequisites: 1.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 No migration is needed. Existing decision and approval files keep `"user"` and load as `By::Slack`. A config without `[owner_session]` reads as off. A binary older than this change rejects a config with `[owner_session]` (`deny_unknown_fields`), as for every section added before.
 
@@ -642,11 +619,11 @@ No migration is needed. Existing decision and approval files keep `"user"` and l
 
 - **Correctness definition**: a session response produces the same records, facts and, while Slack is chosen and the decision has a recorded Slack message, the same Slack update as the same Slack response (made only when that message is in the Slack place in force; a message in a former place is left as it is, `docs/design/slack-direct-message-design.md`, Moving between places), with `By::Mcp` in place of the Slack user and notes saying "through MCP". Nothing is readable or changeable while the setting is off. The Codex resource always decodes as a `UiTree`.
 - **Verification method**: in-process daemon tests comparing a session response with the Slack press/reply on the same decision kind (Output Comparison). Spawned-binary protocol tests, and the spawned-binary-to-daemon composition for what the live call returns: the approval, its refusal, and the delayed preview address. Unit tests for `offers`, `status_line`, `By` serde, and the `mcp.rs` recognition.
-- **Verification timing**: protocol and form tests after step 1. The stdio-to-daemon preview, approval and refusal, and the effect comparisons, after steps 2–3.
+- **Verification timing**: protocol and form tests once the `rmcp` server and `session::requests` exist. The stdio-to-daemon preview, approval and refusal, and the effect comparisons, once the daemon takes session responses and approval goes through `press`.
 
 ### Early Verification Point
 
-- **First verification target**: after step 1, the spawned `ovenspring mcp` (with `daemon.lock` held by the test) answering `resources/read` for `ui://ovenspring/status`, with nothing waiting (`"null"`) and with one Pending Design decision (the JSON string line). Then `respond approve` on that decision sends `elicitation/create`. A second `resources/read` sent while the form is open is answered. Answering the form with accept and `approve: true` writes one request file naming that decision and `approve`. The call then waits for its result, which comes after step 2.
+- **First verification target**: the spawned `ovenspring mcp` (with `daemon.lock` held by the test) answering `resources/read` for `ui://ovenspring/status`, with nothing waiting (`"null"`) and with one Pending Design decision (the JSON string line). Then `respond approve` on that decision sends `elicitation/create`. A second `resources/read` sent while the form is open is answered. Answering the form with accept and `approve: true` writes one request file naming that decision and `approve`. The call then waits for its result, which comes once the daemon takes session responses.
 - **Success criteria**: one text content, the same URI, `application/json`, text parsing as `null` or a JSON string. Each read is answered in under 1 s, the one during the open form included. The form's `requestedSchema` has the one required boolean. Exactly one request file exists after the accept, and none after a decline.
 - **Failure response**: if reads cannot be answered alongside an open form through the SDK, return to Addition 4 before building responses on it.
 

@@ -499,36 +499,7 @@ System Invariants:
 | Infrastructure | The local write fails (permissions, disk) | `write_whole` returns `DaemonError::Store` | The first call, from `sprint_actions`, logs `agreements-error`. `poll_agreements` retries it each pass through `settle_sprint`, which logs `operation-failed` and, on the second failure in a row, stops the sprint and files `exception` for the lead. This is the existing contract for a failed worktree write in repository mode. | Activity shows "Applying the working agreements failed: …", then the stop. The lead's `retry` or recovery runs the apply again. |
 | Infrastructure | The launch copy fails | `launch` returns `DaemonError` | Handled as any failed launch of its item | As any failed launch |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice.
-
-**Selection Reason**: The setting, the read, and the apply together make one value unit. The riskiest premise is that a launch reads what the local apply wrote, through its launch copy. It is proven first by one whole-sprint test, with the setting set in `config.toml`. The switch rule, the continuation, the Settings UI and the wording follow.
-
-### Technical Dependencies and Implementation Order
-
-1. **Config field, Store paths, `ReviewRecord` and `applies`, `AgreementsDropped`**
-   - Technical Reason: everything else reads them.
-   - Prerequisites / Dependent Elements: none; consumed by items 2-4.
-2. **`Kept` in prompt assembly, the launch copy and its removal, `prompt_for`**
-   - Technical Reason: launches must read the machine location before an apply there has any effect.
-   - Prerequisites / Dependent Elements: item 1.
-3. **`apply_agreements` local branch and the action rename**, with the machine-only whole-sprint test (Early Verification Point).
-   - Technical Reason: delivers AC-042 and AC-070 end to end.
-   - Prerequisites / Dependent Elements: items 1 and 2.
-4. **The switch rule**: recording the place at the sprint-review and agreements-check launches, the drop in `apply_agreements` and `poll_agreements_pr`, the `review_applies` gate in `merge_agreements` and the overview link, and the continuation.
-   - Technical Reason: AC-105 across a switch.
-   - Prerequisites / Dependent Elements: item 3.
-5. **Settings API field, dashboard row, folder-row visibility, regenerated types**
-   - Technical Reason: AC-059 and AC-105; independent of items 3-4 once item 1 exists.
-   - Prerequisites / Dependent Elements: item 1.
-6. **Wording: FactoryStatus, vocabulary, factory step files, and Updates to Other Designs**
-   - Technical Reason: makes the owner-facing and agent-facing text true in both modes.
-   - Prerequisites / Dependent Elements: items 3-4.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 The serde defaults keep every existing `config.toml` in repository mode and every saved sprint reviewed in the repository, and nothing is copied when the setting switches (AC-105 Out of Scope). A sprint whose review was validated before the upgrade has no review in `ReviewRecord`, and a Review decision posted before it has no `review`: the daemon reads that sprint's review from `sprint.json`, as before the upgrade, and applies it only in the repository, through the pull request (`closed_review` falls back to it only when `ReviewRecord.place` is `repository`).
 
@@ -594,7 +565,7 @@ N/A. There is no database; the files are plain files under the isolated and stat
 - **Verification method**:
   - The machine-only whole-sprint test, the switch tests, and the resumed-turn test.
   - The existing repository-mode tests, passing unchanged: `crates/agents/tests/agreements.rs:34`; `crates/cli/tests/sprint_int.rs:752, 837, 902, 939, 973`; `crates/core/src/sprint.rs` tests at 485-510 (action renamed only); `crates/cli/tests/base_bring_in_int.rs:625-790`; `crates/cli/tests/merge_gate_int.rs:284`.
-- **Verification timing**: after implementation-order item 3, again after item 4, then the full `cargo test --workspace`, `pnpm run check:all`, and the fixture E2E.
+- **Verification timing**: after the local `apply_agreements` branch (Early Verification Point), again after the switch rule, then the full `cargo test --workspace`, `pnpm run check:all`, and the fixture E2E.
 
 ### Early Verification Point
 

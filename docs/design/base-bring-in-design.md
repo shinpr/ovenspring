@@ -301,25 +301,6 @@ Flow stages are unchanged; the push after the gate's return still goes `Pushing 
 | External | GitHub read fails while naming the target for `merge-base` | `?` in the request builder | Propagates as `fix_ci_request`'s does; filing is retried | None |
 | External | Agreements bring-in conflicts | `push_agreements` → `false` | Sprint stopped for the lead (unchanged) | Unchanged |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: a vertical slice: one change set that switches the push, gate, flow state and merge together. Removing the base requirement without the push change, or making the push change alone, leaves either a loop or a violation of AC-082.
-**Selection Reason**: the pieces share one behavior, each is small, and the integration tests prove them together.
-
-### Technical Dependencies and Implementation Order
-
-1. **`MergeState::Behind`, `open_pull_for_branch`** (`github.rs`, contract tests). Technical reason: these are the inputs of the gate and the push. Prerequisites: none.
-2. **Gate** (`gate.rs`: `View.behind`, `contains_base` removed, `decide`, unit tests). Depends on 1 only through `gate_view`.
-3. **Flow** (`IssueState.base_due` + saved default; `Fact::PushConflict { base }`; the `gate`, `PushConflict` and `Pushed` transitions; unit tests). Prerequisites: none.
-4. **Daemon** (`push` resolves the open pull request first and chooses refs from it and `flow.base_due`; the target helper; `bring_in` takes the target; `MergeBase` request; `gate_view` reads `behind` and drops the ancestry check; `merge` drops the base re-read; `open_agreements_pr`, `push_agreements` and `poll_agreements_pr`). Depends on 1–3.
-5. **FakeGitHub up-to-date mode, retargeting, and integration tests**. Depends on 4.
-
-### Migration Strategy
-
-None. State written by earlier versions needs no migration and no compatibility (`docs/prd/oven-spring-product-wide-prd.md` § Future / Out of Scope). `flow.base_due` is the only field added to the saved state. Its default exists because this version omits the field when it is `false`, not to read records written by an earlier version.
-
 ## Security Considerations
 
 - **Authentication & Authorization**: N/A — no new entry point. The same token already reads `mergeStateStatus` and `base.ref`. The merge call stays limited to GitHub's `Allowed` report, so an admin token does not bypass a rule GitHub reports.

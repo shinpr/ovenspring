@@ -414,29 +414,7 @@ N/A. Only the wording of existing paused states changes. Their loading and error
 | Infrastructure | Daemon fails writing `errors-now.json` | `Err` from `write_errors_now` | Reported through `settle_part` like any tick part; the next tick writes again | The session shows the previous list until a write succeeds |
 | Infrastructure | Daemon fails writing the halt file | `Err` from `apply_session_request` | Existing path: result "The response could not be completed: …", error reported by the tick | Tool returns the error |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice.
-**Selection Reason**: The pause and resume tools, together with the pause part of the status line, form one end-to-end unit. It holds the riskiest pieces: the request shape change and having the same effect as `!pause`. Errors in the status line and the dashboard/guide wording follow as independent units.
-
-### Technical Dependencies and Implementation Order
-
-1. **Owner pause/resume helpers, `pause(…, Option<&By>)` / `resume(Option<&By>)` with `ByFields` on the session's lines, `on_command` moved onto the helpers**
-   - Technical Reason: the session's apply depends on them. Slack's existing command tests prove nothing changed for Slack.
-   - Prerequisites / Dependent Elements: none / 2
-2. **`SessionRequest` enum, `apply_session_request` match, `pause` / `resume` tools with the shared result wait, `StatusParts` + `session::status` with the pause part**
-   - Technical Reason: the first L1 point. The owner pauses and resumes from the session and sees the pause.
-   - Prerequisites / Dependent Elements: 1 / 3
-3. **`ErrorKey::name` (with `started_text` using it), `write_errors_now` in the tick, and the error part under `config.notices.errors`**
-   - Technical Reason: independent of 2's transport, and builds on 2's `StatusParts`.
-   - Prerequisites / Dependent Elements: 2
-4. **Dashboard words (`FactoryStatus`, `RunView`, `ways.ts` `sessionChosen`, `vocabulary.ts` `paused` / `resumed` with `via`), the Error notices row for every choice, `docs/GUIDE.md`, the UI Spec statements on that row**
-   - Technical Reason: depends only on the line format from 1.
-   - Prerequisites / Dependent Elements: 1
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 None needed. A request file left by an older `ovenspring mcp` during an upgrade reads as `Corrupt` and gets the existing `UNREADABLE` answer. Old `paused` / `resumed` lines keep their meaning.
 
@@ -483,7 +461,7 @@ None needed. A request file left by an older `ovenspring mcp` during an upgrade 
 
 - **Correctness definition**: the session shows the halt file's state and, while notices are on, the same set as Errors now as of the daemon's latest tick. A pause or resume from the session leaves the same halt file, the same `paused` / `resumed` lines (apart from `via`/`user`) and the same `pause_announced` outcome as `!pause` / `!resume`.
 - **Verification method**: spawned-binary integration tests (Integration Verification Points 1-5). The same-effect comparison is run against the Slack command on identical state.
-- **Verification timing**: after step 2 for 1, 2, 4 and 5; after step 3 for 3.
+- **Verification timing**: after the `pause` / `resume` session tools for 1, 2, 4 and 5; after the error part of the status for 3.
 
 ### Early Verification Point
 

@@ -369,25 +369,6 @@ System Invariants:
 | External | Post failed | Web API error | The decision stays `unsent` and is retried every loop; the overview lists it as "not in Slack yet" | Owner sees what is waiting even while Slack is unreachable |
 | Validation | Approval from someone who is not an owner | User check | Ephemeral notice | Presser informed |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slices from the owner's first need: setup and the goal band over the API, then the overview, then issue, logs, settings and the download.
-**Selection Reason**: the owner can watch the walking skeleton of the core from the first slice.
-
-### Technical Dependencies and Implementation Order
-
-1. **Socket Mode buttons and reconnect**, confirmed in the end-to-end check with real services — can change the approval fallback.
-2. **Tokens and Storybook** — every component depends on them.
-3. **Server, request check, setup, goal and overview** — Prerequisites: core store.
-4. **Channel with M-01, M-05 and approvals** — Prerequisites: core flow emitting decisions.
-5. **Issue, logs, settings, download** — Prerequisites: 3.
-
-### Migration Strategy
-
-N/A — new product.
-
 ## Security Considerations
 
 - **Authentication & Authorization**: the dashboard answers only requests naming this machine, and writes only JSON bodies (AC-055); Slack approvals and messages only from owners, identity from the socket payload (AC-012, AC-032); a recovery runs only the procedure its decision names, on an owner's Approve (AC-064).

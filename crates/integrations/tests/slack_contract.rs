@@ -2345,11 +2345,10 @@ fn the_direct_messages_check_names_the_member_the_direct_message_or_the_token_sl
 // Verification Point). PRDs: `docs/prd/owner-decisions-in-slack-prd.md` AC-110, AC-035;
 // `docs/prd/install-and-set-up-prd.md` AC-107.
 //
-// Tests C1 and C2 are added in the adapter task (design Implementation Order step 2); the
-// manifest and setup-check changes in the manifests task (step 4). Harness: the real `Slack`
-// adapter, `parse_envelope` / `catch_up` and `Slack::image` over `Recorded` (Slack's documented
-// file object and download answers); no live workspace. Fixture file objects carry `id`,
-// `mimetype`, `mode`, `size`, `url_private` and `url_private_download`, as Slack documents.
+// Harness: the real `Slack` adapter, `parse_envelope` / `catch_up` and `Slack::image` over
+// `Recorded` (Slack's documented file object and download answers); no live workspace. Fixture
+// file objects carry `id`, `mimetype`, `mode`, `size`, `url_private` and `url_private_download`,
+// as Slack documents.
 //
 // Test C1. AC-110 (design AC "Images reach the agents" fifth and seventh bullets; FR1 listing).
 // Test C2. AC-110, finding I002 (design AC "Failures" first and second bullets; Data Contracts

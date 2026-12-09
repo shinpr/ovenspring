@@ -6,7 +6,7 @@ When an error clears, the factory posts its clear notice (M-14) as a reply in th
 
 ### Referenced UI Spec
 
-- UI Spec path: `docs/ui-spec/oven-spring-ui-spec.md` (Slack Messages: M-08, M-13, M-14 and Delivery; Vocabulary, Events: Told, Waiting for Slack, Not told). This change updates those rows and paragraphs (Implementation Order, step 4).
+- UI Spec path: `docs/ui-spec/oven-spring-ui-spec.md` (Slack Messages: M-08, M-13, M-14 and Delivery; Vocabulary, Events: Told, Waiting for Slack, Not told). This change updates those rows and paragraphs.
 
 ## Background and Context
 
@@ -294,8 +294,8 @@ deliver_error_notices (each waiting notice, in order):
    - `docs/design/events-and-error-notices-design.md`: revised in this design step, as the owner asked (Delivery and the Error notices ACs). Its Delivery, Data Flow and failed-append rules point to this document for the start's message, the placement rule and the in-memory apply.
    - `docs/design/factory-core-design.md` (Exceptions, recovery and resilience): revised in this design step. M-08 is the CLI start's notice, attempted once, with no marker.
    - `docs/design/owner-interface-design.md` (External Resources Used, Slack; Channel interface): revised in this design step. It now lists `reactions.add`, the `reactions:write` scope and `mark_ended`.
-   - The UI Spec: updated in Implementation Order, step 4.
-   - `docs/GUIDE.md`: unchanged. It describes setup as it is now, and its app comes from the manifest that carries the scope; adding the scope to an existing app goes in the release notes.
+   - `docs/ui-spec/oven-spring-ui-spec.md`: the M-08, M-13 and M-14 rows, Delivery and the Told vocabulary.
+   - `docs/GUIDE.md`: unchanged. It describes setup as it is now, and its app comes from the manifest that carries the scope.
 
 Added design surface:
 
@@ -434,60 +434,7 @@ System Invariants:
 | Outcome append fails | `events.jsonl` not writable when the outcome line is appended | `append_event` `Err` in `record_notice` | The line is already applied to the daemon's `Errors`, so no later pass attempts the notice. The error propagates as a store failure (pass failure handling). After a restart the notice is waiting again and gets one more attempt, as for a stop | Notice not repeated while the daemon runs; Events shows "Not told yet." until a restart attempts it |
 | Start not threadable | Start not told, told by the previous version, or in another channel | `thread` `None` or channel differs | Top-level clear | Clear top-level; ✅ only when the start's message is known |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice. One slice delivers the outcome end to end: the channel layer, then the daemon, then the Events wording, then documents. The riskiest part is the start's message reaching its clear, including when the start is told after the clear is recorded. It is proved first on the integration test.
-**Selection Reason**: one consumer (`deliver_error_notices`) and one adapter. No foundation is shared with other work.
-
-### Technical Dependencies and Implementation Order
-
-1. **Channel layer** (`mod.rs`, `slack.rs`):
-   - `Notice.thread` beside `marker`; error notices carry no marker;
-   - `post_notice` threads;
-   - `Channel::mark_ended` (Slack, `Unconnected`, `RecordingChannel`);
-   - the manifest scope;
-   - `Notice` literals in `owner.rs` and `sprint.rs`.
-
-   `slack_contract.rs`: the marked-notice cases stay, for M-06, and these cases are added:
-   - a notice with `thread` in the channel posts with `thread_ts`;
-   - a notice with `thread` in another channel posts top-level;
-   - a notice without `thread` posts today's body without metadata, and no history read;
-   - `mark_ended` sends the `reactions.add` body;
-   - a `missing_scope` answer is `Err`;
-   - the manifest lists `reactions:write`.
-
-   - Technical Reason: everything else calls it.
-   - Prerequisites: none.
-2. **Daemon** (`errors.rs`, `events.rs`):
-   - single attempt;
-   - `error-starts.json`;
-   - the ✅ call;
-   - `channel-error {notice}`;
-   - `NoticeState::Failed`.
-
-   `SlackStub`:
-   - keep `thread_ts` on posted messages (it already filters threaded messages out of history);
-   - record `reactions.add` calls;
-   - `fail("reactions.add", true)` answers a Slack error.
-
-   `errors_int.rs`: one case for each AC above, plus one for a refused notice whose `failed` line cannot be appended. Use the read-only `events.jsonl` helper (`errors_int.rs:1490`) for that pass. The case checks that the next pass, with the file writable again, makes no second post. Rewrite the retry and lost-answer tests (`errors_int.rs:212,303,879,1004`) to the single attempt: a refused or lost post is recorded `failed`, is not posted after a restart, and a later notice is still posted. Update the Events endpoint test's told states.
-   - Technical Reason: holds the riskiest premise (the fold) and the ordering.
-   - Prerequisites: 1.
-3. **Dashboard**: regenerate `types.gen.ts`, `EventLine.tsx` `toldWords`, and the fixtures and stories for `waiting` and `failed`.
-   - Prerequisites: 2 (generated type).
-4. **Documents**:
-   - `docs/ui-spec/oven-spring-ui-spec.md`:
-     - the M-14 row: "a reply in the thread of the error's M-13, or of M-08 for an error that paused the factory, which then gets a ✅ reaction; top-level when that message was not told in this channel";
-     - the M-08/M-13 paragraph;
-     - Delivery: each start and clear is posted once when it happens; a message Slack does not accept is not posted again;
-     - the AC-077 row's note;
-     - the Told vocabulary rows: "Waiting for Slack" becomes "Not told yet." for a notice not attempted yet; a new row, "Slack did not confirm", reads "Not told: Slack did not confirm the message.";
-     - a change-history row.
-   - Prerequisites: 2 (wording matches behavior).
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 No data migration, and no old line is rewritten.
 
@@ -537,8 +484,8 @@ Daemon plus the real Slack adapter on `SlackStub`:
   - no reaction while off;
   - no `chat.update` on a start;
   - the Events told states as worded.
-- **Verification method**: `slack_contract.rs` request cases (step 1), `errors_int.rs` cases for each AC (step 2), and the EventsView stories (step 3). Then the full gate: `cargo fmt --check`, `cargo clippy … -D warnings`, `cargo test --workspace`, and the dashboard checks.
-- **Verification timing**: contract tests at step 1, integration at step 2, stories at step 3, the gate before review.
+- **Verification method**: `slack_contract.rs` request cases, `errors_int.rs` cases for each AC, and the EventsView stories. Then the full gate: `cargo fmt --check`, `cargo clippy … -D warnings`, `cargo test --workspace`, and the dashboard checks.
+- **Verification timing**: contract tests with the channel layer, integration with the daemon, stories with the dashboard, the gate before review.
 
 ### Early Verification Point
 

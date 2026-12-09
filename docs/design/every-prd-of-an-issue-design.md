@@ -292,30 +292,6 @@ Output:
 | Validation / Infrastructure | a PRD is missing or fails containment when the approval is sent | `open_prd` or `read_to_string` in `document_of` | `channel-error` event; nothing is attached and the request stands | the owner sees the request without its files |
 | External | Slack refuses an upload or the share | `attach` returns an error | `channel-error` event; the request stands | as above |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice, one unit. Contracts, routing, request, approval, handoff and wording only deliver the outcome together; the riskiest part (every consumer seeing every PRD) is proven by one integration test across them.
-
-### Technical Dependencies and Implementation Order
-
-1. **Core contracts** (`output.rs` `prd_updates`; `flow.rs` routing; flow test moved to the array and a Medium case with two PRDs)
-   - Technical Reason: the daemon, the store check and samples read these types.
-   - Prerequisites: none.
-2. **Store** (`Store::open_prd`; `agent_set` check for PRD and requirements outputs)
-   - Prerequisites: 1.
-3. **Daemon and channel** (`IssueRecord::prd_paths`, `handoff::document` for `Step::Prd`, `executor_scope`, `Existing PRDs` label, `request_text`, `document_of`, `Channel::attach` over every file with its Slack, `Unconnected` and `RecordingChannel` implementations, approval text)
-   - Prerequisites: 1, 2.
-4. **Step files and samples** (`factory/steps/*.md` wording; `crates/agents/tests/outputs.rs`: requirements accepts a `prdUpdates` array, refuses a string; PRD accepts `paths` with two entries)
-   - Prerequisites: 1 (sample parsing).
-5. **Product documents** (AC-061, UI Spec 491/M-11, GUIDE.md:143; the design documents § 11 names already state the rule with this design)
-   - Prerequisites: none; done with 3-4 so the documents state what the code does.
-
-### Migration Strategy
-
-None. `prdUpdate` is replaced; earlier state needs no compatibility (product-wide PRD § Future / Out of Scope).
-
 ## Security Considerations
 
 - **Authentication & Authorization**: N/A, no new entry point.
@@ -353,7 +329,7 @@ N/A: outputs are JSON files in the state directory, parsed by serde; covered by 
 
 - **Correctness definition**: every PRD path the latest PRD output reports reaches the PRD review target, the approval's one `attach` call and every post-approval handoff, the direct Small implementation included; the daemon attaches no PRD from outside `docs/prd/`; issues without a PRD receive what they receive today.
 - **Verification method**: flow unit tests, output samples, `open_prd` and `prd_request` unit tests, and the integration tests above through the daemon; the step-file wording is checked by the design/plan reviews against FR-5.
-- **Verification timing**: the Large integration test after step 3.
+- **Verification timing**: the Large integration test once the daemon and channel carry every PRD.
 
 ### Early Verification Point
 
