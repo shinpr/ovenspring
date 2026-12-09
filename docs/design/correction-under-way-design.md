@@ -8,7 +8,7 @@ An issue's saved state records which correction is under way. The correction rai
 
 ### Prerequisite ADRs
 
-None. `docs/adr/` holds no ADR governing the issue flow. The governing merged design is `docs/design/factory-core-design.md` (§ Steps table, § Phases); this design updates the rows it changes, and the statements in `owner-interface-design.md` and `events-and-error-notices-design.md` that read the changed state (Implementation Path Mapping; Implementation Order item 5).
+None. `docs/adr/` holds no ADR governing the issue flow. The governing merged design is `docs/design/factory-core-design.md` (§ Steps table, § Phases); this design updates the rows it changes, and the statements in `owner-interface-design.md` and `events-and-error-notices-design.md` that read the changed state (Implementation Path Mapping).
 
 ### External Resources Used
 
@@ -153,7 +153,7 @@ From the requirements record (`desired-future`):
 | crates/daemon/src/handoff.rs:test_review | changedFiles and diffBase derived independently | transform | One recorded change gives all three entries: `diffBase` = its start tree, `diffHead` = its end tree, `changedFiles` = `diff-tree` of the two. Its start is recorded when the executor's launch is placed, and moved past what a merge into the worktree brings in while it is open. | crates/daemon/src/handoff.rs:551-573, 706-722; crates/daemon/src/issues.rs:966-990, 1070-1091; crates/daemon/src/lib.rs:625-651; crates/daemon/src/pulls.rs:187-193, 921-944 |
 | crates/daemon/src/handoff.rs:review_scope | Recheck detection for test-review | transform | A test review is a recheck when its filing's `round` > 1 (`review_round`, reset to 1 by `check()` for each task's first test review). | crates/daemon/src/handoff.rs:576-582 |
 | dashboard/src/lib/vocabulary.ts:NEXT | 'Next' line keyed by activity alone | transform | Core computes `Following` from the same route functions the transitions apply, and `Position.next` carries it. The dashboard words the codes, and keeps its activity table only for activities whose continuation does not depend on the state. | dashboard/src/lib/vocabulary.ts:423-450; dashboard/src/app/issue/IssueView.tsx:200; crates/daemon/src/overview.rs:191-206, 566-570 |
-| crates/core/src/flow.rs:IssueState (serde) | Saved state read across upgrades | transform | Records saved with `origin`/`after` are mapped on read (Migration Strategy). Written records carry `correction` only. | crates/core/src/flow.rs:253-263 (After::Correction retained), 284-285 (Round.author_follows serde default), 1173 (DesignVerify retained), 1241-1245 (pre-upgrade executor edits) |
+| crates/core/src/flow.rs:IssueState (serde) | Saved state read across upgrades | transform | Records saved with `origin`/`after` are mapped on read (Existing Data and Work at Upgrade). Written records carry `correction` only. | crates/core/src/flow.rs:253-263 (After::Correction retained), 284-285 (Round.author_follows serde default), 1173 (DesignVerify retained), 1241-1245 (pre-upgrade executor edits) |
 | crates/core/src/phase.rs:phase_of | Phase of steps inside a nested correction | transform | An outer correction gives every step run inside it that correction's phase: Round → Review, PrComments → Merge. A comment correction's redone `implement` and its `test-review` now show Merge. Otherwise the phase is the step's own phase, then the inner check's phase, then Build. | crates/core/src/phase.rs:193-226; docs/design/factory-core-design.md:304 |
 
 ## Design
@@ -187,7 +187,7 @@ No Ripple Effect:
 
 | Existing | New | Conversion Required | Compatibility Method |
 |----------|-----|--------------------|--------------------|
-| `IssueState.origin: Option<Origin>` | `IssueState.correction: Option<Correction>` | Yes | Legacy read mapping (Migration Strategy) |
+| `IssueState.origin: Option<Origin>` | `IssueState.correction: Option<Correction>` | Yes | Legacy read mapping (Existing Data and Work at Upgrade) |
 | `IssueState.after: Option<After>` | removed (derived from `correction` + `check`) | Yes | Legacy read mapping |
 | `enum Origin { Document, TestReview, Round, PrComments }` | `enum Correction { Round, PrComments }` and `enum Corrected { Check(Check), Round, PrComments }` (not serialized) | Yes | Callers updated in the same change |
 | `IssueState::correcting() -> bool` | unchanged signature: `check.is_some() \|\| correction.is_some()` | No | — |
@@ -281,7 +281,7 @@ test_review handoff ─► Ended { trees: Some((before, after)) } ─► diffBas
 
 ### Selected Design
 
-1. **State.** In `IssueState`, `origin` and `after` are replaced by `correction: Option<Correction>`. `check`, `attempts`, `review_round`, `redo`, `redoing` and `task` stay as they are. `Origin` and `After` are removed; their legacy values are read through the Migration Strategy.
+1. **State.** In `IssueState`, `origin` and `after` are replaced by `correction: Option<Correction>`. `check`, `attempts`, `review_round`, `redo`, `redoing` and `task` stay as they are. `Origin` and `After` are removed; their legacy values are read through the mapping in Existing Data and Work at Upgrade.
 
 2. **Readers.** Each reader maps to one accessor:
 
@@ -480,67 +480,7 @@ System Invariants:
 | Business logic | `tree_of` fails at an executor's launch or end | the change's tree is `None` | `recorded_change` returns `None`: `changedFiles` and `diffHead` omitted, the reviewer blocks and the lead's `exception` handles it; never the older-record fallback, whose trees describe an earlier executor's work | A blocked test review instead of one given another executor's change |
 | Data | Saved record with an unknown `origin`/`after` variant | serde error on read | Propagated, as today for any unreadable record | None expected: every variant earlier versions wrote is mapped |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Hybrid. A foundation step first: the state representation, its legacy read, the route functions and the core readers, proven by flow unit tests. The daemon, test-review and dashboard slices follow, each verified at its own boundary.
-**Selection Reason**: every daemon and dashboard reader depends on the new `IssueState` fields and accessors. The riskiest premise is that the narrowed state keeps all existing flow transitions, including the round's Design Doc correction and the comment correction's nested test review. That premise is entirely provable in core unit tests before any daemon change.
-
-### Technical Dependencies and Implementation Order
-
-1. **Core state, routes and transitions** (`flow.rs`, `phase.rs` phase part)
-   - Technical Reason: every other slice reads these fields.
-   - Prerequisites / Dependent Elements: none / all below.
-   - Verification: existing flow and phase tests pass. New unit tests:
-     - AC1 at flow level: comments → `stub_detected` → implement with `requiresTestReview: true` → `TestReview` filed → findings → `review-response` → recheck → clear → quality → commit → `Push`, with no `CodeReview` filed.
-     - AC10: a comment `review-response` with `requiresTestReview: true` → `Quality`, or `ReviewCorrection` → `code-review` under an `Owed` check.
-     - AC4 from saved JSON: `origin: document`, `after: return-to-round`, `check: design-sync`, `review_round: 1`, running `design-sync` → blocked → exception `Redesign` → design applied → design-sync commit → the round's rechecks filed.
-     - AC4 outside a round: design review findings → design applied → recheck clear → design sync blocked → exception `Redesign` → design → design-sync commit, with no `DesignReview` filed after the redirect.
-     - The legacy read table (AC9).
-     - `filing(TestReview).task` for a legacy `after: {"correction": "pr-comments"}` record (None) and for a comment correction's redone task (Some) (AC5).
-     - The phase of a comment correction's redone `implement` and its `test-review` = Merge.
-2. **Daemon readers** (`handoff.rs`, `issues.rs`, `history.rs`)
-   - Technical Reason: these readers must compile against the removed `Origin`.
-   - Verification: existing daemon unit and integration tests pass. `comments_corrected_through_a_stub_repair_and_a_review_round_are_answered` is renamed to `comments_corrected_through_a_stub_repair_are_pushed_and_answered_without_a_review_round`. Its script keeps the `code-review` and `security-review` entries. Its redone `implement` changes a test file and asks for a test review. `test-review` first returns a finding, `review-response` applies it, and the recheck passes. The test asserts:
-     - a `test-review` item is filed for the redone task;
-     - the recheck item has a `prior_feedback` line;
-     - no `code-review` item is filed after `comments-accepted`;
-     - its existing reply assertion (AC1).
-3. **Test-review inputs** (`filing`, `review_scope`, `IssueRecord.change`, `launch`, `merged_into`, `recorded_change`, `test-review.md`)
-   - Verification: AC2, AC5, AC6 and AC7 in `issue_flow_int.rs`.
-   - A new test uses `designed("ACME-…", &[], &[("1",""),("2","1")])`. Each `implement` asks for a test review and changes a test file. Task 1's first test review returns findings, then passes. The test asserts that task 2's first `test-review` item has a `taskFile` line naming task 2's file, and no `previous_review:`, `change_to_review:` or `prior_feedback:` line (AC2, AC5).
-   - In the same run, `quality` then reports `stub_detected` for files of both tasks. While the first redone task runs, `history::issue_detail(..).now.next` has `follows = remaining-tasks`. While the last task's test review runs with no redo left, it has `follows = quality-checks` (AC7).
-   - `a_test_review_receives_the_tests_a_task_changed_whatever_their_naming` gains an unrelated change made before the executor starts: a `files` entry written by a step that runs before `implement`, or a commit pushed to the branch that `bring_in_pushed` merges. Its `tests/export_int.rs` is new and untracked in the worktree's index. The test asserts that:
-     - `changedFiles` names `tests/export_int.rs` and not the unrelated path;
-     - for each listed path, `git diff --quiet <diffBase> <diffHead> -- <path>` exits 1 (AC6).
-   - A daemon unit test of `moved_start` in a temporary repository repeats the I002 probe (Assumed Behaviors). The first attempt edits, adds and deletes a path, a merge brings in an unrelated path, and the second attempt edits another path. `diff-tree` of the moved start and the end lists the four attempt paths and not the merged one (AC6, retry).
-   - An integration test reaches the I002 route through the wiring. It starts from the AC1 run's comment correction, whose `quality` reports `stub_detected`. The redone `implement` edits one path and returns `blocked`. A commit that adds an unrelated path is then pushed to the issue branch on the harness's bare `origin`, before the lead's `exception` launch. That launch merges it (`bring_in_pushed`). The lead chooses `Retry`, and the retried `implement` edits another path and asks for a test review. The filed `test-review` item's `changedFiles` names both attempts' paths and not the pushed one, and `git diff --quiet <diffBase> <diffHead> -- <path>` exits 1 for each listed path (AC6, merge before a retry).
-   - `factory/steps/test-review.md` compares the two trees and blocks an item without `diffHead` (AC9). This is agent instruction text, checked in the person's review of that change.
-4. **Next line** (`phase.rs::following`, `overview.rs`, types, dashboard)
-   - Verification: core unit tests for `following()`:
-     - the last task's test-review → `quality-checks`;
-     - a redone task with another redo pending under PrComments → `remaining-tasks`;
-     - quality under PrComments → `push-and-replies`;
-     - every `review-response` under PrComments → `correction-then-replies`;
-     - a test review's `review-response` in Build → `if_applied = test-recheck`, `follows = task(s)`;
-     - `design` under Round with an open `DesignReview` → `design-then-rechecks`, and with an open `DesignSync` → `rechecks` (AC8).
-
-     Then `types.gen.ts` is regenerated. An `IssueView.stories.tsx` story asserts "Next: the quality checks." for `activity: 'reviewing-tests'` with `next: {follows: 'quality-checks', ifApplied: null}` (AC7). The existing story asserting the applying-findings text gains `next: {follows: 'push', ifApplied: 'quality-then-rechecks'}` and asserts both branches (AC8).
-5. **Documents**: the merged designs that state a decision this design changes are updated in the same change, so no merged design keeps `origin`'s single slot as its rule.
-
-   `docs/design/factory-core-design.md`:
-   - `implement` row: "`test-review` when `requiresTestReview` outside a correction of the review round".
-   - `test-review` row: given the task file and the change's start and end trees.
-   - `quality` row, `pass` and `verification_incomplete`: "the daemon commits, then by the correction under way: after the build's last task, the review round; after the round's correction, its rechecks (the Design Doc's correction and its checks first when the round's author follows); after the pull request comments' correction, push and the replies, with no new review round" (`quality_route`). `stub_detected`: after a round correction, in Review without `test-review`; after a comment correction, in Merge, with the redone task's `test-review` when it asks for one; either way the commit after the passing `quality` follows the destinations above. A reader following the comment correction's stub repair through this row reaches push and the replies, and no `code-review` or `security-review`.
-   - § The review round, first sentence: "After the build's `quality` the daemon files every review of the round at once". The comments' `review-response` still goes straight to `quality` (its row, AC10) and is unchanged.
-   - § Phases, the correction sentence becomes: "A step run inside a correction raised after the build (the issue state's `correction`) belongs to that correction's phase: the review round's to review, the pull request comments' to merge; this covers its redone `implement`, their `test-review` and its `review-response`, and the Design Doc's checks under a round. Otherwise a correction of a check (an author run again in update mode, `review-response`, the `quality` after it) belongs to the phase of the check whose findings it answers (`check`), and a step outside any correction to its own phase. A `quality` whose commit or push was refused belongs to the point it returns to; an `exception` keeps the phase it stopped in." So an ordinary task's test review and its `review-response` run in Build, the same steps nested under a comment correction in Merge, and the Design Doc's checks under a round in Review (`phase_of`, Selected Design item 2).
-
-   `docs/design/owner-interface-design.md`, `GET /overview` row: `Position` gains `next: null | {follows, ifApplied: null | follows}`, the codes `Upcoming` lists, "what follows the running step; `ifApplied` when applying and declining a correction lead on differently; null outside in progress and where the activity alone decides (the dashboard's activity text applies)", contract in `crates/core/src/phase.rs` (`Following`) and `docs/design/correction-under-way-design.md` § Data Contracts, `Position.next`. `GET /issues/{key}` reuses the same `Position` for `now`, so both carry it.
-
-   `docs/design/events-and-error-notices-design.md`, § Event details, Review round: "Where the round is handing findings to `ReviewResponse` (the saved state's `correction` is `Round`, with no `check` open), obtain the count from `handoff::handed`, which then returns the round's findings (`corrected()` = `Corrected::Round`): the same output keys and entries the correction receives." The rest of the paragraph stays: one per entry, zero for a round that converged directly (`round_converged` has cleared `correction` before the daemon handles `RecordReviewRound`), the same `review-round-ended {issue, round, findings}` fields, emitted once at the same boundary. This matches `issues.rs:440` in Selected Design item 2.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 `IssueState` reads saved JSON through a private saved form that accepts `correction` and the legacy `origin` and `after`. It is converted with `From`, so `IssueState` itself holds only valid fields. A field added to `IssueState` without the conversion fails to compile. The mapping, applied in order:
 
@@ -588,7 +528,7 @@ System Invariants:
 
 - **Correctness definition**: AC1–AC10 hold. Every existing flow, phase, handoff and integration test that does not pin an observed defect passes unchanged. The one test that pins observation 1 is rewritten to the expected behavior (AC1).
 - **Verification method**: unit tests in `flow.rs`/`phase.rs`, integration tests in `issue_flow_int.rs`, a story test, and the generated-types check. Then `cargo test --workspace` and `pnpm run check:all`.
-- **Verification timing**: core tests after order item 1, before any daemon change; integration tests after items 2 and 3.
+- **Verification timing**: core tests with the core state, routes and transitions, before any daemon change; integration tests after the daemon readers and the test-review inputs.
 
 ### Early Verification Point
 
@@ -602,7 +542,7 @@ System Invariants:
 - **Expected output fields**: the actions and resulting stages each flow test asserts today. For the test-review item, the same `changedFiles` paths as today, with `diffBase` now the tree the change started from.
 - **Diff method**: the unchanged assertions of those tests.
 - **Transformation pipeline coverage**: `codebase_analysis.dataTransformationPipelines`:
-  - `handoff.rs:test_review`: covered by the `changedFiles` and `diffBase`/`diffHead` assertions (implementation order item 3).
+  - `handoff.rs:test_review`: covered by the `changedFiles` and `diffBase`/`diffHead` assertions (test-review inputs).
   - `review_scope`: covered by AC2 and AC3 (the AC1 recheck and the two-task test).
   - `executor_applied`/`correction_findings`: covered by the AC1 integration test. The quality run after the nested test-review correction still receives the applied comments, because the inner judgment stays under `test-review-judgment` (Selected Design item 2).
 
@@ -610,7 +550,7 @@ System Invariants:
 
 - **Intentional limitations**:
   - Nesting deeper than an outer correction plus one check is not represented, because no path reaches it (`codebase_analysis` simplifications).
-  - A record already corrupted by observation 1 before the upgrade is not repaired (Migration Strategy).
+  - A record already corrupted by observation 1 before the upgrade is not repaired (Existing Data and Work at Upgrade).
   - A test review whose executor launched before the upgrade attributes files as before (fallback pair).
   - After a merge into an open change, a path that both the change's work and the merged push changed is listed. An agent's own edits between a blocked attempt and its retry are attributed to the change (Selected Design item 6).
   - The GH-34 path is not reproduced separately (Non-Goals).

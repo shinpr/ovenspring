@@ -8,11 +8,6 @@
 //! `docs/prd/install-and-set-up-prd.md` AC-098, AC-099, AC-060; `docs/prd/owner-decisions-in-slack-prd.md`
 //! AC-029, AC-068, AC-092, AC-095, AC-096; `docs/prd/sprint-management-prd.md` AC-014;
 //! `docs/prd/events-and-error-notices-prd.md` AC-077.
-//!
-//! Each test is added, with its imports, setup and assertions, in the earliest task where its
-//! boundary runs: all of them after design steps 1 and 2 (Technical Dependencies and
-//! Implementation Order). Test 1 is the Early Verification Point; its failure response is the
-//! design's (Early Verification Point, Failure response). Those not yet runnable stay as comments.
 
 // Harness contract for every test here (design, Test Boundaries, Mock Boundary Decisions):
 // - Real: `.ovenspring/config.toml` read through `Config` (so `[owner] ways` and the legacy

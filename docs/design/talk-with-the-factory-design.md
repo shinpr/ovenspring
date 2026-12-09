@@ -548,32 +548,7 @@ System Invariants:
 | Configuration | A hand-edited file with both `[owner]` and `[owner_session]` | Unknown key on parse | `config-refused` as today; the last configuration stays in force | The dashboard shows the parse error as today |
 | Infrastructure | Slack chosen but tokens missing | `connected() == false` | Today's prerequisite and retry | "Slack is not connected." as today |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Hybrid. The configuration foundation and the daemon's session-only behavior come first, as one vertical slice proven by an in-process daemon test. Then setup and Settings saves, then the dashboard screens.
-**Selection Reason**: Every surface reads `Config`. The riskiest premise is that a session-only daemon runs clean and the session answers its decisions. That slice can be proven before any UI work.
-
-### Technical Dependencies and Implementation Order
-
-1. **Config: `Way`, `OwnerConfig`, optional `slack`, `from_text`, `check_shape`, `chooses`, `chosen_slack`**
-   - Technical Reason: every other change reads it.
-   - Prerequisites / Dependent Elements: none / all below.
-2. **Daemon and CLI: `connection_inputs`, optional `Services.channel` and its call sites, prerequisites, `not-due`, `Overview.ways` (`of_repo`), the session gate and texts**
-   - Technical Reason: proves AC-099 and the session-only path end to end (Early Verification Point).
-   - Prerequisites / Dependent Elements: 1 / dashboard reads `Overview.ways` and `NotDue`.
-3. **Server and Slack check: `SetupRequest`, `SetupState.ways`, `SettingsSection::Ways`, `SlackRefusal`, regenerated types**
-   - Technical Reason: the dashboard's contracts.
-   - Prerequisites / Dependent Elements: 1 / 4.
-4. **Dashboard: CheckGroup and SettingRow extensions, WaysChoice, Connect, WaysRow and the Connections rows, `lib/ways.ts` and the lines that use it, ErrorsNow and EventLine, vocabulary, Shell version**
-   - Technical Reason: the UI Spec screens.
-   - Prerequisites / Dependent Elements: 2, 3.
-5. **Documents: `docs/GUIDE.md` (Connect, Answering from your coding agent session, Configuration)**. The dependent design documents were updated with this design (Prerequisite Documents); an implementation that departs from them updates them too
-   - Technical Reason: these documents must state what the code does.
-   - Prerequisites / Dependent Elements: 1 to 4.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 No file is rewritten on upgrade. `Config::from_text` reads a file without `[owner]` with the ways it meant before. The first Settings save writes `[owner] ways` and drops `[owner_session]`. Credentials are unchanged. A downgrade after such a save would refuse the file (unknown `[owner]`). That follows from `deny_unknown_fields`, as any added key does, and is not mitigated.
 
@@ -620,7 +595,7 @@ No file is rewritten on upgrade. `Config::from_text` reads a file without `[owne
 
 - **Correctness definition**: With Slack alone chosen, every observable behavior and every line reads as today. With the session alone, the AC above hold. With both, Slack behaves as today and the session as today. Existing configuration files load with today's meaning.
 - **Verification method**: Rust unit and in-process integration tests at the boundaries in Integration Verification Points. Storybook play tests and Playwright e2e for the screens. The existing Slack-path tests stay green unchanged, apart from test fixtures that construct `Config`.
-- **Verification timing**: after step 2 (Early Verification Point), then per step.
+- **Verification timing**: after the daemon and CLI change (Early Verification Point), then with each later change.
 
 ### Early Verification Point
 

@@ -160,17 +160,6 @@ All failures go through existing paths. The design adds no new kind of failure a
 | Push or read fails, the probe fails, and `viewer()` gets an error status: the token is revoked, expired or refused | `probe_git` is `Refused` through the `viewer()` check | Counted as above: stop and `exception` after two passes (AC-062, a client error the service answered). API operations with the same token already stop this way. |
 | Push or read fails, the probe fails, and `viewer()` answers or is transient: no network, or GitHub's Git endpoint is down | `probe_git` is `OutOfReach` | `github-unreachable` with `via: git`, retried every pass without stopping, and cleared once the probe answers (Events design, unchanged). |
 
-## Implementation Plan
-
-**Approach**: vertical slice. The riskiest premise is that a push authenticates with the token alone while an owner helper is present. It is proven first, at the real Git boundary, through the issue push route.
-
-1. `Account`, `viewer()`, `GitRemote` and `git_remote()` in integrations, with the URL passed from `repo_id`, with `FakeGitHub` and the existing callers updated. Everything else depends on it.
-2. `worktree` executor with `git_as` and `git_remote`, and the HTTP fixture test of the issue push (Early Verification Point). If the token is not what the fixture receives, or the owner helper is called, stop and revisit the remote-access design before rewiring the other callers.
-3. Route the remaining commits, merges, reads and the agreements push. Move the base fetch and `gh_token`, and fetch with the token in `settle_app`. The `ensure_detached` tests in `crates/daemon/tests/worktree.rs` fetch before calling it. Replace the agreements author assertion. Remove the superseded identity comments at `sprint.rs:512` and `pulls.rs:280-282`. Replace `origin_answers` with `probe_git`, revise the two `errors_int` outage cases, and add the AC4 and AC5 failure-path tests with `FakeGitHub.refuse_viewer`.
-4. The factory-core design rule is already updated with this design. Then run the workspace checks.
-
-No migration: no persisted format changes, and existing commits and refs are untouched.
-
 ## Security Considerations
 
 - **Authentication and authorization**: the token is the one the owner configured for the API. `GitHub` repository permissions decide what it may push. Inherited helpers and inherited extra headers are dropped, and the credential is filled before the first request, so a refused token fails instead of falling back to the machine's login, its netrc or an owner-configured `Authorization` header. A Git older than 2.46, which cannot fill the credential first, is refused before anything is contacted. Certificate verification stays on whatever the inherited environment or config says. The connection guard refuses an SSH `origin` before Git runs, so the machine's key is never used.

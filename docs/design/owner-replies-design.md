@@ -92,9 +92,9 @@ The conversation record holds the owner message, the selected action and the obs
 
 If the judging launch fails, record its failure, release the work for that turn and report that the factory could not answer. If applying a correction fails partway, keep superseded work from advancing while the daemon reconciles the saved action. Report the operation failure through normal issue error handling. Store the applied result separately from Slack delivery. Retrying a receipt cannot reapply a correction, and an ambiguous Slack send remains unconfirmed.
 
-## Implementation Plan
+### Existing Data and Work at Upgrade
 
-The Slack adapter and decision store establish the source message and its subject. The conversation output and issue flow depend on those identities to select and validate a target. The board, decision and issue records establish the result from which the daemon produces the Slack receipt. Existing reply-only conversations and stored decisions retain their meanings.
+Existing reply-only conversations and stored decisions retain their meanings.
 
 ## Security Considerations
 

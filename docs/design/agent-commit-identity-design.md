@@ -16,9 +16,9 @@ A commit Git creates during an agent's step, such as the executor merging the la
 - [docs/design/github-git-identity-design.md](github-git-identity-design.md):
   - the connected account (`GitHub::viewer()`, `Account::email()`);
   - the four identity variables of the daemon's own commits (`worktree::git_as`);
-  - the rule for a connection change. § Selected Design, the paragraph beginning "The account and the token come from the `GitHub` service", says "A credential change already rebuilds services, so the next Git command uses the new account". § Migration Strategy says "existing commits and refs are untouched".
+  - the rule for a connection change. § Selected Design, the paragraph beginning "The account and the token come from the `GitHub` service", says "A credential change already rebuilds services, so the next Git command uses the new account".
 
-  This design extends that rule from the daemon's commits to every commit Git creates in an agent's step. That document's Implementation item 3 and its Intentional limitations point here for agent commits.
+  This design extends that rule from the daemon's commits to every commit Git creates in an agent's step. That document's Selected Design item 3 and its Intentional limitations point here for agent commits.
 - [docs/design/factory-core-design.md](factory-core-design.md), § Commits: the factory-wide commit identity rule, whose agent-commit sentences point here. § Observation, exceptions and recovery (AC-062 to AC-064) is outside this design.
 - [ADR-0006](../adr/ADR-0006-agent-launch-permissions-and-guard.md): agents run as the owner's user. The guard denies `git commit` and `git push`, but allows `merge`, `cherry-pick`, `revert` and `rebase`. This design keeps that boundary.
 - [docs/prd/factory-recovery-prd.md](../prd/factory-recovery-prd.md) AC-062 and AC-063: a failure of one GitHub request must not halt unrelated progress. This design adds no settled failure and no pause.
@@ -266,22 +266,7 @@ Invariants: while GitHub is connected, a launch starts only with the four variab
 | Credential write fails after the record | `credentials::write` Err | the save's existing error | The save is refused as the other writes of `save_connection` are | The record names the new token, which is not in force; the next poll reads the token in force again; launches wait until that poll, and longer only while the read fails. |
 | Record write fails at the poll | Disk error | `TokenAccount::record` Err | Event; read again at the next poll | Steps wait until a poll writes the record. |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice. First the record, its launch use and AC-1, then AC-2, AC-3 and AC-5, then the save (AC-6), then the documents.
-**Selection Reason**: One responsibility, the identity of an agent's commits. The riskiest premise is that the published agent merge carries the account; the existing attribution fixture observes it end to end. The next riskiest is that a restart with `GET /user` failing still launches, which AC-2 observes.
-
-### Technical Dependencies and Implementation Order
-
-1. **Record and launch environment** (`token_account.rs`, `worktree.rs`, `lib.rs` items 1, 3, 4), with AC-1.
-2. **Tests for AC-2, AC-3 and AC-5.**
-   - `FakeGitHub::viewer_unreachable`: `viewer()` returns `HttpError::transient(Unanswered::NoConnection, …)` while every other call answers.
-   - `FakeGitHub::token`, defaulting to `"test-token"`, returned by `git_remote()`.
-3. **Saved credential** (item 2), with AC-6. The server's fake checks and `crates/cli/tests/support/dashboard.rs` build a `TokenAccount` from the token they are given.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 None for existing data. A state directory without `github-identity.json` gets it at the first GitHub poll, which reads `GET /user` once. `github-account.json` is not touched.
 
@@ -333,7 +318,7 @@ The record is a JSON file through the real `Store`; the tests read it back as st
 
 - **Correctness definition**: while GitHub is connected, every step launches with the account recorded for the token in force, and none launches before such a record exists. The account read does not change the poll, outage handling, pause or recovery.
 - **Verification method**: `cargo test -p ovenspring-cli --test github_account_int`, `cargo test -p ovenspring-cli --test dashboard_int`, then `cargo test --workspace`, `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
-- **Verification timing**: after step 1 (AC-1), after step 2 (AC-2, AC-3, AC-5), after step 3 (AC-6), then after step 4 (all).
+- **Verification timing**: AC-1 with the record and the launch environment, AC-2, AC-3 and AC-5 with their tests, AC-6 with the saved credential, then all of them together.
 
 ### Early Verification Point
 
