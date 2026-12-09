@@ -691,12 +691,18 @@ fn a_lead_that_cannot_start_on_a_sprint_the_refused_account_stopped_sends_one_st
     );
     assert_eq!(sprint.failed.as_deref(), Some("launching its step"));
 
-    // An accepted token does not start the lead before the owner answers.
+    // An accepted token starts neither the lead nor the stopped proposal before the owner answers.
+    let proposals = launches(&env, "-sprint-plan-sprint-");
     gh.refuse_viewer.store(false, Ordering::SeqCst);
     for _ in 0..6 {
         d.tick().unwrap();
     }
     assert!(!launched(&env, "-exception-sprint-"), "the lead started");
+    assert_eq!(
+        launches(&env, "-sprint-plan-sprint-"),
+        proposals,
+        "the proposal started before Resolved"
+    );
     assert_eq!(stop_decisions(&channel).len(), 1);
 
     // Resolved runs the stopped proposal again.
@@ -705,7 +711,11 @@ fn a_lead_that_cannot_start_on_a_sprint_the_refused_account_stopped_sends_one_st
         button: Button::Resolved,
         user: "U0123456789".into(),
     });
-    run_until(&mut d, |_| {}, |_| launched(&env, "-sprint-plan-sprint-"));
+    run_until(
+        &mut d,
+        |_| {},
+        |_| launches(&env, "-sprint-plan-sprint-") > proposals,
+    );
     assert!(!launched(&env, "-exception-sprint-"), "the lead started");
 }
 
@@ -760,4 +770,15 @@ fn launched(env: &Env, item: &str) -> bool {
     env.records()
         .iter()
         .any(|r| r["prompt"].as_str().unwrap_or_default().contains(item))
+}
+
+/// How many launches the daemon started for items whose names contain `item`, from its start
+/// lines in `launches.jsonl`, written when the process starts.
+fn launches(env: &Env, item: &str) -> usize {
+    std::fs::read_to_string(env.state().join("launches.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|l| l.get("pid").is_some() && l["item"].as_str().unwrap_or_default().contains(item))
+        .count()
 }

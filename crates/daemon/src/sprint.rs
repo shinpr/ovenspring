@@ -140,10 +140,11 @@ impl Daemon {
                 SprintAction::EndSprint => self.end_sprint()?,
                 SprintAction::AskQuestion(question) => self.ask_about_the_sprint(question)?,
                 SprintAction::RequestRecovery => self.request_recovery_for(None)?,
-                // The lead's own work on the stop ends, as an issue's does when it stops, so no
-                // second report follows from it and nothing starts before the owner answers.
+                // The sprint's open work ends, as an issue's does when it stops, so no second
+                // report follows from it and nothing starts before the owner answers; resuming
+                // files the stopped stage's item again.
                 SprintAction::ReportStopped => {
-                    self.end_sprint_exceptions()?;
+                    self.end_sprint_items(|_| true)?;
                     self.report_stopped_for(None)?;
                 }
             }
@@ -291,7 +292,7 @@ impl Daemon {
         if state.resume.is_none() {
             return Ok(());
         }
-        self.end_sprint_exceptions()?;
+        self.end_sprint_items(|step| step == Step::Exception)?;
         for mut d in self.decisions()? {
             let open = matches!(d.status, DecisionStatus::Pending | DecisionStatus::Unsent);
             let about_the_stop = matches!(
@@ -308,16 +309,14 @@ impl Daemon {
         self.sprint_fact(&SprintFact::Resume)
     }
 
-    /// Ends the lead's open or running `exception` work on the sprint.
-    fn end_sprint_exceptions(&mut self) -> Result<(), DaemonError> {
+    /// Ends the sprint's open or running items whose step `ends` selects.
+    fn end_sprint_items(&mut self, ends: impl Fn(Step) -> bool) -> Result<(), DaemonError> {
         let Some(state) = self.sprint()? else {
             return Ok(());
         };
         for path in self.store.active_items()? {
             let item = self.store.read_item(&path)?;
-            if item.front.sprint.as_deref() == Some(state.id.as_str())
-                && item.front.step == Step::Exception
-            {
+            if item.front.sprint.as_deref() == Some(state.id.as_str()) && ends(item.front.step) {
                 self.stop_launch(&item_name(&path))?;
                 self.store.archive_item(&path)?;
             }
