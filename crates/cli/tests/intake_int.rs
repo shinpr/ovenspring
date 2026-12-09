@@ -11,6 +11,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -163,7 +164,7 @@ fn a_selected_issue_left_out_of_a_revised_proposal_becomes_a_candidate_again() {
         |_| {},
         |_| {
             std::fs::read_to_string(env.state().join("sources/issues/ACME-131.md"))
-                .is_ok_and(|snapshot| snapshot == edited.render())
+                .is_ok_and(|snapshot| snapshot == edited.render(&BTreeMap::new()))
         },
     );
 
@@ -871,7 +872,7 @@ exit 0
         |daemon| has_open_issue(daemon, "ACME-132"),
     );
     assert_not_published(&env, &daemon, "ACME-131");
-    let snapshot_131 = issue("ACME-131").render();
+    let snapshot_131 = issue("ACME-131").render(&BTreeMap::new());
     let snapshot_132 =
         std::fs::read_to_string(env.state().join("sources/issues/ACME-132.md")).unwrap();
 
@@ -1381,7 +1382,7 @@ exit 0
     );
     assert_eq!(
         std::fs::read_to_string(env.state().join("sources/issues/ACME-131.md")).unwrap(),
-        original.render()
+        original.render(&BTreeMap::new())
     );
     assert_no_filter_events(&env, "filter-dropped");
 }

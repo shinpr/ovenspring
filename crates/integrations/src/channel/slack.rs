@@ -19,10 +19,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Button, Channel, ChannelError, ChannelEvent, ChannelFile, DecisionKind, DecisionRequest, Image,
+    Button, Channel, ChannelError, ChannelEvent, ChannelFile, DecisionKind, DecisionRequest,
     MessageRef, Notice, NoticeKind, NoticeMarker, Origin, Place, Subject, ThreadRoot,
 };
 use crate::http::{HttpError, Method, Request, Response, Transport, check};
+use crate::image::{self, Image};
 
 pub const API: &str = "https://slack.com/api";
 const METADATA_TYPE: &str = "ovenspring_decision";
@@ -34,11 +35,6 @@ const CLOCK_MARGIN_SECONDS: i64 = 3600;
 const HISTORY_PAGE_LIMIT: &str = "200";
 /// Slack's limit for the text of all `markdown` blocks in one message.
 const MARKDOWN_MAX: usize = 12_000;
-/// The image types every agent CLI the factory launches shows to its model.
-const VIEWABLE_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-/// The largest image every agent CLI the factory launches opens (OpenCode's ceiling, the smallest
-/// documented), and so the most one image download reads.
-const IMAGE_MAX_BYTES: u64 = 20 * 1024 * 1024;
 /// The only host the bot token is sent to for a file, as Slack advises.
 const FILE_HOST: &str = "files.slack.com";
 
@@ -183,7 +179,7 @@ fn message_event(
 }
 
 /// The files of a message the agents can open and the bot token may fetch: Slack-hosted PNG,
-/// JPEG, GIF or WebP images no larger than [`IMAGE_MAX_BYTES`], served from [`FILE_HOST`] over
+/// JPEG, GIF or WebP images no larger than [`image::MAX_BYTES`], served from [`FILE_HOST`] over
 /// `https`, by their `url_private`.
 fn viewable_images(event: &Value) -> Vec<ChannelFile> {
     event
@@ -193,10 +189,10 @@ fn viewable_images(event: &Value) -> Vec<ChannelFile> {
         .flatten()
         .filter(|f| {
             str_at(f, "mode") != Some("external")
-                && str_at(f, "mimetype").is_some_and(|t| VIEWABLE_IMAGE_TYPES.contains(&t))
+                && str_at(f, "mimetype").is_some_and(image::viewable)
                 && f.get("size")
                     .and_then(Value::as_u64)
-                    .is_some_and(|size| size <= IMAGE_MAX_BYTES)
+                    .is_some_and(|size| size <= image::MAX_BYTES)
         })
         .filter_map(|f| {
             let url = str_at(f, "url_private").filter(|url| on_file_host(url))?;
@@ -214,21 +210,6 @@ fn on_file_host(url: &str) -> bool {
     url.strip_prefix("https://")
         .and_then(|rest| rest.split(['/', '?', '#']).next())
         == Some(FILE_HOST)
-}
-
-/// The type of a viewable image, from the signature its bytes start with.
-fn image_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else {
-        None
-    }
 }
 
 /// A message in the direct message. One that starts with `!name` is a command, whatever it says
@@ -1517,30 +1498,16 @@ impl<T: Transport> Channel for Slack<T> {
         events
     }
 
-    /// Downloads the file's `url_private` with the bot token, reading at most
-    /// [`IMAGE_MAX_BYTES`]. The answer is accepted by the image signature its bytes start with,
-    /// not by its `content-type`: Slack serves correct downloads as `application/force-download`,
-    /// and a sign-in page as `200 text/html`.
+    /// Downloads the file's `url_private` with the bot token, as [`image::download`] accepts it:
+    /// Slack serves correct downloads as `application/force-download`, and a sign-in page as
+    /// `200 text/html`.
     fn image(&self, file: &ChannelFile) -> Result<Image, ChannelError> {
-        let request = Request {
-            method: Method::Get,
-            url: file.url.clone(),
-            headers: vec![("authorization".into(), format!("Bearer {}", self.bot_token))],
-            body: None,
-            raw: None,
-            limit: Some(IMAGE_MAX_BYTES),
-        };
-        let response = self
-            .transport
-            .send(&request)
-            .and_then(|r| check(&request, r))
-            .map_err(|e| ChannelError(format!("Slack file download: {e}")))?;
-        let content_type = image_type(&response.body)
-            .ok_or_else(|| ChannelError("Slack file download: not a viewable image".into()))?;
-        Ok(Image {
-            content_type: content_type.to_owned(),
-            bytes: response.body,
-        })
+        image::download(
+            &self.transport,
+            file.url.clone(),
+            vec![("authorization".into(), format!("Bearer {}", self.bot_token))],
+        )
+        .map_err(|e| ChannelError(format!("Slack file download: {e}")))
     }
 }
 

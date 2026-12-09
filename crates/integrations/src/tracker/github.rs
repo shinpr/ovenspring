@@ -6,8 +6,24 @@ use serde::Deserialize;
 use super::{Tracker, TrackerComment, TrackerIssue, TrackerState};
 use crate::github::GitHubApi;
 use crate::http::{HttpError, Method, Transport};
+use crate::image::Image;
 
 const PREFIX: &str = "GH-";
+
+/// Where GitHub's editor uploads an image put in an issue or comment.
+const UPLOAD: &str = "https://github.com/user-attachments/assets/";
+
+/// Where the Markdown API's signed image links point.
+const SIGNED: &str = "https://private-user-images.githubusercontent.com/";
+
+/// The first signed image source in rendered HTML, with `&amp;` read as `&`.
+fn signed_src(html: &str) -> Option<String> {
+    html.split("src=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('"').map(|(src, _)| src))
+        .find(|src| src.starts_with(SIGNED))
+        .map(|src| src.replace("&amp;", "&"))
+}
 
 fn number(key: &str) -> Result<u64, HttpError> {
     key.strip_prefix(PREFIX)
@@ -201,5 +217,19 @@ impl<T: Transport> Tracker for GitHubApi<T> {
             Some(serde_json::json!({"state": "closed", "state_reason": reason})),
         )
         .map(drop)
+    }
+
+    /// An upload link is never fetched itself: a fine-grained token cannot download one from a
+    /// private repository. GitHub's Markdown API, given the link, answers with a short-lived signed
+    /// link that needs no credential, whatever kind of token asked.
+    fn image(&self, url: &str) -> Option<Result<Image, HttpError>> {
+        if !url.starts_with(UPLOAD) {
+            return None;
+        }
+        Some(self.markdown(&format!("![]({url})")).and_then(|html| {
+            let signed = signed_src(&html)
+                .ok_or_else(|| HttpError::Decode("no signed image link".into()))?;
+            self.signed_image(signed)
+        }))
     }
 }

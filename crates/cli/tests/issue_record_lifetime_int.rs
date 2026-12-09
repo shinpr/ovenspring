@@ -135,6 +135,11 @@ fn snapshot(env: &Env, key: &str) -> PathBuf {
     env.state().join(format!("sources/issues/{key}.md"))
 }
 
+/// Where the tracker images of `key`'s snapshot are stored.
+fn stored_images(env: &Env, key: &str) -> PathBuf {
+    env.state().join(format!("sources/issues/{key}"))
+}
+
 /// Puts a non-empty directory where the file `path` would be, so removing the file fails.
 fn unremovable(path: &Path) {
     let _ = std::fs::remove_file(path);
@@ -615,7 +620,8 @@ fn waiting_procedure(go: &Path) -> String {
 
 /// `KEY`, begun in `SPRINT` with `script` (a recording filter admitting it), is dropped by the
 /// owner while a recovery procedure the owner approved works in its checkout until `go` exists, so
-/// its release is held. The tracker reports it open with `CHANGED`.
+/// its release is held. The tracker reports it open with `CHANGED`. A tracker image was stored
+/// beside its snapshot before it began.
 fn dropped_with_its_release_held(env: &Env, mut script: Map<String, Value>, go: &Path) -> Factory {
     script.insert(
         format!("exception@{KEY}"),
@@ -629,6 +635,12 @@ fn dropped_with_its_release_held(env: &Env, mut script: Map<String, Value>, go: 
     let mut f = filtered_factory(env, script, Some(&recording_filter(None)));
     report(&f, &[(KEY, BODY)]);
     run_until(&mut f.d, |_| {}, |_| snapshot(env, KEY).exists());
+    std::fs::create_dir_all(stored_images(env, KEY)).unwrap();
+    std::fs::write(
+        stored_images(env, KEY).join("shot.png"),
+        b"\x89PNG\r\n\x1a\n",
+    )
+    .unwrap();
     *f.gh.refuse_pull_of.lock().unwrap() = Some(format!("ovenspring/{KEY}"));
     begin(&mut f, KEY);
     let pending_recovery = |d: &Daemon| {
@@ -841,6 +853,10 @@ fn a_proposal_begun_while_an_ended_issues_release_is_held_reads_no_snapshot_of_i
     let mut script = straight(KEY);
     script.insert("sprint-plan".into(), json!([{"hang": true}]));
     let mut f = dropped_with_its_release_held(&env, script, &go);
+    // The ending's save removed the snapshot and its stored images before the release.
+    assert!(f.d.issue(KEY).unwrap().unwrap().release_due);
+    assert!(!snapshot(&env, KEY).exists());
+    assert!(!stored_images(&env, KEY).exists());
 
     enter_proposing(&mut f, &env);
 

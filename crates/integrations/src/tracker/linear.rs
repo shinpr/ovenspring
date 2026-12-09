@@ -8,8 +8,12 @@ use serde_json::{Value, json};
 
 use super::{Tracker, TrackerComment, TrackerIssue, TrackerState};
 use crate::http::{HttpError, Method, Request, Transport, check};
+use crate::image::{self, Image};
 
 pub const API: &str = "https://api.linear.app/graphql";
+
+/// Where Linear stores the files put in an issue or comment; they are read with the key.
+const UPLOAD: &str = "https://uploads.linear.app/";
 
 // 25 issues per page keeps the whole query, nested connections at Linear's default 50, under
 // Linear's published single-query complexity limit of 10,000 points.
@@ -177,6 +181,17 @@ impl<T: Transport> Linear<T> {
         }
     }
 
+    /// The `authorization` header the key goes in: personal API keys as they are, OAuth tokens as
+    /// bearer tokens.
+    fn authorization(&self) -> (String, String) {
+        let value = if self.token.starts_with("lin_api_") {
+            self.token.clone()
+        } else {
+            format!("Bearer {}", self.token)
+        };
+        ("authorization".into(), value)
+    }
+
     /// Runs one GraphQL operation and returns `data.<field>`.
     fn query<D: DeserializeOwned>(
         &self,
@@ -184,16 +199,10 @@ impl<T: Transport> Linear<T> {
         variables: &Value,
         field: &str,
     ) -> Result<D, HttpError> {
-        // Personal API keys go as they are; OAuth tokens as bearer tokens.
-        let auth = if self.token.starts_with("lin_api_") {
-            self.token.clone()
-        } else {
-            format!("Bearer {}", self.token)
-        };
         let request = Request {
             method: Method::Post,
             url: self.api.clone(),
-            headers: vec![("authorization".into(), auth)],
+            headers: vec![self.authorization()],
             body: Some(json!({"query": query, "variables": variables})),
             raw: None,
             limit: None,
@@ -375,5 +384,17 @@ impl<T: Transport> Tracker for Linear<T> {
             TrackerState::Canceled => "canceled",
         };
         self.move_to_first(key, kind)
+    }
+
+    /// The key goes only to Linear's upload host: a link anywhere else is not downloaded.
+    fn image(&self, url: &str) -> Option<Result<Image, HttpError>> {
+        if !url.starts_with(UPLOAD) {
+            return None;
+        }
+        Some(image::download(
+            &self.transport,
+            url.to_owned(),
+            vec![self.authorization()],
+        ))
     }
 }

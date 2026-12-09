@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::http::{HttpError, Method, Request, Response, Transport, check};
+use crate::image::{self, Image};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoId {
@@ -340,6 +341,23 @@ impl<T: Transport> GitHubApi<T> {
         let req = self.request(method, url, body);
         let res = self.transport.send(&req)?;
         check(&req, res)
+    }
+
+    /// The HTML GitHub renders `text` to as Markdown in this repository.
+    pub(crate) fn markdown(&self, text: &str) -> Result<String, HttpError> {
+        let context = format!("{}/{}", self.repo.owner, self.repo.name);
+        let res = self.call(
+            Method::Post,
+            format!("{}/markdown", self.api),
+            Some(serde_json::json!({"text": text, "mode": "gfm", "context": context})),
+        )?;
+        String::from_utf8(res.body)
+            .map_err(|e| HttpError::Decode(format!("unexpected GitHub response: {e}")))
+    }
+
+    /// Downloads an image GitHub signed, which takes no credential: the token is not sent.
+    pub(crate) fn signed_image(&self, url: String) -> Result<Image, HttpError> {
+        image::download(&self.transport, url, Vec::new())
     }
 
     pub(crate) fn get<D: DeserializeOwned>(&self, url: String) -> Result<D, HttpError> {

@@ -1,14 +1,15 @@
 //! The owner's channel and the tracker as the tests play them: what the factory sent or asked is
 //! kept, and the events and issues a test gives are handed out.
 
-use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use ovenspring_integrations::channel::{
-    Channel, ChannelError, ChannelEvent, ChannelFile, DecisionRequest, Image, MessageRef, Notice,
+    Channel, ChannelError, ChannelEvent, ChannelFile, DecisionRequest, MessageRef, Notice,
 };
 use ovenspring_integrations::http::{HttpError, Unanswered};
+use ovenspring_integrations::image::{self, Image};
 use ovenspring_integrations::tracker::{Tracker, TrackerIssue, TrackerState};
 
 /// The tests' configured channel: a message posted elsewhere is a former place's.
@@ -209,11 +210,31 @@ pub struct RecordingTracker {
     pub unreachable: std::sync::atomic::AtomicBool,
     /// While set, reading the open issues is refused, as with a revoked key.
     pub refused: std::sync::atomic::AtomicBool,
+    /// What each upload link serves: bytes, accepted as an adapter accepts them, or the HTTP
+    /// status it is refused with. A link not listed is not the tracker's.
+    pub images: Mutex<HashMap<String, Result<Vec<u8>, u16>>>,
+    /// Each upload link the factory asked for, in order.
+    pub image_requests: Mutex<Vec<String>>,
 }
 
 impl RecordingTracker {
     pub fn calls(&self) -> Vec<(String, String)> {
         self.calls.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// `link` serves `served` from now on.
+    pub fn serve_image(&self, link: &str, served: Result<Vec<u8>, u16>) {
+        self.images
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(link.to_owned(), served);
+    }
+
+    pub fn image_requests(&self) -> Vec<String> {
+        self.image_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn record(&self, key: &str, what: String) {
@@ -255,5 +276,30 @@ impl Tracker for RecordingTracker {
     fn set_state(&self, key: &str, state: TrackerState) -> Result<(), HttpError> {
         self.record(key, format!("state: {state:?}"));
         Ok(())
+    }
+
+    fn image(&self, url: &str) -> Option<Result<Image, HttpError>> {
+        let served = self
+            .images
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(url)
+            .cloned()?;
+        self.image_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(url.to_owned());
+        Some(match served {
+            Ok(bytes) => match image::image_type(&bytes) {
+                Some(image_type) => Ok(Image { image_type, bytes }),
+                None => Err(HttpError::Decode("not a viewable image".into())),
+            },
+            Err(status) => Err(HttpError::Status {
+                method: "GET",
+                url: url.to_owned(),
+                status,
+                message: "Not Found".into(),
+            }),
+        })
     }
 }

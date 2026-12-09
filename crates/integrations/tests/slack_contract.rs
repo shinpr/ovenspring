@@ -19,10 +19,11 @@ use ovenspring_integrations::channel::slack::{
     channel_manifest, decision_blocks, direct_message_manifest, notice_blocks, parse_envelope,
 };
 use ovenspring_integrations::channel::{
-    Button, Channel, ChannelEvent, ChannelFile, DecisionKind, DecisionRequest, Image, MessageRef,
-    Notice, NoticeKind, NoticeMarker, Origin, Place, Subject, ThreadRoot,
+    Button, Channel, ChannelEvent, ChannelFile, DecisionKind, DecisionRequest, MessageRef, Notice,
+    NoticeKind, NoticeMarker, Origin, Place, Subject, ThreadRoot,
 };
 use ovenspring_integrations::http::{HttpError, Method, Request, Response, Transport, Unanswered};
+use ovenspring_integrations::image::{Image, ImageType};
 use serde_json::{Value, json};
 
 const API: &str = "https://slack.test/api";
@@ -2559,9 +2560,9 @@ fn image_downloads_url_private_with_the_bearer_token_and_accepts_it_by_its_leadi
             body,
         )
     };
-    let image = |content_type: &str, bytes: &[u8]| {
+    let image = |image_type: ImageType, bytes: &[u8]| {
         Some(Image {
-            content_type: content_type.into(),
+            image_type,
             bytes: bytes.to_vec(),
         })
     };
@@ -2569,27 +2570,27 @@ fn image_downloads_url_private_with_the_bearer_token_and_accepts_it_by_its_leadi
         (
             "PNG as a forced download",
             served("application/force-download", PNG),
-            image("image/png", PNG),
+            image(ImageType::Png, PNG),
         ),
         (
             "PNG as image/png",
             served("image/png", PNG),
-            image("image/png", PNG),
+            image(ImageType::Png, PNG),
         ),
         (
             "JPEG",
             served("application/octet-stream", JPEG),
-            image("image/jpeg", JPEG),
+            image(ImageType::Jpeg, JPEG),
         ),
         (
             "GIF",
             served("application/octet-stream", GIF),
-            image("image/gif", GIF),
+            image(ImageType::Gif, GIF),
         ),
         (
             "WebP",
             served("application/octet-stream", WEBP),
-            image("image/webp", WEBP),
+            image(ImageType::Webp, WEBP),
         ),
         (
             "a sign-in page",

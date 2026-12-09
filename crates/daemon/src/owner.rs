@@ -1464,22 +1464,15 @@ impl Daemon {
             Some(channel) => channel.image(file),
             None => Err(ChannelError("no channel".into())),
         };
-        let extension = downloaded.and_then(|image| match image.content_type.as_str() {
-            "image/png" => Ok(("png", image)),
-            "image/jpeg" => Ok(("jpg", image)),
-            "image/gif" => Ok(("gif", image)),
-            "image/webp" => Ok(("webp", image)),
-            other => Err(ChannelError(format!("not a viewable image type: {other}"))),
-        });
-        let (extension, image) = match extension {
-            Ok(found) => found,
+        let image = match downloaded {
+            Ok(image) => image,
             Err(e) => {
                 self.event(&json!({"event": "channel-error", "file": file.id, "error": e.0}))?;
                 return Ok(None);
             }
         };
         let name = ovenspring_store::hex(Sha256::digest(file.id.as_bytes()).iter().take(8));
-        self.write_source(&format!("slack/{name}.{extension}"), &image.bytes)
+        self.write_source(&format!("slack/{name}.{}", image.extension()), &image.bytes)
             .map(Some)
     }
 

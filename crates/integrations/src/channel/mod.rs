@@ -3,6 +3,8 @@
 
 pub mod slack;
 
+use crate::image::Image;
+
 /// Where in Slack the factory talks with the owner: one channel, or the direct message between
 /// its app and one member.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -258,14 +260,6 @@ pub struct ChannelFile {
     pub id: String,
     /// Where the channel serves the file's contents.
     pub url: String,
-}
-
-/// A downloaded image the agents can open.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Image {
-    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`, as the bytes themselves show.
-    pub content_type: String,
-    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, thiserror::Error)]

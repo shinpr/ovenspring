@@ -14,4 +14,5 @@ pub mod channel;
 pub mod comments;
 pub mod github;
 pub mod http;
+pub mod image;
 pub mod tracker;

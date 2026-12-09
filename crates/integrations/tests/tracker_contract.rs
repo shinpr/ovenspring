@@ -13,9 +13,12 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use common::Recorded;
 use ovenspring_integrations::github::{GitHubApi, RepoId};
 use ovenspring_integrations::http::{HttpError, Method, Unanswered};
+use ovenspring_integrations::image::ImageType;
 use ovenspring_integrations::tracker::linear::Linear;
 use ovenspring_integrations::tracker::{Tracker, TrackerComment, TrackerState};
 use serde_json::json;
@@ -103,7 +106,7 @@ fn linear_reads_open_issues_across_pages_with_their_open_blockers() {
     assert!(query.contains("creator { name }"));
     assert_eq!(sent[0].body.as_ref().unwrap()["variables"]["team"], "ACME");
 
-    let rendered = issues[1].render();
+    let rendered = issues[1].render(&BTreeMap::new());
     assert!(
         rendered.contains("# ACME-2: Title of ACME-2")
             && rendered.contains("- Blocked by: ACME-1")
@@ -517,5 +520,103 @@ fn linear_reads_each_issues_parent_and_sub_issues_from_one_25_issue_page() {
             query.contains(selection),
             "{selection} missing from {query}"
         );
+    }
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
+const UPLOAD: &str = "https://github.com/user-attachments/assets/A";
+const SIGNED: &str = "https://private-user-images.githubusercontent.com/1/a.png?jwt=x&y=1";
+
+/// GitHub's Markdown rendering of `UPLOAD`, only its image source signed.
+fn rendered_upload() -> Vec<u8> {
+    br#"<p><img src="https://private-user-images.githubusercontent.com/1/a.png?jwt=x&amp;y=1" alt="" style="max-width: 100%;"></p>"#.to_vec()
+}
+
+#[test]
+fn github_reaches_an_upload_only_through_the_signed_link_its_markdown_api_gives() {
+    let t = Recorded::new()
+        .on_bytes(
+            (Method::Post, "https://api.test/markdown"),
+            &[("content-type", "text/html;charset=utf-8")],
+            &rendered_upload(),
+        )
+        .on_bytes((Method::Get, SIGNED), &[("content-type", "image/png")], PNG);
+
+    let image = github(&t).image(UPLOAD);
+
+    let image = image.unwrap().unwrap();
+    assert_eq!(image.image_type, ImageType::Png);
+    assert_eq!(image.bytes, PNG);
+    let sent = t.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        (sent[0].method, sent[0].url.as_str()),
+        (Method::Post, "https://api.test/markdown")
+    );
+    assert!(
+        sent[0]
+            .headers
+            .contains(&("authorization".into(), "Bearer tok".into()))
+    );
+    assert_eq!(
+        sent[0].body,
+        Some(
+            json!({"text": format!("![]({UPLOAD})"), "mode": "gfm", "context": "acme/storefront"})
+        )
+    );
+    assert_eq!(
+        (sent[1].method, sent[1].url.as_str()),
+        (Method::Get, SIGNED)
+    );
+    assert!(
+        sent[1]
+            .headers
+            .iter()
+            .all(|(name, _)| name != "authorization")
+    );
+    assert_eq!(
+        sent[1].limit,
+        Some(ovenspring_integrations::image::MAX_BYTES)
+    );
+}
+
+#[test]
+fn github_markdown_without_a_signed_link_is_an_error_and_downloads_nothing() {
+    let t = Recorded::new().on_bytes(
+        (Method::Post, "https://api.test/markdown"),
+        &[],
+        br#"<p><img src="https://camo.githubusercontent.com/x" alt=""></p>"#,
+    );
+
+    let image = github(&t).image(UPLOAD);
+
+    assert!(matches!(image, Some(Err(HttpError::Decode(_)))));
+    assert_eq!(t.sent().len(), 1);
+}
+
+#[test]
+fn github_sends_nothing_for_a_link_off_its_upload_host() {
+    for link in ["https://example.com/a.png", "https://uploads.linear.app/x"] {
+        let t = Recorded::new();
+
+        let image = github(&t).image(link);
+
+        assert_eq!(image, None, "{link}");
+        assert!(t.sent().is_empty(), "{link}");
+    }
+}
+
+#[test]
+fn linear_sends_nothing_for_a_link_off_its_upload_host() {
+    for link in [
+        "https://example.com/a.png",
+        "https://github.com/user-attachments/assets/A",
+    ] {
+        let t = Recorded::new();
+
+        let image = linear(&t).image(link);
+
+        assert_eq!(image, None, "{link}");
+        assert!(t.sent().is_empty(), "{link}");
     }
 }

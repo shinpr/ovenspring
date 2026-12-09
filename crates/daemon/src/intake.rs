@@ -1,6 +1,6 @@
 //! The tracker read, filter judgment and publication of issue snapshots.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead as _, Read, Write as _};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -10,7 +10,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ovenspring_core::sprint::SprintStage;
-use ovenspring_integrations::tracker::{TrackerComment, TrackerIssue};
+use ovenspring_integrations::http::{HttpError, Unanswered};
+use ovenspring_integrations::image;
+use ovenspring_integrations::tracker::{TrackerComment, TrackerIssue, image_links};
 use ovenspring_store::StoreError;
 use serde::Serialize;
 use serde_json::json;
@@ -20,6 +22,23 @@ use crate::app::stop_group;
 use crate::errors::{ErrorKey, Failure, cut, out_of_reach, refused_cause};
 use crate::records;
 use crate::{Daemon, DaemonError};
+
+const UNEXPECTED_ANSWER: &str = "unexpected answer";
+
+/// What went wrong with a tracker image download, without the request's URL or the answer's
+/// text, which can carry a signature or a page of the tracker's.
+fn failure(error: &HttpError) -> String {
+    match error {
+        HttpError::Status { status, .. } => format!("HTTP {status}"),
+        HttpError::Transient { why, .. } => match why {
+            Unanswered::NoConnection => "no-connection",
+            Unanswered::ServerError => "server-error",
+            Unanswered::RateLimited => "rate-limited",
+        }
+        .to_owned(),
+        HttpError::Decode(_) => UNEXPECTED_ANSWER.to_owned(),
+    }
+}
 
 /// How a run of the filter command ended, as the command said it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,20 +426,17 @@ impl Daemon {
                 };
                 match verdict {
                     Some(Verdict::Admitted) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), issue.render())?;
+                        self.publish_snapshot(issue)?;
                     }
                     Some(Verdict::Failed(failure)) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), issue.render())?;
+                        self.publish_snapshot(issue)?;
                         if self.unlogged(&issue.key) {
                             self.failed(ErrorKey::Filter, failure.of_issue(&issue.key))?;
                             self.mark_logged(&issue.key);
                         }
                     }
                     Some(Verdict::Dropped(reason)) => {
-                        let path = self.store.source(&format!("issues/{}.md", issue.key));
-                        if path.exists() {
-                            fs::remove_file(&path).map_err(StoreError::io(&path))?;
-                        }
+                        self.remove_snapshot(&issue.key)?;
                         if self.unlogged(&issue.key) {
                             self.event(&json!({"event": "filter-dropped", "issue": issue.key,
                                                "url": issue.url, "reason": reason}))?;
@@ -428,7 +444,7 @@ impl Daemon {
                         }
                     }
                     None if self.provisional.contains(&issue.key) => {
-                        self.write_source(&format!("issues/{}.md", issue.key), issue.render())?;
+                        self.publish_snapshot(issue)?;
                     }
                     None => {}
                 }
@@ -463,6 +479,60 @@ impl Daemon {
             self.sprint_fact(&ovenspring_core::sprint::SprintFact::IssueOpened)?;
         }
         self.start_next_filter_run()
+    }
+
+    /// Writes `sources/issues/<key>.md` with each tracker image its description and comments show,
+    /// stored under `sources/issues/<key>/` and referenced after the body holding it.
+    fn publish_snapshot(&self, issue: &TrackerIssue) -> Result<(), DaemonError> {
+        let mut stored = BTreeMap::new();
+        // Each link is asked for once per write, so one that fails is requested and logged once.
+        let mut asked = HashSet::new();
+        let bodies =
+            std::iter::once(&issue.body).chain(issue.comments.iter().map(|comment| &comment.body));
+        for link in bodies.flat_map(|body| image_links(body)) {
+            if !asked.insert(link) {
+                continue;
+            }
+            if let Some(path) = self.tracker_image(&issue.key, link)? {
+                stored.insert(link.to_owned(), path);
+            }
+        }
+        self.write_source(&format!("issues/{}.md", issue.key), issue.render(&stored))?;
+        Ok(())
+    }
+
+    /// The path of the image `link` shows in issue `key`, named by the link: the stored file when
+    /// there is one, otherwise downloaded through the tracker and stored. `None` when the link is
+    /// not the tracker's, or its download failed, logged without the link, which can carry a
+    /// signature; the next snapshot write asks again.
+    fn tracker_image(&self, key: &str, link: &str) -> Result<Option<String>, DaemonError> {
+        let name = format!(
+            "issues/{key}/{}",
+            ovenspring_store::hex(Sha256::digest(link.as_bytes()).iter().take(8))
+        );
+        if let Some(existing) = image::extensions()
+            .map(|extension| self.store.source(&format!("{name}.{extension}")))
+            .find(|path| path.exists())
+        {
+            return Ok(Some(existing.display().to_string()));
+        }
+        let Some(tracker) = &self.services.tracker else {
+            return Ok(None);
+        };
+        let Some(downloaded) = tracker.client.image(link) else {
+            return Ok(None);
+        };
+        match downloaded {
+            Ok(image) => self
+                .write_source(&format!("{name}.{}", image.extension()), &image.bytes)
+                .map(Some),
+            Err(e) => {
+                self.event(
+                    &json!({"event": "tracker-image-error", "issue": key, "failure": failure(&e)}),
+                )?;
+                Ok(None)
+            }
+        }
     }
 
     /// Whether the verdict for `key` is still to be recorded: each judgment is logged once.
@@ -613,16 +683,19 @@ impl Daemon {
     /// takes an old state for the current one. An issue the factory is still working on keeps its
     /// snapshot: its steps read the requester's words from it. So does an issue in the current
     /// proposal not yet begun in this sprint: approving it takes the title and URL from that
-    /// snapshot.
+    /// snapshot. A key is found by its snapshot or by its image folder, so images left without a
+    /// snapshot, by a removal that failed or a write that stopped, go on a later pass.
     fn forget_closed_sources(&self, open: &[&str]) -> Result<(), DaemonError> {
         let dir = self.store.source("issues");
         let entries = fs::read_dir(&dir).map_err(StoreError::io(&dir))?;
         for entry in entries {
             let path = entry.map_err(StoreError::io(&dir))?.path();
-            let Some(key) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_suffix(".md"))
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let Some(key) = name
+                .strip_suffix(".md")
+                .or_else(|| path.is_dir().then_some(name))
             else {
                 continue;
             };
@@ -633,7 +706,7 @@ impl Daemon {
                 .issue(key)?
                 .is_some_and(|record| !record.flow.stage.is_finished());
             if !record_is_unfinished && !records::proposed_unbegun(&self.store, key)? {
-                fs::remove_file(&path).map_err(StoreError::io(&path))?;
+                self.remove_snapshot(key)?;
             }
         }
         Ok(())
