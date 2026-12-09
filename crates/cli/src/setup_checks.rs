@@ -2,13 +2,15 @@
 
 use std::path::Path;
 
+use ovenspring_daemon::token_account::TokenAccount;
+
 use ovenspring_integrations::channel::slack::{Slack, SlackRefusal};
 use ovenspring_integrations::github::{self, GitHub as _, GitHubApi, RepoId};
 use ovenspring_integrations::http::Ureq;
 use ovenspring_integrations::tracker::Tracker as _;
 use ovenspring_integrations::tracker::linear::Linear;
 use ovenspring_server::setup::{
-    GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
+    CheckedGitHub, GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
 };
 
 pub struct Checks;
@@ -84,17 +86,23 @@ impl SetupChecks for Checks {
         repo: &Path,
         token: Option<&str>,
         base_branch: &str,
-    ) -> Result<GitHubConnection, String> {
+    ) -> Result<CheckedGitHub, String> {
         let (api, from_gh) = github_api(repo, token)?;
-        let login = api
+        let account = api
             .viewer()
-            .map_err(|e| format!("GitHub refused the token ({e})."))?
-            .login;
+            .map_err(|e| format!("GitHub refused the token ({e})."))?;
         api.branch_head(base_branch.trim())
             .map_err(|e| format!("GitHub has no branch `{}` here ({e}).", base_branch.trim()))?;
-        Ok(GitHubConnection {
-            account: GitHubAccount { login, from_gh },
-            remote: api.git_remote().url.to_owned(),
+        let remote = api.git_remote();
+        Ok(CheckedGitHub {
+            connection: GitHubConnection {
+                account: GitHubAccount {
+                    login: account.login.clone(),
+                    from_gh,
+                },
+                remote: remote.url.to_owned(),
+            },
+            identity: TokenAccount::new(remote, &account),
         })
     }
 }

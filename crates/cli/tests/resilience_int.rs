@@ -1239,8 +1239,6 @@ fn a_service_out_of_reach_is_recorded_from_its_first_failure_until_it_answers() 
     env.add_branch("develop");
     env.script_agents(&Value::Object(support::scripts::straight("ACME-123")));
     let gh = passing_github(&env);
-    gh.unreachable
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     let tracker = Arc::new(RecordingTracker::default());
     tracker
         .unreachable
@@ -1253,6 +1251,9 @@ fn a_service_out_of_reach_is_recorded_from_its_first_failure_until_it_answers() 
             tracker.clone(),
         ),
     );
+    gh.record_account(d.store());
+    gh.unreachable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
     let failing = |d: &ovenspring_daemon::Daemon| {

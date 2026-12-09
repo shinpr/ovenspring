@@ -546,7 +546,6 @@ fn error_notices_start_and_clear_in_the_direct_message() {
             )]
         }),
     ));
-    gh.unreachable.store(true, Ordering::SeqCst);
     let stub = SlackStub::default();
     let direct = direct_message_of(OWNER);
     let mut d = daemon(
@@ -559,6 +558,8 @@ fn error_notices_start_and_clear_in_the_direct_message() {
         },
     );
     d.recover().unwrap();
+    gh.record_account(d.store());
+    gh.unreachable.store(true, Ordering::SeqCst);
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
     let error_messages = |stub: &SlackStub, start: &str| -> Vec<Value> {

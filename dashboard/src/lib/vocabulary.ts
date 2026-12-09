@@ -1070,6 +1070,10 @@ const SENTENCE: Record<string, Sentence> = {
     'Applying the working agreements failed: ',
     '. It is tried again.'
   ),
+  'github-account-unread': failedWith(
+    'Could not read which GitHub account the token belongs to: ',
+    '. Steps wait to start until it is read; it is tried again at the next GitHub check.'
+  ),
   'run-commands': said('The lead found how the product runs.'),
 }
 

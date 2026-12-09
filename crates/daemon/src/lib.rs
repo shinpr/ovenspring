@@ -32,6 +32,7 @@ pub(crate) mod recovery;
 pub mod session;
 pub mod sprint;
 pub(crate) mod stops;
+pub mod token_account;
 pub mod worktree;
 
 use std::collections::{HashMap, HashSet};
@@ -53,7 +54,7 @@ use ovenspring_core::item::{Item, Status};
 use ovenspring_core::sprint::ReviewPlace;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{Channel, Place};
-use ovenspring_integrations::github::GitHub;
+use ovenspring_integrations::github::{Account, GitHub};
 use ovenspring_integrations::http::HttpError;
 use ovenspring_integrations::tracker::Tracker;
 use ovenspring_store::{Store, StoreError, item_name};
@@ -716,6 +717,7 @@ impl Daemon {
             .is_none_or(|t| t.elapsed() >= self.timing.github_poll)
         {
             self.last_poll = Some(Instant::now());
+            self.read_account()?;
             let r = self.poll_pull_requests();
             self.settle_part("reading pull requests", r)?;
             if let Err(e) = self.poll_agreements() {
@@ -736,7 +738,41 @@ impl Daemon {
         self.settle_part("recording that GitHub answers again", r)
     }
 
+    /// Reads the account of the GitHub token in force when none is recorded for it, and records
+    /// it. A failed read is an event and is tried again at the next GitHub poll: it settles
+    /// nothing and pauses nothing, so pull requests are still read. Only a failure to write the
+    /// event is returned.
+    fn read_account(&self) -> Result<(), DaemonError> {
+        let Some(github) = &self.services.github else {
+            return Ok(());
+        };
+        if token_account::recorded(&self.store, github.git_remote()).is_some() {
+            return Ok(());
+        }
+        let read = github
+            .viewer()
+            .map_err(|e| e.to_string())
+            .and_then(|account| {
+                token_account::TokenAccount::new(github.git_remote(), &account)
+                    .record(&self.store)
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(error) = read {
+            self.event(&json!({"event": "github-account-unread", "error": error}))?;
+        }
+        Ok(())
+    }
+
     fn launch_open(&mut self) -> Result<(), DaemonError> {
+        // Every launch carries the account recorded for the token in force, so no step commits as
+        // the owner's local identity; while the token has none, steps wait for the poll to read it.
+        let account = match &self.services.github {
+            None => None,
+            Some(github) => match token_account::recorded(&self.store, github.git_remote()) {
+                Some(account) => Some(account),
+                None => return Ok(()),
+            },
+        };
         for path in self.store.active_items()? {
             let name = item_name(&path);
             if self.running.contains_key(&name)
@@ -748,10 +784,20 @@ impl Daemon {
                 continue;
             }
             let item = self.store.read_item(&path)?;
+            let under_way = match &item.front.issue {
+                Some(key) => self.issue(key)?.is_some(),
+                None => false,
+            };
+            // Without a GitHub connection there is no account to carry, and a commit a step of an
+            // issue under way made then would reach GitHub at its next push once reconnected: the
+            // step waits for the connection. Other work is never pushed from its checkout.
+            if account.is_none() && under_way {
+                continue;
+            }
             if item.front.status == Status::Open {
-                let launched = self.launch(&path, &item);
+                let launched = self.launch(&path, &item, account.as_ref());
                 match (item.front.issue.clone(), item.front.sprint.is_some()) {
-                    (Some(key), _) if self.issue(&key)?.is_some() => {
+                    (Some(key), _) if under_way => {
                         self.settle(&key, "launching its step", launched)?;
                     }
                     (None, true) => self.settle_sprint("launching its step", launched)?,
@@ -932,7 +978,12 @@ impl Daemon {
         Ok(())
     }
 
-    fn launch(&mut self, path: &Path, item: &Item) -> Result<(), DaemonError> {
+    fn launch(
+        &mut self,
+        path: &Path,
+        item: &Item,
+        account: Option<&Account>,
+    ) -> Result<(), DaemonError> {
         let name = item_name(path);
         let role = self.config.roles.get(item.front.to).clone();
         let cwd = self.place_for(item, role.cli)?;
@@ -986,7 +1037,7 @@ impl Daemon {
             Some(_) => self.continuation_for(path, item, &launch.launch_dir)?,
             None => self.prompt_for(path, item, &launch)?,
         };
-        let spec = backend::command(&launch, &self.codex_user);
+        let spec = self.command_for(&launch, account);
         spec.write_files()?;
 
         // A launch that does not start read nothing: the review's place stays as it was.
@@ -1038,6 +1089,20 @@ impl Daemon {
             }),
         )?;
         Ok(())
+    }
+
+    /// The command that starts `launch`, a `step` launch. A commit the agent makes (a merge of
+    /// the base, a revert) is the factory's, so it carries the connected `account` as the daemon's
+    /// own commits do. Without a GitHub connection no step of an issue under way is launched, and
+    /// what is launched is never pushed, so there is no account to carry.
+    fn command_for(&self, launch: &Launch, account: Option<&Account>) -> backend::CommandSpec {
+        let mut spec = backend::command(launch, &self.codex_user);
+        if let Some(account) = account {
+            spec.env.extend(
+                worktree::identity_env(account).map(|(name, value)| (name.to_string(), value)),
+            );
+        }
+        spec
     }
 
     /// What `item`'s launch is attributed to as it starts: the phase of the issue it works on, and

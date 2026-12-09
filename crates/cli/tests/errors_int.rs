@@ -187,10 +187,11 @@ fn github_out_of_reach_is_posted_once_when_it_starts_and_once_when_it_clears_acr
     env.configure("");
     env.script_agents(&Value::Object(support::scripts::straight("ACME-123")));
     let gh = passing_github(&env);
-    gh.unreachable.store(true, Ordering::SeqCst);
     let slack = SlackStub::default();
     slack.lose_answer("chat.postMessage", true);
     let mut d = started(&env, on_slack(&gh, &slack, None));
+    gh.record_account(d.store());
+    gh.unreachable.store(true, Ordering::SeqCst);
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
 
@@ -2072,9 +2073,10 @@ fn a_clear_is_posted_in_its_told_starts_thread_and_the_start_gets_a_check_mark_w
     env.configure("");
     env.script_agents(&Value::Object(support::scripts::straight("ACME-123")));
     let gh = passing_github(&env);
-    gh.unreachable.store(true, Ordering::SeqCst);
     let slack = SlackStub::default();
     let mut d = started(&env, on_slack(&gh, &slack, None));
+    gh.record_account(d.store());
+    gh.unreachable.store(true, Ordering::SeqCst);
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
     run_until(

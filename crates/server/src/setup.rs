@@ -11,6 +11,7 @@ use ovenspring_core::config::{
 };
 use ovenspring_core::output::RunCommandsOutput;
 use ovenspring_daemon::product_run::{self, RunCheck};
+use ovenspring_daemon::token_account::TokenAccount;
 use ovenspring_daemon::{DaemonError, history, records, worktree};
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_integrations::channel::{Place, slack};
@@ -199,7 +200,15 @@ pub trait SetupChecks: Send + Sync {
         repo: &Path,
         token: Option<&str>,
         base_branch: &str,
-    ) -> Result<GitHubConnection, String>;
+    ) -> Result<CheckedGitHub, String>;
+}
+
+/// What a passed GitHub check read: the connection Settings shows and the base fetch uses, and the
+/// account of the checked token, which a save records so launches carry it without asking GitHub.
+#[derive(Debug, Clone)]
+pub struct CheckedGitHub {
+    pub connection: GitHubConnection,
+    pub identity: TokenAccount,
 }
 
 /// The account GitHub answered a passed check as, which pull requests are opened as.
@@ -252,20 +261,27 @@ pub fn record_connection(store: &Store, connection: &GitHubConnection) -> Result
         .map_err(|e| e.to_string())
 }
 
-/// Stores `held` and the GitHub connection checked with its token. The connection recorded before
-/// is removed first, so a write that fails leaves no recorded destination beside a token not
-/// checked for it, whichever write failed: the base fetch then waits for a save that passes.
+/// Stores `held` and the GitHub connection checked with its token. The checked token's account is
+/// recorded first; it touches no other token's record, so a save that fails later, or a token that
+/// never comes into force, leaves the account of the token in force as it was. The connection
+/// recorded before is removed next, so a write that fails leaves no recorded destination beside a
+/// token not checked for it, whichever write failed: the base fetch then waits for a save that
+/// passes.
 pub(crate) fn save_connection(
     context: &Context,
     held: &Credentials,
-    connection: &GitHubConnection,
+    checked: &CheckedGitHub,
 ) -> Result<(), String> {
+    checked
+        .identity
+        .record(&context.store)
+        .map_err(|e| e.to_string())?;
     context
         .store
         .remove_record(GITHUB_ACCOUNT)
         .map_err(|e| e.to_string())?;
     credentials::write(&context.credentials, held).map_err(|e| e.to_string())?;
-    record_connection(&context.store, connection)
+    record_connection(&context.store, &checked.connection)
 }
 
 /// The GitHub check Connect and Settings › General run: the service check, then `origin`'s URL as
@@ -275,10 +291,10 @@ pub(crate) fn check_github(
     context: &Context,
     token: Option<&str>,
     base_branch: &str,
-) -> Result<GitHubConnection, String> {
-    let connection = context.checks.github(&context.repo, token, base_branch)?;
-    worktree::usable_remote(&connection.remote)?;
-    Ok(connection)
+) -> Result<CheckedGitHub, String> {
+    let checked = context.checks.github(&context.repo, token, base_branch)?;
+    worktree::usable_remote(&checked.connection.remote)?;
+    Ok(checked)
 }
 
 fn connection(context: &Context) -> Option<GitHubConnection> {
@@ -443,7 +459,7 @@ pub(crate) fn check(
     let found = match block {
         SetupCheck::Github { token, base_branch } => {
             check_github(context, entered(token.as_deref()), base_branch.trim())
-                .map(|c| c.account.found())
+                .map(|c| c.connection.account.found())
                 .map_err(|why| ("github", why))
         }
         SetupCheck::Tracker {
@@ -670,7 +686,7 @@ fn write(
     context: &Context,
     request: &SetupRequest,
     config: &Config,
-    connection: &GitHubConnection,
+    checked: &CheckedGitHub,
 ) -> Result<(), String> {
     let held = Credentials {
         slack: request
@@ -691,7 +707,7 @@ fn write(
             token: entered(request.github.token.as_deref()).map(str::to_owned),
         },
     };
-    save_connection(context, &held, connection)?;
+    save_connection(context, &held, checked)?;
     let dir = context.repo.join(".ovenspring");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     write_config(&context.repo, config)
@@ -711,6 +727,7 @@ pub(crate) fn write_config(repo: &Path, config: &Config) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::test_support::{RefusedChecks, configured};
+    use ovenspring_integrations::github::{Account, GitRemote};
     use std::net::TcpListener;
     use std::sync::Arc;
 
@@ -737,13 +754,27 @@ mod tests {
             }
         }
 
-        fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
-            Ok(GitHubConnection {
-                account: GitHubAccount {
-                    login: "owner".into(),
-                    from_gh: false,
+        fn github(&self, _: &Path, token: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
+            let remote = "https://github.com/acme/storefront.git";
+            let account = Account {
+                login: "owner".into(),
+                id: 1,
+            };
+            Ok(CheckedGitHub {
+                connection: GitHubConnection {
+                    account: GitHubAccount {
+                        login: account.login.clone(),
+                        from_gh: false,
+                    },
+                    remote: remote.into(),
                 },
-                remote: "https://github.com/acme/storefront.git".into(),
+                identity: TokenAccount::new(
+                    GitRemote {
+                        url: remote,
+                        token: token.unwrap_or("gh-token"),
+                    },
+                    &account,
+                ),
             })
         }
     }

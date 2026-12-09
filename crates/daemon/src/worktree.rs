@@ -34,17 +34,24 @@ pub(crate) fn git_as_with_reflog_action(
     args: &[&str],
     action: Option<&str>,
 ) -> Result<String, GitError> {
-    let email = account.email();
     let mut command = Command::new("git");
-    command
-        .env("GIT_AUTHOR_NAME", &account.login)
-        .env("GIT_AUTHOR_EMAIL", &email)
-        .env("GIT_COMMITTER_NAME", &account.login)
-        .env("GIT_COMMITTER_EMAIL", &email);
+    command.envs(identity_env(account));
     if let Some(action) = action {
         command.env("GIT_REFLOG_ACTION", action);
     }
     run(command, dir, args)
+}
+
+/// The environment that makes `account` the author and committer of every commit `git` creates,
+/// above any `user.*` config.
+pub(crate) fn identity_env(account: &Account) -> [(&'static str, String); 4] {
+    let email = account.email();
+    [
+        ("GIT_AUTHOR_NAME", account.login.clone()),
+        ("GIT_AUTHOR_EMAIL", email.clone()),
+        ("GIT_COMMITTER_NAME", account.login.clone()),
+        ("GIT_COMMITTER_EMAIL", email),
+    ]
 }
 
 /// Runs a `git` command that talks to `origin` (fetch, `ls-remote`, push), authenticated with the

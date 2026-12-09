@@ -54,7 +54,7 @@ impl Daemon {
         if self.services.github.is_none() {
             missing.push(Missing {
                 what: "GitHub is not connected.".into(),
-                fix: "No issue starts until it is. Sign in with `gh auth login`, or enter a token in Settings.".into(),
+                fix: "No issue's step starts until it is. Sign in with `gh auth login`, then run `ovenspring stop` and `ovenspring start`; or enter a token in Settings.".into(),
                 setting: Some("general".into()),
             });
         }
