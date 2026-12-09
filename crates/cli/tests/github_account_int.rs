@@ -450,6 +450,20 @@ fn a_token_github_refuses_stops_the_issue_instead_of_retrying_as_unreachable() {
     assert!(error.starts_with("git "), "{error}");
     assert!(filed_steps(&env, "ACME-123").contains(&"exception".to_owned()));
     assert!(no_github_unreachable_start(&env), "{:?}", env.events());
+
+    // The lead's launch that explains the stop starts although the account cannot be looked up.
+    run_until(
+        &mut d,
+        |_| {},
+        |_| {
+            env.records().iter().any(|r| {
+                r["prompt"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("-exception-ACME-123")
+            })
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
