@@ -2021,18 +2021,13 @@ fn an_unsettled_security_round_is_served_with_the_security_review_as_its_feedbac
     assert_eq!(now["activity"], Value::Null);
 }
 
-/// The `github-identity` record of `token_sha256`, as stored.
-fn identity_record(dash: &Dashboard, token_sha256: &str) -> Option<String> {
-    std::fs::read_to_string(
-        dash.store
-            .root()
-            .join(format!("github-identity/{token_sha256}.json")),
-    )
-    .ok()
+fn identity_record(dash: &Dashboard) -> Option<Value> {
+    let text = std::fs::read_to_string(dash.store.root().join("github-identity.json")).ok()?;
+    Some(serde_json::from_str(&text).unwrap())
 }
 
 #[test]
-fn saving_a_github_token_records_its_account_and_keeps_the_earlier_tokens_record() {
+fn saving_a_github_token_records_its_account() {
     // Hex SHA-256 of each token, from `printf %s <token> | shasum -a 256`.
     const EARLIER_TOKEN: &str = "6e43b832ac43cb66ba6d8e9f3c092da1e06ca23f9a15ccd7833e9e3c1127ccd5";
     const LATER_TOKEN: &str = "f184685c9b8daabe4768f63108afb91e4b8fe62998e3146a28426a64c9e22a5c";
@@ -2042,10 +2037,9 @@ fn saving_a_github_token_records_its_account_and_keeps_the_earlier_tokens_record
     connect["github"]["token"] = json!("earlier-token");
     let connected = dash.put("/api/v1/setup", &connect);
     assert_eq!(connected.status, 200, "{}", connected.body);
-    let earlier = identity_record(&dash, EARLIER_TOKEN).expect("Connect recorded no account");
     assert_eq!(
-        serde_json::from_str::<Value>(&earlier).unwrap(),
-        json!({"login": "kai", "id": 4242})
+        identity_record(&dash),
+        Some(json!({"token_sha256": EARLIER_TOKEN, "login": "kai", "id": 4242}))
     );
 
     let saved = dash.put(
@@ -2054,10 +2048,8 @@ fn saving_a_github_token_records_its_account_and_keeps_the_earlier_tokens_record
     );
 
     assert_eq!(saved.status, 200, "{}", saved.body);
-    let later = identity_record(&dash, LATER_TOKEN).expect("the save recorded no account");
     assert_eq!(
-        serde_json::from_str::<Value>(&later).unwrap(),
-        json!({"login": "mira", "id": 5151})
+        identity_record(&dash),
+        Some(json!({"token_sha256": LATER_TOKEN, "login": "mira", "id": 5151}))
     );
-    assert_eq!(identity_record(&dash, EARLIER_TOKEN), Some(earlier));
 }

@@ -764,8 +764,8 @@ impl Daemon {
     }
 
     fn launch_open(&mut self) -> Result<(), DaemonError> {
-        // Every launch carries the account recorded for the token in force, so no step commits as
-        // the owner's local identity; while the token has none, steps wait for the poll to read it.
+        // Until the token in force has a recorded account, no step launches, or its commits would
+        // take the owner's identity; the GitHub poll reads it.
         let account = match &self.services.github {
             None => None,
             Some(github) => match token_account::recorded(&self.store, github.git_remote()) {
@@ -784,20 +784,10 @@ impl Daemon {
                 continue;
             }
             let item = self.store.read_item(&path)?;
-            let under_way = match &item.front.issue {
-                Some(key) => self.issue(key)?.is_some(),
-                None => false,
-            };
-            // Without a GitHub connection there is no account to carry, and a commit a step of an
-            // issue under way made then would reach GitHub at its next push once reconnected: the
-            // step waits for the connection. Other work is never pushed from its checkout.
-            if account.is_none() && under_way {
-                continue;
-            }
             if item.front.status == Status::Open {
                 let launched = self.launch(&path, &item, account.as_ref());
                 match (item.front.issue.clone(), item.front.sprint.is_some()) {
-                    (Some(key), _) if under_way => {
+                    (Some(key), _) if self.issue(&key)?.is_some() => {
                         self.settle(&key, "launching its step", launched)?;
                     }
                     (None, true) => self.settle_sprint("launching its step", launched)?,
@@ -1091,10 +1081,9 @@ impl Daemon {
         Ok(())
     }
 
-    /// The command that starts `launch`, a `step` launch. A commit the agent makes (a merge of
+    /// The command that starts `launch`. A commit the agent makes (a merge of
     /// the base, a revert) is the factory's, so it carries the connected `account` as the daemon's
-    /// own commits do. Without a GitHub connection no step of an issue under way is launched, and
-    /// what is launched is never pushed, so there is no account to carry.
+    /// own commits do. Without a GitHub connection there is no account to carry.
     fn command_for(&self, launch: &Launch, account: Option<&Account>) -> backend::CommandSpec {
         let mut spec = backend::command(launch, &self.codex_user);
         if let Some(account) = account {

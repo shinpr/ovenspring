@@ -261,12 +261,10 @@ pub fn record_connection(store: &Store, connection: &GitHubConnection) -> Result
         .map_err(|e| e.to_string())
 }
 
-/// Stores `held` and the GitHub connection checked with its token. The checked token's account is
-/// recorded first; it touches no other token's record, so a save that fails later, or a token that
-/// never comes into force, leaves the account of the token in force as it was. The connection
-/// recorded before is removed next, so a write that fails leaves no recorded destination beside a
-/// token not checked for it, whichever write failed: the base fetch then waits for a save that
-/// passes.
+/// Records the checked token's account, then stores `held` and the GitHub connection checked with
+/// its token. The connection recorded before is removed before the credentials are written, so a
+/// write that fails leaves no recorded destination beside a token not checked for it, whichever
+/// write failed: the base fetch then waits for a save that passes.
 pub(crate) fn save_connection(
     context: &Context,
     held: &Credentials,
