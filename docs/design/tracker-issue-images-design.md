@@ -137,7 +137,7 @@ No Ripple Effect:
 | `TrackerIssue::render(&self)` | `render(&self, stored: &BTreeMap<String, String>)` (link → absolute path) | Yes | callers pass the map; tests pass an empty map |
 | `Tracker` trait | `+ fn image(&self, url: &str) -> Option<Result<Image, HttpError>>`, default `None` | No | default keeps other implementors compiling |
 | GitHub API calls | `+ POST /markdown` (render only, no repository change) | No | same token and `call` path as the other GitHub calls |
-| `channel::Image`, `slack::image_type`, `slack::IMAGE_MAX_BYTES` | `image::Image`, `image::image_type`, `image::MAX_BYTES`; `channel` re-exports `Image` | No | re-export; same value |
+| `channel::Image`, `slack::image_type`, `slack::IMAGE_MAX_BYTES` | `image::Image` (its type the closed `image::ImageType`), `image::image_type`, `image::MAX_BYTES` | Yes | every user imports `Image` from `image`; same value |
 | `Daemon::remove_run_snapshot(key)` | `Daemon::remove_snapshot(key)` | Yes | all three removal sites call it |
 
 ### Selected Design
@@ -182,7 +182,7 @@ Contract: Tracker::image(url)
 Input: an image-syntax URL from issue text (untrusted)
 Output:
   None: url is not on this tracker's upload prefix; no request sent
-  Some(Ok(Image)): content_type in {image/png, image/jpeg, image/gif, image/webp} from leading bytes
+  Some(Ok(Image)): image_type in {Png, Jpeg, Gif, Webp} from leading bytes
   Some(Err(HttpError)): transport, status, read-limit (over image::MAX_BYTES, 20 MiB) or not-a-viewable-image failure
 Requests:
   Linear: GET url, authorization = Linear key

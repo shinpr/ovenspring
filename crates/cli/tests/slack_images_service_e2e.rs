@@ -40,7 +40,8 @@ use ovenspring_agents::backend::{self, Launch};
 use ovenspring_agents::guard::GuardRules;
 use ovenspring_core::config::{Cli, Permissions};
 use ovenspring_daemon::owner::DecisionStatus;
-use ovenspring_integrations::channel::{ChannelEvent, ChannelFile, DecisionKind, Image};
+use ovenspring_integrations::channel::{ChannelEvent, ChannelFile, DecisionKind};
+use ovenspring_integrations::image::{Image, ImageType};
 use serde_json::json;
 use support::fake_github::FakeGitHub;
 use support::recording::{RecordingChannel, RecordingTracker};
@@ -92,7 +93,7 @@ fn answered_with_the_image(env: &Env) -> std::path::PathBuf {
     channel.serve_image(
         "F0KIWI0001",
         Image {
-            content_type: "image/png".into(),
+            image_type: ImageType::Png,
             bytes: KIWI.to_vec(),
         },
     );

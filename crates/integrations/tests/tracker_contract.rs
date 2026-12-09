@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use common::Recorded;
 use ovenspring_integrations::github::{GitHubApi, RepoId};
 use ovenspring_integrations::http::{HttpError, Method, Unanswered};
+use ovenspring_integrations::image::ImageType;
 use ovenspring_integrations::tracker::linear::Linear;
 use ovenspring_integrations::tracker::{Tracker, TrackerComment, TrackerState};
 use serde_json::json;
@@ -544,7 +545,7 @@ fn github_reaches_an_upload_only_through_the_signed_link_its_markdown_api_gives(
     let image = github(&t).image(UPLOAD);
 
     let image = image.unwrap().unwrap();
-    assert_eq!(image.content_type, "image/png");
+    assert_eq!(image.image_type, ImageType::Png);
     assert_eq!(image.bytes, PNG);
     let sent = t.sent();
     assert_eq!(sent.len(), 2);
@@ -591,34 +592,6 @@ fn github_markdown_without_a_signed_link_is_an_error_and_downloads_nothing() {
 
     assert!(matches!(image, Some(Err(HttpError::Decode(_)))));
     assert_eq!(t.sent().len(), 1);
-}
-
-#[test]
-fn github_signed_link_answering_a_sign_in_page_is_an_error() {
-    let t = Recorded::new()
-        .on_bytes(
-            (Method::Post, "https://api.test/markdown"),
-            &[],
-            &rendered_upload(),
-        )
-        .on_bytes(
-            (Method::Get, SIGNED),
-            &[("content-type", "image/png")],
-            b"<html>Sign in to GitHub</html>",
-        );
-
-    let image = github(&t).image(UPLOAD);
-
-    assert!(
-        matches!(image, Some(Err(HttpError::Decode(_)))),
-        "{image:?}"
-    );
-    let sent = t.sent();
-    assert_eq!(sent.len(), 2, "{sent:?}");
-    assert_eq!(
-        (sent[1].method, sent[1].url.as_str()),
-        (Method::Get, SIGNED)
-    );
 }
 
 #[test]

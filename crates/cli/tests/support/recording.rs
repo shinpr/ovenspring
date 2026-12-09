@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use ovenspring_integrations::channel::{
-    Channel, ChannelError, ChannelEvent, ChannelFile, DecisionRequest, Image, MessageRef, Notice,
+    Channel, ChannelError, ChannelEvent, ChannelFile, DecisionRequest, MessageRef, Notice,
 };
 use ovenspring_integrations::http::{HttpError, Unanswered};
-use ovenspring_integrations::image;
+use ovenspring_integrations::image::{self, Image};
 use ovenspring_integrations::tracker::{Tracker, TrackerIssue, TrackerState};
 
 /// The tests' configured channel: a message posted elsewhere is a former place's.
@@ -291,10 +291,7 @@ impl Tracker for RecordingTracker {
             .push(url.to_owned());
         Some(match served {
             Ok(bytes) => match image::image_type(&bytes) {
-                Some(content_type) => Ok(Image {
-                    content_type: content_type.to_owned(),
-                    bytes,
-                }),
+                Some(image_type) => Ok(Image { image_type, bytes }),
                 None => Err(HttpError::Decode("not a viewable image".into())),
             },
             Err(status) => Err(HttpError::Status {

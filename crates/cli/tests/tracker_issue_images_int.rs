@@ -270,9 +270,6 @@ fn a_linear_issues_image_is_downloaded_with_the_key_and_stored_as_jpeg() {
     );
 }
 
-// T9 (Linear half), AC4, is `linear_sends_nothing_for_a_link_off_its_upload_host` in
-// crates/integrations/tests/tracker_contract.rs.
-
 #[test]
 fn stored_images_are_not_downloaded_again_while_the_snapshot_follows_the_issue() {
     let env = Env::new();

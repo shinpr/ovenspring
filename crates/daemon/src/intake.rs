@@ -522,19 +522,17 @@ impl Daemon {
         let Some(downloaded) = tracker.client.image(link) else {
             return Ok(None);
         };
-        let failure = match downloaded {
-            Ok(image) => match image.extension() {
-                Some(extension) => {
-                    return self
-                        .write_source(&format!("{name}.{extension}"), &image.bytes)
-                        .map(Some);
-                }
-                None => UNEXPECTED_ANSWER.to_owned(),
-            },
-            Err(e) => failure(&e),
-        };
-        self.event(&json!({"event": "tracker-image-error", "issue": key, "failure": failure}))?;
-        Ok(None)
+        match downloaded {
+            Ok(image) => self
+                .write_source(&format!("{name}.{}", image.extension()), &image.bytes)
+                .map(Some),
+            Err(e) => {
+                self.event(
+                    &json!({"event": "tracker-image-error", "issue": key, "failure": failure(&e)}),
+                )?;
+                Ok(None)
+            }
+        }
     }
 
     /// Whether the verdict for `key` is still to be recorded: each judgment is logged once.

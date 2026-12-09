@@ -3,7 +3,7 @@
 
 pub mod slack;
 
-pub use crate::image::Image;
+use crate::image::Image;
 
 /// Where in Slack the factory talks with the owner: one channel, or the direct message between
 /// its app and one member.
