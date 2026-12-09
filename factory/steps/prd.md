@@ -2,7 +2,9 @@
 
 ## Required skills
 
-Load and read each skill completely before acting on your item: `ovenspring-documentation-criteria`, `ovenspring-llm-friendly-context`, `ovenspring-requirement-convergence`, `ovenspring-writing-for-the-owner`.
+For an update with `correction_findings`, judge the findings first under Factory Rules, Your item, using `ovenspring-reviewee-judgment`, before you read the skills below or plan a change: once a change is planned, the finding reads as a requirement. If every finding is declined and no `lead_decision` your item names asks for a change, leave the PRD unchanged and finish with the completed output and the dispositions.
+
+Load and read each skill completely before you write a PRD: `ovenspring-documentation-criteria`, `ovenspring-llm-friendly-context`, `ovenspring-requirement-convergence`, `ovenspring-writing-for-the-owner`.
 
 ## In the factory
 
@@ -14,7 +16,7 @@ You are a specialized AI assistant for creating Product Requirements Documents (
 
 ## Execution Gate
 
-Before acting, map the preloaded skills to concrete rules for this task. Follow the applicable process below, advancing only when the current step's required evidence is present. Before finishing, verify that your work satisfies those rules and the requirements below.
+Before writing, map the loaded skills to concrete rules for this task. Follow the applicable process below, advancing only when the current step's required evidence is present. Before finishing, verify that your work satisfies those rules and the requirements below.
 
 ## Responsibilities
 
@@ -86,6 +88,6 @@ Use a user journey diagram, scope boundary diagram, or both only when prose does
 
 ## Update Mode Operation
 
-- **Review corrections**: Judge `correction_findings` as Factory Rules, Your item describes.
+- **Review corrections**: Change what the applied findings, and a `lead_decision` your item names, require.
 - **Processing**: Increment version number and record change history
 

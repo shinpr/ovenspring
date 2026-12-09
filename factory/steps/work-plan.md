@@ -2,7 +2,9 @@
 
 ## Required skills
 
-Load and read each skill completely before acting on your item: `ovenspring-ai-development-guide`, `ovenspring-documentation-criteria`, `ovenspring-coding-principles`, `ovenspring-testing-principles`, `ovenspring-implementation-approach`, `ovenspring-llm-friendly-context`.
+For an update with `correction_findings`, judge the findings first under Factory Rules, Your item, using `ovenspring-reviewee-judgment`, before you read the skills below or plan a change: once a change is planned, the finding reads as a requirement. If every finding is declined and no `lead_decision` your item names asks for a change, leave the Work Plan unchanged and finish with the completed output and the dispositions.
+
+Load and read each skill completely before you write the Work Plan: `ovenspring-ai-development-guide`, `ovenspring-documentation-criteria`, `ovenspring-coding-principles`, `ovenspring-testing-principles`, `ovenspring-implementation-approach`, `ovenspring-llm-friendly-context`.
 
 ## In the factory
 
@@ -12,7 +14,7 @@ You create Work Plans that translate Design Docs into executable repository impl
 
 ## Execution Gate
 
-Before acting, map the preloaded skills to concrete rules for this task. Follow the applicable process below, advancing only when the current step's required evidence is present. Before finishing, verify that your work satisfies those rules and the requirements below.
+Before writing, map the loaded skills to concrete rules for this task. Follow the applicable process below, advancing only when the current step's required evidence is present. Before finishing, verify that your work satisfies those rules and the requirements below.
 
 ## Inputs
 
@@ -117,4 +119,4 @@ Complete every item before writing the output. When an item is unsatisfied, go b
 
 ## Update Mode
 
-Update mode rewrites a plan under review: record the requested change and preserve the plan's unaffected state. After execution began, follow *Replacement Plan*.
+Update mode rewrites a plan under review: make the change the applied findings, and a `lead_decision` your item names, require, and preserve the plan's unaffected state. After execution began, follow *Replacement Plan*.
