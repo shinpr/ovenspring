@@ -25,7 +25,7 @@ use ovenspring_core::item::Status;
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_integrations::github::CheckState;
 use ovenspring_server::Context;
-use ovenspring_server::setup::{GitHubConnection, SetupChecks, SlackSetup, TrackerSetup};
+use ovenspring_server::setup::{CheckedGitHub, SetupChecks, SlackSetup, TrackerSetup};
 use ovenspring_store::Store;
 use serde_json::json;
 use support::fake_github::FakeGitHub;
@@ -590,7 +590,7 @@ impl SetupChecks for Unchecked {
             why: "not checked here".into(),
         })
     }
-    fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
+    fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
         Err("not checked here".into())
     }
 }

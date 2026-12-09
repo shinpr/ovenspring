@@ -451,7 +451,7 @@ mod tests {
     use super::*;
     use ovenspring_integrations::channel::slack::SlackRefusal;
 
-    use crate::setup::{GitHubConnection, SetupChecks, SlackSetup, TrackerSetup};
+    use crate::setup::{CheckedGitHub, SetupChecks, SlackSetup, TrackerSetup};
     use crate::test_support::configured;
 
     struct BlockingChecks {
@@ -472,7 +472,7 @@ mod tests {
             Ok("checked".into())
         }
 
-        fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
+        fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
             unreachable!("only Slack and tracker are saved")
         }
     }

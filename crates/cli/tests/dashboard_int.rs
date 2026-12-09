@@ -29,17 +29,35 @@ use ovenspring_core::sprint::{SprintStage, SprintState};
 use ovenspring_daemon::issues::IssueRecord;
 use ovenspring_daemon::owner::{DecisionRecord, DecisionStatus};
 use ovenspring_daemon::records;
+use ovenspring_daemon::token_account::TokenAccount;
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_integrations::channel::{DecisionKind, MessageRef};
+use ovenspring_integrations::github::{Account, GitRemote};
 use ovenspring_server::Context;
 use ovenspring_server::setup::{
-    GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
+    CheckedGitHub, GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
 };
 use ovenspring_store::Store;
 use serde_json::{Value, json};
 use support::dashboard::Dashboard;
 use support::http::{request, request_to};
 use support::{Env, git, wait_until};
+
+/// The account `Checks` answers a GitHub token belongs to: `later-token` belongs to `mira`,
+/// every other token to `kai`, so a record written under the wrong token shows.
+fn checked_account(token: &str) -> Account {
+    if token == "later-token" {
+        Account {
+            login: "mira".into(),
+            id: 5151,
+        }
+    } else {
+        Account {
+            login: "kai".into(),
+            id: 4242,
+        }
+    }
+}
 
 /// Setup's connection checks, answering as the test sets: a section named in `refuse` fails.
 struct Checks {
@@ -67,15 +85,28 @@ impl SetupChecks for Checks {
                 why,
             })
     }
-    fn github(&self, repo: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
-        self.answer("github", "Signed in as kai.")
-            .map(|_| GitHubConnection {
-                account: GitHubAccount {
-                    login: "kai".into(),
-                    from_gh: false,
+    fn github(&self, repo: &Path, token: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
+        self.answer("github", "Signed in as kai.").map(|_| {
+            let remote = git(repo, &["remote", "get-url", "origin"]);
+            let token = token.unwrap_or("gh-token");
+            let account = checked_account(token);
+            CheckedGitHub {
+                identity: TokenAccount::new(
+                    GitRemote {
+                        url: &remote,
+                        token,
+                    },
+                    &account,
+                ),
+                connection: GitHubConnection {
+                    account: GitHubAccount {
+                        login: account.login,
+                        from_gh: false,
+                    },
+                    remote,
                 },
-                remote: git(repo, &["remote", "get-url", "origin"]),
-            })
+            }
+        })
     }
 }
 
@@ -1988,4 +2019,45 @@ fn an_unsettled_security_round_is_served_with_the_security_review_as_its_feedbac
     );
     assert_eq!(now["feedback"], json!(["security-review"]));
     assert_eq!(now["activity"], Value::Null);
+}
+
+/// The `github-identity` record of `token_sha256`, as stored.
+fn identity_record(dash: &Dashboard, token_sha256: &str) -> Option<String> {
+    std::fs::read_to_string(
+        dash.store
+            .root()
+            .join(format!("github-identity/{token_sha256}.json")),
+    )
+    .ok()
+}
+
+#[test]
+fn saving_a_github_token_records_its_account_and_keeps_the_earlier_tokens_record() {
+    // Hex SHA-256 of each token, from `printf %s <token> | shasum -a 256`.
+    const EARLIER_TOKEN: &str = "6e43b832ac43cb66ba6d8e9f3c092da1e06ca23f9a15ccd7833e9e3c1127ccd5";
+    const LATER_TOKEN: &str = "f184685c9b8daabe4768f63108afb91e4b8fe62998e3146a28426a64c9e22a5c";
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let mut connect = setup_request();
+    connect["github"]["token"] = json!("earlier-token");
+    let connected = dash.put("/api/v1/setup", &connect);
+    assert_eq!(connected.status, 200, "{}", connected.body);
+    let earlier = identity_record(&dash, EARLIER_TOKEN).expect("Connect recorded no account");
+    assert_eq!(
+        serde_json::from_str::<Value>(&earlier).unwrap(),
+        json!({"login": "kai", "id": 4242})
+    );
+
+    let saved = dash.put(
+        "/api/v1/settings/general",
+        &general_with_token(Some("later-token")),
+    );
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let later = identity_record(&dash, LATER_TOKEN).expect("the save recorded no account");
+    assert_eq!(
+        serde_json::from_str::<Value>(&later).unwrap(),
+        json!({"login": "mira", "id": 5151})
+    );
+    assert_eq!(identity_record(&dash, EARLIER_TOKEN), Some(earlier));
 }

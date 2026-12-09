@@ -358,6 +358,11 @@ describe('eventSentence', () => {
       'Applying the working agreements failed: disk full. It is tried again.',
     ],
     [
+      'a failed read of the GitHub account',
+      line('github-account-unread', { error: 'GitHub refused the token' }),
+      'Could not read which GitHub account the token belongs to: GitHub refused the token. Steps wait to start until it is read; it is tried again at the next GitHub check.',
+    ],
+    [
       'a review round with findings',
       line('review-round-ended', { issue: 'ACME-142', round: 1, findings: 3 }),
       'Review round 1 ended with 3 findings.',

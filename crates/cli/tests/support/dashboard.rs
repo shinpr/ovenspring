@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_server::setup::{
-    GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
+    CheckedGitHub, GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
 };
 use ovenspring_server::{Context, Server};
 use ovenspring_store::Store;
@@ -33,7 +33,7 @@ impl SetupChecks for NoChecks {
             why: "not checked".into(),
         })
     }
-    fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
+    fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
         Err("not checked".into())
     }
 }

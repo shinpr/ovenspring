@@ -25,7 +25,7 @@ use ovenspring_core::item::Status;
 use ovenspring_daemon::issues::IssueRecord;
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_server::Context;
-use ovenspring_server::setup::{GitHubConnection, SlackSetup, TrackerSetup};
+use ovenspring_server::setup::{CheckedGitHub, SlackSetup, TrackerSetup};
 use ovenspring_store::Store;
 use ovenspring_store::credentials::{self, Credentials};
 use serde_json::{Value, json};
@@ -223,7 +223,7 @@ impl ovenspring_server::SetupChecks for NoChecks {
             why: "unused".into(),
         })
     }
-    fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
+    fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
         Err("unused".into())
     }
 }

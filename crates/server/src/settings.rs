@@ -20,7 +20,7 @@ use ts_rs::TS;
 
 use crate::Context;
 use crate::setup::{
-    AppRefused, GitHubConnection, RunRequest, SlackForm, SlackSetup, TrackerSetup, settle_app,
+    AppRefused, CheckedGitHub, RunRequest, SlackForm, SlackSetup, TrackerSetup, settle_app,
     slack_refusal_key, write_config,
 };
 
@@ -556,7 +556,7 @@ fn check_connection(
     connection: Connection,
     config: &Config,
     held: &Credentials,
-) -> Result<Result<Option<GitHubConnection>, CheckRefusal>, Refusal> {
+) -> Result<Result<Option<CheckedGitHub>, CheckRefusal>, Refusal> {
     let missing = |field: &str, what: &str| {
         Refusal::Invalid(BTreeMap::from([(
             field.to_owned(),
@@ -676,7 +676,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::setup::{GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup};
+    use crate::setup::{
+        CheckedGitHub, GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
+    };
+    use ovenspring_daemon::token_account::TokenAccount;
+    use ovenspring_integrations::github::{Account, GitRemote};
 
     use crate::test_support::{RefusedChecks, configured};
     use ovenspring_integrations::channel::Place;
@@ -700,15 +704,29 @@ mod tests {
         fn github(
             &self,
             _repo: &Path,
-            _token: Option<&str>,
+            token: Option<&str>,
             _base_branch: &str,
-        ) -> Result<GitHubConnection, String> {
-            Ok(GitHubConnection {
-                account: GitHubAccount {
-                    login: "owner".into(),
-                    from_gh: false,
+        ) -> Result<CheckedGitHub, String> {
+            let remote = "https://github.com/acme/storefront.git";
+            let account = Account {
+                login: "owner".into(),
+                id: 1,
+            };
+            Ok(CheckedGitHub {
+                connection: GitHubConnection {
+                    account: GitHubAccount {
+                        login: account.login.clone(),
+                        from_gh: false,
+                    },
+                    remote: remote.into(),
                 },
-                remote: "https://github.com/acme/storefront.git".into(),
+                identity: TokenAccount::new(
+                    GitRemote {
+                        url: remote,
+                        token: token.unwrap_or("gh-token"),
+                    },
+                    &account,
+                ),
             })
         }
     }
@@ -876,7 +894,7 @@ mod tests {
             }
         }
 
-        fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<GitHubConnection, String> {
+        fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
             Err("GitHub is not checked here".into())
         }
     }

@@ -5,7 +5,7 @@ use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 
 use crate::{
     Context,
-    setup::{GitHubConnection, SetupChecks, SlackSetup, TrackerSetup},
+    setup::{CheckedGitHub, SetupChecks, SlackSetup, TrackerSetup},
 };
 
 /// Every service refuses, so a section saved through them would be refused; Slack refuses the
@@ -34,7 +34,7 @@ impl SetupChecks for RefusedChecks {
         _repo: &Path,
         _token: Option<&str>,
         _base_branch: &str,
-    ) -> Result<GitHubConnection, String> {
+    ) -> Result<CheckedGitHub, String> {
         Err("GitHub refused".into())
     }
 }

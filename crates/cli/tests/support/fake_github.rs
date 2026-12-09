@@ -61,8 +61,10 @@ struct State {
 
 pub struct FakeGitHub {
     origin: PathBuf,
-    /// The token owner's login; the account's id is always 12345678.
+    /// The token owner's login.
     pub viewer: String,
+    /// The token owner's account id; 12345678 unless a test sets another.
+    pub viewer_id: u64,
     /// The connected `origin` URL `git_remote()` returns: the `origin` path given to `new`.
     pub remote: String,
     pub rules: BranchRules,
@@ -103,6 +105,11 @@ pub struct FakeGitHub {
     pub refuse_replies: std::sync::atomic::AtomicBool,
     /// While set, reading the token's account is refused (HTTP 401), as for a revoked token.
     pub refuse_viewer: std::sync::atomic::AtomicBool,
+    /// While set, reading the token's account fails as if GitHub could not be reached, while
+    /// every other call answers.
+    pub viewer_unreachable: std::sync::atomic::AtomicBool,
+    /// The token `git_remote()` authenticates with.
+    pub token: String,
     /// While set, reading the pull request of this branch is refused (HTTP 403).
     pub refuse_pull_of: Mutex<Option<String>>,
     /// While set, a merged pull request reads without `merge_commit_sha`.
@@ -137,6 +144,7 @@ impl FakeGitHub {
             remote: origin.to_string_lossy().into_owned(),
             origin,
             viewer: "factory-bot".into(),
+            viewer_id: 12_345_678,
             rules,
             approvals_required: 0,
             unreadable_required: Vec::new(),
@@ -155,6 +163,8 @@ impl FakeGitHub {
             failing_pull_reads: std::sync::atomic::AtomicBool::new(false),
             refuse_replies: std::sync::atomic::AtomicBool::new(false),
             refuse_viewer: std::sync::atomic::AtomicBool::new(false),
+            viewer_unreachable: std::sync::atomic::AtomicBool::new(false),
+            token: "test-token".into(),
             refuse_pull_of: Mutex::new(None),
             omit_merge_commit: std::sync::atomic::AtomicBool::new(false),
             squash: std::sync::atomic::AtomicBool::new(false),
@@ -167,6 +177,22 @@ impl FakeGitHub {
                 ..State::default()
             }),
             calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Records this fake's account for its token in `store`, as a saved connection leaves it, so
+    /// launches start while `GET /user` is out of reach from the daemon's first pass.
+    pub fn record_account(&self, store: &ovenspring_store::Store) {
+        ovenspring_daemon::token_account::TokenAccount::new(self.git_remote(), &self.account())
+            .record(store)
+            .unwrap();
+    }
+
+    /// The account `viewer` answers for.
+    fn account(&self) -> Account {
+        Account {
+            login: self.viewer.clone(),
+            id: self.viewer_id,
         }
     }
 
@@ -464,7 +490,17 @@ impl FakeGitHub {
 
 impl GitHub for FakeGitHub {
     fn viewer(&self) -> Result<Account, HttpError> {
+        self.call("viewer".into());
         self.reachable()?;
+        if self
+            .viewer_unreachable
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(HttpError::transient(
+                Unanswered::NoConnection,
+                "connection refused".into(),
+            ));
+        }
         if self.refuse_viewer.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(HttpError::Status {
                 method: "GET",
@@ -473,16 +509,13 @@ impl GitHub for FakeGitHub {
                 message: "Bad credentials".into(),
             });
         }
-        Ok(Account {
-            login: self.viewer.clone(),
-            id: 12_345_678,
-        })
+        Ok(self.account())
     }
 
     fn git_remote(&self) -> GitRemote<'_> {
         GitRemote {
             url: &self.remote,
-            token: "test-token",
+            token: &self.token,
         }
     }
 
