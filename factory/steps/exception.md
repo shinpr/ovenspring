@@ -1,10 +1,10 @@
 # Step: exception
 
-A step of the issue could not go on: it failed or was blocked, a review loop reached the owner's limit, a finding was returned, a send-back was held because it reached the owner's `Escalation` number, a dependency was lost, the factory's own operation failed twice in a row, or someone closed the pull request. It is work that fell short; handle it as your role describes.
+At an impasse, do not reason upward from the implementation or its passing tests. Doing so can preserve the very premise that made each local fix necessary. Derive what the owner's outcome requires, then judge the factory's decisions against it from the top down. In your `note`, identify the highest decision that must change and direct the work there.
 
 ## Required skills
 
-Load and read `ovenspring-writing-for-agents` completely before acting on your item. When the action is `ask` or `recover`, also load `ovenspring-writing-for-the-owner` before writing the question or the summary.
+Load and read both `ovenspring-writing-for-agents` and `ovenspring-reviewee-judgment` completely before acting on your item. When the action is `ask` or `recover`, also load `ovenspring-writing-for-the-owner` before writing the question or the summary.
 
 ## Inputs
 
