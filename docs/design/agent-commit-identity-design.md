@@ -88,7 +88,7 @@ Every earlier draft treated the account as runtime state: read `GET /user` at ea
 
 - FR-1: While GitHub is connected and the account recorded for the selected token is known, every launch's environment carries it as `GIT_AUTHOR_NAME/EMAIL` and `GIT_COMMITTER_NAME/EMAIL`. A commit Git creates fresh in the step has the account as author and committer. A replayed commit (cherry-pick, rebase) keeps its source's author, as Git records it, and has the account as committer. Code review `20261209-190423` accepted the replay-author rule (F001, settled).
 - FR-2: Saving a GitHub credential through Connect or Settings › General records the account its check read, under the token's fingerprint. A restart, or services rebuilt with the same token, keeps using it without a GitHub request. A save never removes the account of another token, so the token in force keeps its account whatever token the save checked and whether or not the save installs a credential.
-- FR-3: Starting a launch makes no GitHub request (C2). Without a GitHub connection, a launch carries no identity variables, because no commit can reach GitHub.
+- FR-3: Starting a launch makes no GitHub request (C2). Without a GitHub connection, no step of an issue under way (one the daemon holds a record of) launches: a commit made then would reach GitHub at the issue's first push after reconnecting, with no account to carry (C1; code review `code-review/1` F001). The item stays open and launches once GitHub is connected and its token has a record. Other items launch as on `origin/main` with no identity variables; nothing pushes their checkout.
 - FR-4: At its GitHub poll, the daemon reads `GET /user` only while the selected token has no matching record, and writes the record on success. A failed read records an event and is tried at the next poll. It settles nothing, opens no outage and pauses nothing.
 - FR-5: A credential change uses the new token's account. A step keeps the identity it launched with (GH-34 rule).
 - FR-6: While GitHub is connected and the selected token has no matching record, no step launches. The item stays open and launches on the first pass after the record is written (C1). This is the residual window (Design Boundaries).
@@ -153,7 +153,7 @@ No `codebase_analysis.focusAreas` was supplied. The existing behaviors this chan
 | F-connection-record | `github-account.json` and Settings' "Signed in as" | preserve | Untouched; the account-for-token record is a separate file. | `setup.rs:record_connection`, `settings.rs` |
 | F-agent-commits | Identity of commits Git creates in an agent's step | change | Always the recorded account while GitHub is connected. | `worktree::identity_env`, `command_for` |
 | F-running-step | A step running when the connection changes | preserve | It keeps the identity it launched with (GH-34 rule). | github-git-identity-design.md § Selected Design |
-| F-no-github | No GitHub connection | preserve | A launch carries no identity variables. | `pulls.rs:github` |
+| F-no-github | No GitHub connection | change | No step of an issue under way launches until GitHub is connected and its token has a record (FR-3). Other items are unchanged. | `pulls.rs:github` |
 | F-open-pr-lead | The lead's launch on an open PR fails in `merge_from_origin` → `viewer()` under a refused token | out-of-scope | Exists on `origin/main` and is outside GH-165 (exception decision `20261209-204424`). | `pulls.rs:1172` |
 | F-env-filter | A CLI policy that strips subprocess variables (Codex `shell_environment_policy`) | out-of-scope | Settled decline F002 (code review `20261209-190423`, withdrawn). | `crates/agents/src/backend.rs:386` |
 
@@ -192,7 +192,7 @@ No Ripple Effect:
    - `Err(e)` → `self.event(&json!({"event": "github-account-unread", "error": e.to_string()}))`.
 
    Only a failure to write the event file itself is returned, as with `poll_agreements`. Nothing is settled, no outage opens, and no halt file is written, so `poll_pull_requests` and the rest of the pass run as on `origin/main` (FR-4).
-4. **Launch.** `launch_open` resolves the account once before its loop: with `self.services.github` `None`, `None`; with `Some(g)`, `recorded(&self.store, g.git_remote())`, and when that is `None`, return `Ok(())` (FR-6). It passes `account.as_ref()` to `self.launch(&path, &item, account)`, which calls `let spec = self.command_for(&launch, account);`. `command_for(&self, launch, account: Option<&Account>) -> backend::CommandSpec` takes `backend::command(launch, &self.codex_user)` and extends `spec.env` with `worktree::identity_env(a)` when `account` is `Some`. No request, no `Result`. Because the account is resolved where the hold is decided, no launch can start without it while GitHub is connected.
+4. **Launch.** `launch_open` resolves the account once before its loop: with `self.services.github` `None`, `None`, and the loop skips every item of an issue under way (FR-3); with `Some(g)`, `recorded(&self.store, g.git_remote())`, and when that is `None`, return `Ok(())` (FR-6). It passes `account.as_ref()` to `self.launch(&path, &item, account)`, which calls `let spec = self.command_for(&launch, account);`. `command_for(&self, launch, account: Option<&Account>) -> backend::CommandSpec` takes `backend::command(launch, &self.codex_user)` and extends `spec.env` with `worktree::identity_env(a)` when `account` is `Some`. No request, no `Result`. Because the account is resolved where the hold is decided, no step of an issue under way can start without it.
 5. **Credential change.** Nothing is added. New services carry the new token. It has the file the save just wrote, a file from an earlier time it was in force, or none, and then the next poll reads it (FR-5). A Slack or tracker refresh keeps the token and so its file. `replace_services_for_place` is unchanged from `origin/main`.
 6. **Removals.** Restore to `origin/main`:
    - `launch_open` (no `launching the lead` operation), apart from item 4;
@@ -235,7 +235,7 @@ Lifetime: never removed; a token's account does not change
 
 Contract: Daemon::command_for(&self, launch, account: Option<&Account>) -> CommandSpec
 Output:
-  - None (GitHub absent): backend::command(launch, codex_user) unchanged
+  - None (GitHub absent; never a step of an issue under way): backend::command(launch, codex_user) unchanged
   - Some(a): plus GIT_AUTHOR_NAME/GIT_COMMITTER_NAME = login, GIT_AUTHOR_EMAIL/GIT_COMMITTER_EMAIL = {id}+{login}@users.noreply.github.com
 Invariants:
   - no I/O, never fails

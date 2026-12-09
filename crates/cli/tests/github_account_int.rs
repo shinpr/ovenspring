@@ -566,9 +566,10 @@ fn merged_without_the_account(env: &Env, first: &str, second: &str) -> PathBuf {
         ],
     );
     git(&baseline, &["checkout", "-q", "--detach", first]);
-    git(
-        &baseline,
-        &[
+    // Run under a factory launch, the test inherits that launch's identity variables, which
+    // would outrank the configured identity.
+    let merged = std::process::Command::new("git")
+        .args([
             "-c",
             "user.name=baseline",
             "-c",
@@ -578,7 +579,18 @@ fn merged_without_the_account(env: &Env, first: &str, second: &str) -> PathBuf {
             "--no-ff",
             "--no-edit",
             second,
-        ],
+        ])
+        .env_remove("GIT_AUTHOR_NAME")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env_remove("GIT_COMMITTER_NAME")
+        .env_remove("GIT_COMMITTER_EMAIL")
+        .current_dir(&baseline)
+        .output()
+        .unwrap();
+    assert!(
+        merged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&merged.stderr)
     );
     baseline
 }
@@ -866,6 +878,83 @@ fn a_restart_while_the_account_cannot_be_read_launches_with_the_recorded_account
     );
     assert!(gh.viewer_unreachable.load(Ordering::SeqCst));
     assert_nothing_paused(&env, &d);
+}
+
+// ---------------------------------------------------------------------------------------------
+/// A step of an issue launched without a GitHub connection would commit as the owner, and the
+/// issue's next push after reconnecting would publish it: the step waits for the connection.
+#[test]
+fn an_issues_step_waits_for_github_after_a_restart_without_it_and_then_carries_the_account() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let mut script = straight("ACME-123");
+    let mut run = script["requirements@ACME-123"][0].clone();
+    run["wait"] = json!(true);
+    script.insert("requirements@ACME-123".into(), json!([run.clone(), run]));
+    env.script_agents(&Value::Object(script));
+    let gh = Arc::new(always_passing(&env, BranchRules::default()));
+    let mut d = started(&env, &gh);
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    run_until(&mut d, |_| {}, |_| launched(&env, "-requirements-ACME-123"));
+    drop(d);
+
+    let mut d = daemon(
+        &env,
+        ovenspring_daemon::Services {
+            github: None,
+            channel: Some(Arc::new(RecordingChannel::default())),
+            tracker: Some(support::linear(Arc::new(RecordingTracker::default()))),
+            secrets: Vec::new(),
+        },
+    );
+    d.recover().unwrap();
+    let item = filed_item(&env, "ACME-123", "requirements").unwrap();
+    for _ in 0..5 {
+        d.tick().unwrap();
+    }
+    assert_eq!(
+        launch_starts(&env).iter().filter(|i| **i == item).count(),
+        1,
+        "a step of ACME-123 launched without GitHub"
+    );
+
+    d.replace_services(services(
+        gh,
+        Arc::new(RecordingChannel::default()),
+        Arc::new(RecordingTracker::default()),
+    ));
+    run_until(
+        &mut d,
+        |_| {},
+        |_| {
+            env.records()
+                .iter()
+                .filter(|r| {
+                    r["prompt"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("-requirements-ACME-123")
+                })
+                .count()
+                == 2
+        },
+    );
+    let relaunch = env
+        .records()
+        .into_iter()
+        .rev()
+        .find(|r| {
+            r["prompt"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("-requirements-ACME-123")
+        })
+        .unwrap();
+    for (name, value) in account_env("factory-bot", FACTORY_BOT_ID) {
+        assert_eq!(relaunch["env"][name], json!(value), "{name}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
