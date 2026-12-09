@@ -2,7 +2,7 @@
 //! concerns, an error's repeats folded into its earlier lines, whether each start and clear was
 //! told, narrowed and windowed as the page asks, every string masked. It writes nothing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ovenspring_core::config::{Cli, TrackerKind};
 use ovenspring_core::sprint::SprintState;
@@ -71,7 +71,7 @@ pub struct EventsPage {
     pub errors_now: Vec<ErrorNow>,
     /// Error notices are on.
     pub notices: bool,
-    /// Every issue a line concerns, by key.
+    /// Every issue a line concerns, the one with the latest line first.
     pub issues: Vec<IssueTitle>,
 }
 
@@ -215,12 +215,20 @@ pub fn page(
         .get(before.len().saturating_sub(OLDER_LINES))
         .map(|l| l.seq);
 
-    let mut issues: BTreeMap<&str, Option<String>> = BTreeMap::new();
-    for l in &listed {
-        if let Subject::Issue(key) = &l.subject {
-            issues.insert(key, subjects.titles.get(key).map(|t| mask(t, secrets)));
-        }
-    }
+    let mut seen = HashSet::new();
+    let issues: Vec<IssueTitle> = listed
+        .iter()
+        .rev()
+        .filter_map(|l| match &l.subject {
+            Subject::Issue(key) => Some(key),
+            Subject::Sprint(_) | Subject::None => None,
+        })
+        .filter(|key| seen.insert(key.as_str()))
+        .map(|key| IssueTitle {
+            key: key.clone(),
+            title: subjects.titles.get(key).map(|t| mask(t, secrets)),
+        })
+        .collect();
     Ok(EventsPage {
         lines: window
             .iter()
@@ -232,13 +240,7 @@ pub fn page(
         unreadable: false,
         errors_now: errors_now(&errors, &subjects, secrets),
         notices,
-        issues: issues
-            .into_iter()
-            .map(|(key, title)| IssueTitle {
-                key: key.to_owned(),
-                title,
-            })
-            .collect(),
+        issues,
     })
 }
 
@@ -739,5 +741,29 @@ mod tests {
             json!("owner holds [masked]")
         );
         assert_eq!(events.lines[0].kind, "mystery-kind");
+    }
+
+    #[test]
+    fn the_issue_options_list_the_issue_with_the_latest_line_first() {
+        let lines = [
+            json!({"event": "filter-dropped", "issue": "GH-9", "at": "2026-12-01T10:00:00Z"}),
+            json!({"event": "filter-dropped", "issue": "GH-10", "at": "2026-12-01T10:01:00Z"}),
+            json!({"event": "filter-dropped", "issue": "GH-2", "at": "2026-12-01T10:02:00Z"}),
+            json!({"event": "filter-dropped", "issue": "GH-9", "at": "2026-12-01T10:03:00Z"}),
+            json!({"event": "daemon-started", "at": "2026-12-01T10:04:00Z"}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let store = ovenspring_store::Store::open(dir.path()).unwrap();
+        let content = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(store.root().join("events.jsonl"), format!("{content}\n")).unwrap();
+
+        let events = page(&store, &EventsQuery::default(), true, &[]).unwrap();
+
+        let keys: Vec<&str> = events.issues.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, ["GH-9", "GH-2", "GH-10"]);
     }
 }

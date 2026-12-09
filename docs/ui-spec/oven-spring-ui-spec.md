@@ -401,7 +401,7 @@ Group heading "Errors now". It lists every error that has started and not cleare
 Two labelled selects kept in the URL's query, reusing how Activity (S-04) keeps and reads its filters. Their layout and spacing are the events prototype's `.filters`: the two controls side by side, each label beside its select, wrapping onto a second row when they do not fit (gaps 10px between rows and 16px between controls); not Activity's label-and-control grid. They narrow the list only; ErrorsNow is not narrowed.
 
 - **Show**: "Everything" (default); "Errors and when they cleared" (Error started, Error repeat and Error cleared lines); "The issue filter's drops and failures" (drop lines, and the issue filter's Error started, Error repeat and Error cleared lines), so every recorded filter failure stays listed with its key and cause (AC-072, AC-076).
-- **Issue**: "All issues" (default), then each issue key that appears in the events, sorted, with its title after it; the bare key when the title is not known. A line matches when it concerns that issue.
+- **Issue**: "All issues" (default), then each issue key that appears in the events, the one with the latest line first, with its title after it; the bare key when the title is not known. A line matches when it concerns that issue.
 
 ### Component: EventLine
 

@@ -1517,9 +1517,8 @@ fn the_events_endpoint_lists_the_recorded_lines_with_their_subjects_errors_and_t
     );
     assert_eq!(
         page["issues"],
-        json!([{"key": "ACME-1", "title": "Export orders"}, {"key": "ACME-2", "title": "Refund flow"},
-               {"key": "ACME-9", "title": null}]),
-        "a: issues"
+        events_issues(),
+        "a: issues, the one with the latest line first"
     );
 
     assert_windows_and_filters(&dash);
@@ -1767,6 +1766,11 @@ fn assert_windows_and_filters(dash: &Dashboard) {
             (expected, &Value::Null),
             "c: {query}"
         );
+        assert_eq!(
+            narrowed["issues"],
+            events_issues(),
+            "c: {query} keeps every issue"
+        );
     }
     let filter = dash.get("/api/v1/events?show=filter").json();
     let old = filter["lines"].as_array().unwrap().last().unwrap();
@@ -1779,6 +1783,13 @@ fn assert_windows_and_filters(dash: &Dashboard) {
         ),
         "c: an older filter failure with its issue and cause"
     );
+}
+
+/// Every issue the seeded events concern, the one with the latest line first, whatever the page
+/// shows or narrows to.
+fn events_issues() -> Value {
+    json!([{"key": "ACME-2", "title": "Refund flow"}, {"key": "ACME-1", "title": "Export orders"},
+           {"key": "ACME-9", "title": null}])
 }
 
 /// d. Nothing matches, against nothing recorded; f. a file that cannot be read.

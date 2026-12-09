@@ -210,7 +210,7 @@ errorsNow: Array<ErrorNow>,
  */
 notices: boolean, 
 /**
- * Every issue a line concerns, by key.
+ * Every issue a line concerns, the one with the latest line first.
  */
 issues: Array<IssueTitle>, };
 
