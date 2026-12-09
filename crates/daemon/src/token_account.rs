@@ -1,23 +1,24 @@
-//! The GitHub account each token belongs to, recorded under the token's SHA-256 fingerprint in
-//! `github-identity/<fingerprint>.json`. A token's account never changes, so a record never goes
-//! stale and none is removed; writing one token's record leaves every other token's untouched.
-//! A launch reads the record of the token in force, so starting one makes no GitHub request.
+//! The GitHub account of a token, recorded in `github-identity.json` with the token's SHA-256
+//! fingerprint. A token's account never changes, so the record holds while it names the token in
+//! force, and a launch reads it instead of asking GitHub.
 
 use ovenspring_integrations::github::{Account, GitRemote};
 use ovenspring_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-/// The account GitHub answered for one token, ready to be recorded under its fingerprint.
+const FILE: &str = "github-identity.json";
+
+/// The account GitHub answered for one token, ready to be recorded.
 #[derive(Debug, Clone)]
 pub struct TokenAccount {
     token_sha256: String,
     account: Account,
 }
 
-/// The stored shape of a record.
 #[derive(Serialize, Deserialize)]
 struct Recorded {
+    token_sha256: String,
     login: String,
     id: u64,
 }
@@ -31,23 +32,23 @@ impl TokenAccount {
         }
     }
 
-    /// Writes this token's record, atomically.
+    /// Writes the record, atomically, in place of the one before.
     pub fn record(&self, store: &Store) -> Result<(), StoreError> {
         let recorded = Recorded {
+            token_sha256: self.token_sha256.clone(),
             login: self.account.login.clone(),
             id: self.account.id,
         };
-        store.write_record(&record_path(&self.token_sha256), &recorded)?;
+        store.write_record(FILE, &recorded)?;
         Ok(())
     }
 }
 
-/// The account recorded for `remote`'s token. A missing or unreadable record is `None`, so the
-/// daemon reads the account again.
+/// The account recorded for `remote`'s token. A missing or unreadable record, or one for another
+/// token, is `None`, so the daemon reads the account again.
 pub(crate) fn recorded(store: &Store, remote: GitRemote<'_>) -> Option<Account> {
-    let path = record_path(&fingerprint(remote.token));
-    let recorded: Recorded = store.read_record(&path).ok().flatten()?;
-    Some(Account {
+    let recorded: Recorded = store.read_record(FILE).ok().flatten()?;
+    (recorded.token_sha256 == fingerprint(remote.token)).then_some(Account {
         login: recorded.login,
         id: recorded.id,
     })
@@ -55,8 +56,4 @@ pub(crate) fn recorded(store: &Store, remote: GitRemote<'_>) -> Option<Account> 
 
 fn fingerprint(token: &str) -> String {
     ovenspring_store::hex(&Sha256::digest(token.as_bytes()))
-}
-
-fn record_path(token_sha256: &str) -> String {
-    format!("github-identity/{token_sha256}.json")
 }
