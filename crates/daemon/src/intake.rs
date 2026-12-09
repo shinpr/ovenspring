@@ -485,10 +485,12 @@ impl Daemon {
     /// stored under `sources/issues/<key>/` and referenced after the body holding it.
     fn publish_snapshot(&self, issue: &TrackerIssue) -> Result<(), DaemonError> {
         let mut stored = BTreeMap::new();
+        // Each link is asked for once per write, so one that fails is requested and logged once.
+        let mut asked = HashSet::new();
         let bodies =
             std::iter::once(&issue.body).chain(issue.comments.iter().map(|comment| &comment.body));
         for link in bodies.flat_map(|body| image_links(body)) {
-            if stored.contains_key(link) {
+            if !asked.insert(link) {
                 continue;
             }
             if let Some(path) = self.tracker_image(&issue.key, link)? {
@@ -683,16 +685,19 @@ impl Daemon {
     /// takes an old state for the current one. An issue the factory is still working on keeps its
     /// snapshot: its steps read the requester's words from it. So does an issue in the current
     /// proposal not yet begun in this sprint: approving it takes the title and URL from that
-    /// snapshot.
+    /// snapshot. A key is found by its snapshot or by its image folder, so images left without a
+    /// snapshot, by a removal that failed or a write that stopped, go on a later pass.
     fn forget_closed_sources(&self, open: &[&str]) -> Result<(), DaemonError> {
         let dir = self.store.source("issues");
         let entries = fs::read_dir(&dir).map_err(StoreError::io(&dir))?;
         for entry in entries {
             let path = entry.map_err(StoreError::io(&dir))?.path();
-            let Some(key) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_suffix(".md"))
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let Some(key) = name
+                .strip_suffix(".md")
+                .or_else(|| path.is_dir().then_some(name))
             else {
                 continue;
             };

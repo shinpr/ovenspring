@@ -853,6 +853,10 @@ fn a_proposal_begun_while_an_ended_issues_release_is_held_reads_no_snapshot_of_i
     let mut script = straight(KEY);
     script.insert("sprint-plan".into(), json!([{"hang": true}]));
     let mut f = dropped_with_its_release_held(&env, script, &go);
+    // The ending's save removed the snapshot and its stored images before the release.
+    assert!(f.d.issue(KEY).unwrap().unwrap().release_due);
+    assert!(!snapshot(&env, KEY).exists());
+    assert!(!stored_images(&env, KEY).exists());
 
     enter_proposing(&mut f, &env);
 
@@ -876,18 +880,6 @@ fn a_proposal_begun_while_an_ended_issues_release_is_held_reads_no_snapshot_of_i
 
     assert_eq!(filter_calls(&env)[2], (KEY.to_owned(), CHANGED.to_owned()));
     assert_moved(&env, KEY, &Stage::Dropped);
-}
-
-#[test]
-fn a_run_ending_removes_the_issues_snapshot_and_stored_images_before_its_release() {
-    let env = Env::new();
-    let go = env.dir.path().join("go");
-
-    let f = dropped_with_its_release_held(&env, straight(KEY), &go);
-
-    assert!(f.d.issue(KEY).unwrap().unwrap().release_due);
-    assert!(!snapshot(&env, KEY).exists());
-    assert!(!stored_images(&env, KEY).exists());
 }
 
 #[test]

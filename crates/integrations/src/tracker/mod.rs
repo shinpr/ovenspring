@@ -100,7 +100,7 @@ fn push_images(out: &mut String, body: &str, stored: &BTreeMap<String, String>) 
     }
     out.push('\n');
     for path in paths {
-        let _ = writeln!(out, "![image]({path})");
+        let _ = writeln!(out, "![image](<{path}>)");
     }
 }
 
@@ -180,7 +180,10 @@ mod tests {
             ..TrackerIssue::default()
         };
         let stored = BTreeMap::from([
-            ("https://h/a".to_owned(), "/s/GH-7/a.png".to_owned()),
+            (
+                "https://h/a".to_owned(),
+                "/Application Support/GH-7/a.png".to_owned(),
+            ),
             ("https://h/b".to_owned(), "/s/GH-7/b.jpg".to_owned()),
         ]);
 
@@ -188,8 +191,8 @@ mod tests {
             issue.render(&stored),
             "# GH-7: Crash\n\n- URL: https://github.com/a/b/issues/7\n- State: open\n\n\
              ## Description\n\n![a](https://h/a) ![other](https://e/x) ![a again](https://h/a)\n\n\
-             ![image](/s/GH-7/a.png)\n\n## Comments\n\n### dana\n\n<img src=\"https://h/b\">\n\n\
-             ![image](/s/GH-7/b.jpg)\n\n### kai\n\nNo image.\n"
+             ![image](</Application Support/GH-7/a.png>)\n\n## Comments\n\n### dana\n\n<img src=\"https://h/b\">\n\n\
+             ![image](</s/GH-7/b.jpg>)\n\n### kai\n\nNo image.\n"
         );
     }
 

@@ -18,13 +18,12 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ovenspring_integrations::http::{HttpError, Method, Request, Response, Transport};
 use ovenspring_integrations::tracker::linear::Linear;
 use ovenspring_integrations::tracker::{TrackerComment, TrackerIssue};
-use sha2::{Digest as _, Sha256};
 use support::recording::{RecordingChannel, RecordingTracker};
 use support::{Env, daemon};
 
@@ -78,10 +77,27 @@ fn connected(env: &Env, issue: TrackerIssue) -> (ovenspring_daemon::Daemon, Arc<
     (daemon(env, services(&tracker)), tracker)
 }
 
-/// Where the image `link` shows in issue `KEY` is stored as PNG.
-fn stored(env: &Env, link: &str) -> PathBuf {
-    let name = ovenspring_store::hex(Sha256::digest(link.as_bytes()).iter().take(8));
-    env.state().join(format!("sources/issues/{KEY}/{name}.png"))
+/// The path of each `![image](<path>)` reference in `snapshot`, in order.
+fn references(snapshot: &str) -> Vec<PathBuf> {
+    snapshot
+        .lines()
+        .filter_map(|line| line.strip_prefix("![image](<")?.strip_suffix(">)"))
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// A reference line for `path`, as the snapshot writes it.
+fn reference(path: &Path) -> String {
+    format!("![image](<{}>)", path.display())
+}
+
+/// Each image the snapshot of `KEY` references, after checking it is stored in the issue's folder.
+fn referenced(env: &Env) -> Vec<PathBuf> {
+    let paths = references(&read_snapshot(env));
+    for path in &paths {
+        assert_eq!(path.parent(), Some(images_dir(env).as_path()));
+    }
+    paths
 }
 
 fn images_dir(env: &Env) -> PathBuf {
@@ -119,13 +135,14 @@ fn image_errors(env: &Env) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The snapshot of the issue with `DESCRIPTION` and `COMMENT`, `labels` the line it shows them on.
-fn expected_with_images(env: &Env, description: &str, labels: &str) -> String {
+/// The snapshot of the issue with `DESCRIPTION` and `COMMENT`, `labels` the line it shows them on,
+/// referencing `a` after the description and `b` after the comment.
+fn expected_with_images(description: &str, labels: &str, a: &Path, b: &Path) -> String {
     format!(
         "# GH-7: Checkout crashes\n\n- URL: https://github.com/acme/storefront/issues/7\n- State: open\n{labels}\n\
-         ## Description\n\n{description}\n\n![image]({a})\n\n## Comments\n\n### dana\n\n{COMMENT}\n\n![image]({b})\n",
-        a = stored(env, A).display(),
-        b = stored(env, B).display(),
+         ## Description\n\n{description}\n\n{a}\n\n## Comments\n\n### dana\n\n{COMMENT}\n\n{b}\n",
+        a = reference(a),
+        b = reference(b),
     )
 }
 
@@ -138,12 +155,13 @@ fn a_github_issues_images_are_stored_and_referenced_after_the_body_holding_them(
 
     daemon.tick().unwrap();
 
+    let [a, b] = referenced(&env).try_into().unwrap();
     assert_eq!(stored_names(&env).len(), 2);
-    assert_eq!(std::fs::read(stored(&env, A)).unwrap(), KIWI);
-    assert_eq!(std::fs::read(stored(&env, B)).unwrap(), DOT);
+    assert_eq!(std::fs::read(&a).unwrap(), KIWI);
+    assert_eq!(std::fs::read(&b).unwrap(), DOT);
     assert_eq!(
         read_snapshot(&env),
-        expected_with_images(&env, DESCRIPTION, "")
+        expected_with_images(DESCRIPTION, "", &a, &b)
     );
     assert_eq!(tracker.image_requests(), [A, B]);
 }
@@ -234,17 +252,20 @@ fn a_linear_issues_image_is_downloaded_with_the_key_and_stored_as_jpeg() {
         [("authorization".to_owned(), LINEAR_KEY.to_owned())]
     );
     assert_eq!(downloads[0].limit, Some(20 * 1024 * 1024));
-    let name = ovenspring_store::hex(Sha256::digest(LINEAR_UPLOAD.as_bytes()).iter().take(8));
-    let stored = env
-        .state()
-        .join(format!("sources/issues/ACME-1/{name}.jpg"));
+    let snapshot = std::fs::read_to_string(env.state().join("sources/issues/ACME-1.md")).unwrap();
+    let [stored] = references(&snapshot).try_into().unwrap();
+    assert_eq!(
+        stored.parent(),
+        Some(env.state().join("sources/issues/ACME-1").as_path())
+    );
+    assert_eq!(stored.extension().unwrap(), "jpg");
     assert_eq!(std::fs::read(&stored).unwrap(), KIWI_JPEG);
     assert_eq!(
-        std::fs::read_to_string(env.state().join("sources/issues/ACME-1.md")).unwrap(),
+        snapshot,
         format!(
             "# ACME-1: Checkout fails\n\n- URL: https://linear.app/acme/issue/ACME-1\n- State: Todo\n\n\
-             ## Description\n\n{LINEAR_DESCRIPTION}\n\n![image]({})\n",
-            stored.display()
+             ## Description\n\n{LINEAR_DESCRIPTION}\n\n{}\n",
+            reference(&stored)
         )
     );
 }
@@ -260,9 +281,10 @@ fn stored_images_are_not_downloaded_again_while_the_snapshot_follows_the_issue()
     tracker.serve_image(B, Ok(DOT.to_vec()));
     daemon.tick().unwrap();
     let first = read_snapshot(&env);
+    let [a, b] = referenced(&env).try_into().unwrap();
     let files_intact = || {
-        assert_eq!(std::fs::read(stored(&env, A)).unwrap(), KIWI);
-        assert_eq!(std::fs::read(stored(&env, B)).unwrap(), DOT);
+        assert_eq!(std::fs::read(&a).unwrap(), KIWI);
+        assert_eq!(std::fs::read(&b).unwrap(), DOT);
         assert_eq!(stored_names(&env).len(), 2);
     };
     files_intact();
@@ -284,7 +306,7 @@ fn stored_images_are_not_downloaded_again_while_the_snapshot_follows_the_issue()
 
     assert_eq!(
         read_snapshot(&env),
-        expected_with_images(&env, &edited, "- Labels: bug\n")
+        expected_with_images(&edited, "- Labels: bug\n", &a, &b)
     );
     files_intact();
     assert_eq!(tracker.image_requests(), Vec::<String>::new());
@@ -294,13 +316,16 @@ fn stored_images_are_not_downloaded_again_while_the_snapshot_follows_the_issue()
 fn failed_downloads_are_logged_without_their_links_and_asked_for_again_until_they_succeed() {
     let env = Env::new();
     let body = format!("![c]({C}) ![d]({D}) ![e]({E})");
-    let (mut daemon, tracker) = connected(&env, issue(&body, &[]));
+    // The comment shows the failing `C` again: it is asked for and logged once per pass.
+    let comment = format!("Still here ![c]({C})");
+    let (mut daemon, tracker) = connected(&env, issue(&body, &[&comment]));
     tracker.serve_image(C, Err(404));
     tracker.serve_image(D, Ok(b"<html>Sign in</html>".to_vec()));
     tracker.serve_image(E, Ok(KIWI.to_vec()));
 
     daemon.tick().unwrap();
 
+    assert_eq!(tracker.image_requests(), [C, D, E]);
     assert_eq!(
         image_errors(&env),
         [
@@ -313,12 +338,14 @@ fn failed_downloads_are_logged_without_their_links_and_asked_for_again_until_the
         assert!(!events.contains(leak), "{leak} logged: {events}");
     }
     let head = "# GH-7: Checkout crashes\n\n- URL: https://github.com/acme/storefront/issues/7\n- State: open\n\n## Description\n\n";
+    let comments = format!("## Comments\n\n### dana\n\n{comment}\n");
+    let [e] = referenced(&env).try_into().unwrap();
     assert_eq!(
         read_snapshot(&env),
-        format!("{head}{body}\n\n![image]({})\n", stored(&env, E).display())
+        format!("{head}{body}\n\n{}\n\n{comments}", reference(&e))
     );
     assert_eq!(stored_names(&env).len(), 1);
-    assert_eq!(std::fs::read(stored(&env, E)).unwrap(), KIWI);
+    assert_eq!(std::fs::read(&e).unwrap(), KIWI);
 
     tracker.serve_image(C, Ok(DOT.to_vec()));
     tracker.serve_image(D, Ok(DOT.to_vec()));
@@ -326,18 +353,22 @@ fn failed_downloads_are_logged_without_their_links_and_asked_for_again_until_the
     daemon.tick().unwrap();
 
     assert_eq!(tracker.image_requests(), [C, D]);
+    let [c, d, e_again, c_again] = referenced(&env).try_into().unwrap();
+    assert_eq!((&e_again, &c_again), (&e, &c));
     assert_eq!(
         read_snapshot(&env),
         format!(
-            "{head}{body}\n\n![image]({})\n![image]({})\n![image]({})\n",
-            stored(&env, C).display(),
-            stored(&env, D).display(),
-            stored(&env, E).display()
+            "{head}{body}\n\n{}\n{}\n{}\n\n## Comments\n\n### dana\n\n{comment}\n\n{}\n",
+            reference(&c),
+            reference(&d),
+            reference(&e),
+            reference(&c)
         )
     );
-    assert_eq!(std::fs::read(stored(&env, C)).unwrap(), DOT);
-    assert_eq!(std::fs::read(stored(&env, D)).unwrap(), DOT);
-    assert_eq!(std::fs::read(stored(&env, E)).unwrap(), KIWI);
+    assert_eq!(std::fs::read(&c).unwrap(), DOT);
+    assert_eq!(std::fs::read(&d).unwrap(), DOT);
+    assert_eq!(std::fs::read(&e).unwrap(), KIWI);
+    assert_eq!(stored_names(&env).len(), 3);
 }
 
 #[test]
@@ -354,9 +385,9 @@ fn a_dropped_issues_images_go_with_its_snapshot() {
     support::run_until(
         &mut daemon,
         |_| {},
-        |_| snapshot(&env).exists() && stored(&env, A).exists(),
+        |_| snapshot(&env).exists() && images_dir(&env).exists(),
     );
-    assert!(read_snapshot(&env).contains(&format!("![image]({})", stored(&env, A).display())));
+    assert_eq!(referenced(&env).len(), 1);
 
     *tracker.issues.lock().unwrap() = vec![issue(&format!("out of scope ![a]({A})"), &[])];
     support::run_until(
@@ -380,11 +411,27 @@ fn a_closed_issues_images_go_with_its_snapshot() {
     let (mut daemon, tracker) = connected(&env, issue(&format!("![a]({A})"), &[]));
     tracker.serve_image(A, Ok(KIWI.to_vec()));
     daemon.tick().unwrap();
-    assert!(stored(&env, A).exists());
+    assert_eq!(referenced(&env).len(), 1);
 
     tracker.issues.lock().unwrap().clear();
     daemon.tick().unwrap();
 
     assert!(!snapshot(&env).exists());
+    assert!(!images_dir(&env).exists());
+}
+
+#[test]
+fn a_closed_issues_images_left_without_its_snapshot_go_on_a_later_pass() {
+    let env = Env::new();
+    let (mut daemon, tracker) = connected(&env, issue(&format!("![a]({A})"), &[]));
+    tracker.serve_image(A, Ok(KIWI.to_vec()));
+    daemon.tick().unwrap();
+    assert_eq!(stored_names(&env).len(), 1);
+    // As a removal that failed after the snapshot went, or a write stopped before it, leaves them.
+    std::fs::remove_file(snapshot(&env)).unwrap();
+
+    tracker.issues.lock().unwrap().clear();
+    daemon.tick().unwrap();
+
     assert!(!images_dir(&env).exists());
 }
