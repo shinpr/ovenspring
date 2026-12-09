@@ -410,11 +410,12 @@ fn a_token_github_refuses_stops_the_issue_instead_of_retrying_as_unreachable() {
             required_checks: ["test".to_owned()].into(),
         },
     ));
+    let channel = Arc::new(RecordingChannel::default());
     let mut d = daemon(
         &env,
         services(
             gh.clone(),
-            Arc::new(RecordingChannel::default()),
+            channel.clone(),
             Arc::new(RecordingTracker::default()),
         ),
     );
@@ -451,20 +452,19 @@ fn a_token_github_refuses_stops_the_issue_instead_of_retrying_as_unreachable() {
     assert!(filed_steps(&env, "ACME-123").contains(&"exception".to_owned()));
     assert!(no_github_unreachable_start(&env), "{:?}", env.events());
 
-    // The lead's launch that explains the stop starts although the account cannot be looked up.
-    run_until(
-        &mut d,
-        |_| {},
-        |_| {
-            env.records().iter().any(|r| {
-                r["prompt"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains("-exception-ACME-123")
-            })
-        },
+    // The lead cannot start without the account either, so the stop goes to the owner.
+    run_until(&mut d, |_| {}, |_| !stop_decisions(&channel).is_empty());
+    let sent = stop_decisions(&channel);
+    assert!(
+        sent[0].text.contains(LAUNCHING_THE_LEAD) && sent[0].text.contains("401"),
+        "{}",
+        sent[0].text
     );
+    assert!(!launched(&env, "-exception-ACME-123"), "the lead started");
 }
+
+/// The operation a lead's launch is settled under.
+const LAUNCHING_THE_LEAD: &str = "launching the lead";
 
 // ---------------------------------------------------------------------------------------------
 // The agent's own Git configuration names another person, as the owner's would on their machine.
@@ -576,4 +576,121 @@ fn agents_head(env: &Env, item: &str) -> String {
         .next()
         .unwrap()
         .to_owned()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The CI fix cannot start without the account, which stops the issue. A person's push then leaves
+// the branch ahead of the worktree, so the lead's launch must first merge it in as the account,
+// and cannot start either: it fails before its command is built.
+#[test]
+fn a_lead_that_cannot_start_on_a_pull_request_the_refused_account_stopped_sends_the_stop_to_the_owner()
+ {
+    use ovenspring_integrations::channel::{Button, ChannelEvent};
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&Value::Object(straight("ACME-123")));
+    let (gh, fail) = check_pending_until_failed(&env);
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon(
+        &env,
+        services(
+            gh.clone(),
+            channel.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    run_until(
+        &mut d,
+        |_| {},
+        |d| d.issue("ACME-123").unwrap().unwrap().flow.pr.is_some(),
+    );
+    gh.refuse_viewer.store(true, Ordering::SeqCst);
+    fail.store(true, Ordering::SeqCst);
+    run_until(&mut d, |_| {}, |d| stopped(d, "ACME-123").is_some());
+    assert!(matches!(stage(&d, "ACME-123"), Stage::Exception { .. }));
+    assert_eq!(stopped(&d, "ACME-123").unwrap().0, "launching its step");
+    support::push_as_person(&env, "ovenspring/ACME-123", "docs/NOTE.md", "note\n");
+
+    run_until(&mut d, |_| {}, |_| !stop_decisions(&channel).is_empty());
+    for _ in 0..3 {
+        d.tick().unwrap();
+    }
+
+    let sent = stop_decisions(&channel);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].issue.as_deref(), Some("ACME-123"));
+    assert!(
+        sent[0].text.contains(LAUNCHING_THE_LEAD) && sent[0].text.contains("401"),
+        "{}",
+        sent[0].text
+    );
+    assert!(filed_steps(&env, "ACME-123").contains(&"exception".to_owned()));
+    assert!(!launched(&env, "-exception-ACME-123"), "the lead started");
+    assert!(matches!(stage(&d, "ACME-123"), Stage::Stopped { .. }));
+    assert_eq!(stopped(&d, "ACME-123").unwrap().0, LAUNCHING_THE_LEAD);
+
+    // Resolved runs the stopped launch again.
+    gh.refuse_viewer.store(false, Ordering::SeqCst);
+    channel.push_event(ChannelEvent::Action {
+        decision: sent[0].id.clone(),
+        button: Button::Resolved,
+        user: "U0123456789".into(),
+    });
+    run_until(&mut d, |_| {}, |_| launched(&env, "-fix-ci-ACME-123"));
+}
+
+/// A GitHub whose required check `test` stays pending until the returned flag is set, and fails
+/// from then on.
+fn check_pending_until_failed(
+    env: &Env,
+) -> (
+    Arc<support::fake_github::FakeGitHub>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    use ovenspring_integrations::github::CheckState;
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failing = fail.clone();
+    let gh = support::fake_github::FakeGitHub::new(
+        env.origin.clone(),
+        BranchRules {
+            required_checks: ["test".to_owned()].into(),
+        },
+        Box::new(move |_| {
+            let state = if failing.load(Ordering::SeqCst) {
+                CheckState::Failure
+            } else {
+                CheckState::Pending
+            };
+            vec![("test".to_owned(), state)]
+        }),
+    );
+    (Arc::new(gh), fail)
+}
+
+/// The Stopped decisions posted to the owner, in order.
+fn stop_decisions(
+    channel: &RecordingChannel,
+) -> Vec<ovenspring_integrations::channel::DecisionRequest> {
+    channel
+        .sent()
+        .into_iter()
+        .filter_map(|sent| {
+            if let support::recording::Sent::Decision(d) = sent
+                && d.kind == ovenspring_integrations::channel::DecisionKind::Stopped
+            {
+                return Some(d);
+            }
+            None
+        })
+        .collect()
+}
+
+/// Whether an agent launched for an item whose name ends in `item`.
+fn launched(env: &Env, item: &str) -> bool {
+    env.records()
+        .iter()
+        .any(|r| r["prompt"].as_str().unwrap_or_default().contains(item))
 }

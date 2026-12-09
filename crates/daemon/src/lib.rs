@@ -750,11 +750,19 @@ impl Daemon {
             let item = self.store.read_item(&path)?;
             if item.front.status == Status::Open {
                 let launched = self.launch(&path, &item);
+                // The lead's launch is its own operation: when it fails on what stopped the step's
+                // launch, the stop goes on to the owner instead of waiting on a lead that cannot
+                // start.
+                let operation = if item.front.step == Step::Exception {
+                    "launching the lead"
+                } else {
+                    "launching its step"
+                };
                 match (item.front.issue.clone(), item.front.sprint.is_some()) {
                     (Some(key), _) if self.issue(&key)?.is_some() => {
-                        self.settle(&key, "launching its step", launched)?;
+                        self.settle(&key, operation, launched)?;
                     }
-                    (None, true) => self.settle_sprint("launching its step", launched)?,
+                    (None, true) => self.settle_sprint(operation, launched)?,
                     _ => launched?,
                 }
             }
@@ -986,7 +994,7 @@ impl Daemon {
             Some(_) => self.continuation_for(path, item, &launch.launch_dir)?,
             None => self.prompt_for(path, item, &launch)?,
         };
-        let spec = self.command_for(&launch, item.front.step)?;
+        let spec = self.command_for(&launch)?;
         spec.write_files()?;
 
         // A launch that does not start read nothing: the review's place stays as it was.
@@ -1044,24 +1052,16 @@ impl Daemon {
     /// the base, a revert) is the factory's, so it carries the connected account as the daemon's
     /// own commits do. Without a GitHub connection no commit reaches GitHub, and there is no
     /// account to carry. A failed account lookup holds the launch, so no step commits as the
-    /// owner's local identity, except the lead's exception launch: it is how a refused token is
-    /// explained, and it starts without the account.
-    fn command_for(
-        &self,
-        launch: &Launch,
-        step: Step,
-    ) -> Result<backend::CommandSpec, DaemonError> {
+    /// owner's local identity.
+    fn command_for(&self, launch: &Launch) -> Result<backend::CommandSpec, DaemonError> {
         let mut spec = backend::command(launch, &self.codex_user);
         let Some(github) = &self.services.github else {
             return Ok(spec);
         };
-        match github.viewer() {
-            Ok(account) => spec.env.extend(
-                worktree::identity_env(&account).map(|(name, value)| (name.to_string(), value)),
-            ),
-            Err(_) if step == Step::Exception => {}
-            Err(e) => return Err(e.into()),
-        }
+        let account = github.viewer()?;
+        spec.env.extend(
+            worktree::identity_env(&account).map(|(name, value)| (name.to_string(), value)),
+        );
         Ok(spec)
     }
 
