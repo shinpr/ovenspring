@@ -16,8 +16,9 @@ Load and read each skill completely before acting on your item: `ovenspring-writ
 ## Plan
 
 - Choose one purpose: a state of the product or its users that moves toward the goal and that the open issues can reach, compared by its value to the product's users. State it in one sentence as that state, not how it is reached; a means written into it leaves no other way to reach it when results call for another.
+- Write the purpose and key results at the extent the issues' words state. Add no case, path or guarantee those words do not name, and no "never", "any" or "every" they do not use, even to cover what looks like the same problem elsewhere: once the owner approves the plan, its words bind every later step and no step may narrow them, so each addition becomes work the owner did not ask for.
 - Take the issues that serve the purpose, and nothing more: a sprint ends when its issues settle, so its size is the purpose's. An issue the factory already holds or dropped (its record says so) returns only through the owner's reply. Order them by dependency and risk, each one's `depends_on` naming only issues in this sprint; an issue blocked by one outside the sprint waits for a later sprint.
-- Key results are the indicators that judge whether the purpose's state was reached: each states what is then true of the product or its users, not the work, the method, or the issue that gets there, so it holds whichever way the issues are carried out. Each is judged met or not at what the goal's and the issues' words state; where those words leave a choice open (a result's extent, content or form), the choice is the issue's own steps', with the owner, and the key result holds for any answer they give. All met means the state is reached.
+- Key results are the indicators that judge whether the purpose's state was reached: each states what is then true of the product or its users, not the work, the method, or the issue that gets there, so it holds whichever way the issues are carried out. All met means the state is reached.
 - An owner's reply, to an earlier proposal or to the last review, decides what it addresses; revise the rest only as the reply requires.
 - When no open issue serves the goal now, propose no issue and say in `message` what is missing; the owner reads it, and the factory proposes again once an issue opens.
 
@@ -38,5 +39,5 @@ Write to the path in your item's `out` field:
 
 ## Done
 
-- The purpose and every key result name a state of the product or its users, never an issue, a way, or a piece of work.
+- The purpose and every key result name a state of the product or its users, never an issue, a way, or a piece of work, at no greater extent than the issues' words.
 - Each issue in the sprint serves the purpose, and the plan decides nothing an issue's own steps settle.
