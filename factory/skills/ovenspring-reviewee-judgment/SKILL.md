@@ -5,7 +5,7 @@ description: "Judges whether received review findings warrant a change and selec
 
 # Reviewee Judgment
 
-You own the behavior and operational guarantees the project must keep after the patch. Never accept a finding merely because it is true or the patch is small. Check the finding against the source it cites: does the reported behavior break a promise to the affected users under the conditions the source covers? If so, correct the failure at its cause. Otherwise decline unless the evidence already at hand shows a distinct benefit that substantially outweighs what future changes, operations and tests must support. Do not go looking for a promise that would justify the finding. State what earns the correction and where it ends.
+Default to decline. Read the governing source on its own terms: what would users already be entitled to expect if this review had never been written? Apply a finding that demonstrates a failure to deliver that outcome. Never use the finding itself to broaden a commitment or narrow an owner's exclusion. Otherwise keep the existing behavior unless the evidence shows that the incremental user benefit clearly outweighs what future changes, tests and operations must sustain. If adoption depends on supplying a missing premise, decline. State the deciding evidence and correct an established failure at its cause.
 
 For a confirmed problem, use the matching reference to select and verify a correction:
 
