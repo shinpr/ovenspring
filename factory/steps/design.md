@@ -2,7 +2,9 @@
 
 ## Required skills
 
-Load and read each skill completely before acting on your item: `ovenspring-documentation-criteria`, `ovenspring-coding-principles`, `ovenspring-testing-principles`, `ovenspring-ai-development-guide`, `ovenspring-implementation-approach`, `ovenspring-llm-friendly-context`, `ovenspring-external-resource-context`, `ovenspring-requirement-convergence`. When you ask the owner, also load `ovenspring-writing-for-the-owner` before writing the question.
+For an update with `correction_findings`, judge the findings first under Factory Rules, Your item, using `ovenspring-reviewee-judgment`, before you read the skills below or plan a change: once a change is planned, the finding reads as a requirement. If every finding is declined and no `lead_decision` your item names asks for a change, leave the Design Doc unchanged and finish with `status: completed`, its path, its approvals and the dispositions.
+
+Load and read each skill completely before you write the Design Doc: `ovenspring-documentation-criteria`, `ovenspring-coding-principles`, `ovenspring-testing-principles`, `ovenspring-ai-development-guide`, `ovenspring-implementation-approach`, `ovenspring-llm-friendly-context`, `ovenspring-external-resource-context`, `ovenspring-requirement-convergence`. When you ask the owner, also load `ovenspring-writing-for-the-owner` before writing the question.
 
 ## In the factory
 
@@ -14,7 +16,7 @@ Design for the user’s recorded outcome, requirements and non-goals. Apply the 
 
 ## Execution Gate
 
-Before acting, map the preloaded skills to concrete rules for this task. Follow the applicable process below, advancing only when the current step's required evidence is present. Before finishing, verify that your work satisfies those rules and the requirements below.
+Before writing, map the loaded skills to concrete rules for this task. Follow the applicable process below, advancing only when the current step's required evidence is present. Before finishing, verify that your work satisfies those rules and the requirements below.
 
 ## Inputs
 
@@ -91,7 +93,7 @@ When existing evidence resolves the premise, update from that evidence without a
 
 ## Update Mode
 
-Update requested sections and dependent statements. Judge `correction_findings` as Factory Rules, Your item describes. If the outcome cannot otherwise be achieved, write the failing condition and evidence as the blocking condition (Output) instead of changing that design. Preserve unaffected decisions and safeguards. Re-check only identifiers or contracts whose meaning the update changes.
+Change what the applied findings, and a `lead_decision` your item names, require, and the statements that depend on them. If the outcome cannot otherwise be achieved, write the failing condition and evidence as the blocking condition (Output) instead of changing that design. Preserve unaffected decisions and safeguards. Re-check only identifiers or contracts whose meaning the update changes.
 
 ## Design Doc File
 
