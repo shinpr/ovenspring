@@ -76,8 +76,8 @@ First choose where in Slack the factory talks with you:
 
 Each place has its own app manifest, and the setup page's **copy the manifest** copies the one for the place you chose. The app asks Slack only for what that place needs:
 
-- **A channel's manifest** asks for reading and posting in channels: `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `files:write`, `reactions:write` and `users:read`, with the `app_mention`, `message.channels` and `message.groups` events.
-- **A direct message's manifest** asks for no channel permission: `chat:write` (posting), `files:write` (attaching documents), `im:history` (reading the direct message), `im:write` (opening it), `reactions:write` (the ✅ on a cleared error) and `users:read` (your name and the app's), with the `message.im` event and the app's Messages tab writable.
+- **A channel's manifest** asks for reading and posting in channels: `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `files:read`, `files:write`, `reactions:write` and `users:read`, with the `app_mention`, `message.channels` and `message.groups` events.
+- **A direct message's manifest** asks for no channel permission: `chat:write` (posting), `files:read` (reading images you attach), `files:write` (attaching documents), `im:history` (reading the direct message), `im:write` (opening it), `reactions:write` (the ✅ on a cleared error) and `users:read` (your name and the app's), with the `message.im` event and the app's Messages tab writable.
 
 To create the app:
 

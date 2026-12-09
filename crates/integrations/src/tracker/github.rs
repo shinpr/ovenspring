@@ -3,11 +3,27 @@
 
 use serde::Deserialize;
 
-use super::{Tracker, TrackerComment, TrackerImage, TrackerIssue, TrackerState, link_at};
+use super::{Tracker, TrackerComment, TrackerIssue, TrackerState};
 use crate::github::GitHubApi;
-use crate::http::{HttpError, Method, Response, Transport};
+use crate::http::{HttpError, Method, Transport};
+use crate::image::Image;
 
 const PREFIX: &str = "GH-";
+
+/// Where GitHub's editor uploads an image put in an issue or comment.
+const UPLOAD: &str = "https://github.com/user-attachments/assets/";
+
+/// Where the Markdown API's signed image links point.
+const SIGNED: &str = "https://private-user-images.githubusercontent.com/";
+
+/// The first signed image source in rendered HTML, with `&amp;` read as `&`.
+fn signed_src(html: &str) -> Option<String> {
+    html.split("src=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('"').map(|(src, _)| src))
+        .find(|src| src.starts_with(SIGNED))
+        .map(|src| src.replace("&amp;", "&"))
+}
 
 fn number(key: &str) -> Result<u64, HttpError> {
     key.strip_prefix(PREFIX)
@@ -57,9 +73,6 @@ struct RawIssue {
     user: Option<RawLogin>,
     #[serde(default)]
     body: Option<String>,
-    /// `body` as GitHub rendered it, where its images carry signed links.
-    #[serde(default)]
-    body_html: Option<String>,
     html_url: String,
     state: String,
     #[serde(default)]
@@ -97,8 +110,6 @@ struct RawIssueComment {
     user: Option<RawLogin>,
     #[serde(default)]
     body: String,
-    #[serde(default)]
-    body_html: String,
 }
 
 #[derive(Deserialize)]
@@ -108,8 +119,16 @@ struct RawBlocker {
 }
 
 impl<T: Transport> GitHubApi<T> {
-    fn issue_comments(&self, n: u64) -> Result<Vec<RawIssueComment>, HttpError> {
-        self.get_all_full(&self.repo_url(&format!("/issues/{n}/comments")))
+    fn issue_comments(&self, n: u64) -> Result<Vec<TrackerComment>, HttpError> {
+        let raw: Vec<RawIssueComment> =
+            self.get_all(&self.repo_url(&format!("/issues/{n}/comments")))?;
+        Ok(raw
+            .into_iter()
+            .map(|c| TrackerComment {
+                author: c.user.map(|u| u.login).unwrap_or_default(),
+                body: c.body,
+            })
+            .collect())
     }
 
     fn blockers(&self, n: u64) -> Result<Vec<String>, HttpError> {
@@ -125,7 +144,7 @@ impl<T: Transport> GitHubApi<T> {
 
 impl<T: Transport> Tracker for GitHubApi<T> {
     fn open_issues(&self) -> Result<Vec<TrackerIssue>, HttpError> {
-        let raw: Vec<RawIssue> = self.get_all_full(&self.repo_url("/issues?state=open"))?;
+        let raw: Vec<RawIssue> = self.get_all(&self.repo_url("/issues?state=open"))?;
         // The token's account is asked for only when some issue has an assignee.
         let mut me = None;
         let mut out = Vec::new();
@@ -139,44 +158,23 @@ impl<T: Transport> Tracker for GitHubApi<T> {
                 };
                 i.assignees.iter().any(|a| a.id != me)
             };
-            let raw_comments = if i.comments > 0 {
+            let comments = if i.comments > 0 {
                 self.issue_comments(i.number)?
             } else {
                 Vec::new()
             };
-            let parent = i.parent();
-            let has_sub_issues = i.sub_issues_summary.as_ref().is_some_and(|s| s.total > 0);
-            let body = i.body.unwrap_or_default();
-            let mut images = Vec::new();
-            for found in hosted_images(&body, i.body_html.as_deref().unwrap_or_default()).chain(
-                raw_comments
-                    .iter()
-                    .flat_map(|c| hosted_images(&c.body, &c.body_html)),
-            ) {
-                if !images
-                    .iter()
-                    .any(|known: &TrackerImage| known.link == found.link)
-                {
-                    images.push(found);
-                }
-            }
-            let comments = raw_comments
-                .into_iter()
-                .map(|c| TrackerComment {
-                    author: c.user.map(|u| u.login).unwrap_or_default(),
-                    body: c.body,
-                })
-                .collect();
             // Without the summary (older servers), ask; with it, ask only when something blocks.
             let depends_on = match &i.issue_dependencies_summary {
                 Some(s) if s.blocked_by == 0 => Vec::new(),
                 _ => self.blockers(i.number)?,
             };
+            let parent = i.parent();
+            let has_sub_issues = i.sub_issues_summary.as_ref().is_some_and(|s| s.total > 0);
             out.push(TrackerIssue {
                 key: format!("{PREFIX}{}", i.number),
                 title: i.title,
                 author: i.user.map(|u| u.login).unwrap_or_default(),
-                body,
+                body: i.body.unwrap_or_default(),
                 url: i.html_url,
                 state: i.state,
                 held,
@@ -185,7 +183,6 @@ impl<T: Transport> Tracker for GitHubApi<T> {
                 depends_on,
                 parent,
                 has_sub_issues,
-                images,
             });
         }
         Ok(out)
@@ -222,106 +219,17 @@ impl<T: Transport> Tracker for GitHubApi<T> {
         .map(drop)
     }
 
-    fn image(&self, image: &TrackerImage) -> Result<Response, HttpError> {
-        if let Some(signed) = &image.signed {
-            if !signed.starts_with(SIGNED_PREFIX) {
-                return Err(HttpError::Decode(format!(
-                    "the signed link for {} is not on GitHub's image storage",
-                    image.link
-                )));
-            }
-            return self.fetch_without_credential(signed);
+    /// An upload link is never fetched itself: a fine-grained token cannot download one from a
+    /// private repository. GitHub's Markdown API, given the link, answers with a short-lived signed
+    /// link that needs no credential, whatever kind of token asked.
+    fn image(&self, url: &str) -> Option<Result<Image, HttpError>> {
+        if !url.starts_with(UPLOAD) {
+            return None;
         }
-        if !TrackerImage::hosted(&image.link) {
-            return Err(not_hosted(image));
-        }
-        if image.link.starts_with(LEGACY_PREFIX) {
-            return self.fetch_without_credential(&image.link);
-        }
-        if image.link.starts_with(ATTACHMENT_PREFIX) {
-            // Rendering the stored link signs it afresh, whether or not the issue still shows it.
-            let html = self.render_markdown(&format!("![]({})", image.link))?;
-            let signed = img_sources(&html)
-                .find(|src| src.starts_with(SIGNED_PREFIX))
-                .ok_or_else(|| {
-                    HttpError::Decode(format!("GitHub rendered no signed link for {}", image.link))
-                })?;
-            return self.fetch_without_credential(&signed);
-        }
-        Err(not_hosted(image))
+        Some(self.markdown(&format!("![]({url})")).and_then(|html| {
+            let signed = signed_src(&html)
+                .ok_or_else(|| HttpError::Decode("no signed image link".into()))?;
+            self.signed_image(signed)
+        }))
     }
-}
-
-/// Where GitHub serves an uploaded image to anyone holding a signed link.
-const SIGNED_PREFIX: &str = "https://private-user-images.githubusercontent.com/";
-/// Where images uploaded before GitHub's signed links are served, without a credential.
-const LEGACY_PREFIX: &str = "https://user-images.githubusercontent.com/";
-/// How an issue's raw text links an uploaded image.
-const ATTACHMENT_PREFIX: &str = "https://github.com/user-attachments/assets/";
-
-fn not_hosted(image: &TrackerImage) -> HttpError {
-    HttpError::Decode(format!("{} is not an image GitHub hosts", image.link))
-}
-
-/// The images GitHub hosts in one text, from the raw text and the HTML GitHub rendered from it.
-/// GitHub's renderer decides what is an image; the raw text gives each its stable link. A signed
-/// image is paired with the upload link in the raw text that holds the same uuid.
-fn hosted_images<'a>(raw: &'a str, html: &'a str) -> impl Iterator<Item = TrackerImage> + 'a {
-    img_sources(html).filter_map(move |src| {
-        if src.starts_with(SIGNED_PREFIX) {
-            let path = src.split('?').next().unwrap_or_default();
-            let uuid = uuid_in(path)?;
-            let link = urls(raw).find(|url| {
-                (url.starts_with(ATTACHMENT_PREFIX) || url.starts_with(LEGACY_PREFIX))
-                    && TrackerImage::hosted(url)
-                    && url.contains(uuid)
-            })?;
-            Some(TrackerImage {
-                link: link.to_owned(),
-                signed: Some(src),
-            })
-        } else if src.starts_with(LEGACY_PREFIX) && urls(raw).any(|url| url == src) {
-            TrackerImage::hosted(&src).then_some(TrackerImage {
-                link: src,
-                signed: None,
-            })
-        } else {
-            None
-        }
-    })
-}
-
-/// The `src` of each `<img>` in GitHub's rendered HTML, `&amp;` unescaped.
-fn img_sources(html: &str) -> impl Iterator<Item = String> + '_ {
-    html.match_indices("<img").filter_map(move |(at, _)| {
-        let (tag, _) = html.get(at..)?.split_once('>')?;
-        // ` src=` and not `data-canonical-src=`.
-        let (_, value) = tag.split_once(" src=\"")?;
-        let (value, _) = value.split_once('"')?;
-        Some(value.replace("&amp;", "&"))
-    })
-}
-
-/// Each `https://` URL in `text`, in order, ending before whitespace or any of `<>()"'`.
-fn urls(text: &str) -> impl Iterator<Item = &str> {
-    text.match_indices("https://")
-        .filter_map(move |(at, _)| text.get(at..).map(link_at))
-}
-
-/// The first uuid (8-4-4-4-12 hex digits) in `path`.
-fn uuid_in(path: &str) -> Option<&str> {
-    const UUID_LEN: usize = 36;
-    (0..path.len()).find_map(|at| {
-        let candidate = path.get(at..at + UUID_LEN)?;
-        candidate
-            .char_indices()
-            .all(|(i, c)| {
-                if matches!(i, 8 | 13 | 18 | 23) {
-                    c == '-'
-                } else {
-                    c.is_ascii_hexdigit()
-                }
-            })
-            .then_some(candidate)
-    })
 }

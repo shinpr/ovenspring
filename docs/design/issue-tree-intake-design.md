@@ -89,8 +89,8 @@ A team that splits an issue into sub-issues on GitHub Issues or Linear sees the 
 - [ ] **If** an issue's only sub-issues are closed (GitHub) or archived (Linear), **then** intake shall treat it as having sub-issues.
 - [ ] **If** a read issue is held by a person, **then** it shall still count as a read parent for depth and exclusion, and shall itself not be a candidate.
 - [ ] **When** the tree rule excludes an issue, intake shall not run the filter command on it, not publish it, not count it as open, and remove its snapshot once no proposal is being written, unless the factory works on it or it is proposed and unbegun (as for a held issue today).
-- [ ] (ubiquitous) The tracker adapters shall add no tracker write and no per-issue request for intake; Linear's issue list shall be read 25 issues per page.
-- [ ] **If** every read issue has no parent and no sub-issues, **then** intake shall produce the same candidates, snapshots and filter inputs as today, where a snapshot follows the shared snapshot contract (`docs/design/tracker-issue-images-design.md` § Data Contracts, Snapshot and index).
+- [ ] (ubiquitous) The tree rule shall add no tracker write and no per-issue request to read the tree; Linear's issue list shall be read 25 issues per page.
+- [ ] **If** every read issue has no parent and no sub-issues, **then** intake shall produce the same candidates and filter inputs as today, and snapshots in today's format (with an issue's tracker images as `tracker-issue-images-design.md` specifies).
 
 ### Depth setting (AC-089)
 
@@ -131,7 +131,7 @@ A team that splits an issue into sub-issues on GitHub Issues or Linear sees the 
 | `crates/daemon/src/intake.rs:Daemon::poll_tracker` | Integration point; held exclusion precedent |
 | `crates/daemon/src/intake.rs:Daemon::intake_pass`, `forget_closed_sources`, `selected` | Existing exclusion consequences reused unchanged |
 | `crates/daemon/src/intake.rs:FilterInput`, `encoded_input` | Filter input and verdict hash; unchanged |
-| `crates/integrations/src/tracker/mod.rs:TrackerIssue::render` | Snapshot text; unchanged |
+| `crates/integrations/src/tracker/mod.rs:TrackerIssue::render` | Snapshot text; unchanged by the tree rule; its tracker image references are `tracker-issue-images-design.md`'s |
 | `crates/integrations/src/tracker/github.rs:GitHubApi::open_issues` | `issue_dependencies_summary` handling is the pattern for reading a summary from the list item |
 | `crates/integrations/src/tracker/linear.rs:OPEN_ISSUES` | Nested relation selection precedent (`inverseRelations`) |
 | `crates/core/src/config.rs:Limits::issues_at_once`, `check_shape` | Defaulted whole-number setting and validation key pattern |
@@ -147,7 +147,7 @@ A team that splits an issue into sub-issues on GitHub Issues or Linear sees the 
 | crates/daemon/src/intake.rs:Daemon::poll_tracker | Order of the held filter and the tree rule | transform | The tree rule runs on the full read list before `retain(!held)`, so a held issue stays a read parent and counts for depth; held then removes held issues from what the tree rule took in | crates/daemon/src/intake.rs:285 |
 | crates/daemon/src/intake.rs:Daemon::intake_pass | Sprint proposal isolation and selected issues | preserve | Tree-excluded issues leave `tracker_issues` at the same point as held ones, so the proposing freeze, `selected` (AC-074) and snapshot removal apply unchanged | crates/daemon/src/intake.rs:343-347, 351-352, 569-600 |
 | crates/daemon/src/intake.rs:FilterInput | Filter command input and verdict hash | preserve | `FilterInput` is not edited; the new `TrackerIssue` fields are not in it, so existing verdict hashes stay valid | crates/daemon/src/intake.rs:103-147 |
-| crates/integrations/src/tracker/mod.rs:TrackerIssue::render | Snapshot text agents read | preserve | `render` is not edited; snapshots do not change | crates/integrations/src/tracker/mod.rs:38-65 |
+| crates/integrations/src/tracker/mod.rs:TrackerIssue::render | Snapshot text agents read | preserve | `render` is not edited; snapshots do not change by the tree rule; its tracker image references are `tracker-issue-images-design.md`'s | crates/integrations/src/tracker/mod.rs:38-65 |
 | crates/core/src/config.rs:TrackerConfig / Limits | Existing configuration files and the default depth | transform | `TrackerConfig` gains `depth: u32` with `#[serde(default = "default_depth")]` returning 1; `check_shape` refuses 0 with key `tracker.depth`; `Limits` is unchanged | crates/core/src/config.rs:284-293, 362-392 |
 | docs/GUIDE.md:58, 269 | Guide statements AC-089 replaces | transform | The intake bullet and the "Tracker issue filter" sentence state the tree rule and depth; the UI spec Connections row and TrackerRow summary drop "Every open issue reaches the agents" | docs/GUIDE.md:58, docs/GUIDE.md:269 |
 | docs/prd/issue-intake-filter-prd.md:AC-089 | Default behavior change for every existing setup | transform | On upgrade, depth 1 applies: only each tree's top issue is taken in; sub-issues and issues under an unread parent leave intake through the existing path. The guide states it | docs/prd/issue-intake-filter-prd.md AC-089; crates/daemon/src/intake.rs:285 |

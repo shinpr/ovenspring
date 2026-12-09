@@ -18,6 +18,8 @@ An owner working in their coding agent session cannot tell there when an error i
 
 An owner who wants to talk with the factory in a direct message with its Slack app, instead of in a Slack channel, the same way they do in the channel, cannot (source: GH-146).
 
+When the owner attaches an image to their reply in Slack, the factory receives only the text, and the image is lost without the owner being told. When the owner replies in Slack with only an image, what they were asked is taken as answered with an empty reply (source: GH-163).
+
 ## User Stories
 
 ### User Stories
@@ -73,6 +75,7 @@ All requirements below are `desired-future`.
   - AC-031: A merge request in Slack lets the owner start the issue's preview and receive its local address in the thread, and approve or hold. A prototype approval links to the prototype in the dashboard and says how far the implementation will follow it.
   - AC-032: An approval counts only when given in Slack by an owner (AC-012) while Slack is chosen, or, while the coding agent session is chosen (AC-092), in an MCP elicitation form (AC-097). The factory records who approved what and when: for an approval in Slack, the Slack user and a link to the message; for one through MCP, that it was given through MCP (source for MCP: the owner's answer on GH-108).
   - AC-033: When the owner chose Slack, they can talk with the lead in a Slack thread about any subject. The lead is the only agent that speaks to the owner. Starting a conversation with the lead stays in Slack (see Future / Out of Scope).
+  - AC-110: An image attached to the owner's reply in Slack reaches the agents that read that reply, and a reply with only an image is not taken as an empty answer (source: GH-163 and the owner's answer on it).
   - AC-035: The Slack integration is one implementation of a channel interface, so another channel can replace it without changing the factory's rules, roles or steps.
 
 - [ ] **Talk with the factory in a direct message with its Slack app** (source: GH-146 and the owner's answer on it)
@@ -123,6 +126,7 @@ All requirements below are `desired-future`.
 7. An owner who chose only their coding agent session sets up and runs the factory without a Slack app, and every decision that is theirs reaches them in the session, where they answer or approve it (source: GH-140).
 8. An owner working in their coding agent session sees there without asking, while error notices are on, that an error is going on, and, whether notices are on or off, that the factory paused itself, why, and that they can resume it; they pause and resume the factory from the session without mentioning the bot in Slack (source: GH-142 and the owner's answer on it).
 9. An owner who chose a direct message with the factory's Slack app receives, answers and approves decisions, follows reminders in their threads, talks with the lead, and pauses and resumes the factory there, as an owner does in the channel, and the factory posts in no Slack channel (source: GH-146).
+10. An image attached to the owner's reply in Slack reaches the agents that read that reply, and a reply with only an image is not taken as an empty answer (source: GH-163).
 
 ## Appendix
 

@@ -9,7 +9,6 @@
     )
 )]
 
-use std::alloc::System;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -18,11 +17,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use ovenspring_agents::guard::GuardRules;
 use ovenspring_store::{SetRequest, Store, StoreError};
-
-/// Counts the requested size of each live Rust allocation of this process, so `convert-image` can
-/// limit that count on every platform; it sets no limit for any other command.
-#[global_allocator]
-static ALLOCATOR: cap::Cap<System> = cap::Cap::new(System, usize::MAX);
 
 mod app_cmd;
 mod daemon_cmd;
@@ -65,10 +59,6 @@ enum Command_ {
     /// One line for your CLI's status line: what Oven Spring waits on you for in the repository of
     /// the directory it runs in, or an empty line.
     StatusLine,
-    /// Draws the PNG copy of an SVG, BMP or TIFF image read from stdin to stdout (run by the
-    /// daemon, so a hostile image cannot exhaust the daemon itself).
-    #[command(hide = true, name = ovenspring_daemon::images::CONVERT_COMMAND)]
-    ConvertImage { extension: String },
     /// The PreToolUse hook of a factory launch (run by the agent CLI).
     Hook {
         /// The CLI whose hook protocol to speak; Claude Code's and Codex's when absent.
@@ -124,7 +114,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             action: ItemAction::Set { item, assignments },
         } => item_set(&item, &assignments),
         Command_::Hook { cli, rules } => Ok(hook(cli, &rules)),
-        Command_::ConvertImage { extension } => convert_image(&extension),
         Command_::App {
             action: AppAction::Run { command },
         } => app_cmd::run(&command),
@@ -143,21 +132,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
-}
-
-fn convert_image(extension: &str) -> Result<ExitCode> {
-    // An allocation that would take the count of live Rust allocation sizes past the budget fails
-    // and ends this process; the daemon counts that as a failed conversion.
-    ALLOCATOR
-        .set_limit(ovenspring_daemon::images::CONVERSION_MEMORY_MAX)
-        .map_err(|()| anyhow!("the converter already holds more than its memory budget"))?;
-    let drawn =
-        ovenspring_daemon::images::run_converter(extension, std::io::stdin(), std::io::stdout())?;
-    Ok(if drawn {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
 }
 
 fn item_set(item: &Path, assignments: &[String]) -> Result<ExitCode> {

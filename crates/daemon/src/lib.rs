@@ -20,7 +20,6 @@ pub mod errors;
 pub mod events;
 pub(crate) mod handoff;
 pub mod history;
-pub mod images;
 pub(crate) mod intake;
 pub mod issues;
 pub mod overview;
@@ -153,8 +152,7 @@ const LAUNCH_KNOWLEDGE: &str = "knowledge";
 #[derive(Clone)]
 pub struct Paths {
     pub repo: PathBuf,
-    /// The `ovenspring` executable agents and hooks call, and the daemon draws images' PNG copies
-    /// with.
+    /// The `ovenspring` executable agents and hooks call.
     pub ovenspring: PathBuf,
     /// Directories put first on launches' `PATH`, after the executable's own.
     pub agent_path: Vec<PathBuf>,
@@ -239,10 +237,6 @@ pub struct Daemon {
     pub(crate) provisional: HashSet<String>,
     /// The one filter command currently running, if any.
     pub(crate) filter_run: Option<intake::FilterRun>,
-    /// The image worker currently running, if any: one at a time, off the loop.
-    pub(crate) image_run: Option<std::thread::JoinHandle<images::Fetched>>,
-    /// When each image link not downloaded was last requested.
-    pub(crate) image_requests: intake::ImageRequests,
     /// The issue whose fresh judgment showed the filter works, until the filter's error is
     /// recorded cleared by it.
     pub(crate) filter_worked: Option<String>,
@@ -353,8 +347,6 @@ impl Daemon {
             provisional: HashSet::new(),
             filter_worked: None,
             filter_run: None,
-            image_run: None,
-            image_requests: intake::ImageRequests::default(),
             pause_announced,
             agreements_waiting: None,
             tracker_error: None,
@@ -699,8 +691,6 @@ impl Daemon {
         }
         let r = self.take_filter_run();
         self.settle_part("taking in a finished tracker filter", r)?;
-        let r = self.take_image_run();
-        self.settle_part("taking in downloaded issue images", r)?;
         let r = self.consume_finished();
         self.settle_part("taking in finished steps", r)?;
         let r = self.schedule();

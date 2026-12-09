@@ -85,6 +85,7 @@ Today the issue snapshot agents read (`sources/issues/<key>.md`) copies the desc
 | Existing | `crates/daemon/src/intake.rs` (`intake_pass`, `forget_closed_sources`), `issues.rs` (`remove_run_snapshot`, `write_source`) | snapshot writes and removals |
 | New | `crates/integrations/src/image.rs` | `Image`, `image_type` and `MAX_BYTES` (was `IMAGE_MAX_BYTES`) moved here from the channel |
 | Existing | `docs/design/issue-filter-design.md` | Publication pass and Output Comparison name the unchanged `render()`; amended (Amended Merged Documents) |
+| Existing | `docs/design/issue-tree-intake-design.md` | Tree rule (AC-088) criteria require today's snapshots and no per-issue request for intake; Fact Disposition keeps `render` unedited; amended (Amended Merged Documents) |
 
 ### Code Inspection Evidence
 
@@ -115,6 +116,7 @@ Direct Impact:
   - crates/integrations/src/image.rs (new): Image, image_type, MAX_BYTES, Image::extension
   - crates/integrations/src/channel/{mod.rs,slack.rs}: use crate::image (Slack's image GET keeps its 20 MiB limit through image::MAX_BYTES)
   - docs/design/issue-filter-design.md: Publication pass and Output Comparison amended
+  - docs/design/issue-tree-intake-design.md: Tree rule (AC-088) criteria and the `render` rows amended
   - crates/integrations/src/tracker/mod.rs: image_links(text), Tracker::image, render(&stored)
   - crates/integrations/src/tracker/{github.rs,linear.rs}: Tracker::image (GitHub through POST /markdown, then the signed GET)
   - crates/daemon/src/intake.rs: publish_snapshot (fetch + write), removals through remove_snapshot
@@ -216,6 +218,13 @@ Invariants:
 
 Its filter rules, verdicts and publication moments are unchanged.
 
+`docs/design/issue-tree-intake-design.md` (main) states, for the same flat issue list, today's snapshots, no per-issue request for intake, and an unedited `render`. Step 3 amends its text on main:
+
+- Acceptance Criteria, Tree rule (AC-088): "The tracker adapters shall add no tracker write and no per-issue request for intake" becomes "The tree rule shall add no tracker write and no per-issue request to read the tree"; "the same candidates, snapshots and filter inputs as today" becomes "the same candidates and filter inputs as today, and snapshots in today's format (with an issue's tracker images as `tracker-issue-images-design.md` specifies)".
+- Code Inspection Evidence (`TrackerIssue::render` "Snapshot text; unchanged") and Fact Disposition Table (`render` "is not edited; snapshots do not change"): add "by the tree rule; its tracker image references are `tracker-issue-images-design.md`'s".
+
+Its tree rule, depth setting and tracker list requests are unchanged.
+
 ### Error Handling
 
 | Error Category | Example | Detection | Recovery Strategy | User Impact |
@@ -233,12 +242,12 @@ Its filter rules, verdicts and publication moments are unchanged.
 
 1. **Reset the branch to main** — remove the previous GH-162 implementation (Migration Strategy). Prerequisite for everything else.
 2. **`image.rs` move + `Image::extension`, `stored_image` uses it** — shared rule both trackers need.
-3. **`image_links`, `render(&stored)`, GitHub `Tracker::image` (Markdown render + signed GET), `publish_snapshot`, `remove_snapshot`, `RecordingTracker` images, and the `issue-filter-design.md` amendment (Amended Merged Documents)** — first vertical slice (AC1, AC1a, AC3–AC7, the run-ending removal proof).
+3. **`image_links`, `render(&stored)`, GitHub `Tracker::image` (Markdown render + signed GET), `publish_snapshot`, `remove_snapshot`, `RecordingTracker` images, and the `issue-filter-design.md` and `issue-tree-intake-design.md` amendments (Amended Merged Documents)** — first vertical slice (AC1, AC1a, AC3–AC7, the run-ending removal proof).
 4. **Linear `Tracker::image`** and its daemon test over the real adapter (AC2).
 
 ### Migration Strategy
 
-The baseline is `origin/main`, which already holds GH-163's byte bodies, read limits and redirect handling. The branch `ovenspring/GH-162` carries an earlier implementation (SVG/BMP/TIFF conversion, snapshot index, worker thread, Markdown-API re-signing, staged-write failure handling) that this design does not keep. The first task merges `origin/main`, restores main's version of every path in `git diff --name-only origin/main...HEAD` other than this document (`docs/design/issue-filter-design.md` included, so step 3 amends main's text), deletes files that exist only on the branch (`crates/daemon/src/images.rs` among them), and commits, citing the owner's PR #170 review `review-6250708990`. No state migration: existing snapshots are rewritten on the next pass.
+The baseline is `origin/main`, which already holds GH-163's byte bodies, read limits and redirect handling. The branch `ovenspring/GH-162` carries an earlier implementation (SVG/BMP/TIFF conversion, snapshot index, worker thread, Markdown-API re-signing, staged-write failure handling) that this design does not keep. The first task merges `origin/main`, restores main's version of every path in `git diff --name-only origin/main...HEAD` other than this document (`docs/design/issue-filter-design.md` and `docs/design/issue-tree-intake-design.md` included, so step 3 amends main's text), deletes files that exist only on the branch (`crates/daemon/src/images.rs` among them), and commits, citing the owner's PR #170 review `review-6250708990`. No state migration: existing snapshots are rewritten on the next pass.
 
 ## Security Considerations
 

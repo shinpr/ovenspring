@@ -6,13 +6,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{Tracker, TrackerComment, TrackerImage, TrackerIssue, TrackerState, link_at};
-use crate::http::{HttpError, Method, Request, Response, Transport, check};
+use super::{Tracker, TrackerComment, TrackerIssue, TrackerState};
+use crate::http::{HttpError, Method, Request, Transport, check};
+use crate::image::{self, Image};
 
 pub const API: &str = "https://api.linear.app/graphql";
 
-/// Where Linear stores uploaded files, served to the GraphQL API's own authorization.
-const UPLOADS: &str = "https://uploads.linear.app/";
+/// Where Linear stores the files put in an issue or comment; they are read with the key.
+const UPLOAD: &str = "https://uploads.linear.app/";
 
 // 25 issues per page keeps the whole query, nested connections at Linear's default 50, under
 // Linear's published single-query complexity limit of 10,000 points.
@@ -180,9 +181,9 @@ impl<T: Transport> Linear<T> {
         }
     }
 
-    /// The header that authorizes a request to the GraphQL API and to Linear's file storage.
+    /// The `authorization` header the key goes in: personal API keys as they are, OAuth tokens as
+    /// bearer tokens.
     fn authorization(&self) -> (String, String) {
-        // Personal API keys go as they are; OAuth tokens as bearer tokens.
         let value = if self.token.starts_with("lin_api_") {
             self.token.clone()
         } else {
@@ -204,6 +205,7 @@ impl<T: Transport> Linear<T> {
             headers: vec![self.authorization()],
             body: Some(json!({"query": query, "variables": variables})),
             raw: None,
+            limit: None,
         };
         let response = check(&request, self.transport.send(&request)?)?;
         let value: Value = serde_json::from_slice(&response.body)
@@ -311,18 +313,6 @@ impl<T: Transport> Tracker for Linear<T> {
             for i in page.nodes {
                 let parent = i.parent();
                 let has_sub_issues = !i.children.nodes.is_empty();
-                let description = i.description.unwrap_or_default();
-                let mut images: Vec<TrackerImage> = Vec::new();
-                for link in uploads(&description)
-                    .chain(i.comments.nodes.iter().flat_map(|c| uploads(&c.body)))
-                {
-                    if !images.iter().any(|known| known.link == link) {
-                        images.push(TrackerImage {
-                            link: link.to_owned(),
-                            signed: None,
-                        });
-                    }
-                }
                 let held = match i.assignee {
                     None => false,
                     Some(assignee) => {
@@ -337,7 +327,7 @@ impl<T: Transport> Tracker for Linear<T> {
                     key: i.identifier,
                     title: i.title,
                     author: i.creator.map(|u| u.name).unwrap_or_default(),
-                    body: description,
+                    body: i.description.unwrap_or_default(),
                     url: i.url,
                     held,
                     state: i.state.name,
@@ -365,7 +355,6 @@ impl<T: Transport> Tracker for Linear<T> {
                         .collect(),
                     parent,
                     has_sub_issues,
-                    images,
                 });
             }
             match page.page_info {
@@ -397,38 +386,15 @@ impl<T: Transport> Tracker for Linear<T> {
         self.move_to_first(key, kind)
     }
 
-    fn image(&self, image: &TrackerImage) -> Result<Response, HttpError> {
-        if !image.link.starts_with(UPLOADS) || !TrackerImage::hosted(&image.link) {
-            return Err(HttpError::Decode(format!(
-                "{} is not an image Linear hosts",
-                image.link
-            )));
+    /// The key goes only to Linear's upload host: a link anywhere else is not downloaded.
+    fn image(&self, url: &str) -> Option<Result<Image, HttpError>> {
+        if !url.starts_with(UPLOAD) {
+            return None;
         }
-        let request = Request {
-            method: Method::Get,
-            url: image.link.clone(),
-            headers: vec![self.authorization()],
-            body: None,
-            raw: None,
-        };
-        check(&request, self.transport.send(&request)?)
+        Some(image::download(
+            &self.transport,
+            url.to_owned(),
+            vec![self.authorization()],
+        ))
     }
-}
-
-/// The links to Linear's file storage in complete markdown image syntax, `![alt](url)` or
-/// `![alt](<url>)`, in order; an unclosed form displays no image, so it lists none. One inside a
-/// code span is listed too: it is still the issue's own upload, and listing it changes no text.
-fn uploads(text: &str) -> impl Iterator<Item = &str> {
-    text.match_indices("![").filter_map(move |(at, _)| {
-        let rest = text.get(at + 2..)?;
-        let (_alt, target) = rest.split_once(']')?;
-        let target = target.strip_prefix('(')?;
-        let (target, close) = match target.strip_prefix('<') {
-            Some(target) => (target, ">)"),
-            None => (target, ")"),
-        };
-        let link = link_at(target);
-        let closed = target.get(link.len()..)?.starts_with(close);
-        (closed && link.starts_with(UPLOADS) && TrackerImage::hosted(link)).then_some(link)
-    })
 }

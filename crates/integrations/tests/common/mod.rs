@@ -99,6 +99,12 @@ impl Recorded {
         self
     }
 
+    /// The route added last answers with `status` instead.
+    pub fn status(mut self, status: u16) -> Recorded {
+        self.routes.last_mut().expect("a route to answer").status = status;
+        self
+    }
+
     pub fn sent(&self) -> Vec<Request> {
         self.sent.lock().unwrap().clone()
     }

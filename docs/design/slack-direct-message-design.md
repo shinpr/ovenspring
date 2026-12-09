@@ -2,7 +2,7 @@
 
 ## Overview
 
-While Slack is chosen, the owner chooses where in Slack the factory talks with them: in one channel, as today, or in a direct message between them and the factory's Slack app (GH-146). One new key, `[slack] place`, records the choice. The Slack adapter stays the only code that talks with Slack. It is built for one place: the configured channel, or the direct message it opens with the one Slack owner. Every message reference it returns records the place it is in, so the daemon and the dashboard tell a former place's message from the current one by comparing that record with the saved place, without asking Slack. Each place has its own app manifest. The channel's manifest stays exactly as in 0.7.2. The direct message's manifest asks only for what a direct message needs. When the place or the direct message's member changes, the daemon posts each waiting message again in the new place, retrying on each pass, paused or not, until Slack takes it. From then on nothing more is posted in the former place, and the dashboard offers no former message as where to answer.
+While Slack is chosen, the owner chooses where in Slack the factory talks with them: in one channel, as today, or in a direct message between them and the factory's Slack app (GH-146). One new key, `[slack] place`, records the choice. The Slack adapter stays the only code that talks with Slack. It is built for one place: the configured channel, or the direct message it opens with the one Slack owner. Every message reference it returns records the place it is in, so the daemon and the dashboard tell a former place's message from the current one by comparing that record with the saved place, without asking Slack. Each place has its own app manifest. The channel's manifest asks for exactly the scopes FR-3 lists. The direct message's manifest asks only for what a direct message needs. When the place or the direct message's member changes, the daemon posts each waiting message again in the new place, retrying on each pass, paused or not, until Slack takes it. From then on nothing more is posted in the former place, and the dashboard offers no former message as where to answer.
 
 ### Referenced UI Spec
 
@@ -13,7 +13,7 @@ While Slack is chosen, the owner chooses where in Slack the factory talks with t
 
 ### Prerequisite Documents
 
-- `docs/prd/install-and-set-up-prd.md`: AC-105 (a channel or a direct message, chosen at setup and in Settings, with no channel asked for a direct message), AC-106 (exactly one Slack owner while a direct message is chosen), AC-107 (0.7.2's permissions for a channel; for a direct message, every permission it needs and only those), AC-098, AC-100, AC-012, AC-060, AC-013 (credentials stay out of the repository).
+- `docs/prd/install-and-set-up-prd.md`: AC-105 (a channel or a direct message, chosen at setup and in Settings, with no channel asked for a direct message), AC-106 (exactly one Slack owner while a direct message is chosen), AC-107 (the listed permissions for a channel; for a direct message, every permission it needs and only those), AC-098, AC-100, AC-012, AC-060, AC-013 (credentials stay out of the repository).
 - `docs/prd/owner-decisions-in-slack-prd.md`: AC-108 (everything done in the channel works the same in the direct message, and nothing is posted in any channel), AC-109 (what waits moves to the new place; nothing more in the former place), AC-029, AC-031, AC-032, AC-033, AC-068, AC-096.
 - `docs/prd/oven-spring-product-wide-prd.md`: Slack in a channel or a direct message; the permissions are those AC-107 states.
 - `docs/prd/factory-recovery-prd.md`: AC-034 (`!pause [reason]`, `!resume`, and M-08 when the factory pauses itself), AC-037.
@@ -92,7 +92,7 @@ An owner who wants to talk with the factory in Slack without a channel others sh
 
 - FR-1 (AC-105): `[slack] place` records a channel or a direct message. Setup and Settings set it. With a direct message, no channel is asked for or required.
 - FR-2 (AC-106): with a direct message, the configuration is accepted only with exactly one owner. The factory talks with that member.
-- FR-3 (AC-107): the manifest Setup and Settings copy depends on the place. The channel's is 0.7.2's exactly. The direct message's asks for its scopes and events only, with no channel scope.
+- FR-3 (AC-107): the manifest Setup and Settings copy depends on the place. The channel's asks for exactly these scopes: `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `files:write`, `users:read`, `reactions:write`, `files:read`. The direct message's asks for its scopes and events only, with no channel scope.
 - FR-4 (AC-060, AC-107): the check before setup and each Slack save checks the chosen place. With a direct message it checks the bot token, that the token holds every scope of the direct message's manifest and no channel scope beyond it, the member, that the app can open the direct message with them, and the app-level token. Each refusal shows where the UI Spec puts it (Server setup and Settings, Refusal keys).
 - FR-5 (AC-108): with a direct message, every decision, notice, reply, reminder, attachment, button and command works there as in the channel. Nothing is posted in any channel. A command needs no mention there. Any other top-level message reaches the lead.
 - FR-6 (AC-109): when the place the factory talks in changes, each wait whose message is in another place is posted again in the current one and reminded there, retried on every pass until Slack takes it, paused or not. Nothing more is written to a former place, including while a settings save is unfinished. While Slack is chosen, the dashboard counts a wait whose message is in another place as not delivered and does not link it.
@@ -113,8 +113,8 @@ An owner who wants to talk with the factory in Slack without a channel others sh
 
 ### Manifests and check
 
-- [ ] The channel's manifest shall equal the 0.7.2 manifest value exactly. (AC-107)
-- [ ] The direct message's manifest shall ask exactly for the bot scopes `chat:write`, `files:write`, `im:history`, `im:write`, `reactions:write`, `users:read` and the bot event `message.im`, with interactivity and Socket Mode on and the Messages tab writable. It shall ask for no `channels:*`, `groups:*` or `app_mentions:read`. (AC-107)
+- [ ] The channel's manifest shall ask for exactly the bot scopes FR-3 lists, with 0.7.2's events, interactivity and Socket Mode settings. (AC-107)
+- [ ] The direct message's manifest shall ask exactly for the bot scopes `chat:write`, `files:read`, `files:write`, `im:history`, `im:write`, `reactions:write`, `users:read` and the bot event `message.im`, with interactivity and Socket Mode on and the Messages tab writable. It shall ask for no `channels:*`, `groups:*` or `app_mentions:read`. (AC-107)
 - [ ] **When** the direct message's check runs with a bot token whose `x-oauth-scopes` holds a scope of the channel's manifest that the direct message's does not ask for, the system shall refuse it under the bot token with the UI Spec's "This token still has the app's channel permissions. …". (AC-107)
 - [ ] **When** the direct message's check runs with a bot token whose `x-oauth-scopes` lacks a scope the direct message's manifest asks for (for example a token that can open and read the direct message but has no `chat:write`), or when it cannot open the direct message with the member, the system shall refuse before saving with "The app cannot message you directly. Paste the manifest for a direct message into the app and reinstall it.". **When** every step passes, it shall answer "Connected as <bot name>. It talks with <member name> in a direct message.". (AC-060, AC-107)
 - [ ] **If** the direct message's check refuses the member or the direct message, **then** Setup shall show it on the check's result line, and SlackRow's DmPerson, WaysRow's DmPerson and OwnersRow's one-member field shall show it under that field. **If** it refuses the token's channel scopes, **then** Setup's Slack part, WaysRow's Slack part (a new connection's check, or a save) and SlackRow shall show it under the bot token, and OwnersRow, which has no token field, on its status line with the member draft kept. **If** SlackRow's save refuses the app-level token, with either place, a switch from a direct message to a channel included, **then** it shall show under the app-level token field. With a channel, every other refusal shall show where it does today. (AC-060, AC-106, AC-107)
@@ -196,7 +196,7 @@ An owner who wants to talk with the factory in Slack without a channel others sh
 
 | Fact ID | Focus Area | Disposition | Rationale | Evidence |
 |---------|------------|-------------|-----------|----------|
-| crates/integrations/src/channel/slack.rs:app_manifest | The Slack app manifest (AC-107) | transform | Becomes `channel_manifest()`, value unchanged and tested equal to 0.7.2's, plus `direct_message_manifest()`. `SetupState.slack_manifest` becomes `slack_manifests` with both | crates/integrations/src/channel/slack.rs:350-366; `git show v0.7.2:crates/integrations/src/channel/slack.rs` lines 350-364 are identical; crates/integrations/tests/slack_contract.rs:1182 the_app_manifest_asks_for_socket_mode_buttons_and_the_scopes_the_channel_uses |
+| crates/integrations/src/channel/slack.rs:app_manifest | The Slack app manifest (AC-107) | transform | Becomes `channel_manifest()`, its scopes tested equal to FR-3's list (GH-163 adds `files:read` to 0.7.2's), plus `direct_message_manifest()`. `SetupState.slack_manifest` becomes `slack_manifests` with both | crates/integrations/src/channel/slack.rs:350-366; `git show v0.7.2:crates/integrations/src/channel/slack.rs` lines 350-364 are identical; crates/integrations/tests/slack_contract.rs:1182 the_app_manifest_asks_for_socket_mode_buttons_and_the_scopes_the_channel_uses |
 | crates/integrations/src/channel/slack.rs:message_event | Commands and mentions are recognised only from `app_mention` events | transform | In a channel, unchanged. In a direct message, a `message` that mentions the bot is read as `app_mention` is today, `!name` without the mention is a command, a top-level non-command is `Raw::Mention`, and a thread reply without the mention is `Raw::Message`, routed by its root as in a channel (Slack adapter, Parsing) | crates/integrations/src/channel/slack.rs:118-160 (a `message` that mentions the bot is dropped at line 129); catch_up rewrites mentioning messages to `app_mention` at 1236 |
 | crates/integrations/src/channel/slack.rs:parse_envelope | Channel filter on every received event | preserve | The filter stays on one conversation ID. For a direct message that is the `D…` ID the adapter opened, so the former place's events are dropped, as AC-109 wants | crates/integrations/src/channel/slack.rs:122 (`str_at(e, "channel")? != channel`), 191 (block_actions `/channel/id`), run_socket 1416 |
 | crates/core/src/config.rs:check_slack | Config validation of the channel and owners (AC-105, AC-106) | transform | `place` added with default `channel`, and `channel` made optional. With a channel: C/G channel required, as today. With a direct message: exactly one owner, channel not read | crates/core/src/config.rs:637-645, 740-766; tests a_slack_user_id_in_the_channel_field_is_rejected (906), slack_chosen_without_its_details_is_refused_and_with_them_is_checked (1177) |
@@ -324,7 +324,7 @@ server: overview / issue detail → waits(…, saved = slack_place(config)) → 
     - otherwise (a reply in a thread without the mention) it is `Raw::Message`, as a channel's thread reply is today, so the thread routing of `docs/design/owner-replies-design.md`, Receiving a reply, holds unchanged: a reply in an open decision's thread answers it, one under a settled decision, a merge request, a Ready notice, a Preparation message, a no-issues proposal or an established conversation reaches the lead, and a plain reply under an error or pause notice has no work effect.
 
     The channel's rule that reads mentions only from `app_mention` (`docs/design/owner-interface-design.md`, Receiving) holds with `direct = false`; with `direct = true` the mention is read from `message`. `block_actions` (Approve, Hold, Preview) are filtered on the same ID and read as today. `catch_up` takes the same `direct` flag and applies the same rule, since it calls `message_event`. In direct mode, `message_event` reads a history message it rewrote to `app_mention` exactly as a `message`.
-  - Manifests: `channel_manifest()` is today's `app_manifest()` value unchanged. `direct_message_manifest()` has the same `display_information`, `bot_user`, interactivity, Socket Mode and org/rotation settings. It adds `features.app_home { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false }`, bot scopes `["chat:write", "files:write", "im:history", "im:write", "reactions:write", "users:read"]`, and bot events `["message.im"]`.
+  - Manifests: `channel_manifest()` is today's `app_manifest()` value, with the bot scopes FR-3 lists. `direct_message_manifest()` has the same `display_information`, `bot_user`, interactivity, Socket Mode and org/rotation settings. It adds `features.app_home { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false }`, bot scopes `["chat:write", "files:read", "files:write", "im:history", "im:write", "reactions:write", "users:read"]`, and bot events `["message.im"]`.
   - Check by place. `Channel(id)`: today's steps and texts. `DirectMessage(member)`:
     1. `auth.test`: refused → `BotToken` "Slack refused the bot token (…)". Then, from that answer's `x-oauth-scopes` (comma-separated, trimmed), both computed from the two manifests and not listed again:
        - a scope of `direct_message_manifest()` the token lacks → `DirectMessage` "The app cannot message you directly. Paste the manifest for a direct message into the app and reinstall it.";
@@ -442,7 +442,7 @@ Added design surface:
   - **Subtraction result**: the dashboard would send the owner to a thread that no longer takes their answer.
 - **Addition**: `direct_message_manifest()`, and `SetupState.slack_manifests` with two values.
   - **Current evidence**: AC-107.
-  - **Lower-surface insufficiency**: one manifest cannot be both 0.7.2's exactly and free of channel scopes.
+  - **Lower-surface insufficiency**: one manifest cannot both hold the channel's scopes and be free of them.
   - **Subtraction result**: AC-107 is unmet.
 - **Addition**: the direct message's check steps, with the scope comparison and `SlackPart::DirectMessage`/`ChannelScopes`, and the Refusal keys.
   - **Current evidence**: AC-060 (the check), AC-107, and the UI Spec's ✓ and ✗ lines and where DmPerson, OwnersRow and Setup show a refusal.
@@ -554,14 +554,14 @@ Output:
 #### Manifests
 
 ```yaml
-channel_manifest(): exactly the 0.7.2 value (crates/integrations/src/channel/slack.rs app_manifest at v0.7.2)
+channel_manifest(): the 0.7.2 value (crates/integrations/src/channel/slack.rs app_manifest at v0.7.2) with oauth_config.scopes.bot exactly FR-3's list: [app_mentions:read, channels:history, groups:history, chat:write, files:write, users:read, reactions:write, files:read]
 direct_message_manifest():
   features: { bot_user: as channel, app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false } }
-  oauth_config.scopes.bot: [chat:write, files:write, im:history, im:write, reactions:write, users:read]
+  oauth_config.scopes.bot: [chat:write, files:read, files:write, im:history, im:write, reactions:write, users:read]
   settings: { event_subscriptions.bot_events: [message.im], interactivity on, socket_mode_enabled true, org_deploy_enabled false, token_rotation_enabled false }
 ```
 
-Why each scope is needed: `chat:write` posts. `files:write` attaches documents (M-03, M-11). `im:history` covers `message.im`, catch-up, root lookup, marked-notice search and `mark_resolved`'s read. `im:write` opens the direct message. `reactions:write` adds the ✅ (M-14). `users:read` reads the bot's and the member's names. The check compares the token's scopes with this list (Slack adapter, Check by place).
+Why each scope is needed: `chat:write` posts. `files:read` downloads an image the owner attaches to a reply (GH-163, `docs/design/slack-reply-images-design.md`). `files:write` attaches documents (M-03, M-11). `im:history` covers `message.im`, catch-up, root lookup, marked-notice search and `mark_resolved`'s read. `im:write` opens the direct message. `reactions:write` adds the ✅ (M-14). `users:read` reads the bot's and the member's names. The check compares the token's scopes with this list (Slack adapter, Check by place).
 
 ### Field Propagation Map
 
@@ -715,7 +715,7 @@ Each lists its file and what it observes. The existing channel tests stay unchan
 ### Correctness Proof Method
 
 - **Correctness definition**: with a channel, Slack calls, parse results, manifest, refusal keys and texts equal today's, except the app-level token's refusal in Settings `slack`, answered under `app_token` (Refusal keys). With a direct message, each AC-108 action (commands, talk, approval, Preview, attachments, reminders, error notices) yields the same `ChannelEvent` or post as its channel counterpart, in the direct message's conversation only. After a change of place, AC-109's postconditions hold for every wait the owner-wait projection holds, while paused and through a refused repost, and the dashboard reads a former place's message as not delivered from the save on.
-- **Verification method**: adapter contract tests (equality of the channel manifest with the 0.7.2 literal, the exact direct-message manifest, envelope → `Raw`, check steps by place). Daemon integration tests through `SlackStub` (Integration Verification Points). Config and server unit tests. Dashboard stories and e2e for the UI Spec's visual checks 24 to 28.
+- **Verification method**: adapter contract tests (the channel manifest's scopes equal to FR-3's list, the exact direct-message manifest, envelope → `Raw`, check steps by place). Daemon integration tests through `SlackStub` (Integration Verification Points). Config and server unit tests. Dashboard stories and e2e for the UI Spec's visual checks 24 to 28.
 - **Verification timing**: adapter tests with step 1. The end-to-end direct message and the unfinished save after step 3. Moving and the dashboard's waits after step 4. Refusal keys after step 5.
 
 ### Early Verification Point
@@ -728,7 +728,7 @@ Each lists its file and what it observes. The existing channel tests stay unchan
 
 - **Comparison input**: the existing channel envelopes and calls in `crates/integrations/tests/slack_contract.rs` and `crates/cli/tests/owner_channel_int.rs`, run with `Place::Channel(C…)`.
 - **Expected output fields**: `Raw` and `ChannelEvent` values, Web API methods and bodies, the manifest JSON, the check texts.
-- **Diff method**: the existing assertions pass unchanged. The channel manifest is compared field by field with the 0.7.2 literal.
+- **Diff method**: the existing assertions pass unchanged. The channel manifest is compared field by field with the 0.7.2 literal, except its bot scopes, which equal FR-3's list.
 - **Transformation pipeline coverage**: Socket Mode frame or history message → `message_event` (filters, mention, command) → `Raw` → `event_of` → `ChannelEvent`. The channel path is covered by the unchanged tests, and the direct path by the new envelope tests above.
 
 ## Design Boundaries

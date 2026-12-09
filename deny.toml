@@ -18,12 +18,6 @@ skip = [
   # ring (rustls's crypto provider for the HTTPS client) still depends on these older majors.
   { name = "getrandom", version = "=0.2.17" },
   { name = "windows-sys", version = "=0.52.0" },
-  # png 0.18.1 (the image crate's PNG encoder and resvg's tiny-skia) still depends on miniz_oxide
-  # 0.8 while flate2 (ureq) uses 0.9.
-  { name = "miniz_oxide", version = "=0.8.9" },
-  # fontconfig-parser 0.5.8 (resvg's system font loading on Linux) still parses with roxmltree 0.20
-  # while usvg uses 0.21.
-  { name = "roxmltree", version = "=0.20.0" },
 ]
 
 [licenses]
@@ -31,13 +25,11 @@ version = 2
 confidence-threshold = 0.8
 allow = [
   "Apache-2.0",
-  "BSD-2-Clause",
   "BSD-3-Clause",
   "CDLA-Permissive-2.0",
   "ISC",
   "MIT",
   "Unicode-3.0",
-  "Zlib",
 ]
 
 [sources]

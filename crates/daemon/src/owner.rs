@@ -9,11 +9,12 @@ use ovenspring_core::output::{Approval, SprintReviewOutput, StepOutput};
 use ovenspring_core::sprint::SprintFact;
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{
-    Button, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice, NoticeKind,
-    NoticeMarker, Origin, Place, Subject,
+    Button, ChannelError, ChannelEvent, ChannelFile, DecisionKind, DecisionRequest, MessageRef,
+    Notice, NoticeKind, NoticeMarker, Origin, Place, Subject,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use std::fs::File;
 use std::sync::{Arc, PoisonError};
 
@@ -953,6 +954,7 @@ impl Daemon {
                 user,
                 thread,
                 ts,
+                files,
             } => self.on_reply(
                 &decision,
                 &Said {
@@ -962,6 +964,7 @@ impl Daemon {
                     ts: &ts,
                     mentioned: false,
                     opening: None,
+                    files: &files,
                 },
             )?,
             ChannelEvent::Command {
@@ -985,6 +988,7 @@ impl Daemon {
                 ts,
                 mentioned,
                 root,
+                files,
             } => {
                 let opening = self.opening(root.as_ref());
                 self.on_said(&Said {
@@ -994,6 +998,7 @@ impl Daemon {
                     ts: &ts,
                     mentioned,
                     opening: opening.as_ref(),
+                    files: &files,
                 })?;
             }
         }
@@ -1400,11 +1405,14 @@ impl Daemon {
             return Ok(());
         };
         if let Some(to) = reply_reaches(&d) {
+            let Some(text) = self.owner_text(said)? else {
+                return Ok(());
+            };
             return self.answer_by_reply(
                 d,
                 to,
                 &TextAnswer {
-                    text: said.text,
+                    text: &text,
                     by: &By::Slack(said.user.to_owned()),
                     message: Some(said.ts),
                 },
@@ -1422,6 +1430,57 @@ impl Daemon {
             opening: Some(&opening),
             ..*said
         })
+    }
+
+    /// The owner's message as the agents read it, for a message the daemon takes in: its text,
+    /// then one markdown image reference per image the channel listed and the daemon stored, in
+    /// the channel's order. `None` when the message listed images, says nothing and kept none of
+    /// them: there is nothing to take in. A message with no images is its text as it came, blank
+    /// or not.
+    pub(crate) fn owner_text(&self, said: &Said<'_>) -> Result<Option<String>, DaemonError> {
+        if said.files.is_empty() {
+            return Ok(Some(said.text.to_owned()));
+        }
+        let mut references = Vec::new();
+        // Each image is written before the next is requested, so one body at a time is held.
+        for file in said.files {
+            if let Some(path) = self.stored_image(file)? {
+                references.push(format!("![image](<{path}>)"));
+            }
+        }
+        let parts: Vec<String> = (!said.text.trim().is_empty())
+            .then(|| said.text.to_owned())
+            .into_iter()
+            .chain((!references.is_empty()).then(|| references.join("\n")))
+            .collect();
+        Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
+    }
+
+    /// Downloads `file` through the channel and stores it under `sources/slack/`, named by its id,
+    /// so a message read again replaces the same file; its path. An image the channel cannot give
+    /// is an ordinary channel failure: logged, and `None`.
+    fn stored_image(&self, file: &ChannelFile) -> Result<Option<String>, DaemonError> {
+        let downloaded = match &self.services.channel {
+            Some(channel) => channel.image(file),
+            None => Err(ChannelError("no channel".into())),
+        };
+        let extension = downloaded.and_then(|image| match image.extension() {
+            Some(extension) => Ok((extension, image)),
+            None => Err(ChannelError(format!(
+                "not a viewable image type: {}",
+                image.content_type
+            ))),
+        });
+        let (extension, image) = match extension {
+            Ok(found) => found,
+            Err(e) => {
+                self.event(&json!({"event": "channel-error", "file": file.id, "error": e.0}))?;
+                return Ok(None);
+            }
+        };
+        let name = ovenspring_store::hex(Sha256::digest(file.id.as_bytes()).iter().take(8));
+        self.write_source(&format!("slack/{name}.{extension}"), &image.bytes)
+            .map(Some)
     }
 
     /// Answers the open decision with the owner's text, which reaches whoever waits on it. The

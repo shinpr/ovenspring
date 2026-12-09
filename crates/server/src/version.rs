@@ -175,6 +175,7 @@ fn latest_release(sources: &Sources) -> Result<Version, String> {
         headers: vec![("accept".into(), "application/vnd.github+json".into())],
         body: None,
         raw: None,
+        limit: None,
     };
     let response = sources
         .transport

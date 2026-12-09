@@ -19,10 +19,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    Button, Channel, ChannelError, ChannelEvent, DecisionKind, DecisionRequest, MessageRef, Notice,
-    NoticeKind, NoticeMarker, Origin, Place, Subject, ThreadRoot,
+    Button, Channel, ChannelError, ChannelEvent, ChannelFile, DecisionKind, DecisionRequest,
+    MessageRef, Notice, NoticeKind, NoticeMarker, Origin, Place, Subject, ThreadRoot,
 };
 use crate::http::{HttpError, Method, Request, Response, Transport, check};
+use crate::image::{self, Image};
 
 pub const API: &str = "https://slack.com/api";
 const METADATA_TYPE: &str = "ovenspring_decision";
@@ -34,6 +35,8 @@ const CLOCK_MARGIN_SECONDS: i64 = 3600;
 const HISTORY_PAGE_LIMIT: &str = "200";
 /// Slack's limit for the text of all `markdown` blocks in one message.
 const MARKDOWN_MAX: usize = 12_000;
+/// The only host the bot token is sent to for a file, as Slack advises.
+const FILE_HOST: &str = "files.slack.com";
 
 /// What Socket Mode delivered, before thread replies are matched to their decisions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +47,8 @@ pub enum Raw {
         text: String,
         ts: String,
         thread_ts: Option<String>,
+        /// Its images the agents can open, in Slack's order.
+        files: Vec<ChannelFile>,
     },
     /// The bot's mention followed by `!name`.
     Command {
@@ -59,6 +64,8 @@ pub enum Raw {
         text: String,
         ts: String,
         thread_ts: Option<String>,
+        /// Its images the agents can open, in Slack's order.
+        files: Vec<ChannelFile>,
     },
     Action {
         action: String,
@@ -123,11 +130,12 @@ fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
-/// Who sent a message, and where it is.
+/// Who sent a message, where it is, and the images it carries.
 struct Sent {
     user: String,
     ts: String,
     thread_ts: Option<String>,
+    files: Vec<ChannelFile>,
 }
 
 fn message_event(
@@ -152,6 +160,7 @@ fn message_event(
         user: str_at(e, "user")?.to_owned(),
         ts: str_at(e, "ts")?.to_owned(),
         thread_ts: str_at(e, "thread_ts").map(str::to_owned),
+        files: viewable_images(e),
     };
     let text = str_at(e, "text").unwrap_or_default();
     if conversation.direct {
@@ -163,9 +172,44 @@ fn message_event(
             text: text.to_owned(),
             ts: sent.ts,
             thread_ts: sent.thread_ts,
+            files: sent.files,
         });
     }
     Some(mention_event(sent, text, bot_user))
+}
+
+/// The files of a message the agents can open and the bot token may fetch: Slack-hosted PNG,
+/// JPEG, GIF or WebP images no larger than [`image::MAX_BYTES`], served from [`FILE_HOST`] over
+/// `https`, by their `url_private`.
+fn viewable_images(event: &Value) -> Vec<ChannelFile> {
+    event
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|f| {
+            str_at(f, "mode") != Some("external")
+                && str_at(f, "mimetype").is_some_and(image::viewable)
+                && f.get("size")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|size| size <= image::MAX_BYTES)
+        })
+        .filter_map(|f| {
+            let url = str_at(f, "url_private").filter(|url| on_file_host(url))?;
+            Some(ChannelFile {
+                id: str_at(f, "id")?.to_owned(),
+                url: url.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Whether `url` is `https` and its authority is exactly [`FILE_HOST`]: no other host, port or
+/// user part.
+fn on_file_host(url: &str) -> bool {
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        == Some(FILE_HOST)
 }
 
 /// A message in the direct message. One that starts with `!name` is a command, whatever it says
@@ -183,6 +227,7 @@ fn direct_message_event(sent: Sent, text: &str, bot_user: &str) -> Raw {
         user,
         ts,
         thread_ts,
+        files,
     } = sent;
     match thread_ts {
         None => Raw::Mention {
@@ -190,12 +235,14 @@ fn direct_message_event(sent: Sent, text: &str, bot_user: &str) -> Raw {
             text: text.to_owned(),
             ts,
             thread_ts: None,
+            files,
         },
         Some(_) => Raw::Message {
             user,
             text: text.to_owned(),
             ts,
             thread_ts,
+            files,
         },
     }
 }
@@ -215,6 +262,7 @@ fn mention_event(sent: Sent, text: &str, bot_user: &str) -> Raw {
         text: said.to_owned(),
         ts: sent.ts,
         thread_ts: sent.thread_ts,
+        files: sent.files,
     }
 }
 
@@ -423,7 +471,7 @@ pub fn channel_manifest() -> Value {
         "features": { "bot_user": { "display_name": APP_NAME, "always_online": true } },
         "oauth_config": { "scopes": { "bot": [
             "app_mentions:read", "channels:history", "groups:history",
-            "chat:write", "files:write", "users:read", "reactions:write"
+            "chat:write", "files:write", "users:read", "reactions:write", "files:read"
         ] } },
         "settings": {
             "event_subscriptions": { "bot_events": ["app_mention", "message.channels", "message.groups"] },
@@ -450,7 +498,8 @@ pub fn direct_message_manifest() -> Value {
             }
         },
         "oauth_config": { "scopes": { "bot": [
-            "chat:write", "files:write", "im:history", "im:write", "reactions:write", "users:read"
+            "chat:write", "files:read", "files:write", "im:history", "im:write", "reactions:write",
+            "users:read"
         ] } },
         "settings": {
             "event_subscriptions": { "bot_events": ["message.im"] },
@@ -683,6 +732,7 @@ impl<T: Transport> Slack<T> {
             headers: vec![("authorization".into(), format!("Bearer {app_token}"))],
             body: Some(json!({})),
             raw: None,
+            limit: None,
         };
         let app_token_refused = |why: String| SlackRefusal {
             part: SlackPart::AppToken,
@@ -828,6 +878,7 @@ impl<T: Transport> Slack<T> {
             headers: vec![("authorization".into(), format!("Bearer {}", self.bot_token))],
             body,
             raw: None,
+            limit: None,
         };
         self.transport
             .send(&request)
@@ -868,6 +919,7 @@ impl<T: Transport> Slack<T> {
             headers: Vec::new(),
             body: None,
             raw: Some(content.as_bytes().to_vec()),
+            limit: None,
         };
         self.transport
             .send(&request)
@@ -1090,6 +1142,7 @@ impl<T: Transport> Slack<T> {
                 text,
                 ts,
                 thread_ts: None,
+                files,
             } => Some(ChannelEvent::Said {
                 text,
                 user,
@@ -1097,6 +1150,7 @@ impl<T: Transport> Slack<T> {
                 ts,
                 mentioned: true,
                 root: None,
+                files,
             }),
             Raw::Message {
                 thread_ts: None, ..
@@ -1106,12 +1160,14 @@ impl<T: Transport> Slack<T> {
                 ref text,
                 ref ts,
                 thread_ts: Some(ref parent),
+                ref files,
             }
             | Raw::Mention {
                 ref user,
                 ref text,
                 ref ts,
                 thread_ts: Some(ref parent),
+                ref files,
             } => match self.root_of(parent) {
                 Ok(Root {
                     decision: Some(decision),
@@ -1122,6 +1178,7 @@ impl<T: Transport> Slack<T> {
                     user: user.clone(),
                     thread: at(parent.clone()),
                     ts: ts.clone(),
+                    files: files.clone(),
                 }),
                 Ok(Root {
                     decision: None,
@@ -1133,6 +1190,7 @@ impl<T: Transport> Slack<T> {
                     ts: ts.clone(),
                     mentioned: matches!(raw, Raw::Mention { .. }),
                     root: posted,
+                    files: files.clone(),
                 }),
                 Err(e) => {
                     eprintln!("ovenspring: {e}; the message is read again later");
@@ -1439,6 +1497,18 @@ impl<T: Transport> Channel for Slack<T> {
         }
         events
     }
+
+    /// Downloads the file's `url_private` with the bot token, as [`image::download`] accepts it:
+    /// Slack serves correct downloads as `application/force-download`, and a sign-in page as
+    /// `200 text/html`.
+    fn image(&self, file: &ChannelFile) -> Result<Image, ChannelError> {
+        image::download(
+            &self.transport,
+            file.url.clone(),
+            vec![("authorization".into(), format!("Bearer {}", self.bot_token))],
+        )
+        .map_err(|e| ChannelError(format!("Slack file download: {e}")))
+    }
 }
 
 /// The two tokens Socket Mode needs: the app-level token opens the connection, the bot token
@@ -1568,6 +1638,7 @@ fn get(api: &WebApi<'_>, method: &str, query: &[(&str, &str)]) -> Result<Value, 
         headers: vec![("authorization".into(), format!("Bearer {}", api.bot_token))],
         body: None,
         raw: None,
+        limit: None,
     };
     let response = api
         .transport
@@ -1596,6 +1667,7 @@ fn api_field(
         headers: vec![("authorization".into(), format!("Bearer {token}"))],
         body: Some(json!({})),
         raw: None,
+        limit: None,
     };
     let response = transport
         .send(&request)
@@ -1625,6 +1697,7 @@ fn open_direct_message(
         headers: vec![("authorization".into(), format!("Bearer {token}"))],
         body: Some(json!({"users": member})),
         raw: None,
+        limit: None,
     };
     let response = transport
         .send(&request)

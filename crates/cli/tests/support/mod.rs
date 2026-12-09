@@ -96,7 +96,6 @@ pub struct Env {
     pub home: PathBuf,
     pub fake_bin: PathBuf,
     pub records: PathBuf,
-    state_base: PathBuf,
 }
 
 impl Env {
@@ -151,7 +150,6 @@ impl Env {
             home: root.join("home"),
             fake_bin: root.join("fake-bin"),
             records: root.join("records"),
-            state_base: root.join("state"),
             dir,
         }
     }
@@ -226,15 +224,7 @@ impl Env {
     }
 
     pub fn state_base(&self) -> PathBuf {
-        self.state_base.clone()
-    }
-
-    /// This environment with its state under a directory whose name holds a space, as macOS's
-    /// `Application Support` does.
-    #[must_use]
-    pub fn with_spaced_state(mut self) -> Env {
-        self.state_base = self.state_base.with_file_name("state dir");
-        self
+        self.dir.path().canonicalize().unwrap().join("state")
     }
 
     pub fn state(&self) -> PathBuf {

@@ -585,7 +585,7 @@ impl Daemon {
                 // No record that says the run ended keeps the content the run selected, so no
                 // proposal written after this save reads it. Until it can go, nothing is saved,
                 // and the ending fact comes again.
-                self.remove_run_snapshot(key)?;
+                self.remove_snapshot(key)?;
                 record.release_due = true;
                 // The run's end is this ending's time, not the time it was held before it.
                 record.ended_at = None;
@@ -1831,15 +1831,9 @@ impl Daemon {
         if let Err(e) = self.stop_app(key) {
             self.cleanup_error(owner, &format!("stopping its app: {e}"))?;
         }
-        // The ending save removed the snapshot naming the images; a folder whose move fails is
-        // left outside `sources/issues/`, and no later snapshot binds its old index.
-        for folder in [
-            self.store.root().join("apps").join(key),
-            self.store.source(&crate::images::folder_rel(key)),
-        ] {
-            if let Err(e) = self.discard(owner, &folder) {
-                self.cleanup_error(owner, &format!("moving {} aside: {e}", folder.display()))?;
-            }
+        let apps = self.store.root().join("apps").join(key);
+        if let Err(e) = self.discard(owner, &apps) {
+            self.cleanup_error(owner, &format!("moving {} aside: {e}", apps.display()))?;
         }
         let committed = merge.as_ref().map(|m| m.commit.as_str()).or(tip.as_deref());
         if let Err(e) = self.keep_prototype(&record, committed) {
@@ -1880,16 +1874,23 @@ impl Daemon {
         Ok(())
     }
 
-    /// Removes `sources/issues/<key>.md`, the issue as its run selected it; one already gone
-    /// counts as removed.
-    fn remove_run_snapshot(&self, key: &str) -> Result<(), DaemonError> {
-        let path = self.store.source(&format!("issues/{key}.md"));
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(StoreError::io(&path)(e).into())
+    /// Removes the issue's snapshot, `sources/issues/<key>.md`, with the tracker images stored for
+    /// it in `sources/issues/<key>/`; what is already gone counts as removed.
+    pub(crate) fn remove_snapshot(&self, key: &str) -> Result<(), DaemonError> {
+        let snapshot = self.store.source(&format!("issues/{key}.md"));
+        let images = self.store.source(&format!("issues/{key}"));
+        for (path, removed) in [
+            (&snapshot, fs::remove_file(&snapshot)),
+            (&images, fs::remove_dir_all(&images)),
+        ] {
+            match removed {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(StoreError::io(path)(e).into());
+                }
+                _ => {}
             }
-            _ => Ok(()),
         }
+        Ok(())
     }
 
     /// Removes the files the factory kept to work on the issue, which a next run of its key would
