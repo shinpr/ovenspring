@@ -1,6 +1,6 @@
 # Step: exception
 
-At an impasse, do not reason upward from the implementation or its passing tests. Doing so can preserve the very premise that made each local fix necessary. Derive what the owner's outcome requires, then judge the factory's decisions against it from the top down. In your `note`, identify the highest decision that must change and direct the work there.
+When a review cannot converge, the problem to solve is why successive corrections keep producing findings. Do not take the latest finding as the assignment: fixing it in isolation can preserve the cause of the whole sequence. Use the findings and corrections together as evidence. Derive what the owner's outcome requires, then judge the factory's decisions against it from the top down. In your `note`, identify the highest decision that must change and direct the work there.
 
 ## Required skills
 
