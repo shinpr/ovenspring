@@ -115,11 +115,10 @@ Select the implementation approach that directly fits the verified dependency an
 ### Phase 7: Decision Rationale Documentation
 
 Record in the applicable implementation or design decision record:
-1. Selected strategy name and characteristics
-2. Current evidence and total-complexity basis for added design surface
-3. Controls for each material risk activated in Phase 4
-4. Compatibility with each decision-relevant constraint activated in Phase 5
-5. Verification level (L1/L2/L3) and integration point definition
+1. Current evidence and total-complexity basis for added design surface
+2. Controls for each material risk activated in Phase 4
+3. Compatibility with each decision-relevant constraint activated in Phase 5
+4. Verification level (L1/L2/L3) and integration point definition
 
 Alternatives remain active analysis unless an accepted ADR owns them as decision history.
 
@@ -147,7 +146,7 @@ Define integration points according to selected strategy:
 2. Confirm Phase 2 produces one complete Selected Design and every added design surface maps to current evidence, lower-surface insufficiency, and a failed condition under subtraction
 3. Confirm Phase 4 records concrete controls for every evidenced material risk; no entry is required for an inapplicable category
 4. Confirm Phase 5 checks every evidenced constraint that can change strategy selection or verification; no entry is required for an inapplicable category
-5. Confirm Phase 7 records the selected strategy, its total-complexity basis, and the early verification point; alternatives appear only in an accepted ADR
+5. Confirm the order of work follows the selected strategy, and Phase 7 records the total-complexity basis and the early verification point; alternatives appear only in an accepted ADR
 
 ## Guidelines for Meta-cognitive Execution
 
