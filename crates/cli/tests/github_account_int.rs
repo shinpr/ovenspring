@@ -642,6 +642,73 @@ fn a_lead_that_cannot_start_on_a_pull_request_the_refused_account_stopped_sends_
     run_until(&mut d, |_| {}, |_| launched(&env, "-fix-ci-ACME-123"));
 }
 
+// ---------------------------------------------------------------------------------------------
+// The sprint's proposal cannot start without the account, which stops the sprint, and the lead
+// cannot start on that stop either.
+#[test]
+fn a_lead_that_cannot_start_on_a_sprint_the_refused_account_stopped_sends_one_stop_and_waits_for_resolved()
+ {
+    use ovenspring_core::sprint::{Asked, SprintStage};
+    use ovenspring_integrations::channel::{Button, ChannelEvent};
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&json!({"sprint-plan": [{"output": {
+        "purpose": "p", "key_results": [], "issues": [], "message": "Nothing to plan"}}]}));
+    let gh = Arc::new(always_passing(
+        &env,
+        BranchRules {
+            required_checks: ["test".to_owned()].into(),
+        },
+    ));
+    gh.refuse_viewer.store(true, Ordering::SeqCst);
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon(
+        &env,
+        services(
+            gh.clone(),
+            channel.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.set_goal("Ship exports").unwrap();
+
+    run_until(&mut d, |_| {}, |_| !stop_decisions(&channel).is_empty());
+    for _ in 0..6 {
+        d.tick().unwrap();
+    }
+
+    let sent = stop_decisions(&channel);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].issue, None);
+    assert!(sent[0].text.contains("401"), "{}", sent[0].text);
+    let sprint = d.sprint().unwrap().unwrap();
+    assert_eq!(
+        sprint.stage,
+        SprintStage::Asking {
+            what: Asked::Stopped
+        }
+    );
+    assert_eq!(sprint.failed.as_deref(), Some("launching its step"));
+
+    // An accepted token does not start the lead before the owner answers.
+    gh.refuse_viewer.store(false, Ordering::SeqCst);
+    for _ in 0..6 {
+        d.tick().unwrap();
+    }
+    assert!(!launched(&env, "-exception-sprint-"), "the lead started");
+    assert_eq!(stop_decisions(&channel).len(), 1);
+
+    // Resolved runs the stopped proposal again.
+    channel.push_event(ChannelEvent::Action {
+        decision: sent[0].id.clone(),
+        button: Button::Resolved,
+        user: "U0123456789".into(),
+    });
+    run_until(&mut d, |_| {}, |_| launched(&env, "-sprint-plan-sprint-"));
+    assert!(!launched(&env, "-exception-sprint-"), "the lead started");
+}
+
 /// A GitHub whose required check `test` stays pending until the returned flag is set, and fails
 /// from then on.
 fn check_pending_until_failed(

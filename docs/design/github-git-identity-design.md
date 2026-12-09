@@ -219,7 +219,7 @@ Same input: the existing `acme/storefront` fixtures, with their local changes an
 
 - **Intentional limitations**:
   - GitHub's final merge commit is created by GitHub's API and is outside this rule.
-  - A commit Git creates during an agent's step (a merge, cherry-pick, revert or rebase) is a factory-created commit. Each launch's environment carries the four identity variables from `worktree::identity_env`, built from `viewer()` when the launch starts; without a GitHub connection a launch carries none, since no commit can reach GitHub (GH-165). A commit an agent replays (cherry-pick, rebase) keeps its source commit's author, as Git records who wrote the change, and has the account as committer. When the lookup fails only the lead's `exception` launch starts, without the variables; a commit it created would take its own `user.*`.
+  - A commit Git creates during an agent's step (a merge, cherry-pick, revert or rebase) is a factory-created commit. Each launch's environment carries the four identity variables from `worktree::identity_env`, built from `viewer()` when the launch starts; without a GitHub connection a launch carries none, since no commit can reach GitHub (GH-165). A commit an agent replays (cherry-pick, rebase) keeps its source commit's author, as Git records who wrote the change, and has the account as committer.
   - A legacy account's commits may lack a profile link, which the owner accepted.
 - **Existing extension points used**: the `GitHub` trait (`GitHubApi`, `FakeGitHub`), `Services.github` and its replacement, and the `worktree` Git executor.
 

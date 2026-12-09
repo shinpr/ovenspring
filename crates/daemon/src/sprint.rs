@@ -140,7 +140,12 @@ impl Daemon {
                 SprintAction::EndSprint => self.end_sprint()?,
                 SprintAction::AskQuestion(question) => self.ask_about_the_sprint(question)?,
                 SprintAction::RequestRecovery => self.request_recovery_for(None)?,
-                SprintAction::ReportStopped => self.report_stopped_for(None)?,
+                // The lead's own work on the stop ends, as an issue's does when it stops, so no
+                // second report follows from it and nothing starts before the owner answers.
+                SprintAction::ReportStopped => {
+                    self.end_sprint_exceptions()?;
+                    self.report_stopped_for(None)?;
+                }
             }
         }
         Ok(())
@@ -286,15 +291,7 @@ impl Daemon {
         if state.resume.is_none() {
             return Ok(());
         }
-        for path in self.store.active_items()? {
-            let item = self.store.read_item(&path)?;
-            if item.front.sprint.as_deref() == Some(state.id.as_str())
-                && item.front.step == Step::Exception
-            {
-                self.stop_launch(&item_name(&path))?;
-                self.store.archive_item(&path)?;
-            }
-        }
+        self.end_sprint_exceptions()?;
         for mut d in self.decisions()? {
             let open = matches!(d.status, DecisionStatus::Pending | DecisionStatus::Unsent);
             let about_the_stop = matches!(
@@ -309,6 +306,23 @@ impl Daemon {
         }
         self.event(&json!({"event": "resumed", "sprint": state.id}))?;
         self.sprint_fact(&SprintFact::Resume)
+    }
+
+    /// Ends the lead's open or running `exception` work on the sprint.
+    fn end_sprint_exceptions(&mut self) -> Result<(), DaemonError> {
+        let Some(state) = self.sprint()? else {
+            return Ok(());
+        };
+        for path in self.store.active_items()? {
+            let item = self.store.read_item(&path)?;
+            if item.front.sprint.as_deref() == Some(state.id.as_str())
+                && item.front.step == Step::Exception
+            {
+                self.stop_launch(&item_name(&path))?;
+                self.store.archive_item(&path)?;
+            }
+        }
+        Ok(())
     }
 
     /// The outputs of this sprint's finished `step` items, oldest first.
