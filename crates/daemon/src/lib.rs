@@ -986,7 +986,7 @@ impl Daemon {
             Some(_) => self.continuation_for(path, item, &launch.launch_dir)?,
             None => self.prompt_for(path, item, &launch)?,
         };
-        let spec = self.command_for(&launch);
+        let spec = self.command_for(&launch, item.front.step)?;
         spec.write_files()?;
 
         // A launch that does not start read nothing: the review's place stays as it was.
@@ -1040,20 +1040,29 @@ impl Daemon {
         Ok(())
     }
 
-    /// The command that starts `launch`. A commit the agent makes (a merge of the base, a
-    /// revert) is the factory's, so it carries the connected account as the daemon's own commits
-    /// do. Without a GitHub connection no commit reaches GitHub, and there is no account to carry.
-    /// A failed account lookup does not hold the launch: the lead's exception launch is how a
-    /// refused token is explained, and the factory's own push and commits meet that failure
-    /// themselves.
-    fn command_for(&self, launch: &Launch) -> backend::CommandSpec {
+    /// The command that starts `launch`, a `step` launch. A commit the agent makes (a merge of
+    /// the base, a revert) is the factory's, so it carries the connected account as the daemon's
+    /// own commits do. Without a GitHub connection no commit reaches GitHub, and there is no
+    /// account to carry. A failed account lookup holds the launch, so no step commits as the
+    /// owner's local identity, except the lead's exception launch: it is how a refused token is
+    /// explained, and it starts without the account.
+    fn command_for(
+        &self,
+        launch: &Launch,
+        step: Step,
+    ) -> Result<backend::CommandSpec, DaemonError> {
         let mut spec = backend::command(launch, &self.codex_user);
-        if let Some(Ok(account)) = self.services.github.as_ref().map(|github| github.viewer()) {
-            spec.env.extend(
+        let Some(github) = &self.services.github else {
+            return Ok(spec);
+        };
+        match github.viewer() {
+            Ok(account) => spec.env.extend(
                 worktree::identity_env(&account).map(|(name, value)| (name.to_string(), value)),
-            );
+            ),
+            Err(_) if step == Step::Exception => {}
+            Err(e) => return Err(e.into()),
         }
-        spec
+        Ok(spec)
     }
 
     /// What `item`'s launch is attributed to as it starts: the phase of the issue it works on, and

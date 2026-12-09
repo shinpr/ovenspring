@@ -482,9 +482,43 @@ fn a_merge_an_agent_makes_in_its_step_carries_the_token_account() {
                            "testsAdded": [], "requiresTestReview": false, "newTestsPassed": true}}]),
     );
     env.script_agents(&Value::Object(script));
-    let mut d = daemon_connected_to(&env, env.origin.to_str().unwrap());
+    let mut gh = always_passing(
+        &env,
+        BranchRules {
+            required_checks: ["test".to_owned()].into(),
+        },
+    );
+    env.origin.to_str().unwrap().clone_into(&mut gh.remote);
+    let gh = Arc::new(gh);
+    let mut d = daemon(
+        &env,
+        services(
+            gh.clone(),
+            Arc::new(RecordingChannel::default()),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
+    // While the account cannot be looked up, no step starts without it.
+    gh.unreachable.store(true, Ordering::SeqCst);
+    run_until(
+        &mut d,
+        |_| {
+            assert!(
+                env.records().is_empty(),
+                "a step started without the account"
+            );
+        },
+        |_| {
+            env.events()
+                .iter()
+                .filter(|e| e["event"] == "service-unreachable")
+                .count()
+                >= 2
+        },
+    );
+    gh.unreachable.store(false, Ordering::SeqCst);
     let root = env.fake_bin.parent().unwrap().to_path_buf();
     run_until(
         &mut d,
