@@ -342,10 +342,21 @@ function numbered(lines: readonly Recorded[]): EventLine[] {
   return lines.map((l, i) => ({ seq: lines.length - 1 - i, ...l }))
 }
 
+/** Each issue a line concerns, the one with the latest line first; an error's repeats count. */
 function issuesOf(lines: readonly EventLine[]): IssueTitle[] {
-  return [...new Set(lines.flatMap((l) => (l.issue === null ? [] : [l.issue.key])))]
-    .sort()
-    .map((key) => ({ key, title: TITLES[key] ?? null }))
+  const latest = new Map<string, string>()
+  for (const l of lines) {
+    if (l.issue === null) {
+      continue
+    }
+    const when = l.error !== null && l.error.role !== 'cleared' ? l.error.last : l.at
+    if ((latest.get(l.issue.key) ?? '') < when) {
+      latest.set(l.issue.key, when)
+    }
+  }
+  return [...latest]
+    .sort(([, a], [, b]) => b.localeCompare(a))
+    .map(([key]) => ({ key, title: TITLES[key] ?? null }))
 }
 
 function framed(lines: Recorded[], more: Partial<EventsFixture> = {}): EventsFixture {

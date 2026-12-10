@@ -542,7 +542,9 @@ function viewEvents(){
   const page = MORE ? shown : shown.slice(0, 15);
   const open = SIT==='open' || SIT==='off' || SIT==='lost' ? OPEN : [];
   const filtered = SHOW!=='all' || ISSUE!=='all';
-  const keys = [...new Set(all.filter(e=>e.issue).map(e=>e.issue))].sort();
+  /* The issue with the latest line first; an error's repeats count at their last time. */
+  const latest = e => e.d + (e.last || e.t);
+  const keys = [...new Set(all.filter(e=>e.issue).sort((a,b)=>latest(b).localeCompare(latest(a))).map(e=>e.issue))];
 
   let list;
   if (SIT==='unreadable') list = `<p class="empty">The events could not be read. The dashboard tries again in a few seconds.</p>`;
