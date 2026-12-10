@@ -42,10 +42,14 @@ export function ActivityPage() {
     })),
     { value: ALL, label: 'All sprints' },
   ]
-  const issues: Option[] =
+  const sprintIssues =
     sprint === current?.id
-      ? (overview.data?.issues ?? []).map((i) => ({ value: i.key, label: `${i.key} ${i.title}` }))
-      : []
+      ? (overview.data?.issues ?? [])
+      : (ended.find((s) => s.id === sprint)?.issues ?? [])
+  const issues: Option[] = sprintIssues.map((i) => ({
+    value: i.key,
+    label: `${i.key} ${i.title}`,
+  }))
   if (issue !== '' && !issues.some((o) => o.value === issue)) {
     issues.push({ value: issue, label: issue })
   }
