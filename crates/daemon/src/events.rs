@@ -71,7 +71,7 @@ pub struct EventsPage {
     pub errors_now: Vec<ErrorNow>,
     /// Error notices are on.
     pub notices: bool,
-    /// Every issue a line concerns, by key.
+    /// Every issue a line concerns, the one with the latest line first.
     pub issues: Vec<IssueTitle>,
 }
 
@@ -215,12 +215,22 @@ pub fn page(
         .get(before.len().saturating_sub(OLDER_LINES))
         .map(|l| l.seq);
 
-    let mut issues: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    let mut latest: HashMap<&str, u64> = HashMap::new();
     for l in &listed {
         if let Subject::Issue(key) = &l.subject {
-            issues.insert(key, subjects.titles.get(key).map(|t| mask(t, secrets)));
+            let seq = latest.entry(key).or_default();
+            *seq = (*seq).max(l.latest);
         }
     }
+    let mut latest: Vec<(&str, u64)> = latest.into_iter().collect();
+    latest.sort_unstable_by_key(|&(_, seq)| std::cmp::Reverse(seq));
+    let issues: Vec<IssueTitle> = latest
+        .into_iter()
+        .map(|(key, _)| IssueTitle {
+            key: key.to_owned(),
+            title: subjects.titles.get(key).map(|t| mask(t, secrets)),
+        })
+        .collect();
     Ok(EventsPage {
         lines: window
             .iter()
@@ -232,13 +242,7 @@ pub fn page(
         unreadable: false,
         errors_now: errors_now(&errors, &subjects, secrets),
         notices,
-        issues: issues
-            .into_iter()
-            .map(|(key, title)| IssueTitle {
-                key: key.to_owned(),
-                title,
-            })
-            .collect(),
+        issues,
     })
 }
 
@@ -343,6 +347,8 @@ enum Subject {
 /// A line the page lists, before it is served.
 struct Listed<'a> {
     seq: u64,
+    /// The seq of the latest line it holds: its own, or a repeat folded into it.
+    latest: u64,
     kind: String,
     raw: &'a Value,
     subject: Subject,
@@ -419,6 +425,7 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
                     // A failure whose start was never appended belongs to no error.
                     out.push(Listed {
                         seq,
+                        latest: seq,
                         kind,
                         raw: line,
                         subject,
@@ -433,7 +440,7 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
                     })
                 });
                 if let Some(earlier) = same.and_then(|i| out.get_mut(i)) {
-                    earlier.fold(&at);
+                    earlier.fold(&at, seq);
                     continue;
                 }
                 members.push(out.len());
@@ -448,6 +455,7 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
         };
         out.push(Listed {
             seq,
+            latest: seq,
             kind,
             raw: line,
             subject,
@@ -479,7 +487,8 @@ impl Listed<'_> {
     }
 
     /// Takes in a later failure of the same issue and cause.
-    fn fold(&mut self, at: &str) {
+    fn fold(&mut self, at: &str, seq: u64) {
+        self.latest = seq;
         if let Some(
             EventError::Started { times, last, .. } | EventError::Repeat { times, last, .. },
         ) = &mut self.error
@@ -739,5 +748,37 @@ mod tests {
             json!("owner holds [masked]")
         );
         assert_eq!(events.lines[0].kind, "mystery-kind");
+    }
+
+    #[test]
+    fn the_issue_options_list_the_issue_with_the_latest_line_first() {
+        // GH-9's latest line is a repeat folded into its earlier failure line.
+        let since = "2026-12-01T10:00:00Z";
+        let lines = [
+            json!({"event": "filter-failed", "issue": "GH-9", "error": "exit 1", "at": since,
+                   "failure": {"key": "filter", "since": since, "cause": "exit 1", "start": true,
+                               "notice": "waiting"}}),
+            json!({"event": "filter-dropped", "issue": "GH-10", "at": "2026-12-01T10:01:00Z"}),
+            json!({"event": "filter-dropped", "issue": "GH-10", "at": "2026-12-01T10:02:00Z"}),
+            json!({"event": "filter-dropped", "issue": "GH-2", "at": "2026-12-01T10:03:00Z"}),
+            json!({"event": "filter-failed", "issue": "GH-9", "error": "exit 1",
+                   "at": "2026-12-01T10:04:00Z",
+                   "failure": {"key": "filter", "since": since, "cause": "exit 1"}}),
+            json!({"event": "daemon-started", "at": "2026-12-01T10:05:00Z"}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let store = ovenspring_store::Store::open(dir.path()).unwrap();
+        let content = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(store.root().join("events.jsonl"), format!("{content}\n")).unwrap();
+
+        let events = page(&store, &EventsQuery::default(), true, &[]).unwrap();
+
+        assert_eq!(events.lines.len(), 5, "the repeat is folded, not listed");
+        let keys: Vec<&str> = events.issues.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, ["GH-9", "GH-2", "GH-10"]);
     }
 }
