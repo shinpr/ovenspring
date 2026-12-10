@@ -15,7 +15,7 @@ Today, when the owner replies in Slack with an image, the factory reads only the
 - `docs/design/owner-replies-design.md`, Applying the judgment and Persistence and failure: receipt of an owner's message holds its issue's results, the daemon persists the pending turn before consuming finished items, and a repeated receipt cannot reapply its effect. These apply to a message once the daemon has taken it in and its conversation record is written. This design leaves them unchanged, except that a reply handed over again after a stop is not guarded: the owner settled it as an edge case to skip, "whatever owner-replies-design.md says" (`GH-163-design-147`).
 - `docs/design/slack-direct-message-design.md`: FR-3 names the channel's scope list with `files:read`. This design brought its remaining channel-manifest obligations (the 0.7.2 equality in Acceptance Criteria, Slack adapter Manifests, Data Contracts Manifests, Verification Strategy) to that list, and added `files:read` to its direct-message scope list, acceptance criterion and scope reasons. `check_direct_message_scopes` compares the granted scopes with the direct-message manifest. Its former-place boundary (Fact Disposition, `parse_envelope`; AC-109) is kept unchanged: every event is still taken in the pass that receives it.
 - `docs/design/owner-interface-design.md`: the table of Slack methods and scopes this design extends.
-- `docs/design/error-clear-in-thread-design.md` (Migration Strategy): precedent for adding a scope (`reactions:write`). Existing apps keep working, and each refused call logs one `channel-error`.
+- `docs/design/error-clear-in-thread-design.md` (Existing Data and Work at Upgrade): precedent for adding a scope (`reactions:write`). Existing apps keep working, and each refused call logs one `channel-error`.
 - `docs/adr/ADR-0004-slack-socket-mode-channel.md`, `docs/adr/ADR-0007-daemon-owns-external-writes.md`: Slack is reached over Socket Mode and the Web API by the daemon's adapter only. Agents get local files, never tokens.
 - `docs/adr/ADR-0005-file-board-and-state-outside-repository.md`: `sources/` lives in the state directory outside the repository.
 - GH-162's `docs/design/tracker-issue-images-design.md` (sprint sibling, on its own branch and not yet merged): `http::Response.body` becomes `Vec<u8>`, and `Ureq::new` sets `RedirectAuthHeaders::Never` explicitly. It also changes `crates/daemon/src/issues.rs:write_source` to take any bytes (`impl AsRef<[u8]>`) and to stage them in `sources/staging/` before renaming them over the target, so a reader sees either no file or the complete one (its Fact Disposition, `write_source`; Interface Change Matrix). GH-162 reads every body with no size limit. On `main`, `Ureq::send` reads a body with ureq's default 10 MiB cap (`read_to_string`). This design reuses the byte body, the redirect policy unchanged, and `write_source` as GH-162 changes it; its Slack folder and file names are its own. It adds one optional read limit to `http::Request`, which only the Slack image download sets; a request without one keeps the 10 MiB cap, so a tracker image larger than that needs its own limit on its download (code-review/1 F001).
@@ -115,7 +115,7 @@ When the owner shows the factory something in an image in a Slack reply, the age
 ### Implementation Path Mapping
 | Type | Path | Description |
 |---|---|---|
-| Existing | `crates/integrations/src/http.rs` | `Response.body: Vec<u8>` and `RedirectAuthHeaders::Never` set explicitly (GH-162 step 1, reused unchanged). `Request` gains `limit: Option<u64>`; `Ureq::send` reads the body with `with_config().limit(limit.unwrap_or(DEFAULT_LIMIT))`, where `DEFAULT_LIMIT` is ureq's default 10 MiB that `main` applies today |
+| Existing | `crates/integrations/src/http.rs` | `Response.body: Vec<u8>` and `RedirectAuthHeaders::Never` set explicitly (GH-162's change, reused unchanged). `Request` gains `limit: Option<u64>`; `Ureq::send` reads the body with `with_config().limit(limit.unwrap_or(DEFAULT_LIMIT))`, where `DEFAULT_LIMIT` is ureq's default 10 MiB that `main` applies today |
 | Existing | `crates/integrations/src/channel/mod.rs` | `ChannelFile { id, url }`; `files: Vec<ChannelFile>` on `ChannelEvent::Reply` and `ChannelEvent::Said`; `Channel::image`; `Image` |
 | Existing | `crates/integrations/src/channel/slack.rs` | Lists viewable image files in `message_event` and carries them on `Raw::Message` / `Raw::Mention`; `image` downloads one's `url_private` with the bearer token and a 20 MiB read limit, and accepts it by its leading bytes. Both manifests add `files:read` |
 | Existing | `crates/daemon/src/owner.rs`, `conversation.rs` | `on_reply` / `on_said`, once they decide to take an owner's message, request its images through `Channel::image`, write each under `sources/slack/`, append each failed image's `channel-error`, add the references, and skip a message that listed images, has blank text and stored none. `take_channel_events` is unchanged |
@@ -338,30 +338,9 @@ Invariants:
 | External (Slack) | app without `files:read`, no connection, timeout, 403, 5xx, a body over 20 MiB, a sign-in page | `HttpError` (the read limit included), non-2xx, signature check → `ChannelError` | `channel-error` once; message routed in the same pass without that image; a message left blank is not taken | text still reaches the agent; the failed image does not; the dashboard shows the error. An image-only reply leaves the question open, and the owner can reply again |
 | Infrastructure | cannot write the image file | `io::Error` | propagates from `take_channel_event` like other store failures | as other store failures today |
 
-## Implementation Plan
+### Existing Data and Work at Upgrade
 
-### Implementation Approach
-
-**Selected Approach**: Hybrid. The shared foundation (byte `Response`, GH-162's byte `write_source`) comes first, then one vertical slice from Slack event to answer file, then the manifests.
-**Selection Reason**: every download depends on byte bodies, and GH-162 introduces the same foundation in parallel.
-
-### Technical Dependencies and Implementation Order
-
-1. **Byte `Response`, `Request.limit`, and GH-162's byte-capable `write_source`**
-   - Technical Reason: required to download and store any image within the memory bound.
-   - Prerequisites / Dependent Elements: GH-162's step 1 and its `write_source` change. If GH-162 is merged when this work starts, rebase on it and reuse its code unchanged. Otherwise make GH-162's changes as its design specifies (including `RedirectAuthHeaders::Never`, and `write_source(rel, content: impl AsRef<[u8]>)` staging in `sources/staging/` then renaming). The issue merged second takes the other's version during rebase.
-2. **Adapter: `files` in `message_event`, `Channel::image`**
-   - Technical Reason: the riskiest part (Slack's file shapes and the listing rule), proven by contract tests.
-   - Prerequisites: 1.
-3. **Daemon: an owner's images requested when the message is taken in, stored and referenced in its text, a blank message with failed images skipped, then the L1 reader check**
-   - Technical Reason: delivers AC-110 end to end.
-   - Prerequisites: 1, 2.
-4. **Manifests, contract tests, GUIDE and owner-interface-design lists**
-   - Technical Reason: AC-107. Independent of 2 and 3, but meaningful only with them.
-
-### Migration Strategy
-
-No data migration: no record changes shape and none is added. Existing Slack apps keep working without `files:read`. Their downloads fail and are logged (FR3) until the owner pastes the new manifest and reinstalls. An existing direct-message install is refused by the setup check only when the owner saves setup again, and the existing text tells them to reinstall. Telling upgrading owners to reinstall belongs to the release, outside this repository change, as it was for `reactions:write`.
+No data migration: no record changes shape and none is added. Existing Slack apps keep working without `files:read`. Their downloads fail and are logged (FR3) until the owner pastes the new manifest and reinstalls. An existing direct-message install is refused by the setup check only when the owner saves setup again, and the existing text tells them to reinstall.
 
 ## Security Considerations
 
@@ -400,12 +379,12 @@ N/A. There is no database. Files are observed in a temporary state directory.
 
 - **Correctness definition**: for an owner's message the daemon takes in with listed images, the text every existing route writes equals the Slack text plus one `![image](<path>)` line per stored image, each path holds the bytes Slack served, which start with one of four image signatures, and a launched agent views it. No image read holds more than 20 MiB. Messages without images produce exactly today's text, events and order, a bare mention included. No file request is made for a non-owner's message, a message not taken, or a file not listed. Manifests list exactly AC-107's scopes.
 - **Verification method**: `slack_contract.rs` for parsing (event, history, direct message; a PNG listed; a HEIC, a PDF, a PNG with `size` over 20 MiB, an external file and a URL on another host not listed), `image`, manifests and the setup check. The `image` fixture reflects Slack's documented and observed behavior: a `message` event whose PNG file object carries both `url_private` and `url_private_download` lists `url_private`; the download request goes to that URL with the bearer header and `limit` 20 MiB; `200` with PNG bytes under `content-type: application/force-download` and under `image/png` each give `Ok` with `image/png` and bytes equal to those served; JPEG, GIF and WebP bytes give their types; `200 text/html` with a sign-in page and 403 give `Err` (finding I002). An `http.rs` test runs `Ureq::send` against a `127.0.0.1` listener: with `limit` n, a body of exactly n bytes is returned whole; a body of n + 1 bytes, sent with and without `content-length`, returns `HttpError`; with no limit, a body over the 10 MiB default returns `HttpError` (finding I005; code-review/1 F001). CLI integration tests (`owner_channel_int.rs`, `owner_direct_message_int.rs`) for the Integration Verification Points, including the daemon's handling of an over-limit body and the later owner action. Existing suites unchanged, which shows messages without files behave as before.
-- **Reader boundary (L1)**: at the end of step 3, once the daemon stores and references images, run the daemon path with the recording channel answering `image` with a PNG of known content, so the daemon stores it and writes the answer source as in production. Then launch the configured agent CLI through the factory's backend (`crates/agents/src/backend.rs`) with a prompt that reads that answer source and describes the image. The agent's description names the known content. Run it for the agent CLI configured on this machine; the other CLIs rest on their documentation (Assumed Behaviors).
+- **Reader boundary (L1)**: once the daemon stores and references images, run the daemon path with the recording channel answering `image` with a PNG of known content, so the daemon stores it and writes the answer source as in production. Then launch the configured agent CLI through the factory's backend (`crates/agents/src/backend.rs`) with a prompt that reads that answer source and describes the image. The agent's description names the known content. Run it for the agent CLI configured on this machine; the other CLIs rest on their documentation (Assumed Behaviors).
 - **Verification timing**: per implementation step.
 
 ### Early Verification Point
 
-- **First verification target**: the adapter slice (step 2), with the `http.rs` read-limit test from step 1. A recorded `message` event with one PNG file lists it with its `url_private`; the excluded entries above are not listed. `image(file)` with a recorded PNG download under `application/force-download` yields `Ok(Image)` with the bearer header and the limit asserted; a `200 text/html` download yields `Err`.
+- **First verification target**: the Slack adapter (`message_event` listing and `Slack::image`), with the `http.rs` read-limit test. A recorded `message` event with one PNG file lists it with its `url_private`; the excluded entries above are not listed. `image(file)` with a recorded PNG download under `application/force-download` yields `Ok(Image)` with the bearer header and the limit asserted; a `200 text/html` download yields `Err`.
 - **Success criteria**: those contract tests pass.
 - **Failure response**: correct the parse, listing rule or signature check in `slack.rs`, or the read limit in `http.rs`, before the daemon step builds on it.
 
@@ -438,7 +417,6 @@ N/A. There is no database. Files are observed in a temporary state directory.
 | Risk | Impact | Probability | Mitigation |
 |---|---|---|---|
 | Slack answers the bearer `GET` of `url_private` with a redirect whose target needs the token again (as the OpenClaw report saw on its download path) | High: images do not reach the agents | Low: Slack documents the direct bearer `GET` of `url_private`, and the same report saw a direct `curl` of it succeed | The target's sign-in page has no image signature, so each such image is a `channel-error` naming the file and `not a viewable image`, visible on the dashboard at the first real image; text keeps flowing, and nothing wrong is stored. The design stays valid otherwise |
-| GH-162 and GH-163 change `http.rs` and `write_source` in parallel | Medium | High | Step 1 makes GH-162's change as its design states; the second issue to merge takes the first's code and adds `limit: None` to the other's new `Request` literals |
 
 ## References
 

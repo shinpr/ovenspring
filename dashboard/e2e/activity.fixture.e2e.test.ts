@@ -65,3 +65,52 @@ test('a step that prepared reads once on its issue and twice in Activity', async
   await expect(earlier.getByText(/read the code/)).toHaveCount(1)
   await expect(earlier.getByText('asked you a question before reading the code')).toHaveCount(1)
 })
+
+test("an ended sprint's runs narrow to one of its issues", async ({ page }) => {
+  const [base] = runs
+  if (base === undefined) {
+    throw new Error('the fixture has no runs')
+  }
+  const sprint = '20261117-0900'
+  const late = (id: string, issue: string, step: LaunchRow['step']): LaunchRow => ({
+    ...base,
+    id,
+    issue,
+    endedAt: '2026-11-18T10:30:00Z',
+    step,
+    result: 'done',
+    detail: NO_DETAIL,
+  })
+  const sent = await serve(page, {
+    launches: [
+      late('20261118-100000-implement-ACME-120', 'ACME-120', 'implement'),
+      late('20261118-110000-codebase-analysis-ACME-121', 'ACME-121', 'codebase-analysis'),
+    ],
+    launchSprints: {
+      '20261118-100000-implement-ACME-120': sprint,
+      '20261118-110000-codebase-analysis-ACME-121': sprint,
+    },
+  })
+  await page.goto('/activity')
+
+  await page.getByRole('combobox', { name: 'Sprint' }).selectOption(sprint)
+
+  await expect(page).toHaveURL(`/activity?sprint=${sprint}`)
+  const issueFilter = page.getByRole('combobox', { name: 'Issue' })
+  await expect(issueFilter.getByRole('option')).toHaveText([
+    'All issues',
+    'ACME-120 Show why an order is late',
+    'ACME-121 Name the carrier of a late order',
+    'ACME-125 Email the shopper when an order is late',
+  ])
+  const earlier = page.getByRole('region', { name: 'Earlier' })
+  await expect(earlier.getByRole('link', { name: 'ACME-120' })).toHaveCount(1)
+  await expect(earlier.getByRole('link', { name: 'ACME-121' })).toHaveCount(1)
+
+  await issueFilter.selectOption('ACME-121')
+
+  await expect(page).toHaveURL(`/activity?sprint=${sprint}&issue=ACME-121`)
+  await expect(earlier.getByRole('link', { name: 'ACME-121' })).toHaveCount(1)
+  await expect(earlier.getByRole('link', { name: 'ACME-120' })).toHaveCount(0)
+  expect(sent.map((r) => r.path)).toContain(`/launches?sprint=${sprint}&issue=ACME-121`)
+})

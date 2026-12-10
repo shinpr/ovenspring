@@ -475,30 +475,7 @@ System Invariants:
 | Business | approved procedure without an interpreter line | its first two bytes are not `#!` | nothing spawned; reason in the log; taken as failed, as a start failure is today | the lead receives the failure with the log |
 | Business | Preview pressed for an ended issue, or its worker finds the issue ended | stage `has_ended()` in `preview` and again in the worker under the lock | `preview_refused` / reply "<key> has ended, so there is nothing to preview" | a reply in the thread; no app starts |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice. The issue ending path (flag, release, git removal, reconcile) is first and proves the outcome end to end. Then the merged-head branch decision and prototype copy, the work running in the checkout, the sprint ending, and the vocabulary.
-**Selection Reason**: the riskiest premise is that one owed release, set in `apply`'s save and carried out by `reconcile`, releases every ending, including an interrupted one, while sparing Held and earlier endings and leaving the ending's actions untouched. One slice through `apply` and `reconcile` with real worktrees shows it.
-
-### Technical Dependencies and Implementation Order
-
-1. **`Stage::has_ended`, `worktree::unregister` (NUL-delimited registration)/`delete_branch`/`read_blob`, `Daemon::discard` with `removing/`, its channel and the start sweep**
-   - Technical Reason: the primitives the release uses.
-   - Prerequisites: none.
-2. **`release_due`, `release_issue` + `remove_checkout`, the flag in `apply`'s save, the release in `reconcile` (GitHub out of reach under its own settle, other failures as `cleanup-error`); `try_lock` on `previews`; remove `Action::StopApp` and the merged `stop_app`; flow.rs tests**
-   - Technical Reason: delivers FR-1, FR-4 and the dropped half of FR-2 without the pass waiting on a deletion. Earliest verification: the merge and held-merge tests assert the disk state, the interrupted-release test proves the obligation survives the save, and the slow-deletion test proves the pass does not wait.
-   - Prerequisites: 1.
-3. **Merged commits: `Pull.merge_commit_sha`, pull read, fetch of `origin <base>` and `refs/pull/<n>/head`, containment check for the branch; kept prototype (the history copy path, path rule, byte copy from `merge_commit_sha` or the kept tip, read order in `prototype_html`); FakeGitHub `refs/pull/<n>/head` and `merge_commit_sha`**
-   - Technical Reason: FR-2 and FR-5. It must land with or before any release reaches users, since release removes the source.
-   - Prerequisites: 2.
-4. **Recovery wait; the `#!` check, the stdin gate, the pid and start time in the marker, and the `reported` rule after a restart; the worker's stage check under the Preview lock; `preview` stage guard**
-   - Prerequisites: 2.
-5. **`end_sprint` agreements removal; `cleanup-error` vocabulary; the `factory-core-design.md` and `owner-interface-design.md` updates in the Change Impact Map**
-   - Prerequisites: `remove_checkout` (2).
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 None. A `running-recoveries/` marker written before this change has no pid and is taken as failed and deleted on the first pass, as today. Checkouts of issues that ended before this change are left alone (non-goal): their records read `release_due` as `false`, and the flag is set only by a new transition. A Dropped record whose kept branch is later reused by `ensure` rebuilds its checkout as today.
 
@@ -546,7 +523,7 @@ N/A: no database. The state directory is asserted directly in the integration te
 
 - **Correctness definition**: after any ending of an issue processed by this change, interrupted or not, the state directory and the owner's repository hold no checkout, app folder or (on a merge that holds it) local branch for it. Held, base and earlier endings are untouched, committed work not in the merge stays on a branch, and the prototype link serves the committed prototype of the ending.
 - **Verification method**: integration tests on real git worktrees assert filesystem, registration and ref state after each ending path that crosses a distinct case (merge, held→merge, drop, interrupted, older-head merge, stale registration), and the prototype body against the committed bytes.
-- **Verification timing**: after step 2 for the issue paths; after step 3 for the branch decision and the prototype; after step 4 for preview and recovery.
+- **Verification timing**: after the release of an ended issue for the issue paths; after the merged-commit check for the branch decision and the prototype; after the recovery wait for preview and recovery.
 
 ### Early Verification Point
 

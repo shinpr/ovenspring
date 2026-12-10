@@ -171,7 +171,7 @@ No Ripple Effect:
 | `Daemon::deliver_decisions()` | `Daemon::deliver_waits()` | Yes | Crate-internal. Same tick position. |
 | `Daemon::notify_ready(key)` | `Daemon::post_ready_notice(key)` | Yes | `Action::NotifyReadyForOwner` calls it |
 | `NoticeKind::Reminder` | removed | Yes | Only users: `owner.rs` and `issue_flow_int.rs` |
-| `IssueRecord` JSON | adds `ready_since` | No | `#[serde(default)]`. An older `ReadyForOwner` issue gets it from `deliver_waits` (Migration Strategy). |
+| `IssueRecord` JSON | adds `ready_since` | No | `#[serde(default)]`. An older `ReadyForOwner` issue gets it from `deliver_waits` (Existing Data and Work at Upgrade). |
 | — | `<isolated>/ready.json` (`ReadyNotices`) | No | New file. Absent means no message recorded for any issue. |
 
 ### Data Flow
@@ -343,25 +343,7 @@ System Invariants:
 | External | Slack refuses a reminder reply | `reply` Err | `channel-error` event. No retry. | The next due time's reminder follows |
 | Data | `ts` unparsable | `delivered_at` None | No reminder for that wait | Only a hand-edited record can hit this |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice. Decisions first, then the ready-to-merge wait.
-**Selection Reason**: The decision slice covers `delivered_at`, `waits`, the new `remind_owner` and the per-wait cadence. It proves the riskiest part, per-wait cadence in threads, through the existing question test. The ready-to-merge slice then adds only its identity, its isolated record and its marked delivery on the same reader.
-
-### Technical Dependencies and Implementation Order
-
-1. **`delivered_at` (shared from `errors.rs`), `RecordingChannel` real-time `ts`, `overview::waits` and its callers, `reminder_due`, `remind_owner` rewrite, `last_reminder_check`, remove `NoticeKind::Reminder`, `deliver_decisions` → `deliver_waits`**
-   - Technical Reason: delivers AC-068 for decisions. The transformed `issue_flow_int.rs` test is the early verification point.
-   - Prerequisites: none.
-2. **`IssueRecord.ready_since` set in `apply`; `ReadyNotice`; `post_ready_notice` with marker; `deliver_waits` ready steps; `records::ready_notices`; `waits` pairs merge waits with their entry**
-   - Technical Reason: extends the same reader to the ready-to-merge wait.
-   - Prerequisites: 1.
-3. **Product documents**: UI Spec M-06 and M-12 (`docs/ui-spec/oven-spring-ui-spec.md`). The design documents are already updated with this design: `docs/design/owner-interface-design.md` AC-068 (Channel ACs) and the decision delivery paragraph (Decisions and approvals), and `docs/design/events-and-error-notices-design.md` Design Boundaries (the `post_notice` consumer list no longer names the reminder).
-   - Prerequisites: 2.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 - A `Pending` decision written before this change already holds `message.ts`, so it keeps its original cadence with no write. `remind_owner` reads it before the halt check, so this holds while the factory is paused.
 - An issue already in `ReadyForOwner` has no `ready_since` and no recorded message. After the halt check, `deliver_waits` sets `ready_since` and posts M-06 once. The owner sees the ready-to-merge message again once, and reminders then go in its thread. The original message has no recorded reference to reply to, so this is the only way that wait gets a thread. While the factory stays paused, this re-post waits for the resume, as an `Unsent` decision does today.

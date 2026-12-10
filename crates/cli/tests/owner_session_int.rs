@@ -7,11 +7,6 @@
 //! `docs/prd/owner-decisions-in-slack-prd.md` AC-092 to AC-097, AC-032, AC-068; also
 //! `docs/prd/merge-gate-prd.md` AC-028, `docs/prd/record-export-prd.md` AC-046,
 //! `docs/prd/factory-recovery-prd.md` AC-064.
-//!
-//! Each test is added, with its imports, setup and assertions, in the earliest task where its
-//! boundary runs (design, Technical Dependencies and Implementation Order: tests 1-4, 6 and 7
-//! after step 1; test 5 after step 4; tests 8-15 after steps 2-3). Those not yet runnable stay as
-//! comments.
 
 // Harness contract for every test here (design, Test Boundaries, Mock Boundary Decisions):
 // - Real: the `ovenspring` binary (`support::Env::ovenspring`), the store and its isolated

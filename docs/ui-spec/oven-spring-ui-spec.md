@@ -363,7 +363,7 @@ Escape and the Close button close the panel; focus moves into the panel when it 
 
 ### Component: ActivityFilters and lists (S-04)
 
-Sprint: this sprint, each ended sprint, All sprints. Issue: All issues, then the sprint's issues when this sprint is selected. "Under way": runs not ended. "Earlier": ended runs, newest first, under an hour heading ("14:00"). Empty: "Nothing is running for this filter." / "Nothing has happened yet." Only agent runs are listed.
+Sprint: this sprint, each ended sprint, All sprints. Issue: All issues, then the selected sprint's issues, for this sprint or an ended one. "Under way": runs not ended. "Earlier": ended runs, newest first, under an hour heading ("14:00"). Empty: "Nothing is running for this filter." / "Nothing has happened yet." Only agent runs are listed.
 
 ### Component: Contact
 

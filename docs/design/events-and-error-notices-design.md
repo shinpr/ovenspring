@@ -243,7 +243,7 @@ No Ripple Effect:
 |----------|-----|--------------------|--------------------|
 | `records::reached(store, Service, Result)` | `Daemon::failed(ErrorKey, Failure)` / `Daemon::succeeded(ErrorKey, Clear)` | Yes | All callers moved in this change |
 | `records::unreachable(store) -> BTreeMap<Service, Failing>` | `Errors::unreachable(&self)` with the same map type | Yes | `overview` builds `Errors` from the lines it reads; `pulls` uses the daemon's `Errors` |
-| `services-unanswered.json` | start lines in `events.jsonl` | Yes | Imported at daemon start with the same `since` and `why` (Migration Strategy) |
+| `services-unanswered.json` | start lines in `events.jsonl` | Yes | Imported at daemon start with the same `since` and `why` (Existing Data and Work at Upgrade) |
 | `{"event":"config-reloaded"}` | `{"event":"config-reloaded","changes":[…]}` | No | Additive field |
 | `stops.rs` `sprint: true` | `sprint: "<id>"` | No | Readers treat a non-string `sprint` as absent |
 | `delete_branch` `github-error {issue: <sprint id>}` for sprints | `github-error {sprint: <id>}` | No | Old lines attributed by the sprint-record rule |
@@ -635,27 +635,7 @@ System Invariants:
 | Infrastructure | `events.jsonl` unreadable for the page | `records::lines` Err | `unreadable: true` | Unreadable state |
 | Validation | `?from=abc` | Query parse | 400 ApiErrors | Not reachable from the UI |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slices, with the error state and its delivery first.
-**Selection Reason**: the riskiest premise is that each transition's notice is attempted once, in order, through restarts, refusals and a lost answer. The first slice proves it end to end on the one kind that already has start/clear state (unreachability). The page and the other kinds build on that state.
-
-### Technical Dependencies and Implementation Order
-
-1. **Error state and notices on unreachable services** (`append_line` terminating a torn line, `config.rs` NoticesConfig, `errors.rs`, `NoticeKind`, `slack_stub` refusal and lost-answer modes, callers in `stops.rs`/`pulls.rs`/`intake.rs` for unreachability with `via`, `overview.rs`, `tick` delivery, `import_unanswered`)
-   - Technical Reason: proves AC-077's once-semantics on the existing transitions, and replaces `services-unanswered.json` before anything else reads it
-   - Prerequisites / Dependent Elements: none / every later slice
-2. **Events writers, endpoint and page** (Event details writers, `events.rs`, `GET /events`, types and writer-to-API proof before dashboard vocabulary, fixture and block 7 changes)
-   - Technical Reason: AC-076 requires the writers to supply the approved sentences and their subjects. Exercise the real writers with the Events endpoint before completing the fixture comparison. ErrorsNow uses slice 1's state.
-   - Prerequisites: slice 1 (`failure` annotation, `Errors`)
-3. **The other errors** (tracker refused; CLI from `finished` with its M-08 as the start notice; filter with stderr capture, fresh-judgment clear and `clear_removed_filter`; `stops.rs` sprint id; `delete_branch` subject)
-   - Prerequisites: slices 1–2
-4. **Switch in Settings and settings-changed lines** (`SettingsSection::Notices`, ErrorNoticesRow, `config-reloaded.changes`, vocabulary)
-   - Prerequisites: slice 1 (the daemon already reads `notices.errors`)
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 At start, after building `Errors` from `events.jsonl`, `import_unanswered` reads a leftover `services-unanswered.json`. For each service in it that has no open occurrence, it appends a start line `service-unreachable {why, failure: {key, since: <the file's since>, cause: <why's words>, via: ["api", "git"] for GitHub, start: true, notice, imported: true}}` and applies it. The old file was written for API failures and for git commands when `origin` did not answer (`stops.rs:98-101,144-152`), without saying which, so the imported GitHub occurrence names both ways and clears only when both probes answer (finding I006). Then it deletes the file. The occurrence keeps the outage's first-failure time and reason, so Now shows the same "since" and reason before any poll. The next confirmed answer clears it once. An interruption before the delete re-runs the import, which skips services already open, so no second start is written. The imported start waits for its M-13 like any start: the owner was never told of the outage. Its sentence has no "while <operation>", since the old file did not record one.
 

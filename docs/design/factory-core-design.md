@@ -685,27 +685,6 @@ Output:
 - **Log events**: every flow action, outward action, approval, launch start and end, pause and resume, goal change.
 - **Sensitive data**: credentials never enter logs; every record is masked in the download (owner-interface design).
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Hybrid: the probes and a walking skeleton first, then vertical slices.
-**Selection Reason**: the riskiest premises are the CLIs' hook and permission behavior; one issue carried end to end on a sandbox repository then proves the loop before the owner interface is complete.
-
-### Technical Dependencies and Implementation Order
-
-1. **Probes P1, P2** — Technical Reason: they can change the adapters and where skills are written. Prerequisites: none.
-2. **Store and `item set`** — Technical Reason: every later part reads and writes it.
-3. **Backends and prompt assembly with the hook** — Prerequisites: store.
-4. **Walking skeleton**: one `implement` item on a sandbox repository, on Claude Code and Codex, with `git push` denied — Prerequisites: 2, 3.
-5. **Issue flow, worktrees, GitHub, gate** — Prerequisites: 4.
-6. **Tracker and sprint flow** — Prerequisites: 5.
-7. **Exceptions, retrospective** — Prerequisites: 6.
-
-### Migration Strategy
-
-N/A — new product.
-
 ## Security Considerations
 
 - **Authentication & Authorization**: `item set` and `app` accept a call only from the launch that owns the item (`OVENSPRING_LAUNCH`); approvals come only from the channel or, while the owner has turned it on, through the owner's MCP session inbox (owner-interface design; `docs/design/owner-session-mcp-design.md`); the gate merges only on recorded approvals.

@@ -340,24 +340,6 @@ Invariants:
 | External | The latest release cannot be read (no connection, rate limit, no release yet) | HTTP status or decode | Log to `daemon.log`; keep the version read before; read again the next day | No release notice until one is read |
 | External | The installed file does not run or prints no version | Exit status or parse | Log; read as nothing installed | A release notice, if any, still shows |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: configuration first, then the owner's commands, setup, and the release pipeline.
-**Selection Reason**: every other part reads the configuration; the owner can use the factory only once setup exists; the release pipeline depends on nothing else here.
-
-### Technical Dependencies and Implementation Order
-
-1. **Configuration parsing and defaults** — the core's first slice reads it.
-2. **`start` and `stop`** — `start` serves and opens the dashboard.
-3. **Setup and credentials** — through the dashboard (owner-interface design).
-4. **Release pipeline and install script**.
-
-### Migration Strategy
-
-None. The state directory is not versioned; a release that changes its layout decides then how existing state is handled.
-
 ## Security Considerations
 
 - **Authentication & Authorization**: credentials only in a 0600 file outside the repository; pull requests authored by the configured token's account.

@@ -90,7 +90,7 @@ AC-083 to AC-087 of `docs/prd/factory-recovery-prd.md`.
 | Existing | `crates/daemon/src/{issues,pulls}.rs` | The lead's request and refs, `flow_limits`, bot comments |
 | Existing | `factory/steps/exception.md` | What the lead does with an escalation |
 | Existing | `dashboard/src/app/settings/sections.tsx`, `dashboard/src/lib/vocabulary.ts`, `dashboard/src/api/types.gen.ts` | The setting, the cause's words, generated types |
-| Existing | The documents in Implementation Order, item 4 | Published behavior |
+| Existing | `docs/GUIDE.md` and the merged designs and UI Spec that state the send-back limits | Published behavior |
 
 ### Code Inspection Evidence
 
@@ -118,7 +118,7 @@ AC-083 to AC-087 of `docs/prd/factory-recovery-prd.md`.
 | crates/daemon/src/corrections.rs:conversation-answer | Answers outside the question's thread | preserve | An answer from another thread already makes the same `OwnerAnswered`. | crates/daemon/src/corrections.rs:354-400, 547-575, 578-637; GH-88-prd-68.md |
 | crates/core/src/config.rs:Limits | The Escalation setting and changes to it | transform | Adds an optional value of 1 or more. The other limits stay as they are. | crates/core/src/config.rs:364-384, 558; crates/server/src/settings.rs:317; dashboard/src/app/settings/sections.tsx:775-850; crates/daemon/src/lib.rs:373-390 |
 | crates/daemon/src/overview.rs:position | What the dashboard shows during the lead's work and the owner's wait | transform | The new cause shows as "Escalation reached". The owner's wait already shows. | crates/daemon/src/overview.rs:593-661; crates/core/src/phase.rs:271-281, 414-434; dashboard/src/lib/vocabulary.ts:83-165 |
-| docs/GUIDE.md:limits-and-questions | Published limits, question reasons and lead actions | transform | The documents in Implementation Order, item 4, describe Escalation. | docs/GUIDE.md (Question row, 'When something goes wrong', 'Reviews or CI fixes keep repeating'); dashboard/src/app/settings/sections.tsx:830-831; docs/design/factory-core-design.md:108, 424; docs/design/distribution-design.md [limits]; docs/ui-spec/oven-spring-ui-spec.md:419, 496; docs/ui-spec/assets/dashboard/index.html:1045, 1076; factory/steps/exception.md |
+| docs/GUIDE.md:limits-and-questions | Published limits, question reasons and lead actions | transform | The GUIDE and the merged documents that state these limits describe Escalation. | docs/GUIDE.md (Question row, 'When something goes wrong', 'Reviews or CI fixes keep repeating'); dashboard/src/app/settings/sections.tsx:830-831; docs/design/factory-core-design.md:108, 424; docs/design/distribution-design.md [limits]; docs/ui-spec/oven-spring-ui-spec.md:419, 496; docs/ui-spec/assets/dashboard/index.html:1045, 1076; factory/steps/exception.md |
 
 ## Design
 
@@ -377,37 +377,7 @@ System Invariants:
 
 Every other failure keeps its existing handling.
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Hybrid: the flow first, then one vertical slice through the configuration and the daemon, then the Settings row.
-**Selection Reason**: everything else relies on the hold, which can be tested in the flow alone.
-
-### Technical Dependencies and Implementation Order
-
-1. **Flow**
-   - Technical Reason: the counts, hold and answer can be proved without Slack or Settings.
-   - Prerequisites / Dependent Elements: includes `flow::Limits.escalation`, the saved state and `from_bot`. To keep the workspace building, the same change updates `flow_limits`, `new_comments`, the exhaustive `Cause` matches, the generated `Cause` type and `problemWords`.
-2. **Configuration, daemon and the lead's instructions**
-   - Technical Reason: the daemon test turns Escalation on in `config.toml`.
-   - Prerequisites / Dependent Elements: item 1. Covers `config::Limits.escalation`, its validation and generated type, `flow_limits`, `exception_request`, the failed-checks lookup, `file_step` and `factory/steps/exception.md`.
-3. **Settings row**
-   - Technical Reason: it uses the generated type and the server's refusal.
-   - Prerequisites / Dependent Elements: item 2. Includes the row, its story and the name in `SETTING`.
-4. **Documents whose statements change**
-   - Technical Reason: they describe the delivered behavior.
-   - Prerequisites / Dependent Elements: items 1 to 3.
-   - `docs/GUIDE.md`: the Question row, "When something goes wrong" (including repeating reviews or CI fixes), and the example configuration.
-   - `docs/design/factory-core-design.md`: Steps states the hold once, for every counted send-back by a result or the lead, as an exception to the direct routes in the step table and Issue states. It also says what `retry` runs after the answer. The acceptance criteria that state a direct route or a limit, including AC-021, AC-022 and AC-036, and Review comments refer to it. Only a comment batch with a bot's comment can be held.
-   - `docs/design/distribution-design.md`: `[limits]` and its validation.
-   - `docs/design/change-request-correction-check-design.md`: `NewComments.from_bot`, and a reference to the hold where a maintained result goes to `review-response`.
-   - `docs/design/correction-under-way-design.md`: the same reference where findings or a maintained finding go to `review-response`.
-   - `docs/design/events-and-error-notices-design.md`: Review round, whose findings may be held before `review-response`.
-   - `docs/design/review-feedback-progress-design.md`: the `sent-back` cause and its words.
-   - `docs/ui-spec/oven-spring-ui-spec.md` and `docs/ui-spec/assets/dashboard/index.html`: the Safety and limits row. In the UI Spec, also the problem words and the M-02 reason.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 None. An issue record saved before this change loads with zero counts and `owners_word` none, which are correct for it.
 
@@ -468,7 +438,7 @@ Each item is the single owner of its claim.
 
 - **First verification target**: flow test 3, before any daemon work.
 - **Success criteria**: no lead action is carried out before the answer. After it, the held step runs without being counted.
-- **Failure response**: stop before item 2 and revise where the hold is stored.
+- **Failure response**: stop before the configuration and daemon change and revise where the hold is stored.
 
 ### Output Comparison (When Replacing or Modifying Existing Behavior)
 

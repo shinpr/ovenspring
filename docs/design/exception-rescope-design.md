@@ -41,10 +41,6 @@ Reply routes, conversations and `factory/rules.md` do not change.
   - **Lower-surface insufficiency**: `retry` runs the blocked step again. `replan` and `redesign` start after the requirements. `ask` leaves the owner to send the issue back
   - **Subtraction result**: the lead cannot send a blocked issue back to its requirements (AC-018, AC-036)
 
-## Implementation Plan
-
-One change. It also adds `rescope` to the exception actions in `docs/design/factory-core-design.md`. `docs/GUIDE.md` says that the lead can send an issue back to an earlier step, so it lists no separate action.
-
 ## Verification Strategy
 
 - **Flow**: add `rescope` to `the_leads_way_forward_takes_the_issue_to_the_level_it_names`, which owns where each action leads. A separate test starts with a correction, check, review round and refused commit, and checks that none carries on.

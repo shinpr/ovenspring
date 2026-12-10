@@ -270,28 +270,6 @@ Invariants:
 | Inner run ended on its own | Inner phase exited before the signal | `Rerun::interrupt` finds no signal 2 in the exit status | Panic with the child's output | The regression cannot pass without a real interrupt |
 | Developer presses Ctrl-C during a regression test | SIGINT to cargo's group | the inner test process is in that group and ends | The guard in the app's start command ends the app | Nothing is left running |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice. The `serve` guard and the AC1 test come first, then the gated loop and the AC2 test.
-**Selection Reason**: the riskiest premise is that an app the product launched in its own group really ends once an interrupted test binary is gone, observed through the real `ovenspring app run` path on both platforms. The first slice proves it.
-
-### Technical Dependencies and Implementation Order
-
-1. **SERVE `<pid>` argument and its `service_actions()` check; `support::serve`; the `install_int` and daemon-test callers; `Rerun` helper; AC1 test and AC3 check in `app_int.rs`**
-   - Technical Reason: proves the approach end to end (Early Verification Point).
-   - Prerequisites: none.
-2. **`gated_app` loop check; AC2 test in `issue_cleanup_int.rs`**
-   - Technical Reason: reuses the helper from step 1.
-   - Prerequisites: step 1.
-3. **Full `cargo test --workspace`, clippy, fmt**
-   - Technical Reason: AC4. Every app-starting test file depends on the changed start string, and `cargo test --workspace` includes the daemon's tests.
-
-### Migration Strategy
-
-None. Test code only, with both script callers updated in one change.
-
 ## Security Considerations
 
 - **Authentication & Authorization**: N/A. Test harness only.

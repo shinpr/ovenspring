@@ -515,29 +515,7 @@ System Invariants:
 | Invariant | record without a sprint at release | `keep_in_history` | `StoreError::Corrupt` surfaces through settle | Visible in events; not reachable through the daemon (Standards) |
 | Validation | unknown `sprint` query | `run` returns None | 404 | "No such issue." |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice, risk first.
-**Selection Reason**: The riskiest premise is that moving the record at release leaves the sprint flow working (settlement, dependencies, no re-begin) and makes intake take the issue in. That slice is observable through daemon integration tests before any dashboard work. The dashboard slice depends on the history readers and the launch sprint.
-
-### Technical Dependencies and Implementation Order
-
-1. **History store and release move** (`records.rs` history functions and `proposed_unbegun`, the snapshot removal before the ending save in `apply_with`, the cancel retry and the per-key settle in `take_cancels`, `release_issue`, `keep_prototype` with its directory, `remove_run_files` at release and at begin, `begin_issue` with its sprint, `ended_at`, `begun_at`)
-   - Technical Reason: every other change reads what this writes.
-   - Prerequisites: none.
-2. **Intake and sprint flow** (`selected`, `forget_closed_sources`, `sprint_issues` in `start_sprint_issues` with the skip of an ended record of another sprint, the filing of a key whose run ended before the sprint, and the begin settled per key, `plan_settled`, `unmerged_dependencies`, held carry-over copy with its prototype, launch sprint, event and decision sprint with the off-the-loop deletion's owner fields, `resume_sprint` and `file_sprint_step` selecting sprint decisions, `prior_runs` scoped to the run)
-   - Technical Reason: the GH-81 outcome (reopen is taken in) and the regression risk (sprint never settles) live here.
-   - Prerequisites: 1.
-3. **History readers and API** (`ended_sprints`, `issue_detail` with `items_of`, `live` and `begunAt`, `prototype_html`, `launch_context` with the run's installation for `launch_rows` and `launch_detail`, `overview`, `Subjects`, `download` by sprint, `request_cancel` and `cancel_issue` matching the run, `preview`, `expose`, server `?sprint=` and the cancel body)
-   - Prerequisites: 1, 2 (launch, event and decision sprint).
-4. **Dashboard** (types, SprintsView issue list, IssuePage/PrototypePage sprint parameter, IssueView cancel only when `live`, `cancelIssue` sending `begunAt`, client, stories/fixtures)
-   - Prerequisites: 3.
-5. **Agent step and documents** (facts.md § Inputs as Selected Design §8 states it, the comment on the sprint-plan refs; the merged designs listed in Selected Design §12 were updated with this design, and any statement the implementation changes is corrected there)
-   - Prerequisites: 1. The owner authorized the facts.md change and left its wording to the work (`sources/answers/GH-81-spec-47.md`). It is a `changes to the instructions Oven Spring gives its agents` change, so a person reviews it before merge.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 None. The owner's words: "State written by earlier versions needs no migration and no compatibility." Records that ended before this change stay in `issues/` and keep their issue selected. Issue launches, events and decisions logged before it have no sprint, and they drop out of per-sprint counts and sprint downloads. Records begun before it have no `begun_at`, read as the earliest time.
 

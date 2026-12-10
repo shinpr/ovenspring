@@ -60,10 +60,10 @@ Follow `references/design-template.md` in the ovenspring-documentation-criteria 
 - external resources record only feature-used identifiers, and applicable explicit/implicit standards and repository checks retain their evidence;
 - existing dependencies and reused behavior are verified; a premise that can change the Selected Design is identified explicitly for verification before the owner passes the design, while Risks contain only residual uncertainty whose outcomes leave the Selected Design valid;
 - every supplied `focusArea` has one Fact Disposition row so existing behavior cannot disappear between analysis and implementation;
-- changed responsibility, integration points, interface/data/error contracts, state and persistence transitions, compatibility, and exact serialized field propagation supply the details required for implementation;
+- changed responsibility, dependencies, integration points, interface/data/error contracts, state and persistence transitions, compatibility, and exact serialized field propagation supply the details required for implementation;
 - behavior replacement or transformation defines representative identical input, its expected transformed values, and a comparison method covering applicable pipeline steps;
 - applicable security and test boundaries remain explicit;
-- implementation order follows real dependencies, and the earliest useful verification proves the riskiest current assumption or representative outcome.
+- the earliest useful verification proves the riskiest current assumption or representative outcome.
 
 Sections and rows activate when their boundary exists. An authoritative referenced artifact may carry the information; every included section contains decision-, implementation-, or verification-relevant content.
 

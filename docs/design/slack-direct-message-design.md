@@ -636,35 +636,7 @@ System Invariants:
 | External | token still holds channel scopes | `x-oauth-scopes` in the check | refused as `ChannelScopes` | under the bot token |
 | External | app cannot open the direct message | check step 3 | refused as `DirectMessage` | as above |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice, with the riskiest part first. The adapter's direct-message conversation, parsing and manifests come first, proven through contract tests. Config and the daemon wiring follow, so a hand-written direct-message config already works end to end. Then come moving waits, then setup/Settings/dashboard and docs.
-**Selection Reason**: the adapter's behavior in a direct message is the premise everything else rests on. Proving it first, with Slack's documented envelopes, costs one module and settles it before any screen depends on it.
-
-### Technical Dependencies and Implementation Order
-
-1. **Adapter (`slack.rs`, `mod.rs`)**: `Place`, `MessageRef.place` with its legacy read, opening, write guard, direct parse rule, the two manifests, the check by place with the scope comparison and the new `SlackPart`s.
-   - Technical Reason: everything else builds on it.
-   - Prerequisites / Dependent Elements: none / all below.
-2. **Config (`config.rs`)**: `SlackPlace`, optional `channel`, `check_slack`.
-   - Technical Reason: the daemon and server read it.
-   - Prerequisites / Dependent Elements: none / 3, 5.
-3. **Daemon wiring (`daemon_cmd.rs`, `lib.rs`, `errors.rs`, `setup_checks.rs`)**: `slack_place`, `Option<Place>` comparisons, `place_in_force`, the narrowed pending arm of `services_for`, `channel_for`.
-   - Technical Reason: a direct-message config runs end to end after this.
-   - Prerequisites / Dependent Elements: 1, 2 / 4.
-4. **Moving waits, the dashboard's waits and words (`owner.rs`, `conversation.rs`, `errors.rs`, `overview.rs`, `history.rs`, `session.rs`)**: `move_waits`, `post_ready_notice`'s early return, `remind_owner` by place, conversation and ✅ checks, `waits`' saved place, `pause_text`, `Overview.slack_place`.
-   - Technical Reason: AC-109 and M-08 need the wiring.
-   - Prerequisites / Dependent Elements: 3 / 6.
-5. **Server (`setup.rs`, `settings.rs`, `api.rs`)**: request and state contracts (`SetupCheck::Slack` included), `config_of`, `apply_slack`, `check_connection`, the Refusal keys, the issue route's saved place. Generate `types.gen.ts`.
-   - Technical Reason: the dashboard reads the generated types.
-   - Prerequisites / Dependent Elements: 1, 2 / 6.
-6. **Dashboard and docs**: the UI Spec's GH-146 passages and stories/e2e. `docs/GUIDE.md` Guide topics. The merged designs listed in Prerequisite Documents.
-   - Technical Reason: last consumer.
-   - Prerequisites / Dependent Elements: 4, 5 / none.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 No migration step. A 0.7.2 `[slack]` reads as a channel. The next save writes `place = "channel"`, which changes no value, so `config_changes` records nothing for it. A record written before this change has a `MessageRef` without `place`, which reads as the channel it names. That is where 0.7.2 posted it, so it stays in force while that channel is saved and moves when another place is saved. Records are rewritten with `place` only when they are next saved.
 
@@ -716,7 +688,7 @@ Each lists its file and what it observes. The existing channel tests stay unchan
 
 - **Correctness definition**: with a channel, Slack calls, parse results, manifest, refusal keys and texts equal today's, except the app-level token's refusal in Settings `slack`, answered under `app_token` (Refusal keys). With a direct message, each AC-108 action (commands, talk, approval, Preview, attachments, reminders, error notices) yields the same `ChannelEvent` or post as its channel counterpart, in the direct message's conversation only. After a change of place, AC-109's postconditions hold for every wait the owner-wait projection holds, while paused and through a refused repost, and the dashboard reads a former place's message as not delivered from the save on.
 - **Verification method**: adapter contract tests (the channel manifest's scopes equal to FR-3's list, the exact direct-message manifest, envelope → `Raw`, check steps by place). Daemon integration tests through `SlackStub` (Integration Verification Points). Config and server unit tests. Dashboard stories and e2e for the UI Spec's visual checks 24 to 28.
-- **Verification timing**: adapter tests with step 1. The end-to-end direct message and the unfinished save after step 3. Moving and the dashboard's waits after step 4. Refusal keys after step 5.
+- **Verification timing**: adapter tests with the adapter. The end-to-end direct message and the unfinished save once the daemon is wired. Moving and the dashboard's waits with the moving waits. Refusal keys with the server.
 
 ### Early Verification Point
 

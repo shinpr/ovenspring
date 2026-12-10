@@ -326,23 +326,7 @@ System Invariants:
 | Commit refused | A hook refuses the scoped DesignSync commit and `quality` corrects a file outside the Design Doc directory | `Fact::CommitFailed { DesignSync }` (existing) | `quality` → pass → whole-worktree commit → the same continuation | None; the fix is in HEAD before rechecks or push |
 | Business logic | Replacement plan omitted needed work | plan-review check, then code-review against the Design Doc | needs_revision / review round | Corrected before merge |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: Vertical slice. Each behavior below is observable through the issue-flow integration harness on its own.
-**Selection Reason**: The empty-plan route and the replacement execution share the same flow/daemon change. The step texts are independent of the code.
-
-### Technical Dependencies and Implementation Order
-
-1. **Flow and daemon route (AC-1, AC-2, AC-3, AC-6, AC-9, AC-10)**: `prior_runs()`, `output.rs` decompose rule, `after_done` status gate, `planned()` guard, `Fact::Planned` arm, `executor_scope`, `commit()` DesignSync staging.
-   - Technical Reason: this is the riskiest premise, that a redesign after a blocked attempt reaches quality and then the round with no implement, and with the implementation still uncommitted at the design commit. Everything else assumes it.
-   - Prerequisites: none. The issue branch was fast-forwarded to `origin/main` e201c3d in this design step.
-2. **Review scope (AC-5)**: unit choice in `planned()`; `review_scope`'s initial review for a round's first reviews. Depends on 1.
-3. **Work-plan input and step definitions (AC-4, AC-8)**: `Ctx.prior_runs`, `priorExecution`, `work-plan.md`, `plan-review.md`, `decompose.md`, `plan-template.md`. Depends on 1 (`prior_runs`).
-4. **History (AC-7)**: `history.rs`. Independent of 2–3. `docs/design/factory-core-design.md` was updated with this design (AC-020, the `decompose` and `quality` rows, § The review round, § Commits, § Issue states); the implementation keeps the code in agreement with it.
-
-### Migration Strategy
+### Existing Data and Work at Upgrade
 
 No data migration. An issue already mid-flight that has an ended `implement` item in the archive gets the replacement behavior on its next plan. First plans are unchanged.
 

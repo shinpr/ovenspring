@@ -112,7 +112,7 @@ The owner has to know a one-line format to enter two values. If they leave out t
 | Existing | `dashboard/src/components/SettingRow/SettingRow.tsx` | When refusal focus moves; `changed` for its children |
 | Existing | `dashboard/src/app/settings/SettingsView.stories.tsx`, `dashboard/e2e/settings.fixture.e2e.test.ts` | Tests |
 | Existing | `dashboard/e2e/support.ts`, `dashboard/e2e/events.fixture.e2e.test.ts` | The prototype comparison's helpers move from the events test to `support.ts`, and both tests use them |
-| Existing | `docs/GUIDE.md`, `docs/ui-spec/oven-spring-ui-spec.md` | Document updates (Implementation Order 3) |
+| Existing | `docs/GUIDE.md`, `docs/ui-spec/oven-spring-ui-spec.md` | Document updates |
 
 ### Integration Points
 
@@ -315,29 +315,6 @@ System Invariants:
 | Validation (server) | A factory category name, which `check_shape` refuses | 400 with `person_reviews` | Save again after a correction | The server's reason under the buttons; the form stays as entered |
 | External / infrastructure | The GitHub check or the request fails | As today | Save again | As today, under the buttons |
 
-## Implementation Plan
-
-### Implementation Approach
-
-**Selected Approach**: One vertical slice, with the shared SettingRow correction first
-**Selection Reason**: The form depends on that correction, and it affects every row with `fields`. The rest is one row with no migration.
-
-### Technical Dependencies and Implementation Order
-
-1. **SettingRow focus, with the form's draft and checks**
-   - Technical Reason: this shows the riskiest premise first: that the owner can type in a later field while refusals show.
-   - Prerequisites / Dependent Elements: the missing-part, repeated-name and id rules need no server change. This step includes the early verification point.
-2. **Add and Remove focus, unsaved changes, appearance and removals**
-   - Technical Reason: these complete the form. Then remove `namedLine` and `show`, and rename `secretAction`.
-   - Prerequisites / Dependent Elements: item 1.
-3. **Documents**
-   - Technical Reason: they describe the finished behavior.
-   - Prerequisites / Dependent Elements: items 1 and 2. In `docs/GUIDE.md`, the Settings sentence becomes: "Under Merging in Settings, give each kind a name and a description in your words, for example the name `payments` and the description `changes to how prices, discounts or refunds are calculated`." Its `config.toml` example stays. In the UI Spec's Reuse Map, the PersonReviewsRow note drops what SettingRow does "Today" and the sentence leaving the correction to the Design Doc, and says that SettingRow moves focus once for each refused save and gives its form's children a way to report a change.
-
-### Migration Strategy
-
-None. The stored kinds and the request keep their shape.
-
 ## Security Considerations
 
 - **Authentication & Authorization**: no new entry point. The settings routes keep their current protection (AC-055).
@@ -367,7 +344,7 @@ N/A: there is no database. The existing integration test reads `config.toml` aft
 
 - **Correctness definition**: AC1 to AC8 hold, and kinds the owner did not edit keep their names and descriptions.
 - **Verification method**: the tests below and `pnpm run check:all` (which runs the visual comparison).
-- **Verification timing**: the early verification point before implementation item 2, each test with the behavior it proves, and the comparison once item 2 is done.
+- **Verification timing**: the early verification point before the Add and Remove focus work, each test with the behavior it proves, and the comparison once that work is done.
 
 | Claim | Proof |
 |-------|-------|
@@ -385,7 +362,7 @@ SettingRow's existing `Refused` story and the EscalationOff story must still pas
 
 - **First verification target**: the golden state 17 story's interaction steps, with the corrected SettingRow and the form's missing-part checks
 - **Success criteria**: after the refused save, focus is on the first Description. Every character typed in the second Name lands there while both refusals still show. A second refused save focuses the first Description again.
-- **Failure response**: do not start item 2. If only the `flushSync` timing fails, use the alternative in Risks and Mitigation and run the story again. If SettingRow still cannot keep focus where the owner types, revise Selected Design 3 in this document before going on.
+- **Failure response**: do not start the Add and Remove focus work. If only the `flushSync` timing fails, use the alternative in Risks and Mitigation and run the story again. If SettingRow still cannot keep focus where the owner types, revise Selected Design 3 in this document before going on.
 
 ### Visual comparison (binding prototype)
 
