@@ -4,7 +4,7 @@ import { DownloadPanel } from './DownloadPanel.tsx'
 
 const meta = {
   component: DownloadPanel,
-  args: { what: "this sprint's records", onDownload: fn(async () => undefined) },
+  args: { what: "this sprint's records", onDownload: fn(async (): Promise<void> => undefined) },
 } satisfies Meta<typeof DownloadPanel>
 
 export default meta

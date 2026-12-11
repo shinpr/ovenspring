@@ -13,7 +13,7 @@ const meta = {
     section: 'agents',
     settings,
     skills,
-    save: fn(async () => ({})),
+    save: fn<Save>(async () => ({})),
     version: '0.7.1',
     slackApp: {
       manifests: {
