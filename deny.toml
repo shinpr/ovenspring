@@ -1,11 +1,5 @@
 [advisories]
 version = 2
-ignore = [
-  # chrono is unmaintained (no vulnerability). rmcp 3.11.0 depends on it unconditionally; 3.12.1
-  # makes it an optional default feature but is still inside the publish-age quarantine
-  # (.cargo/config.toml). Remove this entry when rmcp moves to 3.12.1+ with default features off.
-  { id = "RUSTSEC-2026-0543", reason = "unmaintained chrono required by rmcp 3.11.0" },
-]
 
 [bans]
 multiple-versions = "deny"

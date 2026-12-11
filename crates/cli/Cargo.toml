@@ -21,7 +21,7 @@ ovenspring-daemon = { version = "0.8.4", path = "../daemon" }
 ovenspring-integrations = { version = "0.8.4", path = "../integrations" }
 ovenspring-server = { version = "0.8.4", path = "../server" }
 ovenspring-store = { version = "0.8.4", path = "../store" }
-rmcp = { version = "3.11.0", default-features = false, features = ["server", "transport-io", "elicitation"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io", "elicitation"] }
 serde_json = "1.0.154"
 signal-hook = "0.4.6"
 tokio = { version = "1.54.1", features = ["rt", "time"] }
