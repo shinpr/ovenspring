@@ -7,11 +7,9 @@ import { defineConfig, type TestProjectInlineConfiguration } from 'vitest/config
 function storybookProject(theme: 'light' | 'dark'): TestProjectInlineConfiguration {
   return {
     extends: true as const,
-    plugins: [storybookTest({ configDir: '.storybook' })],
+    plugins: [storybookTest({ configDir: '.storybook', initialGlobals: { theme } })],
     test: {
       name: `storybook-${theme}`,
-      provide: { theme },
-      setupFiles: ['.storybook/vitest.setup.ts'],
       browser: {
         enabled: true,
         headless: true,

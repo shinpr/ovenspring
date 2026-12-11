@@ -6,5 +6,5 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["src", ".storybook/preview.tsx", ".storybook/vitest.setup.ts"]
+  "include": ["src", ".storybook/preview.tsx"]
 }
