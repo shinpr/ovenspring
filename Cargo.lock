@@ -957,7 +957,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "ovenspring"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -977,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "ovenspring-agents"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "ovenspring-core",
  "ovenspring-store",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "ovenspring-core"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "ovenspring-daemon"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "jiff",
  "ovenspring-agents",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "ovenspring-integrations"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "rustls",
  "rustls-platform-verifier",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "ovenspring-server"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "axum",
  "ovenspring-agents",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "ovenspring-store"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "ovenspring-core",
  "rustix",
