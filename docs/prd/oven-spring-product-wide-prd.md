@@ -4,23 +4,48 @@
 
 ### One-line Summary
 
-Oven Spring is a software factory: a single binary that takes the issues a team writes in its tracker through requirements, design, implementation, review, CI and merge with coding agents, while the owner decides only what only a person can decide, through Slack, in a channel or a direct message with its Slack app, in their own Claude Code or Codex session through Oven Spring's MCP server, or both, as they choose.
+Oven Spring is a single binary that brings a software factory into an existing repository. Coding agents take selected issues from requirements through design, implementation, review, CI and merge.
 
 ### Background
 
-Coding agents can now carry an issue from its requester's words to a merged pull request, but most setups keep a person in every loop: someone writes the spec, cuts tasks, reviews each pull request and decides each merge. Each of those checks can be replaced by a mechanism that fixes the boundaries and the evidence a step owes, while the path between them is left to the agents (source: "Strict Boundaries, Free Path: How I Design a Software Factory", References).
+Three commitments guide every product decision.
 
-What separates this from a pipeline that executes tickets is the product goal. The owner sets where the product is heading; with that goal in view at every step, the factory chooses the issues that move toward it, judges how far to take each one, and settles what no source decides on its own. The goal is therefore the most important thing the factory shows and the first thing every agent receives.
-
-Oven Spring is built from that published design so that it can be brought into any repository from outside, configured per repository, and kept current as it evolves.
+1. **Deliver outcomes toward a goal.** The owner sets where the product is heading. Every agent receives that goal first. It guides issue selection, how far to take each issue and choices the evidence leaves open. The lead selects only issues that advance the goal and groups those that deliver one outcome into a sprint. Other issues wait. This gives the owner a unit they can deploy and judge by its real effect, lets the team run independent work in parallel while respecting dependencies and avoiding collisions, and focuses the owner's attention on one judgment per sprint. The goal stays fully visible ahead of the content on every dashboard screen after setup, even when long. The owner rewrites it directly as priorities change.
+2. **Let the factory run on its own.** The team sets boundaries and the evidence each step owes. Agents choose how to work within them. The lead handles exceptions, including redesigning an issue. An owner's answer becomes a premise for later work, so prescribing a solution midstream can propagate unnecessary work and maintenance cost. The owner describes problems in issues and answers only the decisions that require a person. Keep them informed. Give immediate prominence to a pending decision or a stop that requires them to resume the factory, only while it lasts.
+3. **Fit the team's way of working and keep improving that fit.** The factory adapts to the repository. After setup and whenever practices change, the owner sets who merges, what requires approval or human review, where agreements and knowledge live and how agents use repository skills. When results disappoint or models change, they trace the work to the responsible role and tune its configuration. Settings remain a primary destination throughout the life of the repository.
 
 ## User Stories
 
 ### Primary Users
 
-- **Owner**: the person who points the factory at a repository, sets its product goal, answers the decisions only a person can make, and judges each sprint. Technical, but delegates the work and does not review code.
+- **Owner** — Technically experienced and accountable for product direction and outcomes. They delegate implementation and code review. Only owners use the local dashboard. They choose Slack (channel or direct message), their own Claude Code or Codex session through MCP, or both for decisions. Routine terminal use is limited to installing, starting and stopping the factory.
 - **Requester**: anyone who writes issues in the tracker. Interacts with the factory only through the issues they write and, when they hold write access, through review comments on its pull requests.
 - **Reviewer**: a person with write access who reviews a factory pull request on GitHub, by choice or because a branch rule requires an approval.
+
+### Owner journey
+
+In the goal loop, the owner sets direction and judges what the sprint delivered. In the improvement loop, they use the evidence from a run to tune how the factory works. A star marks stages where the dashboard plays a central role.
+
+#### Goal loop
+
+| Stage | Trigger and frequency | Where | What the owner needs to know | What the owner does |
+|---|---|---|---|---|
+| ★ 1. Delegate and check now and then | The owner's own choice, between other work. The most frequent dashboard visit | Dashboard | Is the factory working or stopped; is anything waiting on me; how far the sprint has come toward its outcome; what it is all for (the goal) | Usually nothing: they see they can leave it running and return to their work |
+| ★ 2. Decide | A notice in Slack or the session, with [Slack reminders where applicable](owner-decisions-in-slack-prd.md#mvp-requirements). A few times a sprint | Slack or the session. A prototype opens on the dashboard from the notice | What is being decided; why it needs the owner; the options and the recommendation; what waits on the answer; the material: prototype, preview, or attached documents | Checks the material and answers in the chosen way |
+| 3. Resume after a pause | A notice. Usage limits can pause the factory repeatedly | Notice; resume in Slack or the session | That it stopped, why, when it can resume, and where to resume it | Waits, then resumes. Error notices follow the [chosen channels and settings](events-and-error-notices-prd.md) |
+| 4. Approve a sprint; judge its outcome | Once per sprint each | Slack or the session; the dashboard keeps the history | For approval: the goal, the purpose, the key results, the bundled issues and why. For judgment: whether the outcome was reached, with evidence; changes to the working agreements | Approves; later replies, closes the sprint, or rewrites the goal (stage 5). May deploy the sprint and judge its real result |
+| ★ 5. Rewrite the goal | The order of priorities changes, or a sprint's outcome shows the direction should change | Dashboard | What changes when it is saved: the running sprint keeps its purpose; the next proposal moves toward the new goal | Rewrites it |
+
+#### Improvement loop
+
+| Stage | Trigger and frequency | Where | What the owner needs to know | What the owner does |
+|---|---|---|---|---|
+| ★ 6. Fit the factory to our way of working | Right after setup, and whenever the team's way of working changes | Dashboard settings | How the factory currently fits the team’s merge, review, guard, knowledge and skill policies | Changes the settings |
+| ★ 7. Dig, then tune | Results are poor, something looks off, or a model changes. Only with a purpose | Dashboard records, then settings | Where the time went; what an agent was asked and what it did in a past run; which role, CLI, model and effort produced a poor result | Follows the records from the issue to its runs and their session exchanges, finds the cause, and changes that role's model, effort, skills, instructions or MCP servers. May download the records for an agent to analyze |
+
+Outside the loops, stage 8 covers what happens once or rarely, on the dashboard: the first start (setup), and cancelling an issue that events outside the factory have made unnecessary.
+
+For each owner-facing surface, start with the stage, the owner's question and their next action. These determine what belongs there and how much attention it deserves. Show rare situations when they occur. Use the [dashboard information and navigation design](../ui-spec/dashboard-information-design.md) for the paths and priorities that follow from this journey.
 
 ### Scope Boundary Diagram
 
@@ -79,12 +104,13 @@ All requirements below are `desired-future`.
 
 ### Quantitative Metrics
 
-None sourced for v0.1.0.
+No quantitative target is set.
 
 ### Qualitative Metrics
 
-1. The owner runs complete sprints on several repositories with real issues and judges the result fit to release as v0.1.0.
+1. The owner runs complete sprints on several repositories with real issues and judges whether each sprint achieved its intended outcome. For v0.1.0, the owner judges the result fit to release.
 2. During those sprints, decisions reach the owner only when they are the owner's to make, and the owner does not need to read code to approve merges.
+3. When the team’s workflow or models change, the owner can adjust the factory and use later runs to judge the result.
 
 ## Technical Considerations
 
@@ -124,7 +150,7 @@ None.
 - **Factory**: the daemon and agents that take issues from the tracker to merged pull requests.
 - **Owner**: the person who runs the factory for a repository and holds its decisions.
 - **Product goal**: where the product is heading, in a short text the owner rewrites as circumstances change; every sprint serves it.
-- **Sprint**: one purpose, the issues it needs, and the key results that show it reached; judged by the owner at its end.
+- **Sprint**: one purpose, the issues it needs, and the key results that show whether it was achieved; judged by the owner at its end.
 - **Lead / executor / reviewer / analyzer**: the four roles that do the factory's work.
 
 ### Feature PRDs

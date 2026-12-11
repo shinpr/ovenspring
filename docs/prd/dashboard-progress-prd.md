@@ -4,11 +4,11 @@
 
 ### One-line Summary
 
-See whether the factory is running or waiting, follow sprint and issue progress, and inspect agent launches.
+Check whether the factory can keep running unattended and trace a result back to the agent configuration that produced it.
 
 ### Background
 
-The owner can tell how the factory is doing without following every step.
+The [owner journey](oven-spring-product-wide-prd.md#owner-journey) gives the dashboard two rhythms. Most visits end after a glance. When a result needs investigation, the owner follows the evidence into settings. The [information and navigation design](../ui-spec/dashboard-information-design.md) defines what takes priority and where each path leads.
 
 ## User Stories
 
@@ -27,9 +27,10 @@ All requirements below are `desired-future`.
 ### MVP Requirements
 
 - [ ] **Sprint, issue, and agent launch details**
-  - AC-043: When the owner opens the dashboard, the first screen shows the product goal, states whether the factory is working or paused (with the cause) and whether anything waits on the owner, shows how far the current sprint has come, and lists the sprint's issues with one state each.
+  - AC-043: When the owner opens the dashboard, the first screen shows the product goal, states whether the factory is working or paused (with the cause) and whether anything waits on the owner, shows the current sprint’s purpose and progress toward its outcome at a glance, and lists the sprint's issues with one state each.
   - AC-044: From an issue, the owner can see its outcome and non-goals, its progress, its review findings and how each was answered, links to its pull request and tracker issue, and its launches and cost.
   - AC-045: The owner can list the factory's launches filtered by sprint and issue, and open each one's model, duration, cost and log.
+  - AC-111: From an issue the owner can inspect what an agent was asked and what it did in a run, identify its role, CLI, model and effort, and go directly to that role’s settings to tune future work.
   - AC-079: After an issue's work in the factory ends, the dashboard still shows what ended sprints and their issues did: each ended sprint's issues with their titles and outcomes, its launches and cost, the issue each event concerns, named by its title in the events page's issue filter and linked from the event to the issue's page, the sprint's and the issue's downloadable records (AC-046), and the ended issue's page (AC-044). When a reopened issue is worked again in a later sprint, each sprint still shows what it did with that issue (source: GH-81).
   - AC-049: Owner decisions are not made in the dashboard; they are made in Slack or in the owner's coding agent session, as the owner chose (AC-029). Where a pending decision has a Slack message, the dashboard links to it. Rewriting the product goal (AC-056), canceling an issue (AC-067) and changing settings are not such decisions.
 
@@ -75,4 +76,4 @@ All requirements below are `desired-future`.
 - [Reply to decisions in Slack or the coding agent session](owner-decisions-in-slack-prd.md#mvp-requirements)
 - [Read events and manage error notices](events-and-error-notices-prd.md#mvp-requirements)
 - [Download run records](record-export-prd.md#mvp-requirements)
-- Dashboard prototype — `docs/ui-spec/assets/dashboard/`
+- [Dashboard and Slack UI specification](../ui-spec/oven-spring-ui-spec.md)
