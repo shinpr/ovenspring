@@ -30,6 +30,12 @@ cache_read = 0.01
 cache_write = 0.20
 output = 0.50
 
+["gpt-6.3-astra"]
+input = 8.0
+cache_read = 0.40
+cache_write = 10.0
+output = 40.0
+
 ["gpt-6.2-sol"]
 input = 2.0
 cache_read = 0.10
