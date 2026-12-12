@@ -8,25 +8,25 @@ import { IssueKey, Words } from './EventLine.tsx'
 import styles from './Events.module.css'
 
 interface Props {
-  /** Every error going on, oldest start first; undefined while the events are not read. */
-  errors: readonly ErrorNow[] | undefined
+  /** Every error going on, oldest start first; null while the events cannot be read. */
+  errors: readonly ErrorNow[] | null
   notices: boolean
   /** Slack is chosen: error notices go only there, so the note about them shows only then. */
   slack: boolean
-  unreadable: boolean
   now: Date
 }
 
-/** Is something wrong right now: every error started and not cleared, whatever the filters say. */
-export function ErrorsNow({ errors, notices, slack, unreadable, now }: Props) {
+/** Is something wrong right now: every error started and not cleared, whatever the filters say.
+ * Nothing shows while nothing is wrong. */
+export function ErrorsNow({ errors, notices, slack, now }: Props) {
   const today = now.toISOString()
-  let body: ReactNode = null
-  if (unreadable) {
-    body = <p className={styles['empty']}>Not known while the events cannot be read.</p>
-  } else if (errors !== undefined && errors.length === 0) {
-    body = <p className={styles['empty']}>Nothing is wrong now.</p>
-  } else if (errors !== undefined) {
-    body = (
+  if (errors !== null && errors.length === 0) {
+    return null
+  }
+  const body: ReactNode =
+    errors === null ? (
+      <p className={styles['empty']}>Not known while the events cannot be read.</p>
+    ) : (
       <ul className={styles['list']}>
         {errors.map((e) => (
           <li key={`${e.key}@${e.since}`} className={styles['item']}>
@@ -49,7 +49,6 @@ export function ErrorsNow({ errors, notices, slack, unreadable, now }: Props) {
         ))}
       </ul>
     )
-  }
   return (
     <section className={styles['group']} aria-labelledby="errors-now">
       <h2 className={styles['heading']} id="errors-now">

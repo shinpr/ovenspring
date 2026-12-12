@@ -1,6 +1,6 @@
-//! The Events page's read of `events.jsonl`: each recorded line with the issue or sprint it
-//! concerns, an error's repeats folded into its earlier lines, whether each start and clear was
-//! told, narrowed and windowed as the page asks, every string masked. It writes nothing.
+//! Records' read of `events.jsonl`: each recorded line with the issue and the sprint it concerns,
+//! an error's repeats folded into its earlier lines, whether each start and clear was told,
+//! narrowed and windowed as the page asks, every string masked. It writes nothing.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -51,6 +51,8 @@ pub struct EventsQuery {
     pub show: Show,
     /// Only the lines that concern this issue.
     pub issue: Option<String>,
+    /// Only the lines recorded in this sprint.
+    pub sprint: Option<String>,
     /// Every matching line from this `seq` on; without it, the newest few.
     pub from: Option<u64>,
 }
@@ -65,14 +67,41 @@ pub struct EventsPage {
     pub older: Option<u64>,
     /// Some line is recorded, whatever the filters keep.
     pub recorded: bool,
-    /// `events.jsonl` exists and could not be read.
-    pub unreadable: bool,
+    #[serde(flatten)]
+    pub unread: Unread,
     /// Every error going on, oldest start first; the filters do not narrow it.
     pub errors_now: Vec<ErrorNow>,
     /// Error notices are on.
     pub notices: bool,
     /// Every issue a line concerns, the one with the latest line first.
     pub issues: Vec<IssueTitle>,
+}
+
+/// What behind the page could not be read: the events, or else perhaps the launch records. Both
+/// at once is not said, since without the events no line is attributed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Unread {
+    /// `events.jsonl` exists and could not be read.
+    unreadable: bool,
+    /// The launch records could not be read, so a line that names only the run it came from
+    /// concerns no known issue or sprint.
+    attribution_incomplete: bool,
+}
+
+impl Unread {
+    const EVENTS: Unread = Unread {
+        unreadable: true,
+        attribution_incomplete: false,
+    };
+
+    /// The events were read, and the launch records unless `launches_read` is false.
+    const fn launches(launches_read: bool) -> Unread {
+        Unread {
+            unreadable: false,
+            attribution_incomplete: !launches_read,
+        }
+    }
 }
 
 /// One recorded line.
@@ -87,6 +116,7 @@ pub struct EventLine {
     /// The line's other fields.
     pub fields: Map<String, Value>,
     pub issue: Option<EventIssue>,
+    /// The sprint it was recorded in, whether or not it also concerns an issue.
     pub sprint: Option<EventSprint>,
     pub error: Option<EventError>,
 }
@@ -102,7 +132,7 @@ pub struct EventIssue {
 pub struct EventSprint {
     pub id: String,
     pub purpose: Option<String>,
-    /// The Sprints page lists it.
+    /// Records lists it.
     pub listed: bool,
 }
 
@@ -195,7 +225,7 @@ pub fn page(
             lines: Vec::new(),
             older: None,
             recorded: false,
-            unreadable: true,
+            unread: Unread::EVENTS,
             errors_now: Vec::new(),
             notices,
             issues: Vec::new(),
@@ -239,7 +269,7 @@ pub fn page(
             .collect(),
         older,
         recorded: !listed.is_empty(),
-        unreadable: false,
+        unread: Unread::launches(subjects.items.is_some()),
         errors_now: errors_now(&errors, &subjects, secrets),
         notices,
         issues,
@@ -262,16 +292,28 @@ impl EventsQuery {
                 .issue
                 .as_ref()
                 .is_none_or(|key| line.subject == Subject::Issue(key.clone()))
+            && self
+                .sprint
+                .as_ref()
+                .is_none_or(|id| line.sprint.as_ref() == Some(id))
     }
 }
 
 /// What the factory has a record of: issues by key, sprints by id, and each launched item's
-/// issue or sprint.
+/// issue and sprint.
 struct Subjects {
     titles: BTreeMap<String, String>,
-    /// Each sprint's purpose and whether the Sprints page lists it.
+    /// Each sprint's purpose and whether Records lists it.
     sprints: BTreeMap<String, (Option<String>, bool)>,
-    items: HashMap<String, Subject>,
+    /// The issue and sprint each launched item recorded; none while the launch records cannot be
+    /// read.
+    items: Option<HashMap<String, Launched>>,
+}
+
+/// The issue and the sprint a launch recorded for its item.
+struct Launched {
+    issue: Option<String>,
+    sprint: Option<String>,
 }
 
 impl Subjects {
@@ -291,17 +333,20 @@ impl Subjects {
                 .entry(s.id.clone())
                 .or_insert((purpose(&s), s.started_at.is_some()));
         }
-        let mut items = HashMap::new();
-        for line in records::launch_lines(store)? {
-            if let LaunchLine::Start(start) = line {
-                let subject = match (start.issue, start.sprint) {
-                    (Some(key), _) => Subject::Issue(key),
-                    (None, Some(id)) => Subject::Sprint(id),
-                    (None, None) => Subject::None,
-                };
-                items.entry(start.item).or_insert(subject);
+        // Unreadable launch records leave only the lines that name their issue or sprint attributed;
+        // the rest of the page stays readable.
+        let items = records::launch_lines(store).ok().map(|lines| {
+            let mut items = HashMap::new();
+            for line in lines {
+                if let LaunchLine::Start(start) = line {
+                    items.entry(start.item).or_insert(Launched {
+                        issue: start.issue,
+                        sprint: start.sprint,
+                    });
+                }
             }
-        }
+            items
+        });
         Ok(Subjects {
             titles,
             sprints,
@@ -309,24 +354,42 @@ impl Subjects {
         })
     }
 
-    /// What a line concerns: an issue it names, unless it names only a sprint; else its sprint;
-    /// else the issue or sprint of the item it names.
-    fn of(&self, line: &Value) -> Subject {
+    /// What a line concerns, and the sprint it was recorded in. The subject is an issue it names,
+    /// unless it names only a sprint; else its sprint; else the issue or sprint of the item it
+    /// names. The sprint is the one it names, else the item's when the item worked on the same
+    /// issue; never the sprint an issue is in now, which may be a later run of it.
+    fn of(&self, line: &Value) -> (Subject, Option<String>) {
         let text = |field: &str| line.get(field).and_then(Value::as_str);
-        if let Some(key) = text("issue") {
-            return if self.titles.contains_key(key) || !self.sprints.contains_key(key) {
+        let launched = text("item").and_then(|item| self.items.as_ref()?.get(item));
+        let subject = match (text("issue"), text("sprint")) {
+            (Some(key), _) if self.titles.contains_key(key) || !self.sprints.contains_key(key) => {
                 Subject::Issue(key.to_owned())
-            } else {
-                Subject::Sprint(key.to_owned())
-            };
-        }
-        if let Some(id) = text("sprint") {
-            return Subject::Sprint(id.to_owned());
-        }
-        text("item")
-            .and_then(|item| self.items.get(item))
-            .cloned()
-            .unwrap_or(Subject::None)
+            }
+            (Some(id), _) | (None, Some(id)) => Subject::Sprint(id.to_owned()),
+            (None, None) => match launched {
+                Some(Launched {
+                    issue: Some(key), ..
+                }) => Subject::Issue(key.clone()),
+                Some(Launched {
+                    issue: None,
+                    sprint: Some(id),
+                }) => Subject::Sprint(id.clone()),
+                Some(Launched {
+                    issue: None,
+                    sprint: None,
+                })
+                | None => Subject::None,
+            },
+        };
+        let sprint = match (text("sprint"), &subject) {
+            (Some(id), _) => Some(id.to_owned()),
+            (None, Subject::Sprint(id)) => Some(id.clone()),
+            (None, Subject::Issue(key)) => launched
+                .filter(|l| l.issue.as_ref() == Some(key))
+                .and_then(|l| l.sprint.clone()),
+            (None, Subject::None) => None,
+        };
+        (subject, sprint)
     }
 
     fn issue(&self, key: &str) -> EventIssue {
@@ -352,6 +415,7 @@ struct Listed<'a> {
     kind: String,
     raw: &'a Value,
     subject: Subject,
+    sprint: Option<String>,
     error: Option<EventError>,
 }
 
@@ -370,17 +434,14 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
         if matches!(parsed.map(|e| e.kind), Some(ErrorLineKind::Notice { .. })) {
             continue;
         }
-        let kind = line
-            .get("event")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let at = line
-            .get("at")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let subject = subjects.of(line);
+        let text = |field: &str| {
+            line.get(field)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let (kind, at) = (text("event"), text("at"));
+        let (subject, sprint) = subjects.of(line);
         let failure = line.get("failure");
         let parsed_error = parsed.map(|parsed| {
             let occurrence = (parsed.key.to_string(), parsed.since.to_owned());
@@ -429,6 +490,7 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
                         kind,
                         raw: line,
                         subject,
+                        sprint,
                         error: None,
                     });
                     continue;
@@ -459,6 +521,7 @@ fn listed<'a>(lines: &'a [Value], errors: &Errors, subjects: &Subjects) -> Vec<L
             kind,
             raw: line,
             subject,
+            sprint,
             error,
         });
     }
@@ -524,17 +587,14 @@ impl Listed<'_> {
             kind: self.kind.clone(),
             fields,
             issue: issue_of(&self.subject).map(|key| subjects.issue(key)),
-            sprint: match &self.subject {
-                Subject::Sprint(id) => {
-                    let (purpose, listed) = subjects.sprints.get(id).cloned().unwrap_or_default();
-                    Some(EventSprint {
-                        id: id.clone(),
-                        purpose: purpose.map(|p| mask(&p, secrets)),
-                        listed,
-                    })
+            sprint: self.sprint.as_ref().map(|id| {
+                let (purpose, listed) = subjects.sprints.get(id).cloned().unwrap_or_default();
+                EventSprint {
+                    id: id.clone(),
+                    purpose: purpose.map(|p| mask(&p, secrets)),
+                    listed,
                 }
-                Subject::Issue(_) | Subject::None => None,
-            },
+            }),
             error,
         }
     }
@@ -645,7 +705,7 @@ fn masked(value: &Value, secrets: &[&str]) -> Value {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{EventError, EventsQuery, NoticeState, page};
+    use super::{EventError, EventsQuery, NoticeState, Unread, page};
     use crate::errors::{ErrorKey, Errors};
 
     #[test]
@@ -780,5 +840,84 @@ mod tests {
         assert_eq!(events.lines.len(), 5, "the repeat is folded, not listed");
         let keys: Vec<&str> = events.issues.iter().map(|i| i.key.as_str()).collect();
         assert_eq!(keys, ["GH-9", "GH-2", "GH-10"]);
+    }
+
+    /// The issue and sprint each served line concerns, newest first, by its kind.
+    fn attributed(events: &super::EventsPage) -> Vec<(String, Option<String>, Option<String>)> {
+        events
+            .lines
+            .iter()
+            .map(|l| {
+                (
+                    l.kind.clone(),
+                    l.issue.as_ref().map(|i| i.key.clone()),
+                    l.sprint.as_ref().map(|s| s.id.clone()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_line_keeps_the_sprint_it_or_its_run_recorded_and_never_infers_one_from_its_issue() {
+        let lines = [
+            json!({"event": "committed", "issue": "GH-5", "sprint": "20261201-0900",
+                   "at": "2026-12-01T10:00:00Z"}),
+            json!({"event": "step-done", "item": "implement-1", "at": "2026-12-01T10:01:00Z"}),
+            json!({"event": "committed", "issue": "GH-5", "item": "implement-1",
+                   "at": "2026-12-01T10:02:00Z"}),
+            json!({"event": "committed", "issue": "GH-6", "item": "implement-1",
+                   "at": "2026-12-01T10:03:00Z"}),
+            json!({"event": "merged", "issue": "GH-5", "at": "2026-12-08T10:00:00Z"}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let store = ovenspring_store::Store::open(dir.path()).unwrap();
+        let content = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(store.root().join("events.jsonl"), format!("{content}\n")).unwrap();
+        store
+            .append_launch(&json!({"at": "2026-12-01T09:59:00Z", "role": "executor",
+                "item": "implement-1", "step": "implement", "issue": "GH-5",
+                "sprint": "20261201-0900", "cli": "claude", "model": null, "effort": null,
+                "permissions": "auto", "attempt": 1, "pid": 1, "log": "launches/implement-1.1.log"}))
+            .unwrap();
+        let some = |s: &str| Some(s.to_owned());
+
+        let events = page(&store, &EventsQuery::default(), true, &[]).unwrap();
+
+        assert_eq!(events.unread, Unread::launches(true));
+        assert_eq!(
+            attributed(&events),
+            [
+                ("merged".to_owned(), some("GH-5"), None),
+                ("committed".to_owned(), some("GH-6"), None),
+                ("committed".to_owned(), some("GH-5"), some("20261201-0900")),
+                ("step-done".to_owned(), some("GH-5"), some("20261201-0900")),
+                ("committed".to_owned(), some("GH-5"), some("20261201-0900")),
+            ]
+        );
+        let narrowed = EventsQuery {
+            issue: some("GH-5"),
+            sprint: some("20261201-0900"),
+            ..EventsQuery::default()
+        };
+        assert_eq!(page(&store, &narrowed, true, &[]).unwrap().lines.len(), 3);
+
+        let launches = store.root().join("launches.jsonl");
+        std::fs::remove_file(&launches).unwrap();
+        std::fs::create_dir(&launches).unwrap();
+
+        let events = page(&store, &EventsQuery::default(), true, &[]).unwrap();
+
+        assert_eq!(events.unread, Unread::launches(false));
+        assert_eq!(
+            attributed(&events)[3..],
+            [
+                ("step-done".to_owned(), None, None),
+                ("committed".to_owned(), some("GH-5"), some("20261201-0900")),
+            ]
+        );
     }
 }

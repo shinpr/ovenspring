@@ -1,16 +1,47 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Navigate, useParams } from 'react-router'
+import { Navigate, useParams, useSearchParams } from 'react-router'
 import { ApiError, api } from '../../api/client.ts'
-import type { Settings, Skills } from '../../api/types.gen.ts'
-import { SETTINGS_SECTIONS } from '../../lib/settings.ts'
+import type { LaunchRow, Settings, Skills } from '../../api/types.gen.ts'
+import { FIRST_TASK, settingsTask } from '../../lib/settings.ts'
 import { useShell } from '../Shell.tsx'
 import { SettingsView } from './SettingsView.tsx'
 
-const NOT_SAVED = { request: 'The setting could not be saved. Try again.' }
+/** A save that may have written part of what it was sent, after the settings are read again. */
+const UNCERTAIN = {
+  uncertain:
+    'The save did not finish, so some of it may be written. The settings were read again; check them before saving again.',
+}
+
+/** The run a link from it names, read for its step, issue and start; undefined until read. */
+function useSourceRun(id: string | undefined): LaunchRow | undefined {
+  const [run, setRun] = useState<LaunchRow | undefined>()
+  useEffect(() => {
+    setRun(undefined)
+    if (id === undefined) {
+      return undefined
+    }
+    let current = true
+    api
+      .launch(id)
+      .then((read) => {
+        if (current) {
+          setRun(read)
+        }
+      })
+      // A run that cannot be read leaves no link back: the address alone does not say what it was.
+      .catch(() => undefined)
+    return (): void => {
+      current = false
+    }
+  }, [id])
+  return run
+}
 
 export function SettingsPage() {
   const { overview, setup, version } = useShell()
   const { section } = useParams()
+  const [search] = useSearchParams()
+  const source = useSourceRun(search.get('run') ?? undefined)
   const [loaded, setLoaded] = useState<{ settings: Settings; skills: Skills } | undefined>()
   const [failed, setFailed] = useState<string | undefined>()
   const load = useCallback(async (): Promise<void> => {
@@ -29,19 +60,20 @@ export function SettingsPage() {
   useEffect(() => {
     load().catch(() => undefined)
   }, [load])
-  const page = SETTINGS_SECTIONS.find(([id]) => id === section)?.[0]
-  if (page === undefined) {
-    return <Navigate to="/settings/connections" replace />
+  const task = section === undefined ? FIRST_TASK : settingsTask(section)
+  if (task === undefined) {
+    return <Navigate to="/settings" replace />
   }
   if (loaded === undefined) {
     return failed === undefined ? null : <p role="alert">{failed}</p>
   }
   return (
     <SettingsView
-      section={page}
+      section={task}
       settings={loaded.settings}
       skills={loaded.skills}
       version={version}
+      source={source}
       slackApp={{ manifests: setup.slackManifests, check: api.checkSetup }}
       save={async (part, body) => {
         try {
@@ -50,7 +82,13 @@ export function SettingsPage() {
           overview.refresh()
           return {}
         } catch (e) {
-          return e instanceof ApiError && Object.keys(e.errors).length > 0 ? e.errors : NOT_SAVED
+          // A refusal writes nothing; any other failure can come after a write.
+          if (e instanceof ApiError && e.status === 400 && Object.keys(e.errors).length > 0) {
+            return e.errors
+          }
+          await load()
+          overview.refresh()
+          return UNCERTAIN
         }
       }}
     />

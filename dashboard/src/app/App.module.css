@@ -4,6 +4,11 @@
   padding: var(--space-6) var(--space-6) var(--space-7);
 }
 
+/* Focus moves here when a page opens; the page itself is no control to outline. */
+.page:focus {
+  outline: none;
+}
+
 .notice {
   margin: 0 0 var(--space-5);
   color: var(--color-fail);

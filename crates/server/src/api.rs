@@ -12,6 +12,7 @@ use ovenspring_core::config::Config;
 use ovenspring_daemon::download::{self, Scope};
 use ovenspring_daemon::events::{self, EventsQuery};
 use ovenspring_daemon::{DaemonError, history, overview, records};
+use ovenspring_store::credentials::{self, Credentials};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -75,10 +76,24 @@ pub struct GoalSaved {
 }
 
 async fn get_overview(State(shared): State<Arc<Shared>>) -> Response {
-    match overview::of_repo(&shared.context.store, &shared.context.repo) {
-        Ok(o) => Json(o).into_response(),
-        Err(e) => internal(&e),
-    }
+    tokio::task::spawn_blocking(move || {
+        match overview::of_repo(&shared.context.store, &shared.context.repo) {
+            Ok(mut o) => {
+                let held = held_credentials(&shared);
+                let secrets = held.as_ref().map(Credentials::values);
+                for request in &mut o.decisions {
+                    mask_request(request, secrets.as_deref());
+                }
+                for row in &mut o.issues {
+                    mask(&mut row.ending_reason, secrets.as_deref());
+                }
+                Json(o).into_response()
+            }
+            Err(e) => internal(&e),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| internal(&e))
 }
 
 async fn get_version(State(shared): State<Arc<Shared>>) -> Response {
@@ -204,7 +219,14 @@ async fn get_issue(
             run.sprint.as_deref(),
             saved.as_ref(),
         ) {
-            Ok(Some(detail)) => Json(detail).into_response(),
+            Ok(Some(mut detail)) => {
+                let held = held_credentials(&shared);
+                mask_issue(
+                    &mut detail,
+                    held.as_ref().map(Credentials::values).as_deref(),
+                );
+                Json(detail).into_response()
+            }
             Ok(None) => refuse_request(StatusCode::NOT_FOUND, "No such issue."),
             Err(e) => internal(&e),
         }
@@ -242,10 +264,57 @@ async fn get_prototype(
     }
 }
 
-async fn get_sprints(State(shared): State<Arc<Shared>>) -> Response {
-    match history::ended_sprints(&shared.context.store) {
-        Ok(sprints) => Json(sprints).into_response(),
-        Err(e) => internal(&e),
+/// Which sprints `/sprints` lists: the ended ones, or with `current=true` the current sprint first.
+#[derive(Deserialize)]
+struct SprintsQuery {
+    #[serde(default)]
+    current: bool,
+}
+
+/// The sprints that ended, newest first, or with `?current=true` the current sprint before them.
+/// What their plans and reviews wrote is masked with the held credentials; when those cannot be
+/// read, nothing is served rather than unmasked text.
+async fn get_sprints(
+    State(shared): State<Arc<Shared>>,
+    Query(query): Query<SprintsQuery>,
+) -> Response {
+    tokio::task::spawn_blocking(move || {
+        let store = &shared.context.store;
+        let listed = if query.current {
+            history::sprints(store)
+        } else {
+            history::ended_sprints(store)
+        };
+        let mut sprints = match listed {
+            Ok(sprints) => sprints,
+            Err(e) => return internal(&e),
+        };
+        let held = match credentials::read(&shared.context.credentials) {
+            Ok(held) => held,
+            Err(e) => return internal(&e),
+        };
+        let secrets = held.values();
+        for sprint in &mut sprints {
+            mask_sprint(sprint, &secrets);
+        }
+        Json(sprints).into_response()
+    })
+    .await
+    .unwrap_or_else(|e| internal(&e))
+}
+
+/// The free text a sprint's record holds: its purpose, key results, judgments and issue titles.
+fn mask_sprint(sprint: &mut history::EndedSprint, secrets: &[&str]) {
+    sprint.purpose = download::mask(&sprint.purpose, secrets);
+    for text in &mut sprint.planned {
+        *text = download::mask(text, secrets);
+    }
+    for k in &mut sprint.key_results {
+        k.text = download::mask(&k.text, secrets);
+        k.evidence = download::mask(&k.evidence, secrets);
+    }
+    for issue in &mut sprint.issues {
+        issue.title = download::mask(&issue.title, secrets);
     }
 }
 
@@ -253,6 +322,55 @@ async fn get_sprints(State(shared): State<Arc<Shared>>) -> Response {
 struct LaunchFilter {
     sprint: Option<String>,
     issue: Option<String>,
+}
+
+/// The credentials the factory holds, to mask what is served; `None`, logged, when they cannot be
+/// read, so what would need masking is withheld instead.
+fn held_credentials(shared: &Shared) -> Option<Credentials> {
+    credentials::read(&shared.context.credentials)
+        .inspect_err(|e| eprintln!("ovenspring: dashboard: {e}"))
+        .ok()
+}
+
+/// Free text the records hold, masked with `secrets`, or withheld when they are unknown.
+fn mask(text: &mut Option<String>, secrets: Option<&[&str]>) {
+    *text = match secrets {
+        Some(secrets) => text.as_deref().map(|t| download::mask(t, secrets)),
+        None => None,
+    };
+}
+
+/// A launch's issue title, the free text its row adds to the records.
+fn mask_launch(row: &mut history::LaunchRow, secrets: Option<&[&str]>) {
+    mask(&mut row.issue_title, secrets);
+}
+
+/// A request's decision text, the free text it adds to the wait.
+fn mask_request(request: &mut overview::Request, secrets: Option<&[&str]>) {
+    mask(&mut request.summary, secrets);
+}
+
+/// The free text an issue's page adds to its record: its request, the owner's answers and the
+/// questions they answer, the recorded document paths and why it ended. Without `secrets` the
+/// answers and documents are withheld.
+fn mask_issue(detail: &mut history::IssueDetail, secrets: Option<&[&str]>) {
+    if let Some(request) = &mut detail.decision {
+        mask_request(request, secrets);
+    }
+    mask(&mut detail.ending_reason, secrets);
+    let Some(secrets) = secrets else {
+        detail.answers.clear();
+        detail.documents.clear();
+        detail.history_incomplete = true;
+        return;
+    };
+    for a in &mut detail.answers {
+        a.question = download::mask(&a.question, secrets);
+        a.text = a.text.as_deref().map(|t| download::mask(t, secrets));
+    }
+    for path in &mut detail.documents {
+        *path = download::mask(path, secrets);
+    }
 }
 
 async fn get_launches(
@@ -265,7 +383,14 @@ async fn get_launches(
             f.sprint.as_deref(),
             f.issue.as_deref(),
         ) {
-            Ok(rows) => Json(rows).into_response(),
+            Ok(mut rows) => {
+                let held = held_credentials(&shared);
+                let secrets = held.as_ref().map(Credentials::values);
+                for row in &mut rows {
+                    mask_launch(row, secrets.as_deref());
+                }
+                Json(rows).into_response()
+            }
             Err(e) => internal(&e),
         }
     })
@@ -279,7 +404,14 @@ fn no_launch() -> Response {
 
 async fn get_launch(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Response {
     match history::launch_detail(&shared.context.store, &id) {
-        Ok(Some(detail)) => Json(detail).into_response(),
+        Ok(Some(mut detail)) => {
+            let held = held_credentials(&shared);
+            mask_launch(
+                &mut detail.row,
+                held.as_ref().map(Credentials::values).as_deref(),
+            );
+            Json(detail).into_response()
+        }
         Ok(None) => no_launch(),
         Err(e) => internal(&e),
     }
@@ -304,6 +436,7 @@ async fn get_launch_log(State(shared): State<Arc<Shared>>, Path(id): Path<String
 struct EventsParams {
     show: Option<String>,
     issue: Option<String>,
+    sprint: Option<String>,
     from: Option<String>,
 }
 
@@ -336,12 +469,13 @@ impl EventsParams {
         Ok(EventsQuery {
             show,
             issue: self.issue,
+            sprint: self.sprint,
             from,
         })
     }
 }
 
-/// The Events page's lines, every string masked with the held credentials.
+/// Records' event lines, every string masked with the held credentials.
 async fn get_events(
     State(shared): State<Arc<Shared>>,
     Query(params): Query<EventsParams>,
@@ -350,7 +484,7 @@ async fn get_events(
         Ok(query) => query,
         Err(errors) => return refuse(StatusCode::BAD_REQUEST, errors),
     };
-    let held = match ovenspring_store::credentials::read(&shared.context.credentials) {
+    let held = match credentials::read(&shared.context.credentials) {
         Ok(held) => held,
         Err(e) => return internal(&e),
     };
@@ -378,7 +512,7 @@ async fn get_export(State(shared): State<Arc<Shared>>, Query(q): Query<ExportQue
             )]),
         );
     };
-    let held = match ovenspring_store::credentials::read(&shared.context.credentials) {
+    let held = match credentials::read(&shared.context.credentials) {
         Ok(held) => held,
         Err(e) => return internal(&e),
     };

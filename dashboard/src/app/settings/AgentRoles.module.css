@@ -1,0 +1,78 @@
+.source {
+  display: inline-block;
+  margin-bottom: 16px;
+  font-size: var(--text-small);
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.shared {
+  margin: 6px 0 20px;
+  font-size: var(--text-small);
+}
+
+.roles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.roles a {
+  display: grid;
+  align-content: start;
+  padding: 4px 0 10px;
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-text);
+  font-size: var(--text-small);
+  line-height: 1.45;
+  text-decoration: none;
+}
+
+.roles a b {
+  margin-bottom: 4px;
+  font-size: 15px;
+}
+
+.roles a:hover b {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.roles a[aria-current="page"] {
+  border-color: var(--color-accent);
+  box-shadow: 0 1px var(--color-accent);
+}
+
+.roles a[aria-current="page"] b {
+  color: var(--color-accent);
+}
+
+.model,
+.engine {
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.engine {
+  color: var(--color-text-muted);
+}
+
+.duty {
+  margin: 12px 0;
+  font-size: var(--text-small);
+}
+
+@media (max-width: 759px) {
+  .roles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

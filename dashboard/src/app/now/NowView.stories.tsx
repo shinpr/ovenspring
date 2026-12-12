@@ -1,64 +1,112 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, within } from 'storybook/test'
-import { missing, NOW, paused, problem, working } from '../../fixtures/overview.ts'
+import { expect, within } from 'storybook/test'
+import { catchUp, JOURNEY_NOW, journeyPaused, PULL_57, requests } from '../../fixtures/journey.ts'
+import { missing, NOW, paused, problem, request, working } from '../../fixtures/overview.ts'
 import { clock } from '../../lib/time.ts'
 import { NowView } from './NowView.tsx'
 
 const meta = {
   component: NowView,
-  args: { overview: working, now: NOW, onFollow: fn() },
+  args: { overview: working, now: NOW },
 } satisfies Meta<typeof NowView>
 
 export default meta
 type Story = StoryObj<typeof meta>
 
-/** Golden state 1: a decision waits, two issues are in progress, two wait, two are done. */
-export const Working: Story = {
-  play: async ({ canvasElement, args }) => {
-    const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent('Working')
-    const yours = canvas.getByRole('region', { name: 'Waiting for you' })
-    await expect(within(yours).getByRole('link', { name: /Approve prototype/ })).toHaveAttribute(
-      'target',
-      '_blank'
-    )
-    const progress = canvas.getByRole('region', { name: 'In progress' })
-    await expect(progress).toHaveTextContent('ReviewJudging findings3 min')
-    await expect(canvas.getByRole('region', { name: 'Waiting to start' })).toHaveTextContent(
-      'After ACME-142 merges'
-    )
-    await expect(canvas.getByRole('region', { name: 'Done' })).toHaveTextContent(
-      'Closed: already done'
-    )
-    await userEvent.click(within(progress).getByRole('button', { name: 'Judging findings' }))
-    await expect(args.onFollow).toHaveBeenCalledWith('ACME-141')
-    await expect(within(progress).getByText('Waiting for CI')).toBeVisible()
-    await expect(within(progress).queryByRole('button', { name: 'Waiting for CI' })).toBeNull()
-  },
+/** The factory's state line above the sprint, as a sighted owner reads it. */
+function state(canvasElement: HTMLElement) {
+  return within(canvasElement).getAllByRole('status')[0]
 }
 
-/** Golden state 2: the lead has a problem with one issue; the rest is unchanged. */
-export const Problem: Story = {
-  args: { overview: problem },
+/** The row of an issue in the sprint's work, by its key. */
+function workRow(canvasElement: HTMLElement, key: string): HTMLElement {
+  const work = within(canvasElement).getByRole('region', { name: 'Sprint work' })
+  return within(work).getByRole('listitem', { name: new RegExp(`^${key} `) })
+}
+
+/** What a sighted owner reads in an element: the new-tab notes for screen readers left out. */
+function shown(element: HTMLElement): string {
+  return (element.textContent ?? '').replace(/ (in Slack |on GitHub )?\(opens in a new tab\)/g, '')
+}
+
+/**
+ * Golden state 1: the sprint at work. Each issue has one row in a stable list, with its repetition,
+ * its time in phase and in its run, and what it cost; nothing waits on the owner.
+ */
+export const CatchUp: Story = {
+  args: { overview: catchUp, now: JOURNEY_NOW },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText(/Problem: CI fix stopped/)).toBeVisible()
+    await expect(state(canvasElement)).toHaveTextContent('Factory working · Nothing needs you')
+    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Customers get invoices they can trust without asking support.'
+    )
+    await expect(canvas.getByText(/^Sprint begun/)).toHaveTextContent(
+      /^Sprint begun Dec 12 · Cost \$5\.48 \+ pending \+ unreported Sprint record$/
+    )
+    const gh208 = workRow(canvasElement, 'GH-208')
+    await expect(shown(gh208)).toBe(
+      'GH-208 Invoices keep the default rate when a customer has noneReview #57 on GitHub ↗ReviewReviews running · Round 3 after two correctionsIn phase 2 h 6 min, Run · 6 minIssue cost $1.85 + pending + unreported'
+    )
+    await expect(shown(workRow(canvasElement, 'GH-202'))).toMatch(/Merged.*Issue cost \$2\.31$/)
+    await expect(shown(workRow(canvasElement, 'GH-203'))).toMatch(
+      /Closed: already done.* · The importer already reads every rate\./
+    )
+    await expect(shown(workRow(canvasElement, 'GH-205'))).toMatch(/Issue cost \$1\.20 \+ pending$/)
+    await expect(shown(workRow(canvasElement, 'GH-206'))).toMatch(/Issue cost —$/)
+    await expect(canvas.queryByRole('region', { name: 'Waiting for you' })).toBeNull()
+    await expect(within(gh208).getByRole('link', { name: /^GH-208/ })).toHaveAttribute(
+      'href',
+      '/issues/GH-208?sprint=20261212-0800'
+    )
   },
 }
 
-/** Golden state 3: paused, with the cause and how to resume; issues under way are on hold. */
+/**
+ * Golden state 2: requests wait on the owner. GH-204's question sits on its row and names the
+ * issues it holds; GH-208's merge leads to its pull request; the requests of no row of this sprint
+ * stay beside it.
+ */
+export const Requests: Story = {
+  args: { overview: requests, now: JOURNEY_NOW },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/waiting for you$/)).toHaveTextContent('2 waiting for you')
+    await expect(shown(workRow(canvasElement, 'GH-204'))).toMatch(
+      /Waiting for youDesign.*Should the reminder go to the billing contact or to the account owner\? Design waits\. Also waiting: GH-206 directly, GH-207 through them\.Answer in Slack ↗$/
+    )
+    await expect(
+      within(workRow(canvasElement, 'GH-208')).getByRole('link', { name: /Merge #57 on GitHub/ })
+    ).toHaveAttribute('href', PULL_57)
+    const apart = canvas.getByRole('region', { name: 'Waiting for you' })
+    await expect(within(apart).getAllByRole('listitem')).toHaveLength(3)
+    await expect(within(apart).getByText(/Should a reminder add a late fee\?/)).toBeVisible()
+  },
+}
+
+/** Golden state 2, the pause: the same rows in place, on hold, and the cause and how to resume. */
 export const Paused: Story = {
-  args: { overview: paused },
+  args: { overview: journeyPaused, now: JOURNEY_NOW },
   globals: { theme: 'dark' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent('Paused')
+    await expect(state(canvasElement)).toHaveTextContent('Paused')
     await expect(
       canvas.getByText(
-        "The agent on ACME-141 (implement) stopped with an error: You've hit your usage limit. Nothing new starts until you resume."
+        /^Claude Code needs you to sign in: .* Nothing new starts until you resume\.$/
       )
     ).toBeVisible()
-    await expect(canvas.getAllByText('On hold (paused)')).toHaveLength(2)
+    await expect(shown(workRow(canvasElement, 'GH-208'))).toMatch(
+      /Review · On holdRound 3 after two correctionsIn phase 2 h 6 minIssue cost/
+    )
+  },
+}
+
+/** The lead has a problem with one issue; the rest is unchanged. */
+export const Problem: Story = {
+  args: { overview: problem },
+  play: async ({ canvasElement }) => {
+    await expect(shown(workRow(canvasElement, 'ACME-144'))).toMatch(/Problem: CI fix stopped/)
   },
 }
 
@@ -67,10 +115,10 @@ export const PrerequisitesMissing: Story = {
   args: { overview: missing },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent('Partly on hold')
+    await expect(state(canvasElement)).toHaveTextContent('Partly on hold')
     await expect(
       canvas.getByRole('link', { name: 'Change the Slack tokens in Settings' })
-    ).toHaveAttribute('href', '/settings/connections')
+    ).toHaveAttribute('href', '/settings/communication')
     await expect(
       canvas.getByRole('link', { name: 'Change the Linear key in Settings' })
     ).toHaveAttribute('href', '/settings/connections')
@@ -82,13 +130,13 @@ export const LostContact: Story = {
   args: { lostAt: new Date('2026-11-21T14:18:00Z') },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent(
+    await expect(state(canvasElement)).toHaveTextContent(
       'The dashboard lost contact with the factory'
     )
     await expect(
       canvas.getByText(`Last contact ${clock('2026-11-21T14:18:00Z')}.`, { exact: false })
     ).toBeVisible()
-    await expect(canvas.getByRole('region', { name: 'In progress' })).toBeVisible()
+    await expect(canvas.getByRole('region', { name: 'Sprint work' })).toBeVisible()
   },
 }
 
@@ -131,7 +179,7 @@ export const Unreachable: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent("Can't reach GitHub")
+    await expect(state(canvasElement)).toHaveTextContent("Can't reach GitHub")
     await expect(
       canvas.getByText(/every call to GitHub fails \(errors on its side\)/)
     ).toHaveTextContent(/Steps that need GitHub \(pushing, CI, merging\) wait/)
@@ -211,8 +259,9 @@ export const DoneOnAnEarlierDay: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    await expect(canvas.getByText(/^Nov 2[01], \d{2}:\d{2}$/)).toBeVisible()
+    await expect(shown(workRow(canvasElement, 'ACME-146'))).toMatch(
+      /Closed: already doneNov 2[01], \d{2}:\d{2}/
+    )
   },
 }
 
@@ -221,9 +270,7 @@ export const MergingTheAgreements: Story = {
   args: { overview: applying },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent(
-      'Merging the working agreements'
-    )
+    await expect(state(canvasElement)).toHaveTextContent('Merging the working agreements')
     await expect(canvas.getByRole('link', { name: /See the pull request/ })).toHaveAttribute(
       'href',
       'https://github.com/acme/storefront/pull/212'
@@ -236,9 +283,7 @@ export const ApplyingTheAgreements: Story = {
   args: { overview: { ...applying, agreements: null } },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent(
-      'Applying the working agreements'
-    )
+    await expect(state(canvasElement)).toHaveTextContent('Applying the working agreements')
     await expect(
       canvas.getByText(
         'The next sprint is proposed once they are in place. Nothing is needed from you.'
@@ -254,20 +299,17 @@ export const AgreementsWithTheOwner: Story = {
     overview: {
       ...applying,
       decisions: [
-        {
-          issue: null,
-          ask: 'merge-on-github',
-          title: 'Working agreements and knowledge',
+        request('merge-on-github', 'Working agreements and knowledge', {
           link: 'https://github.com/acme/storefront/pull/212',
           delivered: true,
-        },
+        }),
       ],
     },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent('Waiting for you')
-    await expect(canvas.getByRole('link', { name: /Merge on GitHub/ })).toHaveAttribute(
+    await expect(state(canvasElement)).toHaveTextContent('Waiting for you')
+    await expect(canvas.getByRole('link', { name: /Merge #212 on GitHub/ })).toHaveAttribute(
       'href',
       'https://github.com/acme/storefront/pull/212'
     )
@@ -280,13 +322,10 @@ export const AgreementsAwaitingApproval: Story = {
     overview: {
       ...applying,
       decisions: [
-        {
-          issue: null,
-          ask: 'approve-on-github',
-          title: 'Working agreements and knowledge',
+        request('approve-on-github', 'Working agreements and knowledge', {
           link: 'https://github.com/acme/storefront/pull/212',
           delivered: true,
-        },
+        }),
       ],
     },
   },
@@ -295,7 +334,7 @@ export const AgreementsAwaitingApproval: Story = {
     await expect(
       canvas.getByText(/^Approve the working agreements and knowledge on GitHub\./)
     ).toBeVisible()
-    await expect(canvas.getByRole('link', { name: /Approve on GitHub/ })).toHaveAttribute(
+    await expect(canvas.getByRole('link', { name: /Approve #212 on GitHub/ })).toHaveAttribute(
       'href',
       'https://github.com/acme/storefront/pull/212'
     )
@@ -332,12 +371,7 @@ export const BlockedByGitHub: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    const row = canvas.getByText('Match search words despite typos').closest('li')
-    if (row === null) {
-      throw new Error('the issue has no row')
-    }
-    await expect(within(row).getByText('Blocked by GitHub')).toBeVisible()
+    await expect(shown(workRow(canvasElement, 'ACME-144'))).toMatch(/MergeBlocked by GitHub/)
   },
 }
 
@@ -448,120 +482,5 @@ export const PausedWithBoth: Story = {
     await expect(
       canvas.getByText('Resume it from your coding agent session once its cause is fixed.')
     ).toBeVisible()
-  },
-}
-
-const MESSAGE = 'https://acme.slack.test/archives/C01/p1'
-/** One decision with a message link, one delivered without a link, one not delivered. */
-const threeWaits = [
-  {
-    issue: 'ACME-142',
-    ask: 'approve-prototype' as const,
-    title: 'Results page for attribute search',
-    link: MESSAGE,
-    delivered: true,
-  },
-  {
-    issue: 'ACME-143',
-    ask: 'approve-design' as const,
-    title: 'Attribute index',
-    link: null,
-    delivered: true,
-  },
-  {
-    issue: 'ACME-144',
-    ask: 'answer-question' as const,
-    title: 'Filter chips',
-    link: null,
-    delivered: false,
-  },
-]
-
-/** The Waiting for you row of an issue, by its key. */
-function waitRow(canvasElement: HTMLElement, key: string) {
-  const yours = within(canvasElement).getByRole('region', { name: 'Waiting for you' })
-  const row = within(yours).getByRole('link', { name: key }).closest('li')
-  if (row === null) {
-    throw new Error(`no row for ${key}`)
-  }
-  return row
-}
-
-/** The row's status, as a sighted owner reads it. */
-function statusText(row: HTMLElement) {
-  return (row.textContent ?? '').replace(/ \(opens in a new tab\)/g, '')
-}
-
-/** Golden state 23: one decision waiting, with Slack only, each with and without a message link. */
-export const DecisionsWithSlackOnly: Story = {
-  args: { overview: { ...working, decisions: threeWaits, ways: ['slack'] } },
-  play: async ({ canvasElement }) => {
-    const linked = waitRow(canvasElement, 'ACME-142')
-    await expect(within(linked).getByRole('link', { name: /Approve prototype/ })).toHaveAttribute(
-      'href',
-      MESSAGE
-    )
-    await expect(
-      within(waitRow(canvasElement, 'ACME-143')).queryByRole('link', { name: /Approve design/ })
-    ).toBeNull()
-    await expect(waitRow(canvasElement, 'ACME-143')).toHaveTextContent(
-      /● Approve design · in Slack$/
-    )
-    await expect(waitRow(canvasElement, 'ACME-144')).toHaveTextContent(
-      /Answer a question · not in Slack yet$/
-    )
-  },
-}
-
-/** Golden state 23: one decision waiting, with both ways chosen. */
-export const DecisionsWithBoth: Story = {
-  args: { overview: { ...working, decisions: threeWaits, ways: ['slack', 'session'] } },
-  play: async ({ canvasElement }) => {
-    const linked = waitRow(canvasElement, 'ACME-142')
-    await expect(within(linked).getByRole('link', { name: /Approve prototype/ })).toHaveAttribute(
-      'href',
-      MESSAGE
-    )
-    await expect(linked).toHaveTextContent(/ · or in your coding agent session$/)
-    await expect(waitRow(canvasElement, 'ACME-143')).toHaveTextContent(
-      /● Approve design · in Slack or in your coding agent session$/
-    )
-    await expect(waitRow(canvasElement, 'ACME-144')).toHaveTextContent(
-      /● Answer a question · in your coding agent session$/
-    )
-  },
-}
-
-/** Golden state 23: one decision waiting, with only the session chosen; a message asked in Slack
- * before keeps its link, apart from the action. */
-export const DecisionsWithTheSessionOnly: Story = {
-  args: { overview: { ...working, decisions: threeWaits, ways: ['session'] } },
-  play: async ({ canvasElement }) => {
-    const linked = waitRow(canvasElement, 'ACME-142')
-    await expect(within(linked).queryByRole('link', { name: /Approve prototype/ })).toBeNull()
-    await expect(within(linked).getByRole('link', { name: /Slack message/ })).toHaveAttribute(
-      'href',
-      MESSAGE
-    )
-    await expect(statusText(linked)).toMatch(
-      /● Approve prototype · in your coding agent session · Slack message ↗$/
-    )
-    await expect(waitRow(canvasElement, 'ACME-143')).toHaveTextContent(
-      /● Approve design · in your coding agent session$/
-    )
-    await expect(waitRow(canvasElement, 'ACME-144')).toHaveTextContent(
-      /● Answer a question · in your coding agent session$/
-    )
-  },
-}
-
-/** The configuration cannot be used: no way is named, and a recorded message keeps its link. */
-export const DecisionsWhileTheWaysAreUnknown: Story = {
-  args: { overview: { ...working, decisions: threeWaits, ways: null } },
-  play: async ({ canvasElement }) => {
-    const linked = waitRow(canvasElement, 'ACME-142')
-    await expect(statusText(linked)).toMatch(/● Approve prototype · Slack message ↗$/)
-    await expect(waitRow(canvasElement, 'ACME-143')).toHaveTextContent(/● Approve design$/)
-    await expect(waitRow(canvasElement, 'ACME-144')).toHaveTextContent(/● Answer a question$/)
   },
 }

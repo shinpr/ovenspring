@@ -19,7 +19,8 @@ const REQUESTS: &str = "session/requests";
 const RESULTS: &str = "session/results";
 
 /// What a request refused because the owner has not chosen their coding agent session says.
-pub const OFF: &str = "Your coding agent session is not chosen in Settings, under How you talk with the factory; nothing was done.";
+pub const OFF: &str =
+    "Your coding agent session is not chosen in Settings, under Communication; nothing was done.";
 /// What an answer without text says.
 pub const NO_TEXT: &str = "An answer needs its text; nothing was done.";
 /// What a pause from the session says once the daemon has applied it.

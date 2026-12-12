@@ -2,10 +2,8 @@ import { expect, type Page, test } from '@playwright/test'
 import {
   addressing,
   addressingRun,
-  addressingRuns,
   detailOf,
   inReview,
-  notStartedRuns,
   reviewFailed,
   reviewing,
   reviewingRuns,
@@ -20,35 +18,38 @@ test('golden states 1, 5 and 6: from Now to an issue and the run under way', asy
   await page.goto('/')
 
   await expect(page.getByRole('region', { name: 'Product goal' })).toContainText(GOAL)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Working')
-  await expect(page.getByText('2 of 7 ended')).toBeVisible()
-  await page.getByRole('link', { name: inReview.title }).click()
+  await expect(page.getByText('Factory working', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
+    'Shoppers can find a product by what it does, not only by its name.'
+  )
+  await page.getByRole('link', { name: new RegExp(inReview.title) }).click()
 
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(inReview.title)
+  await expect(page).toHaveURL(`/issues/${inReview.key}?sprint=${inReview.sprint}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(inReview.outcome ?? '')
   await expect(page.getByRole('region', { name: 'Product goal' })).toContainText(GOAL)
-  const path = page.getByRole('region', { name: 'Path' })
-  await path.getByRole('button', { name: 'follow' }).click()
-  const run = page.getByRole('dialog')
-  await expect(run.getByRole('heading', { level: 2 })).toHaveText(
+  await page.getByRole('list', { name: 'Runs, newest first' }).getByRole('link').first().click()
+  await expect(page).toHaveURL(`/runs/${encodeURIComponent(runs[0]?.id ?? '')}`)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
     'Executor is judging the 4 findings'
   )
-  await expect(run.getByText(/checking whether the SQL is built/)).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(run).toBeHidden()
+  await expect(page.getByText(/checking whether the SQL is built/)).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(inReview.outcome ?? '')
 })
 
 test('the goal is rewritten from the band on its own page', async ({ page }) => {
   const sent = await serve(page)
-  await page.goto('/activity')
+  await page.goto('/')
 
-  await page.getByRole('link', { name: 'Rewrite…' }).click()
+  await page.getByRole('link', { name: 'Rewrite', exact: true }).click()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Rewrite the product goal')
   await expect(page.getByText(/sprint under way keeps its purpose/)).toBeVisible()
   const field = page.getByRole('textbox', { name: 'New goal' })
   await field.fill('Shoppers return a product without contacting support.')
-  await page.getByRole('button', { name: 'Save the new goal' }).click()
+  await page.getByRole('button', { name: 'Save goal' }).click()
 
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Working')
+  await expect(page).toHaveURL('/')
+  await expect(page.getByText('Factory working', { exact: true })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Product goal' })).toContainText(
     'Shoppers return a product without contacting support.'
   )
@@ -90,114 +91,50 @@ test('a configuration the factory cannot use is said once, by the status', async
   await serve(page, { configError: 'roles.lead.skills: payments-domain is not in the repository' })
   await page.goto('/')
 
-  await expect(page.getByRole('heading', { name: 'Settings not applied', level: 1 })).toBeVisible()
+  await expect(page.getByText('Settings not applied', { exact: true })).toBeVisible()
   await expect(page.getByText(/The configuration cannot be used, so no work starts/)).toBeHidden()
 })
 
 // The review-feedback cases serve the production bundle with only the API as a fixture. Wording
 // rules for every review name are the vocabulary unit tests'; these keep one representative name.
 
-declare global {
-  interface Window {
-    /** The URLs of the answers the page has parsed, each recorded after the parse's continuations. */
-    parsed?: string[]
-  }
-}
-
-/** The issue page's status line, by how it starts. */
+/** The issue page's position line, by how it starts. */
 const statusLine = (page: Page, starts: RegExp) => page.locator('p').filter({ hasText: starts })
 
 const failureColor = `rgb(${tokens.color.light.fail.$value.components.map((c) => Math.round(c * 255)).join(', ')})`
 
-test('an unsettled review reads as the lead addressing its feedback, and follows the lead', async ({
+test('an unsettled review reads as the lead addressing its feedback, not as a problem', async ({
   page,
 }) => {
-  const sent = await serve(page, {
-    overview: addressingFeedback,
-    issue: addressing,
-    launches: [...runs, ...addressingRuns],
-    launch: detailOf(addressingRun),
-  })
+  await serve(page, { overview: addressingFeedback, issue: addressing, launches: [] })
   await page.goto('/')
 
-  await page.getByRole('button', { name: 'Addressing design review feedback' }).click()
-  const run = page.getByRole('dialog')
-  await expect(run.getByRole('heading', { level: 2 })).toHaveText('Lead is looking into a problem')
-  expect(sent.map((r) => r.path)).toContain(`/launches/${addressingRun.id}`)
+  const row = page.getByRole('listitem', { name: new RegExp(`^${addressing.key} `) })
+  await expect(row.getByText('Addressing design review feedback')).not.toHaveCSS(
+    'color',
+    failureColor
+  )
   await expect(page.getByText(/Problem:/)).toHaveCount(0)
-  await page.keyboard.press('Escape')
-  await expect(run).toBeHidden()
 
-  await page.getByRole('link', { name: addressing.title }).click()
-  const line = statusLine(page, /^Lead is addressing design review feedback · for /)
+  await row.getByRole('link', { name: new RegExp(addressing.title) }).click()
+  const line = statusLine(page, /^Design · Addressing design review feedback$/)
   await expect(line).toBeVisible()
-  await expect(line.getByRole('button', { name: 'follow' })).toBeVisible()
   const colors = await line.evaluate((p) =>
     [p, ...p.querySelectorAll('*')].map((part) => getComputedStyle(part).color)
   )
   expect(colors).not.toContain(failureColor)
 })
 
-test("before the lead's run starts, an unsettled review follows no run and names no one", async ({
+test('once the next review starts, the issue page says so and its run is the newest', async ({
   page,
 }) => {
-  const sent = await serve(page, {
-    overview: addressingFeedback,
-    issue: addressing,
-    launches: [...runs, ...notStartedRuns],
-    delay: { '/launches?issue=ACME-148': 1000 },
-  })
-  // No network event marks when the follow has acted on its answer, which is parsed in the page:
-  // record each parsed answer's URL from a timer, which runs after the parse's continuations.
-  await page.addInitScript(() => {
-    const parsed: string[] = []
-    window.parsed = parsed
-    const json = Response.prototype.json
-    Response.prototype.json = async function (this: Response): Promise<unknown> {
-      const body: unknown = await json.call(this)
-      setTimeout(() => parsed.push(this.url), 0)
-      return body
-    }
-  })
-  await page.goto('/')
-
-  await page.getByRole('button', { name: 'Addressing design review feedback' }).click()
-  await page.getByRole('button', { name: 'Judging findings' }).click()
-  const run = page.getByRole('dialog')
-  const heading = run.getByRole('heading', { level: 2 })
-  await expect(heading).toHaveText('Executor is judging the 4 findings')
-  await page.waitForFunction(() =>
-    window.parsed?.some((url) => url.endsWith('/launches?issue=ACME-148'))
-  )
-  await expect(heading).toHaveText('Executor is judging the 4 findings')
-  const opened = sent.map((r) => r.path)
-  for (const row of notStartedRuns) {
-    expect(opened).not.toContain(`/launches/${row.id}`)
-  }
-  await page.keyboard.press('Escape')
-  await expect(run).toBeHidden()
-
-  await page.getByRole('link', { name: addressing.title }).click()
-  const line = statusLine(page, /^Addressing design review feedback · for /)
-  await expect(line).toBeVisible()
-  await expect(line).not.toContainText('Reviewer')
-  await expect(line.getByRole('button', { name: 'follow' })).toHaveCount(0)
-})
-
-test('once the next review starts, the issue page names the review under way', async ({ page }) => {
   const next = reviewingRuns[0] ?? addressingRun
-  await serve(page, {
-    issue: reviewing,
-    launches: reviewingRuns,
-    launch: detailOf(next),
-  })
+  await serve(page, { issue: reviewing, launches: reviewingRuns, launch: detailOf(next) })
   await page.goto(`/issues/${reviewing.key}`)
 
-  const line = statusLine(page, /^Reviewer is reviewing the design/)
-  await expect(line).toBeVisible()
-  await expect(line.getByText('Reviewer', { exact: true })).not.toHaveCSS('color', failureColor)
-  await line.getByRole('button', { name: 'follow' }).click()
-  await expect(page.getByRole('dialog').getByRole('heading', { level: 2 })).toHaveText(
+  await expect(statusLine(page, /^Design · Reviewing the design$/)).toBeVisible()
+  await page.getByRole('list', { name: 'Runs, newest first' }).getByRole('link').first().click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
     'Reviewer is reviewing the design'
   )
 })
@@ -206,8 +143,5 @@ test('a review that could not run still reads as a problem on the issue page', a
   await serve(page, { issue: reviewFailed, launches: [] })
   await page.goto(`/issues/${reviewFailed.key}`)
 
-  await expect(page.getByText('The lead is handling a problem: Design review stopped')).toHaveCSS(
-    'color',
-    failureColor
-  )
+  await expect(page.getByText('Problem: Design review stopped')).toHaveCSS('color', failureColor)
 })

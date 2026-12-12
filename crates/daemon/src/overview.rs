@@ -6,7 +6,7 @@ use ovenspring_core::config::{Config, MergeBy, SlackPlace, TrackerKind, Way};
 use ovenspring_core::flow::{Cause, IssueState, Stage};
 use ovenspring_core::output::{Decision, StepOutput};
 use ovenspring_core::phase::{Activity, Following, Phase};
-use ovenspring_core::sprint::SprintStage;
+use ovenspring_core::sprint::{SprintStage, SprintState};
 use ovenspring_core::step::Step;
 use ovenspring_integrations::channel::{DecisionKind, MessageRef, Place};
 use ovenspring_store::Store;
@@ -14,10 +14,12 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::DaemonError;
+use crate::history::Launch;
 use crate::issues::IssueRecord;
 use crate::owner::{DecisionRecord, DecisionStatus, ReadyNotices};
 use crate::prerequisites::Missing;
 use crate::records::{self, FactEvent, LaunchLine, Service};
+use crate::work::{Repetition, Spend, ending_reason, phase_started, running_since};
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -26,7 +28,7 @@ pub struct Overview {
     pub status: Status,
     pub sprint: Option<SprintLine>,
     /// Every decision waiting on the owner, sprint decisions first, then by issue.
-    pub decisions: Vec<Waiting>,
+    pub decisions: Vec<Request>,
     /// The running sprint's issues, by key.
     pub issues: Vec<IssueRow>,
     /// Where the issues come from, as the configuration names it.
@@ -47,6 +49,9 @@ pub struct Overview {
     pub ways: Option<Vec<Way>>,
     /// Where in Slack the factory talks with the owner, while Slack is chosen.
     pub slack_place: Option<SlackPlace>,
+    /// The usable configuration names a command that starts the product, so a merge request can
+    /// offer a preview; false while the configuration cannot be used.
+    pub preview_enabled: bool,
 }
 
 /// The factory's one state: the first of these that holds, in this order.
@@ -121,7 +126,7 @@ pub enum ReviewPart {
     Agreements,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SprintLine {
     pub id: String,
@@ -132,6 +137,8 @@ pub struct SprintLine {
     pub done: usize,
     #[ts(type = "number")]
     pub total: usize,
+    /// Every launch recorded for the sprint, its issues' and its own.
+    pub spend: Spend,
 }
 
 /// What the owner is asked to do.
@@ -182,12 +189,58 @@ pub struct Waiting {
     pub delivered: bool,
 }
 
+/// A wait on the owner as the dashboard shows it: the wait, the sprint it belongs to, what it
+/// asks in the decision's own words, and the work its answer holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    #[serde(flatten)]
+    pub waiting: Waiting,
+    /// The sprint whose work waits: the decision's, the ready issue's run's, or the sprint
+    /// applying its agreements.
+    pub sprint: Option<String>,
+    /// The decision's text up to its details, as the owner was asked it.
+    pub summary: Option<String>,
+    /// For a question: the step that asked it.
+    pub asked_by: Option<Step>,
+    /// The sprint's issues waiting on this issue directly, by key.
+    pub direct: Vec<String>,
+    /// The sprint's issues waiting on it through other waiting issues, by key.
+    pub indirect: Vec<String>,
+    /// For a sprint approval: the proposed issues in plan order.
+    pub proposed: Vec<Proposed>,
+    /// For a pull request ready for the owner's merge: the Slack message telling the owner, when
+    /// it was delivered for this wait in the saved place.
+    pub ready_message: Option<String>,
+}
+
+/// An issue a sprint proposal names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposed {
+    pub key: String,
+    /// The title intake admitted or the held run carries; `null` when neither is at hand.
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueRow {
     pub key: String,
     pub title: String,
     pub now: Position,
+    pub pull_request: Option<String>,
+    /// When the first launch of the current phase started; none once the issue ended.
+    pub phase_started_at: Option<String>,
+    /// When the one launch doing the current work started, while it runs and the factory is not
+    /// paused.
+    pub running_since: Option<String>,
+    /// The checks of the current phase and the corrections of their findings.
+    pub repetition: Vec<Repetition>,
+    /// The launches of this run of the issue.
+    pub spend: Spend,
+    /// Why it ended without merging, in the recorded words.
+    pub ending_reason: Option<String>,
 }
 
 /// Where an issue is: its section, and by section its phase and activity, why it has not
@@ -241,8 +294,12 @@ pub struct TaskCount {
     rename_all_fields = "camelCase"
 )]
 pub enum Wait {
-    /// Issues it depends on are not merged yet.
-    After { keys: Vec<String> },
+    /// Issues it depends on are not merged yet. `lost` names one that ended without merging:
+    /// the lead has to find the way past it.
+    After {
+        keys: Vec<String>,
+        lost: Option<String>,
+    },
     /// As many issues as the limit allows are under way.
     Place { held_by: Vec<String> },
 }
@@ -277,9 +334,8 @@ pub fn overview(
     config: Option<&Config>,
 ) -> Result<Overview, DaemonError> {
     let tracker = config.map(|c| c.tracker.kind);
-    let ways = config
-        .filter(|_| config_error.is_none())
-        .map(|c| c.owner.ways.iter().copied().collect());
+    let usable = config.filter(|_| config_error.is_none());
+    let ways = usable.map(|c| c.owner.ways.iter().copied().collect());
     let goal = records::goal(store)?;
     let sprint = records::sprint(store)?;
     let all = records::issues(store)?;
@@ -303,31 +359,96 @@ pub fn overview(
         Some(s) => records::sprint_issues(store, &s.id)?,
         _ => Vec::new(),
     };
+    let lines = records::launch_lines(store)?;
     let around = Around {
         issues: &all,
         sprint_issues: &mine,
         pending: &pending,
         paused: status.reason.is_some(),
-        times: Times::read(store)?,
+        times: Times::from_lines(records::fact_events(store)?, &lines),
     };
+    let launches = crate::history::join_launches(lines);
     let told_waiting = if status.state == State::WaitingForIssues {
         records::told_waiting(store)?
     } else {
         None
     };
+    let files = if mine.is_empty() {
+        Vec::new()
+    } else {
+        crate::history::item_files(store)?
+    };
+    let work = Work {
+        store,
+        launches: &launches,
+        files: &files,
+    };
     let mut issues: Vec<IssueRow> = mine
         .iter()
-        .map(|r| IssueRow {
-            key: r.key().to_owned(),
-            title: r.title.clone(),
-            now: position(r, &around),
-        })
-        .collect();
+        .map(|r| issue_row(&work, r, &around))
+        .collect::<Result<_, _>>()?;
     issues.sort_by(|a, b| a.key.cmp(&b.key));
+    let shown = waits(
+        &pending,
+        &all,
+        &ready,
+        ShownAs {
+            purpose,
+            saved: saved.as_ref(),
+        },
+    );
+    let decisions = merge_agreements(store, sprint.as_ref(), config)?
+        .into_iter()
+        .map(|waiting| Request {
+            sprint: sprint.as_ref().map(|s| s.id.clone()),
+            ..Request::of(waiting)
+        })
+        .chain(requests(
+            store,
+            shown,
+            &Held {
+                pending: &pending,
+                issues: &all,
+                sprint: sprint.as_ref(),
+                sprint_issues: &mine,
+            },
+        )?)
+        .collect();
     Ok(Overview {
         goal,
         status,
-        sprint: running.map(|s| SprintLine {
+        sprint: running.map(|s| SprintLine::of(s, &mine, &launches)),
+        decisions,
+        issues,
+        tracker,
+        open_issues: open_issues(store),
+        last_sprint_ended_at: last_sprint_ended_at(store)?,
+        told_waiting,
+        agreements: applying_where_reviewed(store, sprint.as_ref(), config)?
+            .and_then(|s| s.agreements_url.clone()),
+        mention: crate::prerequisites::mention(store)?,
+        ways,
+        slack_place: config.and_then(Config::chosen_slack).map(|s| s.place),
+        preview_enabled: usable.is_some_and(|c| c.app.start.is_some()),
+    })
+}
+
+/// When the latest of the sprints that ended did, read from their records alone: the overview
+/// polls, and a sprint's record list reads its launches, issues and events.
+fn last_sprint_ended_at(store: &Store) -> Result<Option<String>, DaemonError> {
+    let mut last = None;
+    for id in store.record_names("sprints")? {
+        if let Some(s) = store.read_record::<SprintState>(&Store::sprint_record(&id))? {
+            last = last.max(s.ended_at);
+        }
+    }
+    Ok(last)
+}
+
+impl SprintLine {
+    /// The running sprint `s`, its issues `mine` and what all their `launches` cost.
+    fn of(s: &SprintState, mine: &[IssueRecord], launches: &[Launch]) -> Self {
+        Self {
             id: s.id.clone(),
             purpose: s
                 .plan
@@ -337,37 +458,224 @@ pub fn overview(
             started_at: s.started_at.clone(),
             done: mine.iter().filter(|r| r.flow.stage.is_finished()).count(),
             total: mine.len(),
-        }),
-        decisions: merge_agreements(store, sprint.as_ref(), config)?
-            .into_iter()
-            .chain(
-                waits(
-                    &pending,
-                    &all,
-                    &ready,
-                    ShownAs {
-                        purpose,
-                        saved: saved.as_ref(),
-                    },
-                )
-                .into_iter()
-                .map(|w| w.shown),
-            )
-            .collect(),
-        issues,
-        tracker,
-        open_issues: open_issues(store),
-        last_sprint_ended_at: crate::history::ended_sprints(store)?
-            .into_iter()
-            .filter_map(|s| s.ended_at)
-            .max(),
-        told_waiting,
-        agreements: applying_where_reviewed(store, sprint.as_ref(), config)?
-            .and_then(|s| s.agreements_url.clone()),
-        mention: crate::prerequisites::mention(store)?,
-        ways,
-        slack_place: config.and_then(Config::chosen_slack).map(|s| s.place),
+            spend: Spend::of(
+                launches
+                    .iter()
+                    .filter(|l| l.sprint.as_deref() == Some(s.id.as_str())),
+            ),
+        }
+    }
+}
+
+/// What the rows of the running sprint read their work from: every launch and every item file,
+/// read once for all the rows.
+struct Work<'a> {
+    store: &'a Store,
+    launches: &'a [Launch],
+    files: &'a [std::path::PathBuf],
+}
+
+/// One issue of the running sprint: where it is, and the work its run did.
+fn issue_row(
+    work: &Work<'_>,
+    record: &IssueRecord,
+    around: &Around<'_>,
+) -> Result<IssueRow, DaemonError> {
+    let now = position(record, around);
+    let own: Vec<&Launch> = work
+        .launches
+        .iter()
+        .filter(|l| l.issue.as_deref() == Some(record.key()) && l.sprint == record.sprint)
+        .collect();
+    let repetition = match now.phase {
+        Some(phase) => {
+            let in_phase: Vec<&Launch> = own
+                .iter()
+                .copied()
+                .filter(|l| l.phase == Some(phase))
+                .collect();
+            let items = crate::history::items_of(work.store, record.key(), &in_phase, work.files)?;
+            crate::work::repetition(record, phase, &in_phase, &items)
+        }
+        None => Vec::new(),
+    };
+    Ok(IssueRow {
+        key: record.key().to_owned(),
+        title: record.title.clone(),
+        pull_request: record.pr_url.clone(),
+        phase_started_at: now
+            .phase
+            .and_then(|phase| phase_started(own.iter().copied(), phase)),
+        running_since: running_since(record, &now, &own),
+        repetition,
+        spend: Spend::of(own.iter().copied()),
+        ending_reason: ending_reason(record),
+        now,
     })
+}
+
+/// What the requests read besides their waits: the open decisions, the working records, and the
+/// current sprint with its issues, whose recorded dependencies say what waits on an answer.
+pub(crate) struct Held<'a> {
+    pub(crate) pending: &'a [DecisionRecord],
+    pub(crate) issues: &'a [IssueRecord],
+    pub(crate) sprint: Option<&'a ovenspring_core::sprint::SprintState>,
+    /// The current sprint's issues, those whose work ended included.
+    pub(crate) sprint_issues: &'a [IssueRecord],
+}
+
+impl Request {
+    /// A wait with nothing known about what it holds.
+    fn of(waiting: Waiting) -> Request {
+        Request {
+            waiting,
+            sprint: None,
+            summary: None,
+            asked_by: None,
+            direct: Vec::new(),
+            indirect: Vec::new(),
+            proposed: Vec::new(),
+            ready_message: None,
+        }
+    }
+}
+
+/// Each wait as the dashboard shows it: the sprint it belongs to, the decision's ask, and what
+/// its answer holds.
+pub(crate) fn requests(
+    store: &Store,
+    waits: Vec<OwnerWait>,
+    held: &Held<'_>,
+) -> Result<Vec<Request>, DaemonError> {
+    let current = held.sprint.map(|s| s.id.as_str());
+    let mut out = Vec::new();
+    for w in waits {
+        let decision = w
+            .decision
+            .as_deref()
+            .and_then(|id| held.pending.iter().find(|d| d.id == id));
+        let working = |key: &str| held.issues.iter().find(|r| r.key() == key);
+        let sprint = match (decision, w.shown.issue.as_deref()) {
+            (Some(d), _) if d.sprint.is_some() => d.sprint.clone(),
+            (_, Some(key)) => working(key).and_then(|r| r.sprint.clone()),
+            (_, None) => current.map(str::to_owned),
+        };
+        let (direct, indirect) = match (w.shown.issue.as_deref(), sprint.as_deref()) {
+            (Some(key), Some(id)) if Some(id) == current => {
+                let plan = held.sprint.and_then(|s| s.plan.as_ref());
+                dependents(key, held.sprint_issues, plan.map_or(&[][..], |p| &p.issues))
+            }
+            (Some(key), Some(id)) => dependents(key, &records::sprint_issues(store, id)?, &[]),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let proposed = match held.sprint {
+            Some(s)
+                if w.shown.ask == Ask::ApproveSprintProposal
+                    && sprint.as_deref() == Some(s.id.as_str()) =>
+            {
+                proposed(store, s)?
+            }
+            _ => Vec::new(),
+        };
+        out.push(Request {
+            sprint,
+            summary: decision.and_then(|d| summary_of(&d.text)),
+            asked_by: decision.and_then(|d| d.asked_by),
+            direct,
+            indirect,
+            proposed,
+            ready_message: if decision.is_none() && w.shown.issue.is_some() && w.shown.delivered {
+                w.message.and_then(|m| m.permalink)
+            } else {
+                None
+            },
+            waiting: w.shown,
+        });
+    }
+    Ok(out)
+}
+
+/// The first paragraph of a decision's text before its details: what the owner is asked.
+fn summary_of(text: &str) -> Option<String> {
+    let (summary, _) = crate::owner::split_details(text);
+    summary
+        .split("\n\n")
+        .map(str::trim)
+        .find(|p| !p.is_empty())
+        .map(str::to_owned)
+}
+
+/// The issues still waiting on `root`, from the sprint's recorded dependencies: those depending
+/// on it directly, and those depending on it through other waiting issues. An issue in `records`
+/// reads its record; a planned issue not yet put on the board reads its plan entry. Issues that
+/// finished wait on nothing. Each set is in key order, each key once.
+fn dependents(
+    root: &str,
+    records: &[IssueRecord],
+    plan: &[ovenspring_core::output::PlannedIssue],
+) -> (Vec<String>, Vec<String>) {
+    let mut edges: Vec<(&str, &[String])> = records
+        .iter()
+        .filter(|r| !r.flow.stage.is_finished())
+        .map(|r| (r.key(), r.depends_on.as_slice()))
+        .collect();
+    for p in plan {
+        if !records.iter().any(|r| r.key() == p.key) {
+            edges.push((p.key.as_str(), p.depends_on.as_slice()));
+        }
+    }
+    let on = |key: &str| -> Vec<String> {
+        edges
+            .iter()
+            .filter(|(_, deps)| deps.iter().any(|d| d == key))
+            .map(|(k, _)| (*k).to_owned())
+            .collect()
+    };
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    seen.insert(root.to_owned());
+    let mut direct: Vec<String> = on(root);
+    direct.retain(|k| seen.insert(k.clone()));
+    direct.sort();
+    let mut indirect = Vec::new();
+    let mut frontier = direct.clone();
+    while let Some(key) = frontier.pop() {
+        for k in on(&key) {
+            if seen.insert(k.clone()) {
+                indirect.push(k.clone());
+                frontier.push(k);
+            }
+        }
+    }
+    indirect.sort();
+    (direct, indirect)
+}
+
+/// The issues sprint `s` proposes, in plan order, each with the title intake admitted or its held
+/// run carries.
+fn proposed(
+    store: &Store,
+    s: &ovenspring_core::sprint::SprintState,
+) -> Result<Vec<Proposed>, DaemonError> {
+    let Some(plan) = s.plan.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for p in &plan.issues {
+        let title = match records::issue(store, &p.key)? {
+            Some(r) => Some(r.title),
+            None => std::fs::read_to_string(store.source(&format!("issues/{}.md", p.key)))
+                .ok()
+                .and_then(|text| {
+                    ovenspring_integrations::tracker::TrackerIssue::heading(&p.key, &text)
+                })
+                .map(|(title, _)| title),
+        };
+        out.push(Proposed {
+            key: p.key.clone(),
+            title,
+        });
+    }
+    Ok(out)
 }
 
 /// The factory's one state, with what explains it.
@@ -591,13 +899,6 @@ pub(crate) struct Times {
 }
 
 impl Times {
-    pub(crate) fn read(store: &Store) -> Result<Times, DaemonError> {
-        Ok(Self::from_lines(
-            records::fact_events(store)?,
-            &records::launch_lines(store)?,
-        ))
-    }
-
     pub(crate) fn from_lines(events: Vec<FactEvent>, lines: &[LaunchLine]) -> Times {
         let launches = lines
             .iter()
@@ -766,7 +1067,10 @@ fn wait(record: &IssueRecord, all: &[IssueRecord], sprint_issues: &[IssueRecord]
                 .collect(),
         }
     } else {
-        Wait::After { keys }
+        Wait::After {
+            lost: crate::sprint::lost_dependency(record, sprint_issues),
+            keys,
+        }
     }
 }
 
@@ -848,6 +1152,51 @@ team = "ACME"
         let overview = of_repo(&store, dir.path()).unwrap();
 
         assert_eq!(overview.ways, None);
+    }
+
+    /// A sprint issue `key` depending on `on`, at `stage`.
+    fn planned(key: &str, on: &[&str], stage: Stage) -> IssueRecord {
+        let mut r = IssueRecord::new(key, key, on.iter().map(|k| (*k).to_owned()).collect(), "s");
+        r.flow.stage = stage;
+        r
+    }
+
+    #[test]
+    fn what_waits_on_an_issue_is_its_direct_dependents_then_the_rest_of_the_chain_once_each() {
+        // GH-206 and GH-209 wait on GH-204; GH-207 waits on both (a diamond); GH-210 is planned
+        // but not yet on the board and waits on GH-207; GH-205 waits on GH-204 but has merged.
+        let records = [
+            planned("GH-204", &[], Stage::Asking { step: Step::Design }),
+            planned("GH-206", &["GH-204"], Stage::Queued),
+            planned("GH-209", &["GH-204"], Stage::Queued),
+            planned("GH-207", &["GH-206", "GH-209"], Stage::Queued),
+            planned("GH-205", &["GH-204"], Stage::Merged),
+            planned("GH-211", &[], Stage::Queued),
+        ];
+        let plan = [ovenspring_core::output::PlannedIssue {
+            key: "GH-210".into(),
+            depends_on: vec!["GH-207".into()],
+        }];
+
+        assert_eq!(
+            dependents("GH-204", &records, &plan),
+            (
+                vec!["GH-206".to_owned(), "GH-209".to_owned()],
+                vec!["GH-207".to_owned(), "GH-210".to_owned()]
+            )
+        );
+        assert_eq!(dependents("GH-211", &records, &plan), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_questions_summary_is_its_first_paragraph_before_the_details() {
+        assert_eq!(
+            summary_of(
+                "Should reminders go to customers?\n\nThey could go to you.\n\n## Context\nMore."
+            ),
+            Some("Should reminders go to customers?".to_owned())
+        );
+        assert_eq!(summary_of("## Only details"), None);
     }
 
     #[test]
@@ -1086,7 +1435,7 @@ team = "ACME"
                 overview
                     .decisions
                     .iter()
-                    .any(|w| w.ask == Ask::MergeOnGithub),
+                    .any(|w| w.waiting.ask == Ask::MergeOnGithub),
                 shown,
                 "{case}"
             );

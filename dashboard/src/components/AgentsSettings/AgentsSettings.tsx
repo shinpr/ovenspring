@@ -1,157 +1,193 @@
-import { useState } from 'react'
-import type { AgentsConfig, Available } from '../../api/types.gen.ts'
+import { Fragment } from 'react'
+import type {
+  AccessSection,
+  AgentsConfig,
+  Available,
+  Permissions,
+  Shown,
+} from '../../api/types.gen.ts'
 import { CheckGroup, RadioGroup } from '../Choices/Choices.tsx'
-import { type Reasons, SettingRow } from '../SettingRow/SettingRow.tsx'
+import { controlClass, Field } from '../Field/Field.tsx'
+import { Part } from '../Part/Part.tsx'
 import { Warning } from '../Warning/Warning.tsx'
 import styles from './AgentsSettings.module.css'
 
-type Row = 'permissions' | 'mcp'
+/** What every role shares, as the owner edits it before saving. */
+export interface AccessDraft {
+  permissions: Permissions
+  mcp: readonly string[]
+  /** The owner's own denied command patterns, one per line as typed. */
+  deny: string
+}
 
-interface Props {
-  agents: AgentsConfig
-  /** The MCP servers the owner has defined, which launches may be allowed to use. */
-  available: readonly Available[]
-  onSave: (agents: AgentsConfig) => Promise<Reasons>
-  open?: Row
+export function accessDraft(agents: AgentsConfig, deny: readonly string[]): AccessDraft {
+  return { permissions: agents.permissions, mcp: agents.mcp ?? [], deny: deny.join('\n') }
+}
+
+const lines = (text: string): string[] =>
+  text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '')
+
+/** The `access` save a draft sends. */
+export function accessSection(draft: AccessDraft): AccessSection {
+  return {
+    agents: { permissions: draft.permissions, mcp: [...draft.mcp] },
+    guard: { deny: lines(draft.deny) },
+  }
+}
+
+/** Whether two drafts save the same: servers compare as a set, patterns as the server keeps them. */
+export function sameAccess(a: AccessDraft, b: AccessDraft): boolean {
+  const [x, y] = [accessSection(a), accessSection(b)]
+  const servers = (s: AccessSection): readonly string[] => s.agents.mcp ?? []
+  return (
+    x.agents.permissions === y.agents.permissions &&
+    servers(x).length === servers(y).length &&
+    servers(x).every((m) => servers(y).includes(m)) &&
+    x.guard.deny.join('\n') === y.guard.deny.join('\n')
+  )
 }
 
 /** What an agent could do through a server that reaches one of the factory's own services. */
 const REACHES: Record<string, string> = {
-  github: 'Reaches GitHub: agents could push, merge or approve through it.',
-  linear: 'Reaches Linear: agents could change issues through it.',
-  slack: 'Reaches Slack: agents could post as the factory through it.',
+  github: 'Agents could push, merge or approve pull requests through it.',
+  linear: 'Agents could change issues through it.',
+  slack: 'Agents could post as the factory through it.',
 }
 
-/** Settings that apply to every launch, whatever its role. */
-export function AgentsSettings({ agents, available, onSave, open }: Props) {
-  const [draft, setDraft] = useState(agents)
-  const reset = (): void => setDraft(agents)
-  const mcp = draft.mcp ?? []
-  const save = (): Promise<Reasons> => onSave(draft)
+interface Props {
+  draft: AccessDraft
+  /** The MCP servers the owner has defined, which launches may be allowed to use. */
+  available: readonly Available[]
+  /** What no agent runs, whatever the owner sets. */
+  alwaysDenied: readonly Shown[]
+  onChange: (draft: AccessDraft) => void
+  /** Why a value was refused, by its configuration key. */
+  errors: Readonly<Partial<Record<string, string>>>
+}
+
+/** The permission mode, MCP servers and denied commands every role shares. */
+export function AgentsSettings({ draft, available, alwaysDenied, onChange, errors }: Props) {
+  const set = (change: Partial<AccessDraft>): void => onChange({ ...draft, ...change })
   const known = new Set(available.map((s) => s.name))
-  const gone = mcp.filter((name) => !known.has(name))
+  const gone = draft.mcp.filter((name) => !known.has(name))
   return (
     <>
-      <SettingRow
-        name="Permission mode"
-        what="How much the agents may do without the CLI's own permission checks."
-        summary={
-          agents.permissions === 'auto' ? (
-            <>
-              <b>Auto</b> (default): each CLI's auto mode decides which actions need review.
-            </>
-          ) : (
-            <span className={styles['fail']}>
-              <b>Bypass</b>: the CLIs' permission checks are skipped.
-            </span>
-          )
-        }
-        initiallyOpen={open === 'permissions'}
-        onOpen={reset}
-        onSave={save}
-      >
-        {() => (
-          <RadioGroup
-            legend="Permissions"
+      <Part title="Permission mode">
+        <RadioGroup
+          legend="Permission mode"
+          legendHidden
+          value={draft.permissions}
+          options={[
+            {
+              value: 'auto',
+              label: 'Auto (default)',
+              hint: 'Each CLI checks risky actions. If it refuses, the lead tries another way or asks you.',
+            },
+            {
+              value: 'bypass',
+              label: 'Bypass',
+              hint: 'Skip CLI permission checks on every run.',
+            },
+          ]}
+          onChange={(permissions) => set({ permissions })}
+          error={errors['agents.permissions']}
+          after={
+            draft.permissions === 'bypass' && (
+              <Warning>
+                agents can delete files, rewrite worktree history and run any command the denied
+                commands below allow. Pushes, merges, approvals and your denied commands are still
+                stopped.
+              </Warning>
+            )
+          }
+        />
+      </Part>
+      <Part title="MCP servers">
+        {available.length === 0 && gone.length === 0 ? (
+          <p className={styles['hint']}>
+            No servers found in this repository's <code>.mcp.json</code> or your Claude Code or
+            Codex configuration.
+          </p>
+        ) : (
+          <CheckGroup
+            legend="MCP servers"
             legendHidden
-            value={draft.permissions}
+            hint="Every role gets the servers you select. Antigravity also loads its own."
+            values={draft.mcp}
             options={[
-              {
-                value: 'auto',
+              ...available.map((s) => ({
+                value: s.name,
                 label: (
                   <>
-                    <b>Auto</b> (default)
+                    <b>{s.name}</b> <span className={styles['source']}>from {s.source}</span>
                   </>
                 ),
-                hint: "Each CLI's auto mode checks risky actions. When it refuses one, the lead finds another way or asks you.",
-              },
-              {
-                value: 'bypass',
-                label: <b>Bypass</b>,
-                hint: "Skips the CLIs' permission checks for every run.",
-              },
+                ...(s.reaches.length === 0
+                  ? {}
+                  : {
+                      hint: (
+                        <span className={styles['fail']}>
+                          {s.reaches
+                            .map((r) => REACHES[r] ?? `Agents could reach ${r} through it.`)
+                            .join(' ')}
+                        </span>
+                      ),
+                    }),
+              })),
+              ...gone.map((name) => ({
+                value: name,
+                label: (
+                  <>
+                    <b>{name}</b> <span className={styles['source']}>no longer defined</span>
+                  </>
+                ),
+                hint: (
+                  <span className={styles['fail']}>
+                    Runs cannot start. Define it again or uncheck it.
+                  </span>
+                ),
+              })),
             ]}
-            onChange={(permissions) => setDraft((d) => ({ ...d, permissions }))}
-            after={
-              draft.permissions === 'bypass' && (
-                <Warning>
-                  with Bypass, agents can delete files, rewrite history in their worktree and run
-                  any command your denied commands do not name. Pushes, merges, approvals and your
-                  denied commands are still stopped.
-                </Warning>
-              )
-            }
+            onChange={(mcp) => set({ mcp })}
+            error={errors['agents.mcp']}
           />
         )}
-      </SettingRow>
-      <SettingRow
-        name="MCP servers agents may use"
-        what="Every run gets these servers, whichever CLI it uses. Antigravity runs also get your own Antigravity servers."
-        summary={
-          (agents.mcp ?? []).length === 0 ? (
-            <span className={styles['muted']}>None</span>
-          ) : (
-            (agents.mcp ?? []).map((name) => (
-              <div key={name}>
-                <b>{name}</b>{' '}
-                <span className={styles['source']}>
-                  {available.find((s) => s.name === name)?.source === undefined
-                    ? 'no longer defined'
-                    : `from ${available.find((s) => s.name === name)?.source ?? ''}`}
-                </span>
-              </div>
-            ))
-          )
-        }
-        initiallyOpen={open === 'mcp'}
-        onOpen={reset}
-        onSave={save}
-      >
-        {() =>
-          available.length === 0 && gone.length === 0 ? (
-            <p>
-              No MCP servers are defined in this repository's <code>.mcp.json</code> or in your own
-              Claude Code or Codex configuration.
-            </p>
-          ) : (
-            <CheckGroup
-              legend="MCP servers agents may use"
-              legendHidden
-              values={mcp}
-              options={[
-                ...available.map((s) => ({
-                  value: s.name,
-                  label: (
-                    <>
-                      <b>{s.name}</b> <span className={styles['source']}>from {s.source}</span>
-                    </>
-                  ),
-                  ...(s.reaches.length === 0
-                    ? {}
-                    : {
-                        hint: (
-                          <span className={styles['fail']}>
-                            {s.reaches.map((r) => REACHES[r] ?? `Reaches ${r}.`).join(' ')}
-                          </span>
-                        ),
-                      }),
-                })),
-                ...gone.map((name) => ({
-                  value: name,
-                  label: <code>{name}</code>,
-                  hint: (
-                    <span className={styles['fail']}>
-                      No longer defined anywhere. Agents fail to start until you define it again or
-                      uncheck it.
-                    </span>
-                  ),
-                })),
-              ]}
-              onChange={(chosen) => setDraft((d) => ({ ...d, mcp: chosen }))}
+      </Part>
+      <Part title="Denied commands">
+        <p className={styles['always']}>
+          <b>Always blocked in the shell</b> ·{' '}
+          {alwaysDenied.map((d, i) => (
+            <Fragment key={d.text}>
+              {i > 0 && (i === alwaysDenied.length - 1 ? ' and ' : ', ')}
+              {d.kind === 'command' ? <code>{d.text}</code> : d.text}
+            </Fragment>
+          ))}
+          .
+        </p>
+        <Field
+          label="Additional patterns, one per line"
+          hint={
+            <>
+              Each command in a chain is checked separately. <code>*</code> matches any text. Keep
+              production credentials off this machine.
+            </>
+          }
+          error={errors['guard.deny']}
+        >
+          {(control) => (
+            <textarea
+              {...control}
+              className={controlClass}
+              rows={3}
+              value={draft.deny}
+              onChange={(e) => set({ deny: e.target.value })}
             />
-          )
-        }
-      </SettingRow>
+          )}
+        </Field>
+      </Part>
     </>
   )
 }

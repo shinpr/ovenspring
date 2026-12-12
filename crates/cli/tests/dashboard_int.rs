@@ -322,6 +322,14 @@ fn write_overview_records(store: &Store) {
     }
 }
 
+/// The wait a request shows, without what the dashboard adds about the work it holds.
+fn waiting(request: &Value) -> Value {
+    json!({
+        "issue": request["issue"], "ask": request["ask"], "title": request["title"],
+        "link": request["link"], "delivered": request["delivered"]
+    })
+}
+
 #[test]
 fn with_a_direct_message_saved_a_wait_in_the_channel_reads_as_not_delivered_on_both_pages() {
     let env = Env::new();
@@ -345,15 +353,16 @@ fn with_a_direct_message_saved_a_wait_in_the_channel_reads_as_not_delivered_on_b
 
     let not_delivered = json!({"issue": "ACME-153", "ask": "answer-question",
                                "title": "Title of ACME-153", "link": null, "delivered": false});
-    assert_eq!(issue["decision"], not_delivered);
+    assert_eq!(waiting(&issue["decision"]), not_delivered);
     let shown = |key: &str| {
-        o["decisions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|w| w["issue"] == key)
-            .unwrap()
-            .clone()
+        waiting(
+            o["decisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["issue"] == key)
+                .unwrap(),
+        )
     };
     assert_eq!(shown("ACME-153"), not_delivered);
     assert_eq!(
@@ -377,7 +386,12 @@ fn overview_reports_pause_cause_pending_decisions_and_sprint_progress_from_the_s
         "the agent on ACME-142 (implement) stopped with an error: You've hit your usage limit"
     );
     assert_eq!(
-        o["decisions"],
+        o["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(waiting)
+            .collect::<Value>(),
         json!([
             {"issue": "ACME-149", "ask": "answer-question", "title": "Title of ACME-149",
              "link": "https://acme.slack.test/p/d2", "delivered": true},
@@ -402,7 +416,8 @@ fn overview_reports_pause_cause_pending_decisions_and_sprint_progress_from_the_s
     assert_eq!(
         o["sprint"],
         json!({"id": "20261121-0905", "purpose": "Customers export their order history",
-               "startedAt": "2026-11-21T09:05:00Z", "done": 2, "total": 8})
+               "startedAt": "2026-11-21T09:05:00Z", "done": 2, "total": 8,
+               "spend": {"launches": 0, "costUsd": 0.0, "pending": 0, "uncosted": 0}})
     );
     let place = |key: &str| {
         o["issues"]
@@ -435,7 +450,7 @@ fn overview_reports_pause_cause_pending_decisions_and_sprint_progress_from_the_s
     );
     assert_eq!(
         place("ACME-161")["wait"],
-        json!({"reason": "after", "keys": ["ACME-160"]})
+        json!({"reason": "after", "keys": ["ACME-160"], "lost": null})
     );
 }
 
@@ -1694,7 +1709,7 @@ fn a_save_that_fails_partway_leaves_no_connection_the_base_fetch_can_use() {
         assert!(
             fetched.json()["errors"]["request"]
                 .as_str()
-                .is_some_and(|why| why.contains("Settings › General")),
+                .is_some_and(|why| why.contains("Settings › GitHub and issue tracker")),
             "{case}: {}",
             fetched.body
         );
@@ -2052,4 +2067,2091 @@ fn saving_a_github_token_records_its_account() {
         identity_record(&dash),
         Some(json!({"token_sha256": LATER_TOKEN, "login": "mira", "id": 5151}))
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// GH-192 dashboard owner journey: integration skeletons (comments only until implemented).
+//
+// Governing sources: docs/design/dashboard-owner-journey-design.md (§ Data Contracts, § Test
+// Boundaries, § Verification Strategy > Early Verification Point and Output Comparison) and
+// docs/prd/dashboard-owner-journey-prd.md (AC-112–128).
+//
+// Boundary for every test below: the real `ovenspring_server` router started by
+// `support::dashboard::Dashboard` over a temporary repository and isolated `Store`, real
+// config/credential/record readers and writers, real serde. Only provider checks are
+// substituted, through the `Checks` (`SetupChecks`) stand-in above; extend it to record which
+// checks ran when a test asserts check selection. Compare credentials inside the test without
+// printing them.
+//
+// Logic cases (dependency traversal shapes, repetition/correction counting rules, price sums,
+// review-visibility states, timeline ordering) are owned by unit tests beside
+// crates/daemon/src/{overview,history,events,sprint}.rs. The tests here keep one representative
+// case each and prove wiring, serialization, masking and persistence through HTTP.
+//
+// Already covered elsewhere, keep as is: prototype selection by sprint and 404 for an absent
+// explicit copy (issue_record_lifetime_int.rs), per-sprint issue pages and launches of a reopened
+// key (issue_record_lifetime_int.rs: each_sprints_page_of_a_key_worked_twice_shows_only_that_runs_work),
+// masked issue/sprint export (export_int.rs, issue_record_lifetime_int.rs), cancellation guards,
+// local Host rejection, JSON-only writes and prototype sandbox headers (this file), legacy
+// settings sections (this file and launch_int.rs).
+// ---------------------------------------------------------------------------------------------
+
+/// Roles and shared agent settings with known values, for the role and access tasks to change.
+const ROLES_AND_ACCESS: &str = r#"
+[roles.lead]
+cli = "codex"
+model = "gpt-lead"
+[roles.executor]
+cli = "codex"
+model = "gpt-executor"
+effort = "high"
+[roles.reviewer]
+cli = "claude"
+model = "claude-reviewer"
+skills = ["style-guide"]
+append = "Quote the line."
+[roles.analyzer]
+cli = "claude"
+[agents]
+permissions = "bypass"
+mcp = ["chrome-devtools"]
+[guard]
+deny = ["npm publish"]
+"#;
+
+/// Puts a repository skill where Claude Code loads it.
+fn claude_skill(repo: &Path, name: &str) {
+    let dir = repo.join(".claude/skills").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: {name}.\n---\n"),
+    )
+    .unwrap();
+}
+
+fn config_bytes(repo: &Path) -> Vec<u8> {
+    std::fs::read(repo.join(".ovenspring/config.toml")).unwrap()
+}
+
+#[test]
+fn a_role_edits_save_refused_on_the_second_role_writes_neither_and_the_corrected_save_writes_both()
+{
+    let env = Env::new();
+    claude_skill(&env.repo, "style-guide");
+    claude_skill(&env.repo, "security-review");
+    env.configure(ROLES_AND_ACCESS);
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let before = config_bytes(&env.repo);
+    let reviewer = json!({"role": "reviewer", "cli": "claude", "model": " claude-later ",
+        "effort": "max", "skills": ["style-guide", "security-review"], "append": " Quote the line.\nName the rule. "});
+    let executor = |skill: &str| {
+        json!({"role": "executor", "cli": "claude", "model": "", "effort": null,
+            "skills": [skill], "append": ""})
+    };
+
+    let refused = dash.put(
+        "/api/v1/settings/role-edits",
+        &json!({"roles": [reviewer, executor("invoice-tests")]}),
+    );
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let errors = refused.json()["errors"].clone();
+    assert!(
+        errors["roles.executor.skills"]
+            .as_str()
+            .is_some_and(|why| why.contains("invoice-tests")),
+        "{errors}"
+    );
+    assert_eq!(
+        config_bytes(&env.repo),
+        before,
+        "the reviewer's change was written"
+    );
+
+    let saved = dash.put(
+        "/api/v1/settings/role-edits",
+        &json!({"roles": [reviewer, executor("security-review")]}),
+    );
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(
+        saved.json()["config"]["roles"]["reviewer"]["model"],
+        "claude-later"
+    );
+    let config = Config::load(&env.repo).unwrap();
+    let reviewer = config.roles.get(Role::Reviewer);
+    assert_eq!(
+        (
+            reviewer.cli,
+            reviewer.model.as_deref(),
+            reviewer.effort.as_deref(),
+            reviewer.skills.clone(),
+            reviewer.append.as_str()
+        ),
+        (
+            Cli::Claude,
+            Some("claude-later"),
+            Some("max"),
+            vec!["style-guide".to_owned(), "security-review".to_owned()],
+            "Quote the line.\nName the rule."
+        )
+    );
+    let executor = config.roles.get(Role::Executor);
+    assert_eq!(
+        (
+            executor.cli,
+            executor.model.as_deref(),
+            executor.effort.as_deref(),
+            executor.skills.clone()
+        ),
+        (Cli::Claude, None, None, vec!["security-review".to_owned()])
+    );
+    let lead = config.roles.get(Role::Lead);
+    assert_eq!(
+        (lead.cli, lead.model.as_deref()),
+        (Cli::Codex, Some("gpt-lead"))
+    );
+    assert_eq!(config.roles.get(Role::Analyzer).cli, Cli::Claude);
+    assert_eq!(
+        serde_json::to_value(&config.agents).unwrap(),
+        json!({"permissions": "bypass", "mcp": ["chrome-devtools"]})
+    );
+    assert_eq!(config.guard.deny, ["npm publish"]);
+}
+
+#[test]
+fn a_role_edits_save_naming_no_role_or_one_role_twice_writes_nothing() {
+    let env = Env::new();
+    env.configure(ROLES_AND_ACCESS);
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let before = config_bytes(&env.repo);
+    let lead = json!({"role": "lead", "cli": "claude", "model": null, "effort": null,
+        "skills": [], "append": ""});
+
+    for body in [json!({"roles": []}), json!({"roles": [lead, lead]})] {
+        let refused = dash.put("/api/v1/settings/role-edits", &body);
+        assert_eq!(refused.status, 400, "{body}: {}", refused.body);
+        assert!(
+            refused.json()["errors"]["request"].is_string(),
+            "{}",
+            refused.body
+        );
+    }
+    assert_eq!(config_bytes(&env.repo), before);
+}
+
+#[test]
+fn the_access_task_saves_only_the_shared_agent_settings_and_keeps_a_selected_missing_server() {
+    let env = Env::new();
+    claude_skill(&env.repo, "style-guide");
+    env.configure(ROLES_AND_ACCESS);
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let roles_before = Config::load(&env.repo).unwrap().roles;
+    let before = config_bytes(&env.repo);
+
+    let unknown = dash.put(
+        "/api/v1/settings/access",
+        &json!({"agents": {"permissions": "auto", "mcp": []}, "guard": {"deny": []},
+                "roles": {}}),
+    );
+    assert_eq!(unknown.status, 400, "{}", unknown.body);
+    assert_eq!(config_bytes(&env.repo), before);
+
+    let saved = dash.put(
+        "/api/v1/settings/access",
+        &json!({"agents": {"permissions": "auto", "mcp": ["docs", "chrome-devtools"]},
+                "guard": {"deny": ["terraform apply *", " ", "npm publish"]}}),
+    );
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let config = Config::load(&env.repo).unwrap();
+    assert_eq!(
+        serde_json::to_value(&config.agents).unwrap(),
+        json!({"permissions": "auto", "mcp": ["docs", "chrome-devtools"]})
+    );
+    assert_eq!(config.guard.deny, ["terraform apply *", "npm publish"]);
+    assert_eq!(config.roles, roles_before);
+}
+
+/// Merge rules, storage folders, Slack and three kinds a person reviews, for the task saves below
+/// to change from one known baseline.
+const TASK_BASELINE: &str = r#"
+[person_reviews]
+payments = "When we charge a customer."
+pricing = "The plans and prices customers see."
+refunds = "When we refund."
+[agreements]
+path = "docs/factory/agreements"
+[knowledge]
+path = "docs/knowledge"
+[review]
+bots = ["old-bot[bot]"]
+"#;
+
+/// Two repositories configured alike, each with its own dashboard and the checks it ran: one saved
+/// through a new task, the other through the legacy sections it replaces.
+fn twin_dashboards(extra: &str) -> [(Env, Dashboard, Ran); 2] {
+    [(), ()].map(|()| {
+        let env = Env::new();
+        env.configure(extra);
+        let (dash, ran) = recorded_dashboard(&env, None);
+        (env, dash, ran)
+    })
+}
+
+fn put_ok(dash: &Dashboard, section: &str, body: &Value) {
+    let saved = dash.put(&format!("/api/v1/settings/{section}"), body);
+    assert_eq!(saved.status, 200, "{section}: {}", saved.body);
+}
+
+#[test]
+fn the_limits_task_keeps_round_limits_and_escalation_apart_and_blank_optionals_off() {
+    let env = Env::new();
+    env.configure("[limits]\nreview_rounds = 4\nfix_ci_rounds = 5\nescalation = 2\n");
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+
+    put_ok(
+        &dash,
+        "limits",
+        &json!({"issues_at_once": 3, "review_rounds": null, "fix_ci_rounds": null,
+                "escalation": 3}),
+    );
+
+    assert_eq!(
+        serde_json::to_value(Config::load(&env.repo).unwrap().limits).unwrap(),
+        json!({"issues_at_once": 3, "escalation": 3})
+    );
+}
+
+#[test]
+fn the_merging_task_writes_what_general_and_review_wrote_and_leaves_storage_and_the_token() {
+    let [(new_env, new, new_ran), (legacy_env, legacy, legacy_ran)] =
+        twin_dashboards(TASK_BASELINE);
+    let held = vec!["db/migrations/**".to_owned(), " ".to_owned()];
+    let reviews = json!({"payments": " When we charge a customer. ", "refunds": "When we refund."});
+
+    put_ok(
+        &new,
+        "merging",
+        &json!({"baseBranch": "trunk", "mergeBy": "owner", "held": {"schema": held},
+                "personReviews": reviews, "bots": ["ai-reviewer[bot]", " "]}),
+    );
+    put_ok(
+        &legacy,
+        "general",
+        &json!({"baseBranch": "trunk", "mergeBy": "owner", "held": {"schema": held},
+                "personReviews": reviews, "agreementsPath": "docs/factory/agreements",
+                "knowledgePath": "docs/knowledge", "agreementsInRepository": true,
+                "githubToken": null}),
+    );
+    put_ok(
+        &legacy,
+        "review",
+        &json!({"bots": ["ai-reviewer[bot]", " "]}),
+    );
+
+    let base_check = [(
+        "github",
+        json!({"token": "kept-token", "baseBranch": "trunk"}),
+    )];
+    assert_eq!(*new_ran.lock().unwrap(), base_check);
+    assert_eq!(*legacy_ran.lock().unwrap(), base_check);
+    let config = Config::load(&new_env.repo).unwrap();
+    assert_eq!(config, Config::load(&legacy_env.repo).unwrap());
+    assert_eq!(config.repo.base_branch, "trunk");
+    assert_eq!(config.merge.by, MergeBy::Owner);
+    assert_eq!(
+        serde_json::to_value(&config.held).unwrap(),
+        json!({"schema": {"paths": ["db/migrations/**"]}})
+    );
+    assert_eq!(
+        serde_json::to_value(&config.person_reviews).unwrap(),
+        json!({"payments": "When we charge a customer.", "refunds": "When we refund."})
+    );
+    assert_eq!(config.review.bots, ["ai-reviewer[bot]"]);
+    assert_eq!(config.agreements.path, "docs/factory/agreements");
+    let token = ovenspring_store::credentials::read(&new.credentials).unwrap();
+    assert_eq!(token.github.token.as_deref(), Some("kept-token"));
+}
+
+#[test]
+fn the_storage_task_writes_both_folders_only_for_the_repository_and_keeps_them_otherwise() {
+    for (body, legacy_storage, kept, agreements) in [
+        (
+            json!({"agreementsInRepository": true,
+                   "agreementsPath": " docs/memory/agreements/ ",
+                   "knowledgePath": "docs/memory/knowledge"}),
+            json!([true, "docs/memory/agreements/", "docs/memory/knowledge"]),
+            true,
+            "docs/memory/agreements",
+        ),
+        (
+            json!({"agreementsInRepository": false}),
+            json!([false, "docs/factory/agreements", "docs/knowledge"]),
+            false,
+            "docs/factory/agreements",
+        ),
+    ] {
+        let [(new_env, new, _), (legacy_env, legacy, _)] = twin_dashboards(TASK_BASELINE);
+
+        put_ok(&new, "storage", &body);
+        put_ok(
+            &legacy,
+            "general",
+            &json!({"baseBranch": "main", "mergeBy": "factory", "held": {},
+                    "personReviews": {"payments": "When we charge a customer.",
+                                      "pricing": "The plans and prices customers see.",
+                                      "refunds": "When we refund."},
+                    "agreementsInRepository": legacy_storage[0],
+                    "agreementsPath": legacy_storage[1], "knowledgePath": legacy_storage[2],
+                    "githubToken": null}),
+        );
+
+        let config = Config::load(&new_env.repo).unwrap();
+        assert_eq!(config, Config::load(&legacy_env.repo).unwrap(), "{body}");
+        assert_eq!(config.agreements.in_repository, kept, "{body}");
+        assert_eq!(config.agreements.path, agreements, "{body}");
+    }
+
+    let [(env, dash, _), _] = twin_dashboards(TASK_BASELINE);
+    let before = config_bytes(&env.repo);
+    for body in [
+        json!({"agreementsInRepository": true, "agreementsPath": "docs/a"}),
+        json!({"agreementsInRepository": false, "agreementsPath": "docs/a",
+               "knowledgePath": "docs/k"}),
+    ] {
+        let refused = dash.put("/api/v1/settings/storage", &body);
+        assert_eq!(refused.status, 400, "{body}: {}", refused.body);
+        assert!(refused.json()["errors"]["request"].is_string(), "{body}");
+    }
+    assert_eq!(config_bytes(&env.repo), before);
+}
+
+#[test]
+fn the_communication_task_writes_what_the_ways_and_notices_sections_wrote() {
+    let [(new_env, new, _), (legacy_env, legacy, _)] = twin_dashboards(TASK_BASELINE);
+
+    put_ok(
+        &new,
+        "communication",
+        &json!({"ways": ["session"], "slack": null, "notices": {"errors": false}}),
+    );
+    put_ok(
+        &legacy,
+        "ways",
+        &json!({"ways": ["session"], "slack": null}),
+    );
+    put_ok(&legacy, "notices", &json!({"errors": false}));
+
+    let config = Config::load(&new_env.repo).unwrap();
+    assert_eq!(config, Config::load(&legacy_env.repo).unwrap());
+    assert_eq!(
+        serde_json::to_value(&config.owner.ways).unwrap(),
+        json!(["session"])
+    );
+    assert!(!config.notices.errors);
+    assert_eq!(
+        config.slack.as_ref().and_then(|s| s.channel.as_deref()),
+        Some("C0123456789"),
+        "Slack's connection is kept for a return"
+    );
+}
+
+#[test]
+fn a_communication_slack_edit_is_checked_and_written_as_the_slack_and_notices_sections_did() {
+    let [(new_env, new, new_ran), (legacy_env, legacy, legacy_ran)] =
+        twin_dashboards(TASK_BASELINE);
+    let direct = json!({"place": "direct-message", "channel": "C0123456789",
+                        "owners": ["U0234567890"], "botToken": "xoxb-new", "appToken": null});
+
+    put_ok(
+        &new,
+        "communication",
+        &communication(&json!(["slack"]), &direct, false),
+    );
+    put_ok(&legacy, "slack", &direct);
+    put_ok(&legacy, "notices", &json!({"errors": false}));
+
+    let slack_check = [(
+        "slack",
+        json!({"place": "direct-message", "channel": "C0123456789", "owner": "U0234567890",
+               "botToken": "xoxb-new", "appToken": "xapp-kept"}),
+    )];
+    assert_eq!(*new_ran.lock().unwrap(), slack_check);
+    assert_eq!(*legacy_ran.lock().unwrap(), slack_check);
+    let config = Config::load(&new_env.repo).unwrap();
+    assert_eq!(config, Config::load(&legacy_env.repo).unwrap());
+    assert_eq!(
+        config.chosen_slack(),
+        Some(&SlackConfig {
+            place: SlackPlace::DirectMessage,
+            channel: Some("C0123456789".into()),
+            owners: vec!["U0234567890".into()],
+        })
+    );
+    assert!(!config.notices.errors);
+    let held = ovenspring_store::credentials::read(&new.credentials).unwrap();
+    assert_eq!(
+        held,
+        ovenspring_store::credentials::read(&legacy.credentials).unwrap()
+    );
+    assert_eq!(
+        (
+            held.slack.bot_token.as_deref(),
+            held.slack.app_token.as_deref()
+        ),
+        (Some("xoxb-new"), Some("xapp-kept"))
+    );
+}
+
+/// Each check a save ran, in order: its section and the values the check was given, so a check
+/// made with anything but the candidate's token, base branch, key, team or Slack details shows.
+type Ran = Arc<std::sync::Mutex<Vec<(&'static str, Value)>>>;
+
+/// The sections of the checks a save ran, in order.
+fn sections(ran: &Ran) -> Vec<&'static str> {
+    ran.lock()
+        .unwrap()
+        .iter()
+        .map(|(section, _)| *section)
+        .collect()
+}
+
+/// `Checks`, recording each check it answers.
+struct Recorded {
+    checks: Checks,
+    ran: Ran,
+}
+
+impl Recorded {
+    fn ran(&self, section: &'static str, given: Value) {
+        self.ran.lock().unwrap().push((section, given));
+    }
+}
+
+impl SetupChecks for Recorded {
+    fn tracker(
+        &self,
+        repo: &Path,
+        t: &TrackerSetup,
+        github: Option<&str>,
+    ) -> Result<String, String> {
+        let tracker = match t {
+            TrackerSetup::Linear { team, api_key } => json!({"team": team, "apiKey": api_key}),
+            TrackerSetup::Github => json!("github"),
+        };
+        self.ran(
+            "tracker",
+            json!({"tracker": tracker, "githubToken": github}),
+        );
+        self.checks.tracker(repo, t, github)
+    }
+    fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal> {
+        self.ran(
+            "slack",
+            json!({"place": slack.place, "channel": slack.channel, "owner": slack.owner,
+                   "botToken": slack.bot_token, "appToken": slack.app_token}),
+        );
+        self.checks.slack(slack)
+    }
+    fn github(
+        &self,
+        repo: &Path,
+        token: Option<&str>,
+        base: &str,
+    ) -> Result<CheckedGitHub, String> {
+        self.ran("github", json!({"token": token, "baseBranch": base}));
+        self.checks.github(repo, token, base)
+    }
+}
+
+/// A dashboard whose checks are recorded, with Slack, GitHub and Linear credentials held, and the
+/// GitHub token's checked connection and account recorded as a passed check leaves them.
+fn recorded_dashboard(env: &Env, refuse: Option<&'static str>) -> (Dashboard, Ran) {
+    let ran = Ran::default();
+    let dash = Dashboard::with_checks(
+        env,
+        Recorded {
+            checks: Checks { refuse },
+            ran: Arc::clone(&ran),
+        },
+    );
+    let mut held = ovenspring_store::credentials::Credentials::default();
+    held.slack.bot_token = Some("xoxb-kept".into());
+    held.slack.app_token = Some("xapp-kept".into());
+    held.linear.api_key = Some("lin_api_kept".into());
+    ovenspring_store::credentials::write(&dash.credentials, &held).unwrap();
+    let remote = env.origin.to_str().unwrap();
+    dash.connect_github("kept-token", remote);
+    TokenAccount::new(
+        GitRemote {
+            url: remote,
+            token: "kept-token",
+        },
+        &checked_account("kept-token"),
+    )
+    .record(&dash.store)
+    .unwrap();
+    (dash, ran)
+}
+
+/// What a connection save may write, as stored: the configuration, the credentials, which
+/// connections wait for a save, the checked connection and the token's account.
+fn connection_files(env: &Env, dash: &Dashboard) -> [Option<Vec<u8>>; 5] {
+    let store = dash.store.root();
+    [
+        env.repo.join(".ovenspring/config.toml"),
+        dash.credentials.clone(),
+        store.join("connection-save-state.json"),
+        store.join("github-account.json"),
+        store.join("github-identity.json"),
+    ]
+    .map(|path| std::fs::read(path).ok())
+}
+
+fn set_pending(dash: &Dashboard, slack: bool, tracker: bool) {
+    std::fs::write(
+        dash.store.root().join("connection-save-state.json"),
+        json!({"slack": slack, "tracker": tracker}).to_string(),
+    )
+    .unwrap();
+}
+
+fn pending(dash: &Dashboard) -> Option<Value> {
+    let text =
+        std::fs::read_to_string(dash.store.root().join("connection-save-state.json")).ok()?;
+    Some(serde_json::from_str(&text).unwrap())
+}
+
+fn linear(team: &str, key: Option<&str>) -> Value {
+    json!({"kind": "linear", "team": team, "filter": null, "depth": 1, "apiKey": key})
+}
+
+fn communication(ways: &Value, slack: &Value, errors: bool) -> Value {
+    json!({"ways": ways, "slack": slack, "notices": {"errors": errors}})
+}
+
+#[test]
+fn a_notices_only_communication_save_makes_no_slack_check_while_slack_would_refuse() {
+    let env = Env::new();
+    env.configure("");
+    let (dash, ran) = recorded_dashboard(&env, Some("slack"));
+    let held = std::fs::read(&dash.credentials).unwrap();
+
+    let saved = dash.put(
+        "/api/v1/settings/communication",
+        &communication(&json!(["slack"]), &Value::Null, false),
+    );
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let config = Config::load(&env.repo).unwrap();
+    assert!(!config.notices.errors);
+    assert_eq!(
+        config.chosen_slack(),
+        Some(&SlackConfig {
+            place: SlackPlace::Channel,
+            channel: Some("C0123456789".into()),
+            owners: vec!["U0123456789".into()],
+        })
+    );
+    assert_eq!(std::fs::read(&dash.credentials).unwrap(), held);
+    assert!(sections(&ran).is_empty(), "{:?}", sections(&ran));
+}
+
+#[test]
+fn a_communication_save_adding_slack_without_its_details_or_a_direct_message_without_one_member_writes_nothing()
+ {
+    let env = Env::new();
+    env.configure("[owner]\nways = [\"session\"]\n");
+    let (dash, ran) = recorded_dashboard(&env, None);
+    let before = connection_files(&env, &dash);
+    let direct = |owners: Value| {
+        json!({"place": "direct-message", "channel": "C0123456789", "owners": owners,
+               "botToken": null, "appToken": null})
+    };
+
+    for (body, key) in [
+        (
+            communication(&json!(["slack", "session"]), &Value::Null, true),
+            "slack",
+        ),
+        (
+            communication(&json!(["slack"]), &direct(json!([])), true),
+            "slack.owners",
+        ),
+        (
+            communication(
+                &json!(["slack"]),
+                &direct(json!(["U0123456789", "U0234567890"])),
+                true,
+            ),
+            "slack.owners",
+        ),
+    ] {
+        let refused = dash.put("/api/v1/settings/communication", &body);
+
+        assert_eq!(refused.status, 400, "{body}: {}", refused.body);
+        assert!(
+            refused.json()["errors"][key].is_string(),
+            "{body}: {}",
+            refused.body
+        );
+    }
+    assert_eq!(connection_files(&env, &dash), before);
+    assert!(sections(&ran).is_empty(), "{:?}", sections(&ran));
+}
+
+#[test]
+fn a_connections_save_of_the_tracker_alone_runs_only_its_check_and_writes_what_tracker_wrote() {
+    let env = Env::new();
+    env.configure("");
+    let (dash, ran) = recorded_dashboard(&env, Some("github"));
+    let [_, _, _, account, identity] = connection_files(&env, &dash);
+    assert!(identity.is_some(), "the kept token's account is recorded");
+
+    let saved = dash.put(
+        "/api/v1/settings/connections",
+        &json!({"github": null, "tracker": linear("ACME", Some("lin_api_new"))}),
+    );
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(sections(&ran), ["tracker"]);
+    let held = ovenspring_store::credentials::read(&dash.credentials).unwrap();
+    assert_eq!(held.linear.api_key.as_deref(), Some("lin_api_new"));
+    assert_eq!(held.github.token.as_deref(), Some("kept-token"));
+    let [_, _, flags, account_after, identity_after] = connection_files(&env, &dash);
+    assert_eq!((account_after, identity_after), (account, identity));
+    assert_eq!(flags, None, "no connection waits for a save");
+    let legacy_env = Env::new();
+    legacy_env.configure("");
+    let (legacy, _) = recorded_dashboard(&legacy_env, Some("github"));
+    put_ok(&legacy, "tracker", &linear("ACME", Some("lin_api_new")));
+    assert_eq!(
+        Config::load(&env.repo).unwrap(),
+        Config::load(&legacy_env.repo).unwrap()
+    );
+    assert_eq!(
+        ovenspring_store::credentials::read(&legacy.credentials).unwrap(),
+        held
+    );
+}
+
+#[test]
+fn a_connections_save_of_github_alone_runs_only_its_check_and_leaves_the_tracker() {
+    let env = Env::new();
+    env.configure("");
+    let (dash, ran) = recorded_dashboard(&env, Some("tracker"));
+    set_pending(&dash, false, true);
+    let config = config_bytes(&env.repo);
+
+    let saved = dash.put(
+        "/api/v1/settings/connections",
+        &json!({"github": {"githubToken": "later-token"}, "tracker": null}),
+    );
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(sections(&ran), ["github"]);
+    let held = ovenspring_store::credentials::read(&dash.credentials).unwrap();
+    assert_eq!(held.github.token.as_deref(), Some("later-token"));
+    assert_eq!(held.linear.api_key.as_deref(), Some("lin_api_kept"));
+    assert_eq!(config_bytes(&env.repo), config);
+    assert_eq!(
+        pending(&dash),
+        Some(json!({"slack": false, "tracker": true}))
+    );
+    assert_eq!(identity_record(&dash).unwrap()["login"], json!("mira"));
+    assert!(recorded_connection(&dash).is_some_and(|c| c.contains("mira")));
+}
+
+#[test]
+fn a_connections_recheck_runs_the_one_check_on_the_saved_values_and_changes_no_file() {
+    for (body, check) in [
+        (
+            json!({"github": {"githubToken": null}, "tracker": null}),
+            (
+                "github",
+                json!({"token": "kept-token", "baseBranch": "main"}),
+            ),
+        ),
+        (
+            json!({"github": null, "tracker": linear("ACME", None)}),
+            (
+                "tracker",
+                json!({"tracker": {"team": "ACME", "apiKey": "lin_api_kept"},
+                       "githubToken": "kept-token"}),
+            ),
+        ),
+    ] {
+        let env = Env::new();
+        env.configure("");
+        let (dash, ran) = recorded_dashboard(&env, None);
+        let [config, held, ..] = connection_files(&env, &dash);
+
+        let checked = dash.put("/api/v1/settings/connections", &body);
+
+        assert_eq!(checked.status, 200, "{body}: {}", checked.body);
+        assert_eq!(*ran.lock().unwrap(), [check], "{body}");
+        let [config_after, held_after, ..] = connection_files(&env, &dash);
+        assert_eq!((config_after, held_after), (config, held), "{body}");
+    }
+}
+
+#[test]
+fn a_combined_connections_save_refused_by_the_tracker_check_leaves_every_saved_value() {
+    let env = Env::new();
+    env.configure("");
+    let (dash, ran) = recorded_dashboard(&env, Some("tracker"));
+    set_pending(&dash, true, false);
+    let before = connection_files(&env, &dash);
+    assert!(before[4].is_some(), "the kept token's account is recorded");
+
+    let refused = dash.put(
+        "/api/v1/settings/connections",
+        &json!({"github": {"githubToken": "later-token"},
+                "tracker": linear("ACMX", Some("lin_api_new"))}),
+    );
+
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert_eq!(
+        refused.json()["errors"],
+        json!({"tracker": "tracker refused the connection."})
+    );
+    assert_eq!(sections(&ran), ["github", "tracker"]);
+    assert_eq!(connection_files(&env, &dash), before);
+}
+
+#[test]
+fn a_combined_connections_save_records_both_and_an_interrupted_pair_write_leaves_no_usable_destination()
+ {
+    let both = json!({"github": {"githubToken": "later-token"},
+                      "tracker": linear("ACMX", Some("lin_api_new"))});
+    let env = Env::new();
+    env.configure("");
+    let (dash, ran) = recorded_dashboard(&env, None);
+    set_pending(&dash, true, true);
+
+    let saved = dash.put("/api/v1/settings/connections", &both);
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert_eq!(sections(&ran), ["github", "tracker"]);
+    let held = ovenspring_store::credentials::read(&dash.credentials).unwrap();
+    assert_eq!(
+        (held.github.token.as_deref(), held.linear.api_key.as_deref()),
+        (Some("later-token"), Some("lin_api_new"))
+    );
+    assert_eq!(
+        Config::load(&env.repo).unwrap().tracker.team.as_deref(),
+        Some("ACMX")
+    );
+    assert!(recorded_connection(&dash).is_some_and(|c| c.contains("mira")));
+    assert_eq!(identity_record(&dash).unwrap()["login"], json!("mira"));
+    assert_eq!(
+        pending(&dash),
+        Some(json!({"slack": true, "tracker": false})),
+        "only the verified tracker is cleared"
+    );
+
+    let env = Env::new();
+    env.configure("");
+    let (dash, _) = recorded_dashboard(&env, None);
+    let [config, held, flags, ..] = connection_files(&env, &dash);
+    std::fs::create_dir(env.repo.join(".ovenspring/config.toml.saving")).unwrap();
+
+    let failed = dash.put("/api/v1/settings/connections", &both);
+
+    assert_eq!(failed.status, 500, "{}", failed.body);
+    let [config_after, held_after, flags_after, account, _] = connection_files(&env, &dash);
+    assert_eq!(
+        (config_after, held_after, flags_after),
+        (config, held, flags),
+        "the previous credentials are restored"
+    );
+    assert_eq!(account, None, "the base fetch waits for a save that passes");
+}
+
+/// The running sprint the owner-journey fixtures below work in.
+const JOURNEY_SPRINT: &str = "20261212-0800";
+/// The earlier sprint GH-204 was also worked in.
+const EARLIER_SPRINT: &str = "20261201-0800";
+
+/// A running sprint `JOURNEY_SPRINT` proposing `issues` (key, depends on).
+fn write_journey_sprint(store: &Store, issues: &[(&str, &[&str])]) {
+    store
+        .write_record(
+            "sprint.json",
+            &SprintState {
+                id: JOURNEY_SPRINT.into(),
+                stage: SprintStage::Running,
+                plan: Some(SprintPlanOutput {
+                    purpose: "Overdue invoices get reminders".into(),
+                    key_results: vec![],
+                    issues: issues
+                        .iter()
+                        .map(|(key, on)| ovenspring_core::output::PlannedIssue {
+                            key: (*key).into(),
+                            depends_on: on.iter().map(|k| (*k).to_owned()).collect(),
+                        })
+                        .collect(),
+                    message: "m".into(),
+                }),
+                review: None,
+                agreements_pr: None,
+                agreements_url: None,
+                agreements_need_approval: false,
+                agreements_pushed_at: None,
+                started_at: Some("2026-12-12T08:00:00Z".into()),
+                ended_at: None,
+                failed: None,
+                failure: None,
+                resume: None,
+                proposed_toward: None,
+            },
+        )
+        .unwrap();
+}
+
+/// Files a finished item `name` of GH-208 for `step` in `round`, its output `output`; returns
+/// where the output is.
+fn finished_item(store: &Store, name: &str, (step, round): (Step, u32), output: &Value) -> String {
+    use ovenspring_core::item::{Front, Item, Status};
+    let out = store.output_path(name);
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    std::fs::write(&out, output.to_string()).unwrap();
+    let front = Front {
+        step,
+        to: step.role(),
+        status: Status::Done,
+        issue: Some("GH-208".into()),
+        sprint: Some(JOURNEY_SPRINT.into()),
+        round: Some(round),
+        unit: None,
+        refs: vec![],
+        out: out.display().to_string(),
+        prepare: false,
+        resume: None,
+    };
+    store
+        .file_item(
+            name,
+            &Item {
+                front,
+                body: String::new(),
+            },
+        )
+        .unwrap();
+    out.display().to_string()
+}
+
+/// A launch of GH-208: its item, step and phase, when it started (12 Dec, UTC) and, once ended,
+/// when and at what cost (null for an unreported price).
+type JourneyRun<'a> = (&'a str, Step, &'a str, &'a str, Option<(&'a str, Value)>);
+
+/// Records the launch `run` of GH-208.
+fn journey_launch(store: &Store, (item, step, phase, at, end): JourneyRun<'_>) {
+    store
+        .append_launch(
+            &json!({"at": format!("2026-12-12T{at}:00Z"), "role": step.role(),
+            "item": item, "step": step, "phase": phase, "issue": "GH-208",
+            "sprint": JOURNEY_SPRINT, "cli": "claude", "model": null, "effort": null,
+            "permissions": "auto", "attempt": 1, "pid": 999_999,
+            "log": format!("launches/{item}.1.log")}),
+        )
+        .unwrap();
+    if let Some((ended, cost)) = end {
+        store
+            .append_launch(
+                &json!({"at": format!("2026-12-12T{ended}:00Z"), "item": item,
+                "ended": true, "code": 0, "attempt": 1, "failure": null, "error_kind": null,
+                "session": null,
+                "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+                "cost_usd": cost}),
+            )
+            .unwrap();
+    }
+}
+
+/// GH-208 in its third code review round: two earlier rounds whose findings its review responses
+/// applied, each response answering the round before it.
+fn write_gh208_reviews(store: &Store, r: &mut IssueRecord) {
+    r.pr_url = Some("https://github.test/acme/invoices/pull/57".into());
+    r.flow.round.number = 3;
+    let code_1 = finished_item(
+        store,
+        "GH-208-code-1",
+        (Step::CodeReview, 1),
+        &json!({"result": "fail"}),
+    );
+    finished_item(
+        store,
+        "GH-208-security-1",
+        (Step::SecurityReview, 1),
+        &json!({"result": "pass"}),
+    );
+    let response_1 = finished_item(
+        store,
+        "GH-208-response-1",
+        (Step::ReviewResponse, 1),
+        &json!({"dispositions": [{"id": "F1", "disposition": "apply"},
+                                 {"id": "F2", "disposition": "apply"}]}),
+    );
+    let code_2 = finished_item(
+        store,
+        "GH-208-code-2",
+        (Step::CodeReview, 2),
+        &json!({"result": "fail"}),
+    );
+    let response_2 = finished_item(
+        store,
+        "GH-208-response-2",
+        (Step::ReviewResponse, 2),
+        &json!({"dispositions": [{"id": "F3", "disposition": "apply"}]}),
+    );
+    finished_item(
+        store,
+        "GH-208-code-3",
+        (Step::CodeReview, 3),
+        &json!({"result": "pass"}),
+    );
+    r.answered
+        .insert(response_1, vec![Some(code_1.clone()), Some(code_1)]);
+    r.answered.insert(response_2, vec![Some(code_2)]);
+}
+
+/// GH-208's launches: its build, then three code review rounds with a security review beside the
+/// first and a review response after each of the first two; the third is running.
+fn write_gh208_launches(store: &Store) {
+    for run in [
+        (
+            "GH-208-implement-0",
+            Step::Implement,
+            "build",
+            "09:00",
+            Some(("09:40", json!(0.1))),
+        ),
+        (
+            "GH-208-code-1",
+            Step::CodeReview,
+            "review",
+            "10:00",
+            Some(("10:20", json!(0.0))),
+        ),
+        (
+            "GH-208-security-1",
+            Step::SecurityReview,
+            "review",
+            "10:01",
+            Some(("10:15", json!(0.0))),
+        ),
+        (
+            "GH-208-response-1",
+            Step::ReviewResponse,
+            "review",
+            "10:21",
+            Some(("10:40", json!(1.25))),
+        ),
+        (
+            "GH-208-code-2",
+            Step::CodeReview,
+            "review",
+            "10:41",
+            Some(("11:00", Value::Null)),
+        ),
+        (
+            "GH-208-response-2",
+            Step::ReviewResponse,
+            "review",
+            "11:01",
+            Some(("11:30", json!(0.5))),
+        ),
+        ("GH-208-code-3", Step::CodeReview, "review", "12:00", None),
+    ] {
+        journey_launch(store, run);
+    }
+}
+
+/// GH-204 asks a question in `JOURNEY_SPRINT` (and an older question of its earlier run is still
+/// open), GH-206 and GH-207 wait on it in a chain, GH-209 waits for a free place, and GH-208 is
+/// in its third code review round after two corrections, its current review running since 12:00.
+fn write_journey_overview(store: &Store, question: &str) {
+    write_journey_sprint(
+        store,
+        &[
+            ("GH-204", &[]),
+            ("GH-206", &["GH-204"]),
+            ("GH-207", &["GH-206"]),
+            ("GH-208", &[]),
+            ("GH-209", &[]),
+        ],
+    );
+    for (key, stage, on) in [
+        ("GH-204", Stage::Asking { step: Step::Design }, &[][..]),
+        ("GH-206", Stage::Queued, &["GH-204"][..]),
+        ("GH-207", Stage::Queued, &["GH-206"][..]),
+        ("GH-209", Stage::Queued, &[][..]),
+        ("GH-208", Stage::running(Step::CodeReview), &[][..]),
+    ] {
+        let mut r = IssueRecord::new(
+            key,
+            &format!("Title of {key}"),
+            on.iter().map(|k| (*k).to_owned()).collect(),
+            JOURNEY_SPRINT,
+        );
+        r.flow.stage = stage;
+        if key == "GH-208" {
+            write_gh208_reviews(store, &mut r);
+        }
+        store
+            .write_record(&format!("issues/{key}.json"), &r)
+            .unwrap();
+    }
+    write_gh208_launches(store);
+    let mut asking = decision(
+        "q-204",
+        "GH-204",
+        "Reminders to customers?",
+        DecisionStatus::Pending,
+    );
+    asking.sprint = Some(JOURNEY_SPRINT.into());
+    asking.asked_by = Some(Step::Design);
+    asking.text = format!("{question}\n\nThey could also go to you.\n\n## Context\nThe scheduler.");
+    let mut earlier = decision("q-old", "GH-204", "Late fees?", DecisionStatus::Pending);
+    earlier.sprint = Some(EARLIER_SPRINT.into());
+    for d in [asking, earlier] {
+        store
+            .write_isolated(&format!("decisions/{}.json", d.id), &d)
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_overview_serves_a_waits_ask_its_direct_and_indirect_dependents_and_the_work_rows_timing_and_spend()
+ {
+    let env = Env::new();
+    env.configure("[app]\nstart = \"npm start -- --port $PORT\"\n");
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_journey_overview(&dash.store, "Should reminders go directly to customers?");
+
+    let o = dash.get("/api/v1/overview").json();
+
+    let request = |id: &str| {
+        o["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["link"] == format!("https://acme.slack.test/p/{id}"))
+            .unwrap()
+            .clone()
+    };
+    let asked = request("q-204");
+    assert_eq!(
+        [
+            "issue",
+            "sprint",
+            "summary",
+            "askedBy",
+            "direct",
+            "indirect",
+            "delivered"
+        ]
+        .map(|field| asked[field].clone()),
+        [
+            json!("GH-204"),
+            json!(JOURNEY_SPRINT),
+            json!("Should reminders go directly to customers?"),
+            json!("design"),
+            json!(["GH-206"]),
+            json!(["GH-207"]),
+            json!(true)
+        ]
+    );
+    // The earlier run's open question names its own sprint, so no row of this sprint takes it.
+    assert_eq!(request("q-old")["sprint"], EARLIER_SPRINT);
+    assert_eq!(o["previewEnabled"], true);
+    let row = o["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["key"] == "GH-208")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        [
+            "pullRequest",
+            "phaseStartedAt",
+            "runningSince",
+            "repetition",
+            "spend",
+            "endingReason"
+        ]
+        .map(|field| row[field].clone()),
+        [
+            json!("https://github.test/acme/invoices/pull/57"),
+            json!("2026-12-12T10:00:00Z"),
+            json!("2026-12-12T12:00:00Z"),
+            json!([{"step": "code-review", "task": null, "round": 3, "corrections": 2}]),
+            json!({"launches": 7, "costUsd": 1.85, "pending": 1, "uncosted": 1}),
+            Value::Null
+        ]
+    );
+    // GH-209 waits for a place, which holds nothing of GH-204's.
+    let waiting_place = o["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["key"] == "GH-209")
+        .unwrap()["now"]["wait"]["reason"]
+        .clone();
+    assert_eq!(waiting_place, "place");
+}
+
+/// A finished item of GH-204's run in a sprint: the sprint, the item's name and step, when it
+/// launched, and its output, if one was kept.
+type Occurrence<'a> = (&'a str, &'a str, Step, &'a str, Option<Value>);
+
+/// Files the finished item `occurrence` of `key`'s run, with its launch.
+fn occurrence_item(store: &Store, key: &str, (sprint, name, step, at, output): Occurrence<'_>) {
+    use ovenspring_core::item::{Front, Item, Status};
+    let out = store.output_path(name);
+    if let Some(output) = &output {
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, output.to_string()).unwrap();
+    }
+    let front = Front {
+        step,
+        to: step.role(),
+        status: Status::Done,
+        issue: Some(key.into()),
+        sprint: Some(sprint.into()),
+        round: None,
+        unit: None,
+        refs: vec![],
+        out: out.display().to_string(),
+        prepare: false,
+        resume: None,
+    };
+    store
+        .file_item(
+            name,
+            &Item {
+                front,
+                body: String::new(),
+            },
+        )
+        .unwrap();
+    store
+        .append_launch(
+            &json!({"at": at, "role": step.role(), "item": name, "step": step,
+            "issue": key, "sprint": sprint, "cli": "claude", "model": null, "effort": null,
+            "permissions": "auto", "attempt": 1, "pid": 999_999,
+            "log": format!("launches/{name}.1.log")}),
+        )
+        .unwrap();
+}
+
+/// An answered decision about GH-204's run in `sprint`.
+fn answered(id: &str, sprint: &str, question: &str, answer: Value) -> DecisionRecord {
+    let mut d = decision(id, "GH-204", question, DecisionStatus::Answered);
+    d.sprint = Some(sprint.into());
+    d.text = format!("{question}\n\n## Details\nMore.");
+    d.answer = Some(serde_json::from_value(answer).unwrap());
+    d
+}
+
+/// The owner's answers in each run of GH-204: two in the earlier run, one in the working run.
+fn write_reopened_answers(store: &Store, secret: &str) {
+    for d in [
+        answered(
+            "a-2",
+            EARLIER_SPRINT,
+            &format!("Send reminders with {secret}?"),
+            json!({"kind": "approve", "text": "Yes, weekly.", "user": "U01", "at": "2026-12-01T09:30:00Z"}),
+        ),
+        answered(
+            "a-1",
+            EARLIER_SPRINT,
+            "Approve the requirements?",
+            json!({"kind": "approve", "text": null, "user": "U01", "at": "2026-12-01T08:30:00Z"}),
+        ),
+        answered(
+            "b-1",
+            JOURNEY_SPRINT,
+            "Who receives the reminder?",
+            json!({"kind": "reply", "text": format!("The customer, not {secret}."), "via": "mcp",
+                   "at": "2026-12-12T09:30:00Z"}),
+        ),
+    ] {
+        store
+            .write_isolated(&format!("decisions/{}.json", d.id), &d)
+            .unwrap();
+    }
+}
+
+/// GH-204 worked in `EARLIER_SPRINT`, where the lead closed it, and again in `JOURNEY_SPRINT`,
+/// each run with its own answers and documents. The earlier run's design output is gone.
+fn write_reopened_issue(store: &Store, secret: &str) {
+    write_journey_sprint(store, &[("GH-204", &[])]);
+    let requirements = store.output_path("GH-204-requirements-a");
+    let mut earlier = IssueRecord::new("GH-204", "Overdue reminders", vec![], EARLIER_SPRINT);
+    earlier.flow.stage = Stage::Dropped;
+    earlier.begun_at = "2026-12-01T08:00:00Z".into();
+    earlier
+        .outputs
+        .insert("requirements".into(), requirements.display().to_string());
+    store
+        .write_record(&format!("history/{EARLIER_SPRINT}/GH-204.json"), &earlier)
+        .unwrap();
+    store
+        .write_record(
+            &Store::sprint_record(EARLIER_SPRINT),
+            &SprintState {
+                id: EARLIER_SPRINT.into(),
+                stage: SprintStage::Running,
+                plan: None,
+                review: None,
+                agreements_pr: None,
+                agreements_url: None,
+                agreements_need_approval: false,
+                agreements_pushed_at: None,
+                started_at: Some("2026-12-01T08:00:00Z".into()),
+                ended_at: Some("2026-12-02T08:00:00Z".into()),
+                failed: None,
+                failure: None,
+                resume: None,
+                proposed_toward: None,
+            },
+        )
+        .unwrap();
+    let mut working = IssueRecord::new("GH-204", "Overdue reminders", vec![], JOURNEY_SPRINT);
+    working.flow.stage = Stage::running(Step::Design);
+    working.begun_at = "2026-12-12T08:00:00Z".into();
+    store.write_record("issues/GH-204.json", &working).unwrap();
+    let close = json!({"decision": "close", "structuralScale": "small",
+        "convergence": {"outcome": "Reminders go out"},
+        "evidence": format!("Reminders already ship; key {secret} was in the old config.")});
+    for occurrence in [
+        (
+            EARLIER_SPRINT,
+            "GH-204-prd-a",
+            Step::Prd,
+            "2026-12-01T09:00:00Z",
+            Some(json!({"status": "completed", "path": "docs/prd/reminders-prd.md"})),
+        ),
+        (
+            EARLIER_SPRINT,
+            "GH-204-prototype-a",
+            Step::Prototype,
+            "2026-12-01T10:00:00Z",
+            Some(json!({"path": format!("docs/prototypes/{secret}/reminders.html")})),
+        ),
+        (
+            EARLIER_SPRINT,
+            "GH-204-design-a",
+            Step::Design,
+            "2026-12-01T11:00:00Z",
+            None,
+        ),
+        (
+            EARLIER_SPRINT,
+            "GH-204-requirements-a",
+            Step::Requirements,
+            "2026-12-01T12:00:00Z",
+            Some(close),
+        ),
+        (
+            JOURNEY_SPRINT,
+            "GH-204-prd-b",
+            Step::Prd,
+            "2026-12-12T09:00:00Z",
+            Some(
+                json!({"status": "completed", "path": "docs/prd/reminders-prd.md",
+                     "paths": ["docs/prd/reminders-prd.md", "docs/prd/billing-prd.md"]}),
+            ),
+        ),
+    ] {
+        occurrence_item(store, "GH-204", occurrence);
+    }
+    write_reopened_answers(store, secret);
+}
+
+#[test]
+fn the_issue_page_serves_its_own_occurrences_answers_documents_and_ending() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_reopened_issue(&dash.store, "plain");
+
+    let earlier = dash
+        .get(&format!("/api/v1/issues/GH-204?sprint={EARLIER_SPRINT}"))
+        .json();
+    let working = dash
+        .get(&format!("/api/v1/issues/GH-204?sprint={JOURNEY_SPRINT}"))
+        .json();
+
+    assert_eq!(
+        [
+            "answers",
+            "documents",
+            "endingReason",
+            "historyIncomplete",
+            "live"
+        ]
+        .map(|field| earlier[field].clone()),
+        [
+            json!([
+                {"question": "Approve the requirements?", "kind": "approve", "text": null,
+                 "at": "2026-12-01T08:30:00Z", "via": "slack"},
+                {"question": "Send reminders with plain?", "kind": "approve",
+                 "text": "Yes, weekly.", "at": "2026-12-01T09:30:00Z", "via": "slack"}
+            ]),
+            json!([
+                "docs/prd/reminders-prd.md",
+                "docs/prototypes/plain/reminders.html"
+            ]),
+            json!("Reminders already ship; key plain was in the old config."),
+            json!(true),
+            json!(false)
+        ]
+    );
+    assert_eq!(earlier["now"]["ended"], "closed");
+    assert_eq!(
+        [
+            "answers",
+            "documents",
+            "endingReason",
+            "historyIncomplete",
+            "live"
+        ]
+        .map(|field| working[field].clone()),
+        [
+            json!([{"question": "Who receives the reminder?", "kind": "reply",
+                    "text": "The customer, not plain.", "at": "2026-12-12T09:30:00Z",
+                    "via": "mcp"}]),
+            json!(["docs/prd/reminders-prd.md", "docs/prd/billing-prd.md"]),
+            Value::Null,
+            json!(false),
+            json!(true)
+        ]
+    );
+}
+
+#[test]
+fn free_text_newly_served_on_the_overview_and_issue_pages_is_masked() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let secret = "lin_api_heldvalue0123456789";
+    let mut held = ovenspring_store::credentials::Credentials::default();
+    held.linear.api_key = Some(secret.into());
+    ovenspring_store::credentials::write(&dash.credentials, &held).unwrap();
+    write_reopened_issue(&dash.store, secret);
+    let mut asking = decision("q-mask", "GH-204", "Reminders?", DecisionStatus::Pending);
+    asking.sprint = Some(JOURNEY_SPRINT.into());
+    asking.text = format!("Use the key {secret} for reminders?");
+    dash.store
+        .write_isolated("decisions/q-mask.json", &asking)
+        .unwrap();
+
+    let o = dash.get("/api/v1/overview").json();
+    let earlier = dash
+        .get(&format!("/api/v1/issues/GH-204?sprint={EARLIER_SPRINT}"))
+        .json();
+    let working = dash.get("/api/v1/issues/GH-204").json();
+
+    for body in [&o, &earlier, &working] {
+        assert!(!body.to_string().contains(secret), "{body}");
+    }
+    assert_eq!(
+        o["decisions"][0]["summary"],
+        "Use the key [masked] for reminders?"
+    );
+    assert_eq!(
+        working["decision"]["summary"],
+        "Use the key [masked] for reminders?"
+    );
+    assert_eq!(working["answers"][0]["text"], "The customer, not [masked].");
+    assert_eq!(
+        earlier["answers"][1]["question"],
+        "Send reminders with [masked]?"
+    );
+    assert_eq!(
+        earlier["documents"][1],
+        "docs/prototypes/[masked]/reminders.html"
+    );
+    assert_eq!(
+        earlier["endingReason"],
+        "Reminders already ship; key [masked] was in the old config."
+    );
+}
+
+/// The sprint GH-208's attempts ran in.
+const ATTEMPTS_SPRINT: &str = "20261121-0905";
+
+/// GH-208, titled `title`, working in the running sprint `ATTEMPTS_SPRINT` on its one task: its
+/// decompose, the first attempt of its implement (`implement-2.1`, ended on an overloaded provider
+/// after two messages), the retry under way (`implement-2.2`) and a requirements launch that
+/// recorded no sprint.
+fn write_attempts(env: &Env, store: &Store, title: &str) {
+    use ovenspring_core::flow::PlannedTask;
+    let task = env.dir.path().join("GH-208-task-01.md");
+    std::fs::write(&task, "# Task 1: Keep the default for missing rates\n").unwrap();
+    let task = task.display().to_string();
+    let (mut sprint, _) = ovenspring_core::sprint::begin(ATTEMPTS_SPRINT);
+    sprint.stage = SprintStage::Running;
+    store.write_record("sprint.json", &sprint).unwrap();
+    let mut record = IssueRecord::new("GH-208", title, vec![], ATTEMPTS_SPRINT);
+    record.begun_at = "2026-11-21T08:00:00Z".into();
+    record.flow.stage = Stage::running(Step::Implement);
+    record.flow.tasks = vec![PlannedTask { path: task.clone() }];
+    store.write_record("issues/GH-208.json", &record).unwrap();
+    file_attempt_items(store, &task);
+    write_attempt_launches(store);
+}
+
+/// GH-208's decompose, done, and its implement of `task`, under way.
+fn file_attempt_items(store: &Store, task: &str) {
+    use ovenspring_core::item::{Front, Item, Status};
+    for (name, step, status, body) in [
+        ("decompose-1", Step::Decompose, Status::Done, String::new()),
+        (
+            "implement-2",
+            Step::Implement,
+            Status::Doing,
+            format!("task_file: {task}\n"),
+        ),
+    ] {
+        let front = Front {
+            step,
+            to: step.role(),
+            status,
+            issue: Some("GH-208".into()),
+            sprint: None,
+            round: None,
+            unit: None,
+            refs: vec![],
+            out: store.output_path(name).display().to_string(),
+            prepare: false,
+            resume: None,
+        };
+        store.file_item(name, &Item { front, body }).unwrap();
+    }
+}
+
+/// The launches `write_attempts` names, each with its end once it ended, and what the first
+/// attempt of the implement said.
+fn write_attempt_launches(store: &Store) {
+    let overloaded = json!("transient: the model is overloaded");
+    let sprint = Some(ATTEMPTS_SPRINT);
+    for (item, attempt, step, sprint, at, end) in [
+        (
+            "requirements-0",
+            1,
+            Step::Requirements,
+            None,
+            "09:00",
+            Some(("09:05", Value::Null, 0.1)),
+        ),
+        (
+            "decompose-1",
+            1,
+            Step::Decompose,
+            sprint,
+            "10:00",
+            Some(("10:05", Value::Null, 0.2)),
+        ),
+        (
+            "implement-2",
+            1,
+            Step::Implement,
+            sprint,
+            "11:00",
+            Some(("11:20", overloaded, 0.4)),
+        ),
+        ("implement-2", 2, Step::Implement, sprint, "11:21", None),
+    ] {
+        store
+            .append_launch(
+                &json!({"at": format!("2026-11-21T{at}:00Z"), "role": step.role(),
+                "item": item, "step": step, "issue": "GH-208",
+                "sprint": sprint, "cli": "claude", "model": null, "effort": "high",
+                "permissions": "auto", "attempt": attempt, "pid": 999_999,
+                "log": format!("launches/{item}.{attempt}.log")}),
+            )
+            .unwrap();
+        if let Some((at, failure, cost)) = end {
+            store
+                .append_launch(&json!({"at": format!("2026-11-21T{at}:00Z"), "item": item,
+                    "ended": true, "code": 0, "attempt": attempt, "failure": failure,
+                    "error_kind": null, "session": null,
+                    "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+                    "model": "claude-opus-5-5", "cost_usd": cost}))
+                .unwrap();
+        }
+    }
+    let said = |text: &str| {
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+            .to_string()
+    };
+    std::fs::create_dir_all(store.root().join("launches")).unwrap();
+    std::fs::write(
+        store.root().join("launches/implement-2.1.log"),
+        format!(
+            "{}\n{}\n",
+            said("Reading the rates table."),
+            said("Missing rates now keep the default.")
+        ),
+    )
+    .unwrap();
+}
+
+/// Each launch's id with its sprint and issue title, as `GET /api/v1/launches` lists them.
+fn identities(rows: &Value) -> Vec<(String, Value, Value)> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().to_owned(),
+                r["sprint"].clone(),
+                r["issueTitle"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn launches_carry_their_sprint_and_issue_title_and_a_completed_run_serves_its_messages_in_order() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_attempts(&env, &dash.store, "Rates default when missing");
+
+    let rows = dash.get("/api/v1/launches").json();
+    let first = dash.get("/api/v1/launches/implement-2.1").json();
+    let first_log = dash.get("/api/v1/launches/implement-2.1/log");
+
+    // The completed attempt's own raw log, not its retry's (which wrote none).
+    let stored_log =
+        std::fs::read_to_string(dash.store.root().join("launches/implement-2.1.log")).unwrap();
+    assert_eq!((first_log.status, first_log.body), (200, stored_log));
+    let title = json!("Rates default when missing");
+    let sprint = json!(ATTEMPTS_SPRINT);
+    assert_eq!(
+        identities(&rows),
+        [
+            ("implement-2.2", sprint.clone(), title.clone()),
+            ("implement-2.1", sprint.clone(), title.clone()),
+            ("decompose-1.1", sprint, title),
+            // Recorded before launches named their sprint: no run of the key can be vouched for.
+            ("requirements-0.1", Value::Null, Value::Null),
+        ]
+        .map(|(id, s, t)| (id.to_owned(), s, t))
+    );
+    assert_eq!(
+        first["messages"],
+        json!([
+            "Reading the rates table.",
+            "Missing rates now keep the default."
+        ])
+    );
+    assert_eq!(
+        [
+            "role",
+            "cli",
+            "model",
+            "effort",
+            "startedAt",
+            "endedAt",
+            "costUsd",
+            "result",
+            "failure",
+            "issueTitle"
+        ]
+        .map(|field| first[field].clone()),
+        [
+            json!("executor"),
+            json!("claude"),
+            json!("claude-opus-5-5"),
+            json!("high"),
+            json!("2026-11-21T11:00:00Z"),
+            json!("2026-11-21T11:20:00Z"),
+            json!(0.4),
+            json!("retried"),
+            json!("transient: the model is overloaded"),
+            json!("Rates default when missing"),
+        ]
+    );
+}
+
+#[test]
+fn free_text_newly_served_with_launches_is_masked() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let secret = "lin_api_heldvalue0123456789";
+    let mut held = ovenspring_store::credentials::Credentials::default();
+    held.linear.api_key = Some(secret.into());
+    ovenspring_store::credentials::write(&dash.credentials, &held).unwrap();
+    write_attempts(&env, &dash.store, &format!("Rates leak {secret} in logs"));
+
+    let rows = dash.get("/api/v1/launches").json();
+    let detail = dash.get("/api/v1/launches/implement-2.1").json();
+
+    for body in [&rows, &detail] {
+        assert!(!body.to_string().contains(secret), "{body}");
+    }
+    assert_eq!(rows[0]["issueTitle"], "Rates leak [masked] in logs");
+    assert_eq!(detail["issueTitle"], "Rates leak [masked] in logs");
+}
+
+/// Each launch's id, role, result and cost, the facts that stay whether or not its task is known.
+fn run_facts(rows: &Value) -> Vec<Value> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| json!([r["id"], r["role"], r["result"], r["costUsd"]]))
+        .collect()
+}
+
+#[test]
+fn an_unreadable_fact_log_still_serves_launches_without_task_references_and_recovers() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_attempts(&env, &dash.store, "Rates default when missing");
+    let task = json!({"number": 1, "of": 1, "name": "Keep the default for missing rates"});
+    let readable = dash.get("/api/v1/launches").json();
+    let readable_detail = dash.get("/api/v1/launches/implement-2.1").json();
+    assert_eq!(
+        (
+            readable[0]["detail"]["task"].clone(),
+            readable[2]["detail"]["tasks"].clone(),
+            readable_detail["detail"]["task"].clone()
+        ),
+        (task.clone(), json!(1), task.clone())
+    );
+    let facts = dash.store.root().join("events.jsonl");
+    std::fs::create_dir(&facts).unwrap();
+
+    let rows = dash.get("/api/v1/launches");
+    let detail = dash.get("/api/v1/launches/implement-2.1");
+
+    assert_eq!((rows.status, detail.status), (200, 200));
+    let (rows, detail) = (rows.json(), detail.json());
+    assert_eq!(run_facts(&rows), run_facts(&readable));
+    assert_eq!(
+        run_facts(&json!([detail])),
+        run_facts(&json!([readable_detail]))
+    );
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["detail"]["task"].is_null() && r["detail"]["tasks"].is_null()),
+        "{rows}"
+    );
+    assert_eq!(
+        (detail["detail"]["task"].clone(), detail["messages"].clone()),
+        (
+            Value::Null,
+            json!([
+                "Reading the rates table.",
+                "Missing rates now keep the default."
+            ])
+        )
+    );
+    std::fs::remove_dir(&facts).unwrap();
+    let restored = dash.get("/api/v1/launches").json();
+    let restored_detail = dash.get("/api/v1/launches/implement-2.1").json();
+    assert_eq!(
+        (
+            restored[0]["detail"]["task"].clone(),
+            restored[2]["detail"]["tasks"].clone(),
+            restored_detail["detail"]["task"].clone()
+        ),
+        (task.clone(), json!(1), task)
+    );
+}
+
+/// Each served line's kind with the issue and sprint it concerns, newest first.
+fn attributed(page: &Value) -> Vec<Value> {
+    page["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| json!([l["kind"], l["issue"]["key"], l["sprint"]["id"]]))
+        .collect()
+}
+
+// Design § Records timeline (Subjects and Subjects::read), § Integration Verification Points.
+#[test]
+fn an_event_with_an_issue_and_a_sprint_is_served_with_both_and_unreadable_launches_flag_incomplete_attribution()
+ {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_attempts(&env, &dash.store, "Rates default when missing");
+    for line in [
+        json!({"event": "committed", "issue": "GH-208", "sprint": ATTEMPTS_SPRINT,
+               "sha": "abc1234", "at": "2026-11-21T11:10:00Z"}),
+        json!({"event": "step-done", "item": "implement-2", "at": "2026-11-21T11:20:00Z"}),
+        json!({"event": "service-unreachable", "operation": "pushing its branch",
+               "why": "rate-limited", "at": "2026-11-21T11:30:00Z",
+               "failure": {"key": "github-unreachable", "since": "2026-11-21T11:30:00Z",
+                           "cause": "HTTP 429", "via": ["api"], "start": true,
+                           "notice": "waiting"}}),
+    ] {
+        dash.store.append_event(&line).unwrap();
+    }
+    let readable = dash.get("/api/v1/events?from=0").json();
+    let launches = dash.store.root().join("launches.jsonl");
+    let kept = std::fs::read(&launches).unwrap();
+    std::fs::remove_file(&launches).unwrap();
+    std::fs::create_dir(&launches).unwrap();
+
+    let failing = dash.get("/api/v1/events?from=0");
+
+    assert_eq!(failing.status, 200);
+    let failing = failing.json();
+    assert_eq!(
+        (
+            failing["unreadable"].clone(),
+            failing["attributionIncomplete"].clone(),
+            failing["errorsNow"][0]["key"].clone()
+        ),
+        (json!(false), json!(true), json!("github-unreachable"))
+    );
+    assert_eq!(
+        attributed(&failing),
+        [
+            json!(["service-unreachable", null, null]),
+            json!(["step-done", null, null]),
+            json!(["committed", "GH-208", ATTEMPTS_SPRINT]),
+        ]
+    );
+    std::fs::remove_dir(&launches).unwrap();
+    std::fs::write(&launches, kept).unwrap();
+
+    let restored = dash.get("/api/v1/events?from=0").json();
+    let both = dash
+        .get(&format!(
+            "/api/v1/events?sprint={ATTEMPTS_SPRINT}&issue=GH-208"
+        ))
+        .json();
+
+    assert_eq!(restored["attributionIncomplete"], json!(false));
+    assert_eq!(restored, readable);
+    assert_eq!(
+        attributed(&restored)[1],
+        json!(["step-done", "GH-208", ATTEMPTS_SPRINT])
+    );
+    assert_eq!(
+        attributed(&both),
+        [
+            json!(["step-done", "GH-208", ATTEMPTS_SPRINT]),
+            json!(["committed", "GH-208", ATTEMPTS_SPRINT]),
+        ]
+    );
+}
+
+/// The sprint the review is with the owner for, and the two that ended before it.
+const REVIEWED_SPRINT: &str = "20261212-0800";
+const APPLIED_SPRINT: &str = "20261201-0800";
+const DROPPED_SPRINT: &str = "20261205-0800";
+
+/// A sprint review judging `judged` (text, met, evidence) and changing the agreement `files`.
+fn sprint_review(
+    judged: &[(&str, bool, &str)],
+    files: &[&str],
+) -> ovenspring_core::output::SprintReviewOutput {
+    let key_results: Vec<Value> = judged
+        .iter()
+        .map(|(text, met, evidence)| json!({"text": text, "met": met, "evidence": evidence}))
+        .collect();
+    let agreements: Vec<Value> = files
+        .iter()
+        .map(|file| json!({"file": file, "content": "- Name the precedent.\n"}))
+        .collect();
+    serde_json::from_value(
+        json!({"key_results": key_results, "agreements": agreements, "message": "m"}),
+    )
+    .unwrap()
+}
+
+/// Sprint `id` at `stage`, current, planned with `planned` key results and holding `review`.
+fn sprint_at(
+    id: &str,
+    stage: SprintStage,
+    planned: &[&str],
+    review: Option<ovenspring_core::output::SprintReviewOutput>,
+) -> SprintState {
+    SprintState {
+        id: id.into(),
+        stage,
+        plan: Some(SprintPlanOutput {
+            purpose: format!("Purpose {id}"),
+            key_results: planned.iter().map(|k| (*k).to_owned()).collect(),
+            issues: vec![],
+            message: "m".into(),
+        }),
+        review,
+        agreements_pr: None,
+        agreements_url: None,
+        agreements_need_approval: false,
+        agreements_pushed_at: None,
+        started_at: Some(format!(
+            "{}-{}-{}T08:00:00Z",
+            &id[..4],
+            &id[4..6],
+            &id[6..8]
+        )),
+        ended_at: None,
+        failed: None,
+        failure: None,
+        resume: None,
+        proposed_toward: None,
+    }
+}
+
+/// The review the daemon kept for sprint `id` when the lead's review was read.
+fn keep_review(store: &Store, id: &str, review: ovenspring_core::output::SprintReviewOutput) {
+    store
+        .write_isolated(
+            "sprint-review.json",
+            &ovenspring_core::sprint::ReviewRecord {
+                sprint: id.into(),
+                place: ovenspring_core::sprint::ReviewPlace::Repository,
+                review: Some(review),
+            },
+        )
+        .unwrap();
+}
+
+/// A launch of sprint `sprint`'s own work: ended with `cost` when `ended`, else still running.
+fn sprint_launch(store: &Store, (item, sprint, ended, cost): (&str, &str, bool, Option<f64>)) {
+    store
+        .append_launch(
+            &json!({"at": "2026-12-12T09:00:00Z", "role": "analyzer", "item": item,
+            "step": "facts", "issue": null, "sprint": sprint, "cli": "claude", "model": null,
+            "effort": null, "permissions": "auto", "attempt": 1, "pid": 999_999, "log": "x.log"}),
+        )
+        .unwrap();
+    if ended {
+        store
+            .append_launch(
+                &json!({"at": "2026-12-12T09:20:00Z", "item": item, "ended": true,
+                "code": 0, "attempt": 1, "failure": null, "error_kind": null, "session": null,
+                "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+                "cost_usd": cost}),
+            )
+            .unwrap();
+    }
+}
+
+/// The day an ended sprint of this file ended: the day before the next one began.
+fn ended_on(id: &str) -> &'static str {
+    if id == APPLIED_SPRINT {
+        "2026-12-04"
+    } else {
+        "2026-12-11"
+    }
+}
+
+/// The current sprint, with the owner for its review: one key result judged, one written target
+/// the review did not judge, and two ended sprints whose agreement changes were applied and
+/// dropped.
+fn write_reviewed_sprints(store: &Store) {
+    for (id, files, settled) in [
+        (
+            APPLIED_SPRINT,
+            ["common.md"],
+            json!({"event": "agreements-applied", "sprint": APPLIED_SPRINT}),
+        ),
+        (
+            DROPPED_SPRINT,
+            ["executor.md"],
+            json!({"event": "sprint-fact", "sprint": DROPPED_SPRINT, "fact": "AgreementsDropped",
+                "from": {"stage": "applying-agreements"}, "to": {"stage": "proposing"}}),
+        ),
+    ] {
+        let review = sprint_review(&[("Earlier result.", true, "It shipped.")], &files);
+        let ended = SprintState {
+            ended_at: Some(format!("{}T18:00:00Z", ended_on(id))),
+            ..sprint_at(
+                id,
+                SprintStage::ApplyingAgreements,
+                &["Earlier result."],
+                Some(review),
+            )
+        };
+        store
+            .write_record(&Store::sprint_record(id), &ended)
+            .unwrap();
+        records::event(store, &settled).unwrap();
+    }
+    let current = sprint_at(
+        REVIEWED_SPRINT,
+        SprintStage::AwaitingReviewApproval,
+        &[
+            "An overdue invoice gets a reminder without anyone writing it.",
+            "A customer can pay an invoice by card from the invoice itself.",
+        ],
+        None,
+    );
+    store.write_record("sprint.json", &current).unwrap();
+    keep_review(
+        store,
+        REVIEWED_SPRINT,
+        sprint_review(
+            &[(
+                "An overdue invoice gets a reminder without anyone writing it.",
+                true,
+                "The scheduled job sent one reminder in the GH-204 integration test.",
+            )],
+            &["common.md"],
+        ),
+    );
+    sprint_launch(store, ("facts-1", REVIEWED_SPRINT, true, Some(0.75)));
+    sprint_launch(store, ("sprint-review-2", REVIEWED_SPRINT, false, None));
+}
+
+#[test]
+fn the_current_sprint_list_leads_with_the_started_sprint_and_exposes_review_judgments_only_at_owner_review()
+ {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_reviewed_sprints(&dash.store);
+
+    let listed = dash.get("/api/v1/sprints?current=true").json();
+    let ended = dash.get("/api/v1/sprints").json();
+
+    let ids = |body: &Value| -> Vec<String> {
+        body.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        ids(&listed),
+        [REVIEWED_SPRINT, DROPPED_SPRINT, APPLIED_SPRINT]
+    );
+    let current = &listed[0];
+    assert_eq!(current["endedAt"], Value::Null);
+    assert_eq!(
+        current["planned"],
+        json!([
+            "An overdue invoice gets a reminder without anyone writing it.",
+            "A customer can pay an invoice by card from the invoice itself.",
+        ])
+    );
+    assert_eq!(current["reviewed"], true);
+    // The second written target has no judgment: nothing pairs it with the first one's evidence.
+    assert_eq!(
+        current["keyResults"],
+        json!([{
+            "text": "An overdue invoice gets a reminder without anyone writing it.",
+            "met": true,
+            "evidence": "The scheduled job sent one reminder in the GH-204 integration test.",
+        }])
+    );
+    assert_eq!(
+        (
+            current["agreements"].clone(),
+            current["agreementState"].clone()
+        ),
+        (json!(["common.md"]), json!("proposed"))
+    );
+    assert_eq!(
+        [
+            &current["launches"],
+            &current["costUsd"],
+            &current["pending"],
+            &current["uncosted"]
+        ],
+        [&json!(2), &json!(0.75), &json!(1), &json!(0)]
+    );
+    assert_eq!(listed[1]["agreementState"], "dropped");
+    assert_eq!(listed[2]["agreementState"], "applied");
+    assert_eq!(listed[2]["planned"], json!(["Earlier result."]));
+    assert_eq!(ids(&ended), [DROPPED_SPRINT, APPLIED_SPRINT]);
+    assert_eq!(
+        dash.get("/api/v1/overview").json()["lastSprintEndedAt"],
+        "2026-12-11T18:00:00Z"
+    );
+}
+
+#[test]
+fn a_review_the_owner_replied_to_is_not_served_while_the_lead_revises_it() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    // The owner replied: the sprint is back with the lead, the review it left behind is stale.
+    let stale = sprint_review(&[("Reminders go out.", false, "Not yet.")], &["common.md"]);
+    let revising = sprint_at(
+        REVIEWED_SPRINT,
+        SprintStage::Reviewing,
+        &["Reminders go out."],
+        Some(stale.clone()),
+    );
+    dash.store.write_record("sprint.json", &revising).unwrap();
+    keep_review(&dash.store, REVIEWED_SPRINT, stale);
+
+    let listed = dash.get("/api/v1/sprints?current=true").json();
+
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["planned"], json!(["Reminders go out."]));
+    assert_eq!(listed[0]["reviewed"], false);
+    assert_eq!(listed[0]["keyResults"], json!([]));
+    assert_eq!(
+        (
+            listed[0]["agreements"].clone(),
+            listed[0]["agreementState"].clone()
+        ),
+        (json!([]), json!("unknown"))
+    );
+
+    // As the sprint ends its record is archived before the next sprint replaces it: listed once.
+    let mut archived = revising;
+    archived.ended_at = Some("2026-12-13T09:00:00Z".into());
+    dash.store
+        .write_record(&Store::sprint_record(REVIEWED_SPRINT), &archived)
+        .unwrap();
+
+    let handed_over = dash.get("/api/v1/sprints?current=true").json();
+
+    assert_eq!(handed_over.as_array().unwrap().len(), 1, "{handed_over}");
+    assert_eq!(handed_over[0]["endedAt"], "2026-12-13T09:00:00Z");
+}
+
+#[test]
+fn free_text_newly_served_with_sprints_is_masked() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let secret = "lin_api_heldvalue0123456789";
+    let mut held = ovenspring_store::credentials::Credentials::default();
+    held.linear.api_key = Some(secret.into());
+    ovenspring_store::credentials::write(&dash.credentials, &held).unwrap();
+    let written = format!("Reminders use {secret}.");
+    let review = sprint_review(&[(&written, true, &format!("Sent with {secret}."))], &[]);
+    let current = sprint_at(
+        REVIEWED_SPRINT,
+        SprintStage::AwaitingReviewApproval,
+        &[&written],
+        Some(review),
+    );
+    dash.store.write_record("sprint.json", &current).unwrap();
+
+    let listed = dash.get("/api/v1/sprints?current=true").json();
+
+    assert!(!listed.to_string().contains(secret), "{listed}");
+    assert_eq!(listed[0]["planned"][0], "Reminders use [masked].");
+    assert_eq!(
+        listed[0]["keyResults"][0]["text"],
+        "Reminders use [masked]."
+    );
+    assert_eq!(
+        listed[0]["keyResults"][0]["evidence"],
+        "Sent with [masked]."
+    );
+
+    // Credentials that cannot be read leave nothing to mask with: no text is served.
+    std::fs::remove_file(&dash.credentials).unwrap();
+    std::fs::create_dir(&dash.credentials).unwrap();
+
+    let unreadable = dash.get("/api/v1/sprints?current=true");
+
+    assert_eq!(unreadable.status, 500);
+    assert!(!unreadable.body.contains(secret));
 }

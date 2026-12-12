@@ -16,9 +16,10 @@ interface Props {
   lostAt?: Date | undefined
 }
 
-type Tone = 'halt' | 'yours' | 'plain'
+type Tone = 'halt' | 'yours' | 'plain' | 'live'
 
-interface Said {
+/** The factory's state as Now says it: its title, its tone, and what explains it, if anything. */
+export interface Said {
   title: string
   tone: Tone
   lines: ReactNode
@@ -99,16 +100,12 @@ function prerequisites(o: Overview): ReactNode {
   )
 }
 
+/** Working: the sprint's rows say what each issue does, so the state adds only whether the
+ * owner is needed. */
 function working(o: Overview): Said {
-  const running = o.issues.filter((i) => i.now.section === 'in-progress').length
-  if (running === 0 && o.decisions.length > 0) {
-    return { title: 'Waiting for you', tone: 'yours', lines: 'Everything under way waits on you.' }
-  }
-  return {
-    title: 'Working',
-    tone: 'plain',
-    lines: `${running} ${running === 1 ? 'issue' : 'issues'} in progress.`,
-  }
+  return o.decisions.length === 0
+    ? { title: 'Factory working · Nothing needs you', tone: 'live', lines: null }
+    : { title: 'Factory working', tone: 'yours', lines: null }
 }
 
 /** Where the lead said what is missing: a link to its message, with when it was sent. Only
@@ -361,15 +358,31 @@ function lost(at: Date): Said {
   }
 }
 
-/** The page title of Now: the factory's one state, and what the owner does about it. */
+/** The factory's one state, or the lost contact that replaces it, as Now says it. */
+export function factoryStatus(overview: Overview, lostAt: Date | undefined): Said {
+  return lostAt === undefined ? said(overview) : lost(lostAt)
+}
+
+/** What explains the state, below it; nothing when the state says it all. */
+export function StatusLines({ lines }: { lines: ReactNode }) {
+  if (lines === null) {
+    return null
+  }
+  return (
+    <div className={styles['lines']}>
+      {typeof lines === 'string' ? <p className={styles['line']}>{lines}</p> : lines}
+    </div>
+  )
+}
+
+/** The page title of Now while no sprint runs: the factory's one state, and what the owner does
+ * about it. */
 export function FactoryStatus({ overview, lostAt }: Props) {
-  const { title, tone, lines } = lostAt === undefined ? said(overview) : lost(lostAt)
+  const { title, tone, lines } = factoryStatus(overview, lostAt)
   return (
     <div className={styles['status']} role="status" aria-live="polite">
       <h1 className={`${styles['title']} ${styles[tone]}`}>{title}</h1>
-      <div className={styles['lines']}>
-        {typeof lines === 'string' ? <p className={styles['line']}>{lines}</p> : lines}
-      </div>
+      <StatusLines lines={lines} />
     </div>
   )
 }

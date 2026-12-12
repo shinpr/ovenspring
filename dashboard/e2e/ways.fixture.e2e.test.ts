@@ -1,4 +1,4 @@
-// How you talk with the factory: Setup's Connect, Settings' WaysRow and the Now and issue lines
+// How you talk with the factory: Setup's Connect, Settings' Communication and the Now and issue lines
 // that follow the chosen ways, in the production bundle against the fixture API (`serve`).
 //
 // Test skeleton (GH-140). Governing design: `docs/design/talk-with-the-factory-design.md`
@@ -14,15 +14,13 @@
 // Harness contract: real UI runtime (Playwright, production bundle, routing, `usePoll`,
 // ShellContext); only the HTTP API is the fixture from `./support.ts`. The fixture follows the
 // real contracts: `PUT /setup` takes `{cli, tracker, ways, slack|null, repo, github}` and its
-// setup state carries the saved `ways`; `saveSettings` keeps the saved `ways` in the settings it
-// answers (as it keeps notices); `refuse.ways` answers `PUT /settings/ways` with
-// `400 {"errors": …}`; the overview fixture carries `ways`. Locate elements by role and name.
+// setup state carries the saved `ways`; `saveSettings` keeps the saved `ways`, Slack and notices
+// of a `PUT /settings/communication` in the settings it answers; `refuse.communication` answers
+// it with `400 {"errors": …}`; the overview fixture carries `ways`. Locate elements by role and
+// name.
 //
-// Existing proof updated by the same task, not duplicated here: `setup.fixture.e2e.test.ts`
-// checks the Slack option before filling Slack's fields and expects `ways: ['slack']` in the
-// `PUT /setup` body; `events.fixture.e2e.test.ts`'s Connections row-order assertion becomes the
-// new rows ("Change GitHub", "Change Issue tracker", "Change How you talk with the factory",
-// "Change Slack", "Change Error notices", "Change Who the factory answers").
+// Existing proof not duplicated here: `setup.fixture.e2e.test.ts` checks the Slack option before
+// filling Slack's fields and expects `ways: ['slack']` in the `PUT /setup` body.
 //
 // Proof owned elsewhere: each wording state (golden states 18 to 23, every Decision status row,
 // `ways: null`) by Storybook play tests and `lib/ways.ts` unit tests; the server's handling of
@@ -30,7 +28,7 @@
 
 import { expect, test } from '@playwright/test'
 import { inReview } from '../src/fixtures/issue.ts'
-import { working } from '../src/fixtures/overview.ts'
+import { request, working } from '../src/fixtures/overview.ts'
 import { settings } from '../src/fixtures/settings.ts'
 import { serve } from './support.ts'
 
@@ -83,99 +81,78 @@ test('with only the session chosen, Connect saves no Slack and Set the goal says
   })
 })
 
-// 2. Criteria: design AC Settings item 1 and Dashboard item 3; AC-098, AC-100; UI Spec WaysRow,
-//    S-05 Connections (Slack's row shown only while Slack is chosen). Error notices stays for every
-//    choice: `docs/design/session-errors-and-pause-design.md` AC "Error notices in Settings";
-//    AC-078, AC-099, AC-102. Each per-way text is the `SettingsView` stories' proof.
-test("the owner removes Slack from Settings; Slack's row goes and Error notices stays and saves", async ({
+// 2. Criteria: design AC Settings item 1 and Dashboard item 3; AC-098, AC-100; UI Spec
+//    Communication (Slack's part shown only while Slack is chosen). Error notices stays for every
+//    choice: AC-078, AC-099, AC-102. Each per-way text is the `SettingsView` stories' proof.
+test("the owner removes Slack from Settings; Slack's part goes and Error notices stays and saves", async ({
   page,
 }) => {
   // Arrange: the settings fixture has Slack chosen.
   const sent = await serve(page)
-  await page.goto('/settings/connections')
-  await expect(page.getByRole('button', { name: 'Change Slack' })).toBeVisible()
+  await page.goto('/settings/communication')
+  const form = page.getByRole('form', { name: 'Communication' })
+  await expect(form.getByRole('heading', { name: 'Slack' })).toBeVisible()
 
   // Act
-  await page.getByRole('button', { name: 'Change How you talk with the factory' }).click()
-  await page.getByRole('checkbox', { name: 'Slack' }).uncheck()
-  await page.getByRole('checkbox', { name: 'Your coding agent session' }).check()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await form.getByRole('checkbox', { name: /^Slack/ }).uncheck()
+  await form.getByRole('checkbox', { name: /Your coding agent session/ }).check()
+  await form.getByRole('button', { name: 'Save changes' }).click()
 
   // Assert
-  const change = page.getByRole('button', { name: 'Change How you talk with the factory' })
-  await expect(change).toBeFocused()
-  expect(sent.filter((r) => r.method === 'PUT').map((r) => [r.path, r.body])).toEqual([
-    ['/settings/ways', { ways: ['session'], slack: null }],
-  ])
-  await expect(
-    page
-      .getByRole('listitem')
-      .filter({ has: change })
-      .getByText('Your coding agent session', { exact: true })
-  ).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Change Slack' })).toHaveCount(0)
-  const notices = page.getByRole('button', { name: 'Change Error notices' })
-  await expect(notices).toBeVisible()
-  const rows = await page.getByRole('listitem').allTextContents()
-  const at = (name: string): number => rows.findIndex((row) => row.startsWith(name))
-  expect(at('Error notices')).toBe(at('How you talk with the factory') + 1)
-  expect(at('Who the factory answers')).toBe(at('Error notices') + 1)
-  const noticesRow = page.getByRole('listitem').filter({ has: notices })
-  await expect(noticesRow.getByText('On', { exact: true })).toBeVisible()
-  await expect(noticesRow.getByText('Off', { exact: true })).toHaveCount(0)
+  await expect(form.getByRole('status')).toHaveText('Saved.')
+  await expect(form.getByRole('status')).toBeFocused()
+  await expect(form.getByRole('heading', { name: 'Slack' })).toHaveCount(0)
+  await expect(form.getByText('Slack is off. The connection and members stay saved.')).toBeVisible()
+  const notices = form.getByRole('checkbox', { name: /Send error notices/ })
+  await expect(notices).toBeChecked()
+  await expect(notices).toHaveAccessibleDescription(
+    /^Your coding agent session shows each error while it lasts\./
+  )
 
   // Act: the session-only owner turns error notices off.
-  await notices.click()
-  await page
-    .getByRole('form', { name: 'Error notices' })
-    .getByRole('radio', { name: 'Off' })
-    .check()
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await notices.uncheck()
+  await form.getByRole('button', { name: 'Save changes' }).click()
 
   // Assert
-  await expect(notices).toBeFocused()
+  await expect(form.getByRole('status')).toHaveText('Saved.')
   expect(sent.filter((r) => r.method === 'PUT').map((r) => [r.path, r.body])).toEqual([
-    ['/settings/ways', { ways: ['session'], slack: null }],
-    ['/settings/notices', { errors: false }],
+    ['/settings/communication', { ways: ['session'], slack: null, notices: { errors: true } }],
+    ['/settings/communication', { ways: ['session'], slack: null, notices: { errors: false } }],
   ])
-  await expect(noticesRow.getByText('Off', { exact: true })).toBeVisible()
+  await expect(notices).not.toBeChecked()
 })
 
-// 3. Criteria: design AC Settings item 3; AC-012, AC-060, AC-098; UI Spec WaysRow "Refused by the
-//    check or the server", Visual Acceptance 21.
+// 3. Criteria: design AC Settings item 3; AC-012, AC-060, AC-098; UI Spec Communication
+//    "Slack off / returning", Credential "Reopen refused field with associated reason".
 test('adding Slack back with a kept connection that the check refuses opens the refused token field with the reason', async ({
   page,
 }) => {
   // Arrange: only the session chosen, with Slack's channel, members and tokens kept.
   const sent = await serve(page, {
     settings: { ...settings, config: { ...settings.config, owner: { ways: ['session'] } } },
-    refuse: { ways: { bot_token: 'Slack refused the bot token (invalid_auth).' } },
+    refuse: { communication: { bot_token: 'Slack refused the bot token (invalid_auth).' } },
   })
-  await page.goto('/settings/connections')
+  await page.goto('/settings/communication')
+  const form = page.getByRole('form', { name: 'Communication' })
 
   // Act
-  await page.getByRole('button', { name: 'Change How you talk with the factory' }).click()
-  await page.getByRole('checkbox', { name: 'Slack' }).check()
-  const form = page.getByRole('form', { name: 'How you talk with the factory' })
+  await form.getByRole('checkbox', { name: /^Slack/ }).check()
   await expect(
-    form.getByText(
-      'The Slack connection you used before is kept, with its members. It is checked again when you save.'
-    )
+    form.getByText('Your saved connection and members will be checked again when you save.')
   ).toBeVisible()
   await expect(form.getByText(/Saved, ending in Q7mT\./)).toBeVisible()
   await expect(form.getByText(/Saved, ending in c2Vb\./)).toBeVisible()
   await form.getByRole('button', { name: 'Check and save' }).click()
 
-  // Assert. An open token field is a password input, which has no textbox role, so it is found
-  // by its label.
-  const bot = form.getByLabel('Bot token', { exact: true })
+  // Assert. An open token field is a password input, found by its role and name.
+  const bot = form.getByRole('textbox', { name: 'Bot token' })
   await expect(bot).toBeVisible()
-  await expect(bot).toHaveJSProperty('tagName', 'INPUT')
+  await expect(bot).toHaveAttribute('type', 'password')
   await expect(bot).toHaveAccessibleDescription(/Slack refused the bot token \(invalid_auth\)\./)
   await expect(bot).toBeFocused()
   expect(sent.filter((r) => r.method === 'PUT').map((r) => [r.path, r.body])).toEqual([
     [
-      '/settings/ways',
+      '/settings/communication',
       {
         ways: ['slack', 'session'],
         slack: {
@@ -185,11 +162,11 @@ test('adding Slack back with a kept connection that the check refuses opens the 
           botToken: null,
           appToken: null,
         },
+        notices: { errors: true },
       },
     ],
   ])
-  await expect(form).toBeVisible()
-  await expect(form.getByRole('checkbox', { name: 'Slack' })).toBeChecked()
+  await expect(form.getByRole('checkbox', { name: /^Slack/ })).toBeChecked()
 })
 
 // 4. Criteria: design AC Dashboard item 1 (Overview.ways read on Now and the issue page); AC-029,
@@ -200,13 +177,12 @@ test('with only the session chosen, a decision asked in Slack before is answered
 }) => {
   // Arrange: one merge approval on an issue, asked in Slack before Slack was removed.
   const message = 'https://acme.slack.test/archives/C01/p2'
-  const decision = {
+  const decision = request('approve-merge', inReview.title, {
     issue: inReview.key,
-    ask: 'approve-merge' as const,
-    title: inReview.title,
+    sprint: inReview.sprint,
     link: message,
     delivered: true,
-  }
+  })
   await serve(page, {
     overview: { ...working, ways: ['session'], decisions: [decision] },
     issue: {
@@ -216,23 +192,19 @@ test('with only the session chosen, a decision asked in Slack before is answered
     },
   })
   await page.goto('/')
-  const yours = page.getByRole('region', { name: 'Waiting for you' })
-  const row = yours.getByRole('listitem').filter({ hasText: inReview.title })
+  const row = page.getByRole('listitem', { name: new RegExp(`^${inReview.key} `) })
 
   // Act
-  await expect(row).toContainText('Approve merge · in your coding agent session · Slack message')
+  await expect(row).toContainText('Approve merge Review waits.Answer in your coding agent session')
   const nowMessage = row.getByRole('link', { name: /Slack message/ })
-  await row.getByRole('link', { name: inReview.title }).click()
+  await row.getByRole('link', { name: new RegExp(inReview.title) }).click()
 
   // Assert
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(inReview.title)
-  const line = page.getByText(/^Waiting for you: Approve merge/).locator('..')
-  await expect(line).toContainText('Answer in your coding agent session.')
-  await expect(line.getByRole('link', { name: /Slack message/ })).toHaveAttribute('href', message)
-  await expect(line.getByRole('link', { name: /Slack message/ })).toHaveAttribute(
-    'target',
-    '_blank'
-  )
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(inReview.outcome ?? '')
+  const ask = page.getByText('Approve merge', { exact: true }).locator('../..')
+  await expect(ask).toContainText('Answer in your coding agent session')
+  await expect(ask.getByRole('link', { name: /Slack message/ })).toHaveAttribute('href', message)
+  await expect(ask.getByRole('link', { name: /Slack message/ })).toHaveAttribute('target', '_blank')
   await expect(page.getByText(/Answer in Slack/)).toHaveCount(0)
   await page.goBack()
   await expect(row.getByRole('link', { name: /Approve merge/ })).toHaveCount(0)

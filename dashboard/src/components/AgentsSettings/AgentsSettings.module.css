@@ -2,11 +2,19 @@
   color: var(--color-fail);
 }
 
-.muted {
-  color: var(--color-text-muted);
-}
-
 .source {
   color: var(--color-text-muted);
+  font-size: var(--text-small);
+  font-weight: 400;
+}
+
+.hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+}
+
+.always {
+  margin: 0;
   font-size: var(--text-small);
 }

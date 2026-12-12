@@ -69,9 +69,15 @@ fn roots(d: &mut Declarations) {
     d.visit::<crate::settings::SettingsSection>();
     d.visit::<crate::settings::GeneralSection>();
     d.visit::<crate::settings::RoleSection>();
+    d.visit::<crate::settings::RoleEditsSection>();
+    d.visit::<crate::settings::AccessSection>();
     d.visit::<crate::settings::TrackerSection>();
     d.visit::<crate::settings::SlackSection>();
     d.visit::<crate::settings::WaysSection>();
+    d.visit::<crate::settings::MergingSection>();
+    d.visit::<crate::settings::StorageSection>();
+    d.visit::<crate::settings::ConnectionsSection>();
+    d.visit::<crate::settings::CommunicationSection>();
     d.visit::<AgentsConfig>();
     d.visit::<Limits>();
     d.visit::<AppConfig>();
