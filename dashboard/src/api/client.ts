@@ -3,9 +3,12 @@
 // dashboard is served by the binary that answers it, so their shape is not checked again here.
 
 import type {
+  AccessSection,
   AgentsConfig,
   ApiErrors,
   CancelRequest,
+  CommunicationSection,
+  ConnectionsSection,
   EndedSprint,
   EventsPage,
   GeneralSection,
@@ -15,9 +18,11 @@ import type {
   LaunchDetail,
   LaunchRow,
   Limits,
+  MergingSection,
   NoticesConfig,
   Overview,
   ReviewConfig,
+  RoleEditsSection,
   RoleSection,
   RunRequest,
   Settings,
@@ -28,6 +33,7 @@ import type {
   SetupState,
   Skills,
   SlackSection,
+  StorageSection,
   TrackerSection,
   VersionState,
   WaysSection,
@@ -45,6 +51,12 @@ export interface SettingsBodies {
   review: ReviewConfig
   notices: NoticesConfig
   ways: WaysSection
+  'role-edits': RoleEditsSection
+  access: AccessSection
+  merging: MergingSection
+  storage: StorageSection
+  connections: ConnectionsSection
+  communication: CommunicationSection
 }
 
 export class ApiError extends Error {
@@ -94,12 +106,17 @@ export const api = {
   /** One run of the issue: the sprint's, or the working record, else the latest run. */
   issue: (key: string, sprint?: string | undefined): Promise<IssueDetail> =>
     call('GET', `/issues/${encodeURIComponent(key)}${query({ sprint })}`),
-  sprints: (): Promise<EndedSprint[]> => call('GET', '/sprints'),
+  /** The current sprint once it started, then the sprints that ended, newest first. */
+  sprintRecords: (): Promise<EndedSprint[]> => call('GET', '/sprints?current=true'),
   launches: (filter: { sprint?: string | undefined; issue?: string }): Promise<LaunchRow[]> =>
     call('GET', `/launches${query(filter)}`),
   /** The recorded events the filter keeps, from line `from` on, or the newest when it is unset. */
-  events: (filter: { show?: string; issue?: string; from?: string }): Promise<EventsPage> =>
-    call('GET', `/events${query(filter)}`),
+  events: (filter: {
+    show?: string
+    issue?: string
+    sprint?: string
+    from?: string
+  }): Promise<EventsPage> => call('GET', `/events${query(filter)}`),
   launch: (id: string): Promise<LaunchDetail> => call('GET', `/launches/${encodeURIComponent(id)}`),
   /** The launch's output as its CLI printed it. */
   logUrl: (id: string): string => `/api/v1/launches/${encodeURIComponent(id)}/log`,

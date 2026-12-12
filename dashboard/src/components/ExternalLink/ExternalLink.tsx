@@ -1,7 +1,11 @@
 import type { ReactNode } from 'react'
+import { outbound } from '../../lib/outbound.ts'
 import styles from './ExternalLink.module.css'
 
-/** A link that opens outside the dashboard, in a new tab, and says so. */
+/**
+ * A link that opens outside the dashboard, in a new tab, and says so. A destination that is not an
+ * HTTP(S) page is no link: its words stay as text.
+ */
 export function ExternalLink({
   href,
   className,
@@ -14,8 +18,12 @@ export function ExternalLink({
   place?: string | undefined
   children: ReactNode
 }) {
+  const to = outbound(href, document.baseURI)
+  if (to === null) {
+    return <span className={className}>{children}</span>
+  }
   return (
-    <a href={href} target="_blank" rel="noopener" className={className}>
+    <a href={to} target="_blank" rel="noopener" className={className}>
       {children}
       <span aria-hidden="true"> ↗</span>
       <span className={styles['sr']}>

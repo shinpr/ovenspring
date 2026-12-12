@@ -2,7 +2,7 @@
 // where something reaches the owner, or where they answer it, takes its words from here, so the
 // lines agree with each other.
 
-import type { Waiting, Way } from '../api/types.gen.ts'
+import type { Request, Way } from '../api/types.gen.ts'
 
 /** The ways, in the order the owner sees and the server stores them. */
 export const WAYS: readonly Way[] = ['slack', 'session']
@@ -84,7 +84,10 @@ export type DecisionStatus =
       message: string | null
     }
 
-export function decisionStatus(ways: readonly Way[] | null, waiting: Waiting): DecisionStatus {
+export function decisionStatus(
+  ways: readonly Way[] | null,
+  waiting: Pick<Request, 'ask' | 'link' | 'delivered'>
+): DecisionStatus {
   if (waiting.ask === 'merge-on-github' || waiting.ask === 'approve-on-github') {
     return { at: 'github', pullRequest: waiting.link }
   }
@@ -99,9 +102,4 @@ export function decisionStatus(ways: readonly Way[] | null, waiting: Waiting): D
     unsent: slack && !session && !delivered,
     message: slack ? null : waiting.link,
   }
-}
-
-/** The ways a decision is answered in besides its message link, as `answer` names them. */
-export function answeredIn(status: { inSlack: boolean; inSession: boolean }): Way[] {
-  return WAYS.filter((way) => (way === 'slack' ? status.inSlack : status.inSession))
 }

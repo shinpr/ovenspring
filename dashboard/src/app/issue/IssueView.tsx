@@ -1,506 +1,336 @@
-import { type ReactNode, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import type {
+  AnsweredDecision,
+  FindingLine,
   IssueDetail,
   LaunchRow,
   PhaseSpan,
-  Preparation,
-  Waiting,
+  Request,
+  Spend,
   Way,
 } from '../../api/types.gen.ts'
-import { Breadcrumb } from '../../components/Breadcrumb/Breadcrumb.tsx'
-import { Button } from '../../components/Button/Button.tsx'
 import { CancelPanel } from '../../components/CancelPanel/CancelPanel.tsx'
-import { DownloadPanel } from '../../components/DownloadPanel/DownloadPanel.tsx'
 import { ExternalLink } from '../../components/ExternalLink/ExternalLink.tsx'
+import { RecordDownload } from '../../components/RecordDownload/RecordDownload.tsx'
+import { RequestContext } from '../../components/RequestContext/RequestContext.tsx'
 import { RunLine } from '../../components/RunLine/RunLine.tsx'
 import { settingsPath } from '../../lib/settings.ts'
-import { clock, duration } from '../../lib/time.ts'
-import {
-  ASK,
-  activityWords,
-  asSentence,
-  ENDING,
-  failure,
-  nextInPhase,
-  PHASE,
-  phaseHolds,
-  phaseSkipped,
-  problemWords,
-  ROLE,
-  SCALE,
-  STEP_NAME,
-  statusRun,
-} from '../../lib/vocabulary.ts'
-import { answer, decisionStatus } from '../../lib/ways.ts'
+import { clock, day, dayAndClock } from '../../lib/time.ts'
+import { nextInPhase, PHASE, STEP_NAME } from '../../lib/vocabulary.ts'
+import { LIMITS_WORDS, spendWords, sprintPath, standing } from '../../lib/work.ts'
 import appStyles from '../App.module.css'
 import styles from './Issue.module.css'
 
-interface NowLineProps {
-  issue: IssueDetail
-  now: Date
-  follow: Follow
-  ways: readonly Way[] | null
-}
-
 interface Props {
   issue: IssueDetail
+  /**
+   * What waits on the owner in this run of the issue, from the live overview; `undefined` before
+   * it is read, when the issue's own answer says it.
+   */
+  requests?: readonly Request[] | undefined
   /** The ways the owner chose to talk with the factory; `null` while they are unknown. */
   ways: readonly Way[] | null
-  /** The issue's runs, newest first. */
+  previewEnabled: boolean
+  /** The runs of the issue's occurrence shown. */
   runs: readonly LaunchRow[]
   now: Date
-  onOpenRun: (id: string) => void
   onDownload: () => Promise<void>
   onCancel: (words: string) => Promise<void>
 }
 
-/** What the agent under way is doing, as the rest of a sentence that starts with its role. */
-function doing(p: IssueDetail['now']): string {
-  if (p.task !== null) {
-    return `is on task ${p.task.number} of ${p.task.of}`
-  }
-  const words = activityWords(p)
-  return words === '' ? 'is at work' : `is ${words.charAt(0).toLowerCase()}${words.slice(1)}`
+/** Every attempt by when it started, the latest first; retries keep their own lines. */
+function newestFirst(runs: readonly LaunchRow[]): LaunchRow[] {
+  return [...runs].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
 }
 
-interface Follow {
-  /** The run under way, whose agent the line names and the owner can follow. */
-  running: LaunchRow | undefined
-  onOpenRun: (id: string) => void
-}
-
-function inProgress(issue: IssueDetail, now: Date, { running, onOpenRun }: Follow): ReactNode {
-  const p = issue.now
-  const problem = failure(p)
-  if (problem !== null) {
-    return (
-      <span className={styles['fail']}>
-        The lead is handling a problem: {problemWords(problem)}
-      </span>
-    )
-  }
-  if (p.activity === 'blocked-on-git-hub') {
-    return (
-      <>
-        GitHub won't merge it yet.{' '}
-        {issue.pullRequest !== null && (
-          <ExternalLink href={issue.pullRequest}>See why on the pull request</ExternalLink>
-        )}
-      </>
-    )
-  }
-  // Several reviews run at once: the path below names each one and its agent.
-  const one = p.activity === 'reviews-running' ? undefined : running
-  return (
-    <>
-      {one === undefined ? (
-        activityWords(p)
-      ) : (
-        <>
-          <b>{ROLE[one.role]}</b> {doing(p)}
-        </>
-      )}
-      {p.onHold && <span className={styles['muted']}> · on hold while the factory is paused</span>}
-      {!p.onHold && p.since !== null && (
-        <span className={styles['muted']}> · for {duration(p.since, now)}</span>
-      )}
-      {one !== undefined && (
-        <>
-          {' '}
-          <button type="button" className={styles['follow']} onClick={() => onOpenRun(one.id)}>
-            follow
-          </button>
-        </>
-      )}
-    </>
-  )
-}
-
-function waiting(issue: IssueDetail): ReactNode {
-  const wait = issue.now.wait
-  if (wait?.reason === 'after') {
-    return (
-      <>
-        Starts after {wait.keys.join(' and ')} {wait.keys.length === 1 ? 'merges' : 'merge'}.
-      </>
-    )
-  }
-  if (wait?.reason === 'place') {
-    const which = wait.heldBy.length === 1 ? wait.heldBy[0] : `one of ${wait.heldBy.join(', ')}`
-    return (
-      <>
-        Starts when {which} ends, because <Link to={settingsPath('limits')}>Settings</Link> limits
-        how many issues run at once.
-      </>
-    )
-  }
-  return 'Waiting to start.'
-}
-
-/** Where the owner takes the decision the issue waits on. */
-function WhereToAnswer({ decision, ways }: { decision: Waiting; ways: readonly Way[] | null }) {
-  const at = decisionStatus(ways, decision)
-  if (at.at === 'github') {
-    return (
-      at.pullRequest !== null && (
-        <ExternalLink href={at.pullRequest}>Open the pull request</ExternalLink>
-      )
-    )
-  }
-  const inSlack = at.answerAt !== null || at.inSlack
-  return (
-    <>
-      {at.answerAt !== null && <ExternalLink href={at.answerAt}>Answer in Slack</ExternalLink>}
-      {at.inSlack && <span className={styles['muted']}>Answer in Slack.</span>}
-      {inSlack && at.inSession && (
-        <span className={styles['muted']}> · or{answer(['session'])}</span>
-      )}
-      {!inSlack && at.inSession && (
-        <span className={styles['muted']}>Answer{answer(['session'])}.</span>
-      )}
-      {at.message !== null && (
-        <span className={styles['muted']}>
-          {at.inSession ? ' · ' : ''}
-          <ExternalLink className={styles['muted']} href={at.message}>
-            Slack message
-          </ExternalLink>
-        </span>
-      )}
-    </>
-  )
-}
-
-/** Where the issue is now, in one line. */
-function NowLine({ issue, now, follow, ways }: NowLineProps) {
-  const p = issue.now
-  let text: ReactNode
-  switch (p.section) {
-    case 'in-progress':
-      text = inProgress(issue, now, follow)
-      break
-    case 'you':
-      text = (
-        <>
-          <b className={styles['accent']}>
-            Waiting for you: {issue.decision === null ? 'your answer' : ASK[issue.decision.ask]}
-          </b>{' '}
-          {issue.decision !== null && <WhereToAnswer decision={issue.decision} ways={ways} />}
-        </>
-      )
-      break
-    case 'waiting-to-start':
-      text = waiting(issue)
-      break
-    case 'done':
-      text = asSentence(
-        `${p.ended === null ? 'Ended' : ENDING[p.ended]}${p.endedAt === null ? '' : ` at ${clock(p.endedAt)}`}${issue.canceled ? `: ${issue.canceled}` : ''}`
-      )
-      break
-  }
-  return <p className={styles['now']}>{text}</p>
-}
-
-function spanText(phase: PhaseSpan): string {
-  if (phase.startedAt === null) {
-    return ''
-  }
-  const from = clock(phase.startedAt)
-  if (phase.state === 'now') {
-    return ` · from ${from}`
-  }
-  return phase.endedAt === null ? ` · ${from}–` : ` · ${from}–${clock(phase.endedAt)}`
-}
-
-interface PhaseProps {
-  phase: PhaseSpan
-  issue: IssueDetail
-  runs: readonly LaunchRow[]
-  now: Date
-  onOpenRun: (id: string) => void
-}
-
-/**
- * Whether the issue's path lists a run: a preparation turn that came to something is left out, so
- * each step reads once; one running or failed stays, to be followed or opened.
- */
-function onPath(run: LaunchRow): boolean {
-  return run.preparation === null || PREPARATION_ON_PATH[run.preparation]
-}
-
-const PREPARATION_ON_PATH: Record<Preparation, boolean> = {
-  unsettled: true,
-  'nothing-to-ask': false,
-  told: false,
-  asked: false,
-}
-
-function PhaseItem({ phase, issue, runs, now, onOpenRun }: PhaseProps) {
-  const mine = [...runs.filter((r) => r.phase === phase.phase && onPath(r))].reverse()
-  const list = (
-    <ul className={styles['runs']}>
-      {mine.map((r) => (
-        <RunLine key={r.id} run={r} now={now} onOpen={onOpenRun} place="path" />
-      ))}
-    </ul>
-  )
-  const next = phase.state === 'now' ? nextInPhase(issue.now) : undefined
-  return (
-    <li className={`${styles['phase']} ${phase.state === 'now' ? styles['current'] : ''}`}>
-      <div className={styles['phaseHead']}>
-        <h3 className={styles['phaseName']}>{PHASE[phase.phase]}</h3>
-        <span className={styles['state']}>
-          {phase.state}
-          {spanText(phase)}
-        </span>
-      </div>
-      {phase.state === 'ahead' && <p className={styles['desc']}>{phaseHolds(phase.phase)}</p>}
-      {phase.state === 'skipped' && (
-        <p className={styles['desc']}>{phaseSkipped(phase.phase, issue.scale, issue.now.ended)}</p>
-      )}
-      {phase.state === 'now' && mine.length > 0 && list}
-      {next !== undefined && <p className={styles['desc']}>Next: {next}</p>}
-      {phase.state === 'done' && mine.length > 0 && (
-        <details className={styles['runsOf']}>
-          <summary>
-            {mine.length} {mine.length === 1 ? 'run' : 'runs'}
-          </summary>
-          {list}
-        </details>
-      )}
-    </li>
-  )
-}
-
-const TONE = { apply: 'ok', decline: 'muted' } as const
-
-function toneOf(disposition: IssueDetail['findings'][number]['disposition']) {
-  return disposition === null ? 'accent' : TONE[disposition]
-}
-
-function Findings({ issue }: { issue: IssueDetail }) {
-  const all = issue.findings
-  if (all.length === 0) {
-    return <p className={styles['muted']}>No findings so far.</p>
-  }
-  const applied = all.filter((f) => f.disposition === 'apply').length
-  const declined = all.filter((f) => f.disposition === 'decline').length
-  const open = all.length - applied - declined
-  const parts = [
-    applied > 0 && `${applied} applied`,
-    declined > 0 && `${declined} declined`,
-    open > 0 && `${open} being judged`,
-  ].filter(Boolean)
-  return (
-    <>
-      <p className={styles['prose']}>
-        {all.length} {all.length === 1 ? 'finding' : 'findings'}: {parts.join(', ')}.
-      </p>
-      <details className={styles['runsOf']}>
-        <summary>Show each finding and its answer</summary>
-        <ul className={styles['findings']}>
-          {all.map((f, i) => (
-            // A finding has no id of its own across reviews; its place in the list is stable.
-            // biome-ignore lint/suspicious/noArrayIndexKey: see above
-            <li key={i}>
-              <span className={`${styles['disposition']} ${styles[toneOf(f.disposition)]}`}>
-                {f.disposition === null
-                  ? 'being judged'
-                  : { apply: 'applied', decline: 'declined' }[f.disposition]}
-              </span>{' '}
-              <span className={styles['muted']}>
-                ·{' '}
-                {f.source.kind === 'review'
-                  ? `${STEP_NAME[f.source.review]}, round ${f.source.round}`
-                  : `${f.source.author} on the pull request`}
-              </span>
-              <p className={styles['prose']}>{f.text}</p>
-              {f.answer !== null && <p className={styles['muted']}>{f.answer}</p>}
-            </li>
-          ))}
-        </ul>
-      </details>
-    </>
-  )
-}
-
-/** "22 runs, 1 running. $3.14 so far; 2 have no known cost." */
-function cost(runs: readonly LaunchRow[]): string {
+/** What the runs cost, as Now's issue cost counts it: a run under way is pending. */
+function spendOf(runs: readonly LaunchRow[]): Spend {
   const ended = runs.filter((r) => r.result !== 'running')
-  const running = runs.length - ended.length
-  const count = `${runs.length} ${runs.length === 1 ? 'run' : 'runs'}${running > 0 ? `, ${running} running` : ''}.`
-  const costed = ended.filter((r) => r.costUsd !== null)
-  const uncosted = ended.length - costed.length
-  const spent = costed.reduce((sum, r) => sum + (r.costUsd ?? 0), 0)
-  const parts = [
-    costed.length > 0 ? `$${spent.toFixed(2)} so far` : '',
-    uncosted > 0 ? `${uncosted} ${uncosted === 1 ? 'has' : 'have'} no known cost` : '',
-  ].filter(Boolean)
-  return parts.length === 0 ? count : `${count} ${parts.join('; ')}.`
+  return {
+    launches: runs.length,
+    costUsd: ended.reduce((sum, r) => sum + (r.costUsd ?? 0), 0),
+    pending: runs.length - ended.length,
+    uncosted: ended.filter((r) => r.costUsd === null).length,
+  }
 }
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  const id = `group-${title.toLowerCase().replaceAll(' ', '-')}`
-  return (
-    <section className={styles['group']} aria-labelledby={id}>
-      <h2 className={styles['heading']} id={id}>
-        {title}
-      </h2>
-      {children}
-    </section>
-  )
-}
-
-const TRACKERS: ReadonlyArray<readonly [domain: string, link: string, name: string]> = [
-  ['linear.app', 'Linear issue', 'Linear'],
-  ['github.com', 'GitHub issue', 'GitHub'],
+const TRACKERS: ReadonlyArray<readonly [domain: string, name: string]> = [
+  ['linear.app', 'Linear'],
+  ['github.com', 'GitHub'],
 ]
-
-function trackerOf(url: string) {
-  const host = new URL(url).hostname
-  return TRACKERS.find(([domain]) => host.endsWith(domain))
-}
-
-function trackerLink(url: string) {
-  return trackerOf(url)?.[1] ?? 'Issue'
-}
 
 /** Where the issue lives, as the owner calls it. */
 function trackerName(url: string | null) {
-  return (url === null ? undefined : trackerOf(url)?.[2]) ?? 'the tracker'
+  const host = url === null ? '' : new URL(url).hostname
+  return TRACKERS.find(([domain]) => host.endsWith(domain))?.[1] ?? 'the tracker'
 }
 
 /**
- * Whether the owner can stop the run shown. Only the working record's work can be stopped: one that
- * ended held still has some, any other end has none, and a past run's page is not the work under
- * way.
+ * Whether the owner can cancel the run shown. Only the working record's work can be stopped: one
+ * that ended held still has some, any other end has none, and a past run's page is not the work
+ * under way.
  */
 function canStop(issue: IssueDetail): boolean {
   return issue.live && (issue.now.ended === null || issue.now.ended === 'held')
 }
 
-/** The prototype page of the run shown. */
-function prototypePath(issue: IssueDetail): string {
-  const run = issue.sprint === null ? '' : `?sprint=${encodeURIComponent(issue.sprint)}`
-  return `/issues/${issue.key}/prototype${run}`
+/** When a reached phase ran: "Nov 21, 09:10 – 09:22", open while it runs. */
+function spanWords(span: PhaseSpan): string {
+  if (span.startedAt === null) {
+    return ''
+  }
+  const from = dayAndClock(span.startedAt)
+  if (span.endedAt === null) {
+    return span.state === 'now' ? `${from} – now` : from
+  }
+  const to =
+    day(span.endedAt) === day(span.startedAt) ? clock(span.endedAt) : dayAndClock(span.endedAt)
+  return `${from} – ${to}`
 }
 
-/** One issue: where it is, the path it takes, what it is, what reviews found, and its runs. */
-export function IssueView({ issue, ways, runs, now, onOpenRun, onDownload, onCancel }: Props) {
-  // The cancel form belongs to the run it was opened for: a poll that shows another run of the key
-  // closes it, and that run's form starts empty, so words written about one run never cancel another.
-  const [cancelingRun, setCancelingRun] = useState<string | null>(null)
-  const canceling = cancelingRun === issue.begunAt
-  const cancelable = canStop(issue)
-  // The page names and follows only a run under way.
-  const named = statusRun(issue.now, runs)
-  const running = named?.result === 'running' ? named : undefined
+/** How the owner answered, as the record of the decision says it. */
+const ANSWERED: Record<AnsweredDecision['kind'], string> = {
+  approve: 'Approved',
+  hold: 'Held',
+  reply: 'Replied',
+  resolved: 'Resolved',
+  cancel: 'Canceled',
+}
+
+const VIA: Record<AnsweredDecision['via'], string> = {
+  slack: 'in Slack',
+  mcp: 'in your coding agent session',
+}
+
+function Disclosure({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <details className={styles['disclosure']}>
+      <summary>{title}</summary>
+      <div className={styles['in']}>{children}</div>
+    </details>
+  )
+}
+
+function Answers({ answers }: { answers: readonly AnsweredDecision[] }) {
+  return (
+    <Disclosure title="Answered decisions">
+      <ul className={styles['entries']}>
+        {answers.map((a) => (
+          <li key={`${a.at}${a.question}`}>
+            <span className={styles['muted']}>{dayAndClock(a.at)} · </span>
+            {a.question}{' '}
+            <b>
+              {ANSWERED[a.kind]} {VIA[a.via]}
+            </b>
+            {a.text !== null && <p className={styles['quote']}>{a.text}</p>}
+          </li>
+        ))}
+      </ul>
+    </Disclosure>
+  )
+}
+
+function findingSource(f: FindingLine): string {
+  return f.source.kind === 'review'
+    ? `Round ${f.source.round} · ${STEP_NAME[f.source.review]}`
+    : `${f.source.author} on the pull request`
+}
+
+const DISPOSITION = { apply: 'Applied', decline: 'Declined' } as const
+
+function Findings({ findings }: { findings: readonly FindingLine[] }) {
+  return (
+    <Disclosure title={`Review findings · ${findings.length}`}>
+      <ul className={styles['entries']}>
+        {findings.map((f) => (
+          <li key={`${findingSource(f)}:${f.text}`}>
+            <span className={styles['muted']}>{findingSource(f)} · </span>
+            {f.text}{' '}
+            <b className={f.disposition === null ? styles['accent'] : undefined}>
+              {f.disposition === null ? 'Still unanswered' : DISPOSITION[f.disposition]}
+            </b>
+            {f.answer !== null && <p className={styles['quote']}>{f.answer}</p>}
+          </li>
+        ))}
+      </ul>
+    </Disclosure>
+  )
+}
+
+function Runs({ runs, now }: { runs: readonly LaunchRow[]; now: Date }) {
+  const spend = spendWords(spendOf(runs))
+  return (
+    <section aria-labelledby="issue-runs">
+      <h2 className={styles['rule']} id="issue-runs">
+        Runs{' '}
+        <small>
+          {spend.amount}
+          {spend.unpriced !== null && ` ${spend.unpriced}`}
+        </small>
+      </h2>
+      <ol className={styles['runs']} aria-label="Runs, newest first">
+        {newestFirst(runs).map((r) => (
+          <RunLine key={r.id} run={r} now={now} />
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+/** The phases the run reached, each with when it ran. */
+function PhaseHistory({ path }: { path: readonly PhaseSpan[] }) {
+  const reached = path.filter((p) => p.startedAt !== null)
+  if (reached.length === 0) {
+    return null
+  }
+  return (
+    <section aria-labelledby="issue-phases">
+      <h2 className={styles['rule']} id="issue-phases">
+        Phase history
+      </h2>
+      <ol className={styles['phases']}>
+        {reached.map((p) => (
+          <li key={p.phase} className={styles['phase']}>
+            <span>{PHASE[p.phase]}</span>
+            <span className={styles['muted']}>{spanWords(p)}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+/** Where the issue's record lives: its key, when this run began, its sprint, tracker and PR. */
+function Meta({ issue }: { issue: IssueDetail }) {
+  return (
+    <p className={styles['meta']}>
+      <code>{issue.key}</code>
+      <span>Begun {dayAndClock(issue.begunAt)}</span>
+      {issue.sprint !== null && <Link to={sprintPath(issue.sprint)}>Sprint record</Link>}
+      {issue.tracker !== null && (
+        <ExternalLink href={issue.tracker}>{`${trackerName(issue.tracker)} issue`}</ExternalLink>
+      )}
+      {issue.pullRequest !== null && (
+        <ExternalLink href={issue.pullRequest}>
+          {`Pull request #${issue.pullRequest.split('/').pop() ?? ''}`}
+        </ExternalLink>
+      )}
+    </p>
+  )
+}
+
+/** Where the run stands or how it ended, and what comes next in its phase. */
+function Position({ issue, now }: { issue: IssueDetail; now: Date }) {
+  const said = standing({ ...issue, repetition: [] }, false, now)
+  const next = issue.now.ended === null ? nextInPhase(issue.now) : undefined
   return (
     <>
-      <Breadcrumb>{issue.key}</Breadcrumb>
-      <div className={styles['head']}>
-        <h1 className={appStyles['title']}>{issue.title}</h1>
-        {cancelable && (
-          <Button
-            className={styles['cancel']}
-            aria-expanded={canceling}
-            aria-controls="cancel-issue"
-            onClick={() => setCancelingRun(canceling ? null : issue.begunAt)}
-          >
-            Cancel issue…
-          </Button>
+      <p className={styles['now']}>
+        <b className={said.yours ? styles['accent'] : undefined}>{said.head}</b>
+        {said.detail !== '' && ' · '}
+        {said.detail !== '' && (
+          <span className={said.problem ? styles['problem'] : undefined}>
+            {said.detail}
+            {said.limits && (
+              <>
+                : <Link to={settingsPath('limits')}>{LIMITS_WORDS}</Link>
+              </>
+            )}
+          </span>
         )}
-      </div>
-      <p className={styles['links']}>
-        {issue.tracker !== null && (
-          <ExternalLink href={issue.tracker}>{trackerLink(issue.tracker)}</ExternalLink>
-        )}
-        {issue.pullRequest === null ? (
-          <span className={styles['muted']}>No pull request yet</span>
-        ) : (
-          <ExternalLink href={issue.pullRequest}>
-            {`Pull request #${issue.pullRequest.split('/').pop() ?? ''}`}
-          </ExternalLink>
-        )}
-        {issue.prototype && <Link to={prototypePath(issue)}>Prototype</Link>}
       </p>
-      {cancelable && (
-        <CancelPanel
-          key={issue.begunAt}
-          id="cancel-issue"
-          hidden={!canceling}
-          tracker={trackerName(issue.tracker)}
-          onCancel={onCancel}
-        />
-      )}
-      <NowLine issue={issue} now={now} follow={{ running, onOpenRun }} ways={ways} />
-      <div className={styles['region']}>
-        <Group title="Path">
-          <ol className={styles['path']}>
-            {issue.path.map((p) => (
-              <PhaseItem
-                key={p.phase}
-                phase={p}
-                issue={issue}
-                runs={runs}
-                now={now}
-                onOpenRun={onOpenRun}
-              />
+      {next !== undefined && <p className={styles['muted']}>Next: {next}</p>}
+    </>
+  )
+}
+
+/** What the record holds beyond the runs, each on demand. */
+function Evidence({ issue }: { issue: IssueDetail }) {
+  return (
+    <>
+      {issue.answers.length > 0 && <Answers answers={issue.answers} />}
+      {issue.documents.length > 0 && (
+        <Disclosure title="Documents">
+          <ul className={styles['entries']}>
+            {issue.documents.map((d) => (
+              <li key={d}>
+                <code>{d}</code>
+              </li>
             ))}
-          </ol>
-        </Group>
-        <Group title="What it is">
-          <dl className={styles['whatis']}>
-            {issue.outcome !== null && (
-              <>
-                <dt>Outcome</dt>
-                <dd>{issue.outcome}</dd>
-              </>
-            )}
-            {issue.nonGoals.length > 0 && (
-              <>
-                <dt>Not in it</dt>
-                <dd>
-                  {issue.nonGoals.map((g) => (
-                    <span key={g} className={styles['line']}>
-                      {g}
-                    </span>
-                  ))}
-                </dd>
-              </>
-            )}
-            <dt>Size</dt>
-            <dd>
-              {issue.scale === null ? (
-                <span className={styles['muted']}>
-                  {issue.now.section === 'done'
-                    ? 'Not judged: the issue ended first.'
-                    : 'Judged when the lead reads the issue.'}
-                </span>
-              ) : (
-                <b>{SCALE[issue.scale]}</b>
-              )}
-            </dd>
-          </dl>
-        </Group>
-        <Group title="Review findings">
-          <Findings issue={issue} />
-        </Group>
-        <Group title="Runs and cost">
-          {runs.length === 0 ? (
-            <p className={styles['prose']}>No runs yet.</p>
-          ) : (
-            <>
-              <p className={styles['prose']}>{cost(runs)}</p>
-              <p className={styles['links']}>
-                <Link to={`/activity?issue=${encodeURIComponent(issue.key)}`}>
-                  See them in Activity
-                </Link>
-              </p>
-            </>
-          )}
-          <DownloadPanel what="this issue's records" onDownload={onDownload} />
-        </Group>
+          </ul>
+        </Disclosure>
+      )}
+      {issue.findings.length > 0 && <Findings findings={issue.findings} />}
+    </>
+  )
+}
+
+/**
+ * One run of an issue, as its record holds it: what it is for and what it leaves out, where it
+ * stands or how it ended and what waits on the owner, then its runs, answers, documents, findings
+ * and phases. A key worked again in another sprint is another page.
+ */
+export function IssueView({
+  issue,
+  requests,
+  ways,
+  previewEnabled,
+  runs,
+  now,
+  onDownload,
+  onCancel,
+}: Props) {
+  // Only the work under way waits on the owner; a past run's request was answered or dropped.
+  const fallback = issue.decision === null ? [] : [issue.decision]
+  const waiting = issue.live ? (requests ?? fallback) : []
+  return (
+    <>
+      <div className={styles['intro']}>
+        <Meta issue={issue} />
+        <h1 className={appStyles['title']}>{issue.outcome ?? issue.title}</h1>
+        {issue.outcome !== null && <p className={styles['muted']}>{issue.title}</p>}
+        {issue.nonGoals.length > 0 && (
+          <p className={styles['muted']}>Outside scope · {issue.nonGoals.join(' · ')}</p>
+        )}
+        {waiting.length === 0 && <Position issue={issue} now={now} />}
+        {waiting.map((r) => (
+          <div key={`${r.ask}${r.link ?? ''}`} className={styles['request']}>
+            <RequestContext
+              request={r}
+              ways={ways}
+              previewEnabled={previewEnabled}
+              phase={issue.now.phase}
+            />
+          </div>
+        ))}
+      </div>
+      {issue.historyIncomplete && (
+        <p className={styles['incomplete']}>
+          Part of this issue's history could not be read. What could be read is shown.
+        </p>
+      )}
+      <div className={styles['split']}>
+        <div>
+          {runs.length > 0 && <Runs runs={runs} now={now} />}
+          <Evidence issue={issue} />
+        </div>
+        <aside>
+          <PhaseHistory path={issue.path} />
+        </aside>
+      </div>
+      <div className={styles['actions']}>
+        <RecordDownload name={issue.key} onDownload={onDownload} />
+        {canStop(issue) && (
+          // A run of the key in another sprint starts with its own empty form, so words written
+          // about one run never cancel another.
+          <CancelPanel
+            key={issue.begunAt}
+            issueKey={issue.key}
+            tracker={trackerName(issue.tracker)}
+            onCancel={onCancel}
+          />
+        )}
       </div>
     </>
   )

@@ -90,7 +90,8 @@ const SESSION_ONLY: &str = "\n[owner]\nways = [\"session\"]\n";
 /// Slack chosen, the session not.
 const SLACK_ONLY: &str = "\n[owner]\nways = [\"slack\"]\n";
 /// What `session::OFF` reads, written out so a change to it is seen here.
-const NOT_CHOSEN: &str = "Your coding agent session is not chosen in Settings, under How you talk with the factory; nothing was done.";
+const NOT_CHOSEN: &str =
+    "Your coding agent session is not chosen in Settings, under Communication; nothing was done.";
 const NOTHING_APPROVED: &str = "Nothing was approved.";
 const NO_FORM: &str =
     "This CLI cannot show the approval form, so nothing was approved; approve in Slack.";

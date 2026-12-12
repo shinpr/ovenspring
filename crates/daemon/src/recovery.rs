@@ -20,6 +20,16 @@ use crate::owner::{Answer, AnswerKind, By, DecisionRecord};
 use crate::{Daemon, DaemonError, app};
 use ovenspring_store::StoreError;
 
+/// Where a recovery decision's text turns from the lead's summary to the procedure it runs.
+const PROCEDURE_FOLLOWS: &str = "\n\nApprove runs exactly this, in ";
+
+/// A recovery decision's summary, without the procedure it shows.
+pub(crate) fn summary(text: &str) -> &str {
+    text.split_once(PROCEDURE_FOLLOWS)
+        .map_or(text, |(summary, _)| summary)
+        .trim()
+}
+
 /// What a resolved recovery or stop's note says was done.
 pub(crate) const RESOLVED: &str = "Resolved";
 
@@ -121,7 +131,7 @@ impl Daemon {
             .map_err(StoreError::io(&path))?;
         let shown = fs::read_to_string(&path).map_err(StoreError::io(&path))?;
         d.text = format!(
-            "{summary}\n\nApprove runs exactly this, in {place}:\n\n```sh\n{}\n```\n\nResolved tells the factory you fixed it yourself; a reply goes back to the lead.",
+            "{summary}{PROCEDURE_FOLLOWS}{place}:\n\n```sh\n{}\n```\n\nResolved tells the factory you fixed it yourself; a reply goes back to the lead.",
             shown.trim_end()
         );
         d.procedure = Some(file);

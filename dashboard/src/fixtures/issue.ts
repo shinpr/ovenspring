@@ -76,6 +76,10 @@ export const inReview: IssueDetail = {
       answer: 'The owner asked for it on the pull request.',
     },
   ],
+  endingReason: null,
+  answers: [],
+  documents: [],
+  historyIncomplete: false,
   launches: 14,
   costUsd: 3.42,
   uncosted: 4,
@@ -91,6 +95,8 @@ const run = (
   startedAt,
   endedAt,
   issue: 'ACME-141',
+  sprint: inReview.sprint,
+  issueTitle: inReview.title,
   role: 'reviewer',
   step: 'code-review',
   phase: 'review',
@@ -171,6 +177,11 @@ export const ended: EndedSprint[] = [
     purpose: 'Shoppers see why an order is late.',
     startedAt: '2026-11-17T09:00:00Z',
     endedAt: '2026-11-20T18:00:00Z',
+    planned: [
+      'A delayed order shows its reason.',
+      'Support gets fewer "where is my order" tickets.',
+    ],
+    reviewed: true,
     keyResults: [
       { text: 'A delayed order shows its reason.', met: true, evidence: 'ACME-120 merged' },
       {
@@ -180,6 +191,7 @@ export const ended: EndedSprint[] = [
       },
     ],
     agreements: ['common.md'],
+    agreementState: 'applied',
     issues: [
       { key: 'ACME-120', title: 'Show why an order is late', ending: 'merged' },
       { key: 'ACME-121', title: 'Name the carrier of a late order', ending: 'merged' },
@@ -187,6 +199,7 @@ export const ended: EndedSprint[] = [
     ],
     launches: 38,
     costUsd: 9.8,
+    pending: 0,
     uncosted: 12,
   },
 ]
@@ -233,14 +246,11 @@ export const addressingRun = run(
   }
 )
 
-/** The lead addresses the feedback in its running exception run. */
-export const addressingRuns: LaunchRow[] = [addressingRun, designReviewed]
-
 /**
  * The lead's current run has not started: the next review started between the two reads, an
  * earlier exception run ended by asking the owner, and the review it followed ended.
  */
-export const notStartedRuns: LaunchRow[] = [
+const notStartedRuns: LaunchRow[] = [
   run('20261121-141800-design-review-ACME-148.2', '2026-11-21T14:18:00Z', null, {
     issue: 'ACME-148',
     step: 'design-review',

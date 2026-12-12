@@ -14,9 +14,9 @@ use ovenspring_core::output::{
     Review, Scale, ScopeCheckOutput, StepOutput,
 };
 use ovenspring_core::phase::Phase;
-use ovenspring_core::sprint::SprintState;
+use ovenspring_core::sprint::{SprintStage, SprintState};
 use ovenspring_core::step::Step;
-use ovenspring_integrations::channel::Place;
+use ovenspring_integrations::channel::{DecisionKind, Place};
 use ovenspring_store::{Store, StoreError};
 use serde::Serialize;
 use serde_json::Value;
@@ -24,30 +24,31 @@ use ts_rs::TS;
 
 use crate::DaemonError;
 use crate::issues::IssueRecord;
-use crate::overview::{Around, Ending, Position, Section, Times, Waiting, position, waits};
-use crate::owner::{DecisionRecord, DecisionStatus};
+use crate::overview::{Around, Ending, Held, Position, Request, Section, Times, position, waits};
+use crate::owner::{AnswerKind, By, DecisionRecord, DecisionStatus};
 use crate::records::{self, FactEvent, LaunchLine};
+use crate::work::Spend;
 
 /// One launch: its start, and its end once it ended.
 #[derive(Debug, Clone, PartialEq)]
-struct Launch {
-    item: String,
-    attempt: u32,
-    step: Step,
-    phase: Option<Phase>,
-    role: Role,
-    issue: Option<String>,
-    sprint: Option<String>,
-    cli: Cli,
-    model: Option<String>,
-    effort: Option<String>,
-    started_at: String,
-    ended_at: Option<String>,
+pub(crate) struct Launch {
+    pub(crate) item: String,
+    pub(crate) attempt: u32,
+    pub(crate) step: Step,
+    pub(crate) phase: Option<Phase>,
+    pub(crate) role: Role,
+    pub(crate) issue: Option<String>,
+    pub(crate) sprint: Option<String>,
+    pub(crate) cli: Cli,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) started_at: String,
+    pub(crate) ended_at: Option<String>,
     /// Why it failed, when it did.
-    failure: Option<String>,
-    cost_usd: Option<f64>,
+    pub(crate) failure: Option<String>,
+    pub(crate) cost_usd: Option<f64>,
     /// A design-phase step's preparation turn.
-    prepare: bool,
+    pub(crate) prepare: bool,
 }
 
 /// Every launch in `launches.jsonl`, oldest first, each with its end when it ended.
@@ -55,7 +56,7 @@ fn launches(store: &Store) -> Result<Vec<Launch>, DaemonError> {
     Ok(join_launches(records::launch_lines(store)?))
 }
 
-fn join_launches(lines: Vec<LaunchLine>) -> Vec<Launch> {
+pub(crate) fn join_launches(lines: Vec<LaunchLine>) -> Vec<Launch> {
     let mut out: Vec<Launch> = Vec::new();
     for line in lines {
         match line {
@@ -113,8 +114,8 @@ pub struct IssueDetail {
     /// The issue has a prototype to open.
     pub prototype: bool,
     pub now: Position,
-    /// What the owner is asked about this issue, while they are.
-    pub decision: Option<Waiting>,
+    /// What the owner is asked about this run of the issue, while they are.
+    pub decision: Option<Request>,
     pub scale: Option<Scale>,
     /// What the scale was judged from: the requirements' cost drivers.
     pub scale_evidence: Vec<String>,
@@ -125,12 +126,42 @@ pub struct IssueDetail {
     pub findings: Vec<FindingLine>,
     /// Why the owner canceled it, in their words; empty when they gave none.
     pub canceled: Option<String>,
+    /// Why it ended without merging, in the recorded words.
+    pub ending_reason: Option<String>,
+    /// The owner's answers to this run's decisions, in the order given.
+    pub answers: Vec<AnsweredDecision>,
+    /// The documents and prototype this run's steps wrote, as recorded, each once, in launch
+    /// order.
+    pub documents: Vec<String>,
+    /// A launched item or its output could not be read: what is shown is what could.
+    pub history_incomplete: bool,
     #[ts(type = "number")]
     pub launches: usize,
     pub cost_usd: f64,
     /// Ended launches whose CLI reported no cost.
     #[ts(type = "number")]
     pub uncosted: usize,
+}
+
+/// A decision of the run the owner answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredDecision {
+    /// What the owner was asked, up to the decision's details.
+    pub question: String,
+    pub kind: AnswerKind,
+    /// The owner's words, when the answer had any.
+    pub text: Option<String>,
+    pub at: String,
+    pub via: AnsweredVia,
+}
+
+/// Where the owner answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum AnsweredVia {
+    Slack,
+    Mcp,
 }
 
 /// One of the five phases on the issue's path.
@@ -173,20 +204,30 @@ pub enum FindingSource {
     Comment { author: String },
 }
 
-/// The items of one run of the issue, active and archived, in the order they first launched: those
-/// its `launches` name, so another run's items are left out. An item's name only orders to the
-/// second, and several are filed within one.
-fn items_of(
-    store: &Store,
-    key: &str,
-    launches: &[Launch],
-) -> Result<Vec<(String, Item)>, DaemonError> {
-    let names: Vec<&str> = launches.iter().map(|l| l.item.as_str()).collect();
-    let paths = store
+/// Every item file, archived and active: what [`items_of`] picks one run's items from, read once
+/// for all the issues a page shows.
+pub(crate) fn item_files(store: &Store) -> Result<Vec<PathBuf>, DaemonError> {
+    Ok(store
         .archived_items()?
         .into_iter()
         .chain(store.active_items()?)
-        .filter(|path| names.contains(&ovenspring_store::item_name(path).as_str()));
+        .collect())
+}
+
+/// The items of one run of the issue among `files` (see [`item_files`]), in the order they first
+/// launched: those its `launches` name, so another run's items are left out. An item's name only
+/// orders to the second, and several are filed within one.
+pub(crate) fn items_of(
+    store: &Store,
+    key: &str,
+    launches: &[&Launch],
+    files: &[PathBuf],
+) -> Result<Vec<(String, Item)>, DaemonError> {
+    let names: Vec<&str> = launches.iter().map(|l| l.item.as_str()).collect();
+    let paths = files
+        .iter()
+        .filter(|path| names.contains(&ovenspring_store::item_name(path).as_str()))
+        .cloned();
     Ok(in_launch_order(store, key, paths, &names)?
         .into_iter()
         .map(|(path, item)| (ovenspring_store::item_name(&path), item))
@@ -259,11 +300,11 @@ fn in_launch_order(
     Ok(out)
 }
 
-fn output_of(item: &Item) -> Option<StepOutput> {
+pub(crate) fn output_of(item: &Item) -> Option<StepOutput> {
     StepOutput::parse(item.front.step, raw_of(item)?).ok()
 }
 
-fn raw_of(item: &Item) -> Option<Value> {
+pub(crate) fn raw_of(item: &Item) -> Option<Value> {
     serde_json::from_str(&fs::read_to_string(&item.front.out).ok()?).ok()
 }
 
@@ -506,11 +547,17 @@ fn path(record: &IssueRecord, now: &Position, launches: &[Launch]) -> Vec<PhaseS
                 (None, Some(_)) if ran => PhaseState::Done,
                 (None, Some(_)) => PhaseState::Skipped,
             };
+            // The phase under way has not ended, whichever of its runs did.
+            let ended_at = if matches!(state, PhaseState::Now) {
+                None
+            } else {
+                runs.iter().filter_map(|l| l.ended_at.clone()).max()
+            };
             PhaseSpan {
                 phase,
                 state,
-                started_at: runs.iter().map(|l| l.started_at.clone()).min(),
-                ended_at: runs.iter().filter_map(|l| l.ended_at.clone()).max(),
+                started_at: crate::work::phase_started(runs.iter().copied(), phase),
+                ended_at,
             }
         })
         .collect()
@@ -553,13 +600,25 @@ pub fn issue_detail(
         .into_iter()
         .filter(|l| l.issue.as_deref() == Some(key) && l.sprint == record.sprint)
         .collect();
-    let items = items_of(store, key, &launches)?;
-    let requirements = items
-        .iter()
-        .rev()
-        .find(|(_, i)| i.front.step == Step::Requirements)
-        .and_then(|(_, i)| raw_of(i));
-    let convergence = requirements.as_ref().and_then(|r| r.get("convergence"));
+    let scoped: Vec<&Launch> = launches.iter().collect();
+    let items = items_of(store, key, &scoped, &item_files(store)?)?;
+    // What the owner is asked is about the working record: never on a past run's page.
+    let decision = if live {
+        let current = records::sprint(store)?;
+        let same = current
+            .as_ref()
+            .is_some_and(|s| record.sprint.as_deref() == Some(s.id.as_str()));
+        let held = Held {
+            pending: &pending,
+            issues: &all,
+            sprint: current.as_ref(),
+            sprint_issues: if same { &sprint_issues } else { &[] },
+        };
+        live_request(store, &record, &held, saved)?
+    } else {
+        None
+    };
+    let requirements = Requirements::of(&items);
     Ok(Some(IssueDetail {
         key: key.to_owned(),
         sprint: record.sprint.clone(),
@@ -571,45 +630,16 @@ pub fn issue_detail(
         // A past run's prototype is only its kept copy, which a release can fail to keep.
         prototype: record.output(Step::Prototype).is_some()
             && (live || kept_prototype(store, &record).is_some()),
-        // What the owner is asked is about the working record: never on a past run's page.
-        decision: if live {
-            waits(
-                &pending,
-                std::slice::from_ref(&record),
-                &records::ready_notices(store)?,
-                crate::overview::ShownAs {
-                    purpose: None,
-                    saved,
-                },
-            )
-            .into_iter()
-            .map(|w| w.shown)
-            .find(|w| w.issue.as_deref() == Some(key))
-        } else {
-            None
-        },
+        decision,
         canceled: record.canceled.clone(),
+        ending_reason: crate::work::ending_reason(&record),
+        answers: answers(store, &record)?,
+        documents: documents(&items),
+        history_incomplete: incomplete(&launches, &items),
         scale: record.flow.scale,
-        scale_evidence: requirements
-            .as_ref()
-            .and_then(|r| r.pointer("/costEvidence/drivers"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|d| text_at(d, &["fact"]))
-            .collect(),
-        outcome: convergence.and_then(|c| text_at(c, &["outcome"])),
-        non_goals: convergence
-            .and_then(|c| c.get("nonGoals"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|g| {
-                g.as_str()
-                    .map(String::from)
-                    .or_else(|| text_at(g, &["text"]))
-            })
-            .collect(),
+        scale_evidence: requirements.scale_evidence,
+        outcome: requirements.outcome,
+        non_goals: requirements.non_goals,
         path: path(&record, &now, &launches),
         now,
         findings: findings(
@@ -627,6 +657,140 @@ pub fn issue_detail(
             .filter(|l| l.ended_at.is_some() && l.cost_usd.is_none())
             .count(),
     }))
+}
+
+/// The request waiting on the owner in `record`'s run, which is the working one: a wait of
+/// another sprint's run of the key is not its own.
+fn live_request(
+    store: &Store,
+    record: &IssueRecord,
+    held: &Held<'_>,
+    saved: Option<&Place>,
+) -> Result<Option<Request>, DaemonError> {
+    let shown = waits(
+        held.pending,
+        std::slice::from_ref(record),
+        &records::ready_notices(store)?,
+        crate::overview::ShownAs {
+            purpose: None,
+            saved,
+        },
+    );
+    Ok(crate::overview::requests(store, shown, held)?
+        .into_iter()
+        .find(|r| r.waiting.issue.as_deref() == Some(record.key()) && r.sprint == record.sprint))
+}
+
+/// What the run's latest requirements say the issue is for, leaves out, and why it is the size
+/// it is.
+struct Requirements {
+    scale_evidence: Vec<String>,
+    outcome: Option<String>,
+    non_goals: Vec<String>,
+}
+
+impl Requirements {
+    fn of(items: &[(String, Item)]) -> Self {
+        let raw = items
+            .iter()
+            .rev()
+            .find(|(_, i)| i.front.step == Step::Requirements)
+            .and_then(|(_, i)| raw_of(i));
+        let convergence = raw.as_ref().and_then(|r| r.get("convergence"));
+        Self {
+            scale_evidence: raw
+                .as_ref()
+                .and_then(|r| r.pointer("/costEvidence/drivers"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|d| text_at(d, &["fact"]))
+                .collect(),
+            outcome: convergence.and_then(|c| text_at(c, &["outcome"])),
+            non_goals: convergence
+                .and_then(|c| c.get("nonGoals"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|g| {
+                    g.as_str()
+                        .map(String::from)
+                        .or_else(|| text_at(g, &["text"]))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The owner's answers to the decisions of `record`'s run, in the order they were given.
+fn answers(store: &Store, record: &IssueRecord) -> Result<Vec<AnsweredDecision>, DaemonError> {
+    let mut out: Vec<AnsweredDecision> = records::decisions(store)?
+        .into_iter()
+        .filter(|d| {
+            d.status == DecisionStatus::Answered
+                && d.issue.as_deref() == Some(record.key())
+                && d.sprint == record.sprint
+        })
+        .filter_map(|d| {
+            let answer = d.answer?;
+            // A recovery's question is its summary: the procedure it ran is never served.
+            let text = if matches!(d.kind, DecisionKind::Recovery) {
+                crate::recovery::summary(&d.text)
+            } else {
+                &d.text
+            };
+            let (asked, _) = crate::owner::split_details(text);
+            Some(AnsweredDecision {
+                question: if asked.is_empty() {
+                    d.title
+                } else {
+                    asked.to_owned()
+                },
+                kind: answer.kind,
+                text: answer.text.filter(|t| !t.trim().is_empty()),
+                via: match answer.by {
+                    By::Slack(_) => AnsweredVia::Slack,
+                    By::Mcp => AnsweredVia::Mcp,
+                },
+                at: answer.at,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.at.cmp(&b.at));
+    Ok(out)
+}
+
+/// The paths the run's completed steps recorded for their documents and prototype, each once,
+/// in launch order. Preparation turns write none.
+fn documents(items: &[(String, Item)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, item) in items {
+        if item.front.status != Status::Done || item.front.prepare {
+            continue;
+        }
+        let paths = match output_of(item) {
+            Some(StepOutput::Document(d)) => d.path.into_iter().chain(d.paths).collect(),
+            Some(StepOutput::Prototype(p)) => vec![p.path],
+            _ => Vec::new(),
+        };
+        for path in paths {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Whether some of the run's history is missing: a launched item that cannot be found, or a
+/// completed one whose output cannot be read.
+fn incomplete(launches: &[Launch], items: &[(String, Item)]) -> bool {
+    launches
+        .iter()
+        .any(|l| !items.iter().any(|(name, _)| *name == l.item))
+        || items
+            .iter()
+            .any(|(_, item)| item.front.status == Status::Done && raw_of(item).is_none())
 }
 
 /// The prototype of one run of the issue (`sprint`, as [`records::run`] chooses it), the HTML file
@@ -704,27 +868,52 @@ pub(crate) fn prototype_path(record: &IssueRecord) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+/// A sprint as its record reads: the current one or one that ended.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EndedSprint {
     pub id: String,
     pub purpose: String,
     pub started_at: Option<String>,
+    /// Unset while the sprint is current.
     pub ended_at: Option<String>,
+    /// The key results as the plan wrote them, in its order.
+    pub planned: Vec<String>,
+    /// Whether the review's judgments are supplied: once it is with the owner, and after.
+    pub reviewed: bool,
+    /// The review's judgments, each with its own text and evidence; empty until `reviewed`.
     pub key_results: Vec<KeyResult>,
-    /// The working-agreement files the review changed.
+    /// The working-agreement files the review changes.
     pub agreements: Vec<String>,
-    /// The sprint's issues, each as its run in the sprint ended.
+    pub agreement_state: AgreementState,
+    /// The sprint's issues whose run in it ended, each with how it ended.
     pub issues: Vec<SprintIssue>,
     #[ts(type = "number")]
     pub launches: usize,
     pub cost_usd: f64,
+    /// Running launches with no price yet.
+    #[ts(type = "number")]
+    pub pending: usize,
     /// Ended launches whose CLI reported no cost.
     #[ts(type = "number")]
     pub uncosted: usize,
 }
 
-/// One issue of an ended sprint: how its run in that sprint ended.
+/// What became of the working-agreement changes a review proposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgreementState {
+    /// The review proposes them; the owner's approval or their pull request has yet to settle it.
+    Proposed,
+    Applied,
+    Dropped,
+    /// The review changes no working agreement.
+    None,
+    /// No review is supplied, or nothing recorded says what became of its changes.
+    Unknown,
+}
+
+/// One issue of a sprint: how its run in that sprint ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SprintIssue {
@@ -736,62 +925,166 @@ pub struct SprintIssue {
 /// The sprints that ended, newest first.
 pub fn ended_sprints(store: &Store) -> Result<Vec<EndedSprint>, DaemonError> {
     let launches = launches(store)?;
+    let settled = settled_agreements(store);
     let mut out = Vec::new();
     for id in store.record_names("sprints")? {
         let Some(s) = store.read_record::<SprintState>(&Store::sprint_record(&id))? else {
             continue;
         };
-        // A sprint ends only once each of its issues has ended or is held, so each has an ending.
-        let issues = records::sprint_issues(store, &s.id)?
-            .into_iter()
-            .filter_map(|r| {
-                Some(SprintIssue {
-                    ending: crate::overview::ending(&r)?,
-                    key: r.key().to_owned(),
-                    title: r.title,
-                })
-            })
-            .collect();
-        let spent: Vec<&Launch> = launches
-            .iter()
-            .filter(|l| l.sprint.as_deref() == Some(s.id.as_str()))
-            .collect();
-        let review = s.review.clone();
-        out.push(EndedSprint {
-            purpose: s
-                .plan
-                .as_ref()
-                .map(|p| p.purpose.clone())
-                .unwrap_or_default(),
-            started_at: s.started_at.clone(),
-            ended_at: s.ended_at.clone(),
-            key_results: review
-                .as_ref()
-                .map(|r| r.key_results.clone())
-                .unwrap_or_default(),
-            agreements: review
-                .map(|r| {
-                    r.agreements
-                        .iter()
-                        .map(|a| a.file.as_str().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            issues,
-            launches: spent.len(),
-            cost_usd: spent.iter().filter_map(|l| l.cost_usd).sum(),
-            uncosted: spent
-                .iter()
-                .filter(|l| l.ended_at.is_some() && l.cost_usd.is_none())
-                .count(),
-            id: s.id,
-        });
+        out.push(sprint_record(
+            store,
+            s,
+            Kept::Archived(&settled),
+            &launches,
+        )?);
     }
     out.sort_by(|a, b| b.id.cmp(&a.id));
     Ok(out)
 }
 
-/// One launch as Activity and the issue page list it.
+/// The current sprint once it started, then the sprints that ended, newest first, each once.
+pub fn sprints(store: &Store) -> Result<Vec<EndedSprint>, DaemonError> {
+    let mut out = ended_sprints(store)?;
+    let current = records::sprint(store)?
+        .filter(|s| s.started_at.is_some())
+        // Between its archiving and the next sprint's start, its archived record is the one.
+        .filter(|s| !out.iter().any(|e| e.id == s.id));
+    if let Some(s) = current {
+        out.insert(
+            0,
+            sprint_record(store, s, Kept::Current, &launches(store)?)?,
+        );
+    }
+    Ok(out)
+}
+
+/// Where a sprint's record is kept, and for an archived one what the events say became of the
+/// review's changes: `None` when the events cannot be read.
+#[derive(Clone, Copy)]
+enum Kept<'a> {
+    Current,
+    Archived(&'a Option<BTreeMap<String, AgreementState>>),
+}
+
+/// What became of each sprint's agreement changes, by sprint, as its last recorded settling says;
+/// `None`, logged, when the events cannot be read.
+fn settled_agreements(store: &Store) -> Option<BTreeMap<String, AgreementState>> {
+    let lines = records::lines(store, "events.jsonl")
+        .inspect_err(|e| eprintln!("ovenspring: sprints without their agreements' fate: {e}"))
+        .ok()?;
+    let mut out = BTreeMap::new();
+    for v in lines {
+        let Some(sprint) = v.get("sprint").and_then(Value::as_str) else {
+            continue;
+        };
+        let fact = (v.get("event").and_then(Value::as_str) == Some("sprint-fact"))
+            .then(|| v.get("fact").and_then(Value::as_str))
+            .flatten();
+        let state = match (v.get("event").and_then(Value::as_str), fact) {
+            (Some("agreements-applied"), _) | (_, Some("AgreementsMerged")) => {
+                AgreementState::Applied
+            }
+            (Some("agreements-dropped"), _) | (_, Some("AgreementsDropped")) => {
+                AgreementState::Dropped
+            }
+            _ => continue,
+        };
+        out.insert(sprint.to_owned(), state);
+    }
+    Some(out)
+}
+
+/// Whether the review in a sprint's record is the one the owner was given: while it waits on
+/// the owner or its changes are applied, and while a stop holds either. A reply sends the sprint
+/// back to the lead's review, and the review left in its record is then stale.
+fn review_supplied(stage: &SprintStage, resume: Option<&SprintStage>) -> bool {
+    match stage {
+        SprintStage::AwaitingReviewApproval | SprintStage::ApplyingAgreements => true,
+        SprintStage::Exception | SprintStage::Asking { .. } => {
+            resume.is_some_and(|r| review_supplied(r, None))
+        }
+        SprintStage::Proposing
+        | SprintStage::AwaitingApproval
+        | SprintStage::Running
+        | SprintStage::Collecting
+        | SprintStage::Reviewing
+        | SprintStage::CheckingAgreements
+        | SprintStage::WaitingForIssues => false,
+    }
+}
+
+fn sprint_record(
+    store: &Store,
+    s: SprintState,
+    kept: Kept<'_>,
+    launches: &[Launch],
+) -> Result<EndedSprint, DaemonError> {
+    let issues = records::sprint_issues(store, &s.id)?
+        .into_iter()
+        .filter_map(|r| {
+            Some(SprintIssue {
+                ending: crate::overview::ending(&r)?,
+                key: r.key().to_owned(),
+                title: r.title,
+            })
+        })
+        .collect();
+    let spend = Spend::of(
+        launches
+            .iter()
+            .filter(|l| l.sprint.as_deref() == Some(s.id.as_str())),
+    );
+    let review = match kept {
+        Kept::Archived(_) => s.review.as_ref(),
+        Kept::Current => s
+            .review
+            .as_ref()
+            .filter(|_| review_supplied(&s.stage, s.resume.as_deref())),
+    };
+    let agreement_state = match (review, kept) {
+        (None, _) => AgreementState::Unknown,
+        (Some(r), _) if r.agreements.is_empty() => AgreementState::None,
+        // Applying or dropping them ends the sprint, so the current sprint's are still proposed.
+        (Some(_), Kept::Current) => AgreementState::Proposed,
+        (Some(_), Kept::Archived(settled)) => settled
+            .as_ref()
+            .and_then(|by| by.get(&s.id).copied())
+            .unwrap_or(AgreementState::Unknown),
+    };
+    Ok(EndedSprint {
+        purpose: s
+            .plan
+            .as_ref()
+            .map(|p| p.purpose.clone())
+            .unwrap_or_default(),
+        planned: s
+            .plan
+            .as_ref()
+            .map(|p| p.key_results.clone())
+            .unwrap_or_default(),
+        reviewed: review.is_some(),
+        key_results: review.map(|r| r.key_results.clone()).unwrap_or_default(),
+        agreements: review
+            .map(|r| {
+                r.agreements
+                    .iter()
+                    .map(|a| a.file.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        agreement_state,
+        started_at: s.started_at,
+        ended_at: s.ended_at,
+        issues,
+        launches: spend.launches,
+        cost_usd: spend.cost_usd,
+        pending: spend.pending,
+        uncosted: spend.uncosted,
+        id: s.id,
+    })
+}
+
+/// One launch as Records and the issue page list it.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchRow {
@@ -800,6 +1093,11 @@ pub struct LaunchRow {
     pub started_at: String,
     pub ended_at: Option<String>,
     pub issue: Option<String>,
+    /// The sprint the launch recorded; `None` for a launch that recorded none.
+    pub sprint: Option<String>,
+    /// The title of the issue's run in that sprint; `None` without a recorded sprint, so another
+    /// run of the key never names it.
+    pub issue_title: Option<String>,
     pub role: Role,
     pub step: Step,
     /// The issue's phase when it started.
@@ -1021,6 +1319,33 @@ impl TaskView {
         after: true,
         named: true,
     };
+    /// With the fact log unreadable, no run can be placed against the current list.
+    const UNKNOWN: TaskView = TaskView {
+        installed: false,
+        after: false,
+        named: false,
+    };
+}
+
+/// What a run's task list is read against.
+#[derive(Default)]
+enum Installed {
+    /// The fact log could not be read, so whether the list is the run's is unknown.
+    Unknown,
+    /// No installation recorded: every run reads the current list.
+    #[default]
+    Unrecorded,
+    At(Installation),
+}
+
+impl Installed {
+    fn view(&self, l: &Launch, all: &[Launch]) -> TaskView {
+        match self {
+            Installed::Unknown => TaskView::UNKNOWN,
+            Installed::Unrecorded => TaskView::UNRECORDED,
+            Installed::At(installation) => installation.view(l, all),
+        }
+    }
 }
 
 fn started(l: &Launch) -> Option<jiff::Timestamp> {
@@ -1063,16 +1388,18 @@ fn installation(
 #[derive(Default)]
 struct LaunchContext {
     record: Option<IssueRecord>,
-    installation: Option<Installation>,
+    installed: Installed,
     /// The run is the working record and has not ended.
     working: bool,
 }
 
+/// `facts` is `None` when the fact log could not be read: the run's issue is still read, without
+/// its task attribution.
 fn launch_context(
     store: &Store,
     l: &Launch,
     all: &[Launch],
-    facts: &[FactEvent],
+    facts: Option<&[FactEvent]>,
 ) -> Result<LaunchContext, DaemonError> {
     let Some(key) = l.issue.as_deref() else {
         return Ok(LaunchContext::default());
@@ -1080,11 +1407,15 @@ fn launch_context(
     let Some(record) = records::run(store, key, l.sprint.as_deref())? else {
         return Ok(LaunchContext::default());
     };
-    let installation = installation(&record, all, facts, record.began()?);
+    let installed = match facts {
+        None => Installed::Unknown,
+        Some(facts) => installation(&record, all, facts, record.began()?)
+            .map_or(Installed::Unrecorded, Installed::At),
+    };
     let working = records::live_issue(store, key)?.is_some_and(|w| w.same_sprint_run(&record));
     Ok(LaunchContext {
         record: Some(record),
-        installation,
+        installed,
         working,
     })
 }
@@ -1093,7 +1424,7 @@ impl LaunchContext {
     fn issue(&self) -> IssueContext<'_> {
         IssueContext {
             record: self.record.as_ref(),
-            installation: self.installation.as_ref(),
+            installed: &self.installed,
             working: self.working,
         }
     }
@@ -1123,10 +1454,10 @@ impl Installation {
 }
 
 /// What a run's row reads of its issue.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct IssueContext<'a> {
     record: Option<&'a IssueRecord>,
-    installation: Option<&'a Installation>,
+    installed: &'a Installed,
     working: bool,
 }
 
@@ -1232,9 +1563,7 @@ fn heading_of(path: &str) -> Option<String> {
 
 fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> LaunchRow {
     let item = item_named(store, &l.item);
-    let mut view = issue
-        .installation
-        .map_or(TaskView::UNRECORDED, |i| i.view(l, all));
+    let mut view = issue.installed.view(l, all);
     // Only the working run's task files hold what its installation wrote; a run that ended or
     // moved on vouches for none of them, whatever is left at their paths.
     view.named &= issue.working;
@@ -1249,6 +1578,11 @@ fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> La
         started_at: l.started_at.clone(),
         ended_at: l.ended_at.clone(),
         issue: l.issue.clone(),
+        sprint: l.sprint.clone(),
+        issue_title: issue
+            .record
+            .filter(|r| l.sprint.is_some() && r.sprint == l.sprint)
+            .map(|r| r.title.clone()),
         role: l.role,
         step: l.step,
         phase: l.phase,
@@ -1265,6 +1599,14 @@ fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> La
     }
 }
 
+/// The fact log, read once for a request; `None`, logged, when it cannot be read, so the launches
+/// are still served without their task attribution.
+fn readable_facts(store: &Store) -> Option<Vec<FactEvent>> {
+    records::fact_events(store)
+        .inspect_err(|e| eprintln!("ovenspring: launches without their tasks: {e}"))
+        .ok()
+}
+
 /// The launches of a sprint (its own items and its issues') or of one issue, newest first.
 pub fn launch_rows(
     store: &Store,
@@ -1272,7 +1614,7 @@ pub fn launch_rows(
     issue: Option<&str>,
 ) -> Result<Vec<LaunchRow>, DaemonError> {
     let all = launches(store)?;
-    let facts = records::fact_events(store)?;
+    let facts = readable_facts(store);
     // One context per run: the launches of a run share it.
     let mut contexts: BTreeMap<(String, Option<String>), LaunchContext> = BTreeMap::new();
     let mut rows = Vec::new();
@@ -1284,11 +1626,11 @@ pub fn launch_rows(
         let run = (l.issue.clone().unwrap_or_default(), l.sprint.clone());
         let context = match contexts.entry(run) {
             Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(new) => new.insert(launch_context(store, l, &all, &facts)?),
+            Entry::Vacant(new) => new.insert(launch_context(store, l, &all, facts.as_deref())?),
         };
         rows.push(row(store, l, &all, context.issue()));
     }
-    // Newest first by when each run ended, the time Activity shows; a running one is newest.
+    // Newest first by when each run ended; a running one is newest.
     rows.reverse();
     rows.sort_by(|a, b| match (&a.ended_at, &b.ended_at) {
         (None, None) => b.started_at.cmp(&a.started_at),
@@ -1335,7 +1677,8 @@ pub fn launch_detail(store: &Store, id: &str) -> Result<Option<LaunchDetail>, Da
         return Ok(None);
     };
     let log = launch_log(store, id)?.unwrap_or_default();
-    let context = launch_context(store, l, &all, &records::fact_events(store)?)?;
+    let facts = readable_facts(store);
+    let context = launch_context(store, l, &all, facts.as_deref())?;
     Ok(Some(LaunchDetail {
         row: row(store, l, &all, context.issue()),
         model: l.model.clone(),
@@ -2167,7 +2510,7 @@ mod tests {
             prepare: false,
         };
 
-        let items = items_of(&store, "ACME-1", &[launched]).unwrap();
+        let items = items_of(&store, "ACME-1", &[&launched], &item_files(&store).unwrap()).unwrap();
 
         assert_eq!(
             items

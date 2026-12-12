@@ -1,10 +1,9 @@
-import { useState } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { api } from '../../api/client.ts'
 import { usePoll } from '../../api/usePoll.ts'
 import { Contact } from '../../components/Contact/Contact.tsx'
 import { saveFile } from '../../lib/download.ts'
-import { RunDrawer } from '../RunDrawer.tsx'
+import { concerns } from '../../lib/work.ts'
 import { useShell } from '../Shell.tsx'
 import { IssueView } from './IssueView.tsx'
 
@@ -18,24 +17,29 @@ export function IssuePage() {
     // The runs of the run shown, which the answer names, not of every run of the key.
     return { issue, runs: await api.launches({ issue: key, sprint: issue.sprint ?? undefined }) }
   })
-  const [run, setRun] = useState<string | undefined>()
   const contact = <Contact what="This issue" answeredAt={answeredAt} failed={failed} />
   if (data === undefined) {
     return contact
   }
+  const { issue } = data
   return (
     <>
       {contact}
       <IssueView
-        issue={data.issue}
+        issue={issue}
+        // A failed overview read keeps its last decisions; the issue's own answer is current.
+        requests={
+          overview.failed
+            ? undefined
+            : overview.data?.decisions.filter((r) => concerns(r, key, issue.sprint))
+        }
         ways={overview.data?.ways ?? null}
+        previewEnabled={overview.data?.previewEnabled ?? false}
         runs={data.runs}
         now={new Date()}
-        onOpenRun={setRun}
         onDownload={() => saveFile(`issue:${key}`)}
-        onCancel={(words) => api.cancelIssue(key, words, data.issue.begunAt)}
+        onCancel={(words) => api.cancelIssue(key, words, issue.begunAt)}
       />
-      {run !== undefined && <RunDrawer id={run} onClose={() => setRun(undefined)} />}
     </>
   )
 }

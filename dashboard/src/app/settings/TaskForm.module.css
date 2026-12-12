@@ -1,0 +1,39 @@
+.form :is(input, select, textarea, button, summary) {
+  /* A focused control stays above the actions that stay in view. */
+  scroll-margin-bottom: 150px;
+}
+
+.controls {
+  /* Only disables the controls while a save is under way; lays nothing out. */
+  display: contents;
+}
+
+.commit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--color-line);
+  background: var(--color-bg);
+  font-size: var(--text-small);
+}
+
+.sticky {
+  position: sticky;
+  bottom: 0;
+}
+
+.status,
+.failed {
+  margin: 0;
+}
+
+.status {
+  color: var(--color-text-muted);
+}
+
+.failed {
+  color: var(--color-fail);
+  font-weight: 600;
+}

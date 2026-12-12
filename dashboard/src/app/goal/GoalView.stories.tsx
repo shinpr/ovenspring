@@ -19,7 +19,7 @@ type Story = StoryObj<typeof meta>
 export const Rewrite: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
-    const save = canvas.getByRole('button', { name: 'Save the new goal' })
+    const save = canvas.getByRole('button', { name: 'Save goal' })
     await expect(save).toBeDisabled()
     await expect(canvas.getByText('Change the text to save.')).toBeVisible()
     const field = canvas.getByRole('textbox', { name: 'New goal' })
@@ -38,7 +38,7 @@ export const Refused: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await userEvent.type(canvas.getByRole('textbox', { name: 'New goal' }), ' more')
-    await userEvent.click(canvas.getByRole('button', { name: 'Save the new goal' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Save goal' }))
     await expect(await canvas.findByText('a goal cannot be empty')).toBeVisible()
   },
 }

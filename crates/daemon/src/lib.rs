@@ -33,6 +33,7 @@ pub mod session;
 pub mod sprint;
 pub(crate) mod stops;
 pub mod token_account;
+pub mod work;
 pub mod worktree;
 
 use std::collections::{HashMap, HashSet};

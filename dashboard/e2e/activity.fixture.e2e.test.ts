@@ -1,27 +1,34 @@
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 import type { LaunchRow } from '../src/api/types.gen.ts'
+import { EVENTS } from '../src/fixtures/events.ts'
 import { inReview, NO_DETAIL, runs } from '../src/fixtures/issue.ts'
-import { working } from '../src/fixtures/overview.ts'
 import { serve } from './support.ts'
 
-test("an issue's runs are listed in Activity, failures included", async ({ page }) => {
-  const sent = await serve(page)
-  await page.goto(`/issues/${inReview.key}`)
+const entries = (page: Page) =>
+  page.getByRole('region', { name: 'Events and runs' }).getByRole('listitem')
 
-  await page.getByRole('link', { name: 'See them in Activity' }).click()
+test("an Activity address opens Records' runs of its issue, failures included", async ({
+  page,
+}) => {
+  await serve(page, { events: EVENTS.new })
+  await page.goto(`/activity?sprint=all&issue=${inReview.key}`)
 
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Activity')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Records')
+  await expect(
+    page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Records' })
+  ).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('combobox', { name: 'Sprint' })).toHaveValue('')
   await expect(page.getByRole('combobox', { name: 'Issue' })).toHaveValue(inReview.key)
-  await expect(page.getByText('→ failed')).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Under way' })).toContainText(
-    'Executor is judging the 4 findings'
-  )
-  expect(sent.map((r) => r.path)).toContain(
-    `/launches?sprint=${working.sprint?.id ?? ''}&issue=${inReview.key}`
+  await expect(entries(page)).toHaveCount(runs.length)
+  await expect(entries(page).first()).toContainText('Executor is judging the 4 findings')
+  await expect(entries(page).filter({ hasText: '→ failed' })).toContainText(
+    'Executor was implementing the change'
   )
 })
 
-test('a step that prepared reads once on its issue and twice in Activity', async ({ page }) => {
+test('a step that prepared reads as its preparation and its work, on its issue and in Records', async ({
+  page,
+}) => {
   const [base] = runs
   if (base === undefined) {
     throw new Error('the fixture has no runs')
@@ -29,6 +36,7 @@ test('a step that prepared reads once on its issue and twice in Activity', async
   const analysis = (id: string, change: Partial<LaunchRow>): LaunchRow => ({
     ...base,
     id,
+    startedAt: '2026-11-21T10:10:00Z',
     endedAt: '2026-11-21T10:30:00Z',
     role: 'lead',
     step: 'codebase-analysis',
@@ -39,78 +47,34 @@ test('a step that prepared reads once on its issue and twice in Activity', async
     ...change,
   })
   await serve(page, {
+    events: EVENTS.new,
     launches: [
       ...runs,
       analysis('20261121-101000-codebase-analysis-ACME-141.1', {}),
       analysis('20261121-100000-codebase-analysis-ACME-141.1', {
+        startedAt: '2026-11-21T10:00:00Z',
         endedAt: '2026-11-21T10:05:00Z',
         preparation: 'asked',
       }),
     ],
   })
   await page.goto(`/issues/${inReview.key}`)
-  const design = page
-    .getByRole('region', { name: 'Path' })
-    .getByRole('listitem')
-    .filter({ has: page.getByRole('heading', { name: 'Design' }) })
+  const listed = page.getByRole('list', { name: 'Runs, newest first' }).getByRole('link')
 
-  await design.getByText('1 run').click()
-
-  await expect(design.getByText(/read the code/)).toHaveCount(1)
-  await expect(design.getByText(/asked you a question/)).toHaveCount(0)
-
-  await page.getByRole('link', { name: 'See them in Activity' }).click()
-
-  const earlier = page.getByRole('region', { name: 'Earlier' })
-  await expect(earlier.getByText(/read the code/)).toHaveCount(1)
-  await expect(earlier.getByText('asked you a question before reading the code')).toHaveCount(1)
-})
-
-test("an ended sprint's runs narrow to one of its issues", async ({ page }) => {
-  const [base] = runs
-  if (base === undefined) {
-    throw new Error('the fixture has no runs')
-  }
-  const sprint = '20261117-0900'
-  const late = (id: string, issue: string, step: LaunchRow['step']): LaunchRow => ({
-    ...base,
-    id,
-    issue,
-    endedAt: '2026-11-18T10:30:00Z',
-    step,
-    result: 'done',
-    detail: NO_DETAIL,
-  })
-  const sent = await serve(page, {
-    launches: [
-      late('20261118-100000-implement-ACME-120', 'ACME-120', 'implement'),
-      late('20261118-110000-codebase-analysis-ACME-121', 'ACME-121', 'codebase-analysis'),
-    ],
-    launchSprints: {
-      '20261118-100000-implement-ACME-120': sprint,
-      '20261118-110000-codebase-analysis-ACME-121': sprint,
-    },
-  })
-  await page.goto('/activity')
-
-  await page.getByRole('combobox', { name: 'Sprint' }).selectOption(sprint)
-
-  await expect(page).toHaveURL(`/activity?sprint=${sprint}`)
-  const issueFilter = page.getByRole('combobox', { name: 'Issue' })
-  await expect(issueFilter.getByRole('option')).toHaveText([
-    'All issues',
-    'ACME-120 Show why an order is late',
-    'ACME-121 Name the carrier of a late order',
-    'ACME-125 Email the shopper when an order is late',
+  await expect(listed).toHaveText([
+    'Executor is judging the 4 findings',
+    'Reviewer reviewed security',
+    'Reviewer reviewed the code',
+    'Executor ran the quality checks',
+    'Executor was implementing the change',
+    'Lead read the code',
+    'Lead asked you a question before reading the code',
   ])
-  const earlier = page.getByRole('region', { name: 'Earlier' })
-  await expect(earlier.getByRole('link', { name: 'ACME-120' })).toHaveCount(1)
-  await expect(earlier.getByRole('link', { name: 'ACME-121' })).toHaveCount(1)
 
-  await issueFilter.selectOption('ACME-121')
+  await page.goto(`/events?issue=${inReview.key}`)
 
-  await expect(page).toHaveURL(`/activity?sprint=${sprint}&issue=ACME-121`)
-  await expect(earlier.getByRole('link', { name: 'ACME-121' })).toHaveCount(1)
-  await expect(earlier.getByRole('link', { name: 'ACME-120' })).toHaveCount(0)
-  expect(sent.map((r) => r.path)).toContain(`/launches?sprint=${sprint}&issue=ACME-121`)
+  await expect(entries(page).getByRole('link', { name: /read the code/ })).toHaveCount(1)
+  await expect(
+    entries(page).getByRole('link', { name: 'Lead asked you a question before reading the code' })
+  ).toHaveCount(1)
 })

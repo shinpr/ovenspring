@@ -23,6 +23,7 @@ import type {
   TrackerKind,
   Upcoming,
 } from '../api/types.gen.ts'
+import { duration, span } from './time.ts'
 
 export const PHASE: Record<Phase, string> = {
   requirements: 'Requirements',
@@ -69,17 +70,6 @@ const ACTIVITY: Record<Activity, string> = {
   'blocked-on-git-hub': 'Blocked by GitHub',
 }
 
-/** The activities the factory does itself, with no agent at work to follow. */
-const FACTORYS_OWN: ReadonlySet<Activity> = new Set<Activity>([
-  'committing',
-  'pushing',
-  'waiting-for-ci',
-  'waiting-for-bots',
-  'waiting-for-approval',
-  'checking-merge',
-  'blocked-on-git-hub',
-])
-
 /** A cause the lead is finding a way past because something could not go on. */
 export type Failure = Exclude<Cause, { cause: 'unsettled' }>
 
@@ -89,24 +79,6 @@ export type Failure = Exclude<Cause, { cause: 'unsettled' }>
  */
 export function failure(now: Position): Failure | null {
   return now.problem === null || now.problem.cause === 'unsettled' ? null : now.problem
-}
-
-/** Whether an agent is at work, so its run can be followed. */
-export function agentAtWork(now: Position): boolean {
-  if (now.problem?.cause === 'unsettled') {
-    return true
-  }
-  return now.activity !== null && !FACTORYS_OWN.has(now.activity)
-}
-
-/** The run the status names. */
-export function statusRun(now: Position, runs: readonly LaunchRow[]): LaunchRow | undefined {
-  if (now.problem?.cause === 'unsettled') {
-    // Only the lead's exception run addresses the feedback; until it starts, no run is named.
-    return runs.find((r) => r.result === 'running' && r.step === 'exception')
-  }
-  // The run under way; a run that ended just now is the one its activity named.
-  return runs.find((r) => r.result === 'running') ?? runs[0]
 }
 
 /** A step's name as it reads in running text: "design review", "PRD review". */
@@ -191,7 +163,7 @@ export const CLI: Record<Cli, string> = {
 export const AGY_LOADS =
   'Runs also use your own Antigravity hooks, skills, MCP servers and plugins, and its built-in skills.'
 
-export const SCALE: Record<Scale, string> = {
+const SCALE: Record<Scale, string> = {
   small: 'Small',
   medium: 'Medium',
   large: 'Large',
@@ -467,6 +439,21 @@ export function runSentence(run: LaunchRow): { who: string; what: string; result
   }
 }
 
+/** What a run cost: its reported price, pending while it runs, or not reported once it ended. */
+export function runCost(run: LaunchRow): string {
+  if (run.costUsd !== null) {
+    return `$${run.costUsd.toFixed(2)}`
+  }
+  return run.endedAt === null ? 'Cost pending' : 'Cost not reported'
+}
+
+/** How long a run took, or has run so far: "9 min", "12 min, running". */
+export function runTime(run: LaunchRow, now: Date): string {
+  return run.endedAt === null
+    ? `${duration(run.startedAt, now)}, running`
+    : span(new Date(run.startedAt), new Date(run.endedAt))
+}
+
 /** The tone a result is shown in. */
 export function resultTone(result: RunResult): 'ok' | 'fail' | 'muted' {
   switch (result) {
@@ -480,16 +467,6 @@ export function resultTone(result: RunResult): 'ok' | 'fail' | 'muted' {
     case 'retried':
       return 'muted'
   }
-}
-
-const HOLDS: Record<Phase, string> = {
-  requirements: 'The lead reads the issue and decides what to build and how big it is.',
-  design:
-    'The lead reads the code, writes the design and plans the tasks. Reviewers check each document.',
-  build: "Each task implemented and checked, then the repository's quality checks.",
-  review:
-    'Code and security reviews. The executor judges the findings and corrects what it applies, then they are checked again.',
-  merge: 'Push, CI, review bots and required approvals, then the factory merges it.',
 }
 
 /** What comes after the activity under way, within its phase. */
@@ -547,34 +524,6 @@ export function nextInPhase(position: Position): string | undefined {
   }
   return activity === null ? undefined : NEXT[activity]
 }
-
-const SMALL_DESIGN: string = 'A small change goes straight to building.'
-
-/** What a phase ahead on the issue's path holds. */
-export function phaseHolds(phase: Phase): string {
-  return HOLDS[phase]
-}
-
-/** Why a phase was skipped: a small change needs no design; otherwise the issue ended first. */
-export function phaseSkipped(phase: Phase, scale: Scale | null, ended: Ending | null): string {
-  if (phase === 'design' && scale === 'small') {
-    return SMALL_DESIGN
-  }
-  switch (ended) {
-    case 'closed':
-    case 'dropped':
-      return CLOSED_FIRST
-    case 'canceled':
-      return 'Not needed: you canceled the issue.'
-    case 'merged':
-    case 'held':
-    case null:
-      return NOT_NEEDED
-  }
-}
-
-const CLOSED_FIRST: string = 'Not needed: the issue was closed.'
-const NOT_NEEDED: string = 'Not needed.'
 
 /** `text` ending in a period, unless it already ends a sentence. */
 export function asSentence(text: string): string {

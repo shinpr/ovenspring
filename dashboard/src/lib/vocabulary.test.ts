@@ -7,7 +7,6 @@ import {
   nextInPhase,
   plain,
   runSentence,
-  statusRun,
 } from './vocabulary.ts'
 
 const none: LaunchRow['detail'] = {
@@ -28,6 +27,8 @@ const run = (change: Partial<LaunchRow>): LaunchRow => ({
   startedAt: '2026-11-21T14:00:00Z',
   endedAt: '2026-11-21T14:10:00Z',
   issue: 'ACME-141',
+  sprint: null,
+  issueTitle: null,
   role: 'reviewer',
   step: 'code-review',
   phase: 'review',
@@ -511,39 +512,6 @@ describe('activityWords for reviews whose findings the lead addresses', () => {
     [['code-review', 'security-review'], 'Addressing code and security review feedback'],
   ])('%j reads "%s"', (feedback, words) => {
     expect(activityWords(unsettled(feedback))).toBe(words)
-  })
-})
-
-describe('statusRun', () => {
-  const review = run({ id: 'review.2', step: 'design-review', result: 'running', endedAt: null })
-  const lead = run({
-    id: 'exception.2',
-    role: 'lead',
-    step: 'exception',
-    result: 'running',
-    endedAt: null,
-  })
-  const asked = run({ id: 'exception.1', role: 'lead', step: 'exception' })
-  const reviewed = run({ id: 'review.1', step: 'design-review', result: 'findings' })
-
-  it("names the lead's running exception run for reviews whose findings remain", () => {
-    expect(statusRun(unsettled(['design-review']), [review, lead, reviewed])?.id).toBe(
-      'exception.2'
-    )
-  })
-
-  it("names no run while only a review runs before the lead's run starts", () => {
-    expect(statusRun(unsettled(['design-review']), [review, asked, reviewed])).toBeUndefined()
-  })
-
-  it("names no run while every run has ended, the lead's earlier one newest", () => {
-    expect(statusRun(unsettled(['design-review']), [asked, reviewed])).toBeUndefined()
-  })
-
-  it('names the running run of any other status, else the newest', () => {
-    const now: Position = { ...inProgress, activity: 'reviewing-the-design' }
-    expect(statusRun(now, [asked, review, reviewed])?.id).toBe('review.2')
-    expect(statusRun(now, [asked, reviewed])?.id).toBe('exception.1')
   })
 })
 

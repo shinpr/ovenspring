@@ -21,7 +21,7 @@ export function GoalView({ goal, onSave, onCancel }: Props) {
     event.preventDefault()
     setSaving(true)
     try {
-      setError(await onSave(draft))
+      setError(await onSave(draft.trim()))
     } finally {
       setSaving(false)
     }
@@ -69,7 +69,7 @@ export function GoalView({ goal, onSave, onCancel }: Props) {
         )}
         <div className={styles['actions']}>
           <Button variant="primary" type="submit" disabled={!changed || saving}>
-            {saving ? 'Saving…' : 'Save the new goal'}
+            {saving ? 'Saving…' : 'Save goal'}
           </Button>
           <Button onClick={onCancel}>Cancel</Button>
           {!changed && (

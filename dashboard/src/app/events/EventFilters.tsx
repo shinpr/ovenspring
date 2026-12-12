@@ -1,8 +1,6 @@
-import type { IssueTitle } from '../../api/types.gen.ts'
+import type { ReactNode } from 'react'
+import { type Filter, type Option, SHOWS, type Show } from '../../lib/timeline.ts'
 import styles from './Events.module.css'
-
-export const SHOWS = ['all', 'errors', 'filter'] as const
-type Show = (typeof SHOWS)[number]
 
 const SHOW_WORDS: Record<Show, string> = {
   all: 'Everything',
@@ -10,57 +8,69 @@ const SHOW_WORDS: Record<Show, string> = {
   filter: "The issue filter's drops and failures",
 }
 
-export interface Filter {
-  show: Show
-  /** An issue key, or empty for every issue. */
-  issue: string
-}
-
 interface Props extends Filter {
-  /** Every issue a recorded line concerns, by key. */
-  issues: readonly IssueTitle[]
+  sprints: readonly Option[]
+  issues: readonly Option[]
   onFilter: (filter: Filter) => void
+  /** The download of the selected scope, beside the choices that select it. */
+  children?: ReactNode
 }
 
-/** Show and Issue: what the list keeps. */
-export function EventFilters({ show, issue, issues, onFilter }: Props) {
-  const options =
-    issue === '' || issues.some((i) => i.key === issue)
-      ? issues
-      : [...issues, { key: issue, title: null }]
+function Choice({
+  label,
+  value,
+  all,
+  options,
+  onChange,
+}: {
+  label: string
+  value: string
+  /** The option that narrows nothing. */
+  all: Option
+  options: readonly Option[]
+  onChange: (value: string) => void
+}) {
+  return (
+    <label>
+      {label}{' '}
+      <select className={styles['select']} value={value} onChange={(e) => onChange(e.target.value)}>
+        {[all, ...options].map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+/** Sprint, Issue and Show: each narrows the timeline on its own. */
+export function EventFilters({ show, sprint, issue, sprints, issues, onFilter, children }: Props) {
+  const filter = { show, sprint, issue }
   return (
     <div className={styles['filters']}>
-      <label>
-        Show{' '}
-        <select
-          className={styles['select']}
-          value={show}
-          onChange={(e) =>
-            onFilter({ show: SHOWS.find((s) => s === e.target.value) ?? 'all', issue })
-          }
-        >
-          {SHOWS.map((s) => (
-            <option key={s} value={s}>
-              {SHOW_WORDS[s]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Issue{' '}
-        <select
-          className={styles['select']}
-          value={issue}
-          onChange={(e) => onFilter({ show, issue: e.target.value })}
-        >
-          <option value="">All issues</option>
-          {options.map((i) => (
-            <option key={i.key} value={i.key}>
-              {i.title === null ? i.key : `${i.key} ${i.title}`}
-            </option>
-          ))}
-        </select>
-      </label>
+      <Choice
+        label="Sprint"
+        value={sprint}
+        all={{ value: '', label: 'All sprints' }}
+        options={sprints}
+        onChange={(value) => onFilter({ ...filter, sprint: value })}
+      />
+      <Choice
+        label="Issue"
+        value={issue}
+        all={{ value: '', label: 'All issues' }}
+        options={issues}
+        onChange={(value) => onFilter({ ...filter, issue: value })}
+      />
+      <Choice
+        label="Show"
+        value={show}
+        all={{ value: 'all', label: SHOW_WORDS.all }}
+        options={SHOWS.filter((s) => s !== 'all').map((s) => ({ value: s, label: SHOW_WORDS[s] }))}
+        onChange={(value) => onFilter({ ...filter, show: SHOWS.find((s) => s === value) ?? 'all' })}
+      />
+      {children}
     </div>
   )
 }

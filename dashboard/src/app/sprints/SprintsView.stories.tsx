@@ -1,16 +1,18 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, within } from 'storybook/test'
-import { ended, runs } from '../../fixtures/issue.ts'
-import { working } from '../../fixtures/overview.ts'
+import { expect, within } from 'storybook/test'
+import {
+  EARLIER_RECORD,
+  EARLIER_SPRINT,
+  JOURNEY_RECORD,
+  JOURNEY_SPRINT,
+} from '../../fixtures/journey.ts'
 import { SprintsView } from './SprintsView.tsx'
 
 const meta = {
   component: SprintsView,
   args: {
-    current: working.sprint,
-    runs,
-    ended,
-    onDownload: fn(async () => undefined),
+    sprints: [JOURNEY_RECORD, EARLIER_RECORD],
+    current: { id: JOURNEY_SPRINT, state: 'working' },
   },
 } satisfies Meta<typeof SprintsView>
 
@@ -18,32 +20,35 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 /**
- * The running sprint: when it started, its cost by role; an ended sprint opens to its results and
- * its issues, each linking to its run in that sprint.
+ * Records' sprints: the current one first, then those that ended, each leading to its record; only
+ * a reviewed sprint counts the key results it met.
  */
-export const WithEndedSprint: Story = {
+export const CurrentAndEnded: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText(/^Started Nov 21, \d{2}:05 · 2 of 7 issues ended$/)).toBeVisible()
-    await expect(canvas.getByText(/^2 runs on Codex/)).toBeVisible()
-    await expect(canvas.getAllByText('no known cost').length).toBeGreaterThan(0)
-    await userEvent.click(canvas.getByText(/1 of 2 key results met/))
-    await expect(canvas.getByText('Not met')).toBeVisible()
-    await expect(canvas.getByText('1 held')).toBeVisible()
-    await expect(canvas.getByText('2 merged')).toBeVisible()
-    await expect(canvas.getByRole('link', { name: 'ACME-125' })).toHaveAttribute(
-      'href',
-      '/issues/ACME-125?sprint=20261117-0900'
+    await expect(canvas.getByRole('link', { name: 'Sprints' })).toHaveAttribute(
+      'aria-current',
+      'page'
     )
-    await expect(canvas.getByText('· Held for the review')).toBeVisible()
+    const [current, earlier] = canvas.getAllByRole('listitem')
+    await expect(current).toHaveTextContent(/Running.*Cost \$5\.48 \+ pending \+ unreported/)
+    await expect(current).not.toHaveTextContent('key results met')
+    await expect(earlier).toHaveTextContent(/Reviewed.*1 of 2 key results met/)
+    await expect(canvas.getByRole('link', { name: EARLIER_RECORD.purpose })).toHaveAttribute(
+      'href',
+      `/sprints#sprint-${EARLIER_SPRINT}`
+    )
   },
 }
 
 export const NoSprint: Story = {
-  args: { current: null, runs: [], ended: [] },
+  args: { sprints: [], current: null },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.queryByRole('heading', { name: 'This sprint' })).toBeNull()
-    await expect(canvas.getByText('No sprint has ended yet.')).toBeVisible()
+    await expect(canvas.getByText(/^No sprint is recorded yet\./)).toBeVisible()
+    await expect(canvas.getByRole('link', { name: 'Events and runs' })).toHaveAttribute(
+      'href',
+      '/events'
+    )
   },
 }

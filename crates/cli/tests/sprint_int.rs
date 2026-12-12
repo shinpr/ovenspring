@@ -1845,7 +1845,7 @@ fn assert_no_pull_request_waits(env: &Env, d: &Daemon) {
         !overview
             .decisions
             .iter()
-            .any(|w| w.ask == ovenspring_daemon::overview::Ask::MergeOnGithub)
+            .any(|w| w.waiting.ask == ovenspring_daemon::overview::Ask::MergeOnGithub)
     );
     let config = ovenspring_core::config::Config::load(&env.repo).unwrap();
     let requests = ovenspring_daemon::session::requests(d.store(), &config).unwrap();
