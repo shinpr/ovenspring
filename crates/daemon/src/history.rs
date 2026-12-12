@@ -1295,7 +1295,7 @@ fn left_open(raised: usize, recheck: &[Reconciliation]) -> usize {
 }
 
 /// The decompose that installed an issue's current task list, read from its latest `Planned` fact.
-struct Installation {
+pub(crate) struct Installation {
     at: jiff::Timestamp,
     /// The start of the launch of the issue's last decompose before `at`, when one is recorded.
     decompose: Option<(String, jiff::Timestamp)>,
@@ -1329,7 +1329,7 @@ impl TaskView {
 
 /// What a run's task list is read against.
 #[derive(Default)]
-enum Installed {
+pub(crate) enum Installed {
     /// The fact log could not be read, so whether the list is the run's is unknown.
     Unknown,
     /// No installation recorded: every run reads the current list.
@@ -1339,6 +1339,26 @@ enum Installed {
 }
 
 impl Installed {
+    /// What `record`'s run reads its task list against; `facts` is `None` when the fact log
+    /// could not be read.
+    pub(crate) fn of(
+        record: &IssueRecord,
+        all: &[Launch],
+        facts: Option<&[FactEvent]>,
+    ) -> Result<Installed, DaemonError> {
+        Ok(match facts {
+            None => Installed::Unknown,
+            Some(facts) => installation(record, all, facts, record.began()?)
+                .map_or(Installed::Unrecorded, Installed::At),
+        })
+    }
+
+    /// Whether `l` launched after the run's current task list was installed, so the task its
+    /// request names is one of that list.
+    pub(crate) fn after(&self, l: &Launch) -> bool {
+        self.view(l, &[]).after
+    }
+
     fn view(&self, l: &Launch, all: &[Launch]) -> TaskView {
         match self {
             Installed::Unknown => TaskView::UNKNOWN,
@@ -1407,11 +1427,7 @@ fn launch_context(
     let Some(record) = records::run(store, key, l.sprint.as_deref())? else {
         return Ok(LaunchContext::default());
     };
-    let installed = match facts {
-        None => Installed::Unknown,
-        Some(facts) => installation(&record, all, facts, record.began()?)
-            .map_or(Installed::Unrecorded, Installed::At),
-    };
+    let installed = Installed::of(&record, all, facts)?;
     let working = records::live_issue(store, key)?.is_some_and(|w| w.same_sprint_run(&record));
     Ok(LaunchContext {
         record: Some(record),

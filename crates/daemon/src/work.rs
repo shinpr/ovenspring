@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::history::{Launch, raw_of};
+use crate::history::{Installed, Launch, raw_of};
 use crate::issues::IssueRecord;
 use crate::overview::{Ending, Position, Section, ending};
 
@@ -77,14 +77,32 @@ pub struct Repetition {
 struct Series {
     /// The review round after the build, or another check by its step.
     group: Step,
-    /// For a test review, the task (from 1) whose implementation it checks; `None` when that is
-    /// not known.
-    task: Option<usize>,
+    /// For a test review, the implementation it checks; `None` for other checks and before any.
+    unit: Option<Unit>,
     step: Step,
     round: Option<u32>,
     /// The outputs of the checks in the series: what a correction's answers point to.
     outputs: BTreeSet<String>,
     corrections: usize,
+}
+
+/// The implementation a test review checks: a task of the run's current list, or an earlier
+/// implementation known only by its request, which names the task file it carried out. A replan
+/// can reuse that file, so an earlier implementation names no task, yet its reviews stay apart
+/// from those of other earlier implementations.
+#[derive(Clone, PartialEq, Eq)]
+enum Unit {
+    Task(usize),
+    Earlier(String),
+}
+
+impl Unit {
+    fn task(&self) -> Option<usize> {
+        match self {
+            Unit::Task(n) => Some(*n),
+            Unit::Earlier(_) => None,
+        }
+    }
 }
 
 /// The group a check's rounds are counted in: code and security reviews of one round run side by
@@ -97,38 +115,49 @@ fn group_of(step: Step) -> Step {
     }
 }
 
-/// The checks of the issue's current `phase` and the corrections of their findings, from the
-/// run's `launches` (its own, oldest first) and `items` (in launch order). A check's retries,
-/// preparation turns and the reviews running beside it in a round count once; a series begins
-/// again when a check starts over at a lower round.
+/// The checks of the issue's current phase and the corrections of their findings, from the run's
+/// `launches` in that phase (its own, oldest first) and their `items` (in launch order). A check's
+/// retries, preparation turns and the reviews running beside it in a round count once; a series
+/// begins again when a check starts over at a lower round. A test review names its task only when
+/// its implementation launched after the run's current task list was `installed`, as Run history
+/// reads it: a replan can reuse a task's file path.
 pub(crate) fn repetition(
     record: &IssueRecord,
-    phase: Phase,
     launches: &[&Launch],
     items: &[(String, Item)],
+    installed: &Installed,
 ) -> Vec<Repetition> {
     let in_phase: BTreeSet<&str> = launches
         .iter()
-        .filter(|l| l.phase == Some(phase) && !l.prepare)
+        .filter(|l| !l.prepare)
         .map(|l| l.item.as_str())
         .collect();
     let mut series: Vec<Series> = Vec::new();
     let mut untraced = false;
-    // The task the latest implementation carried out, as its item names the task file.
-    let mut implemented: Option<usize> = None;
+    // The latest implementation, as its item names the task file.
+    let mut implemented: Option<Unit> = None;
     for (name, item) in items {
         if !in_phase.contains(name.as_str()) || item.front.prepare {
             continue;
         }
         let step = item.front.step;
         if step == Step::Implement {
-            implemented = task_of(record, item);
+            let of_current_list = launches
+                .iter()
+                .find(|l| l.item == *name)
+                .is_some_and(|l| installed.after(l));
+            implemented = Some(
+                of_current_list
+                    .then(|| task_of(record, item))
+                    .flatten()
+                    .map_or_else(|| Unit::Earlier(item.body.clone()), Unit::Task),
+            );
         }
         if step.is_check() {
             let group = group_of(step);
-            let task = implemented.filter(|_| step == Step::TestReview);
+            let unit = implemented.clone().filter(|_| step == Step::TestReview);
             let round = item.front.round;
-            let ours = |s: &Series| s.group == group && s.task == task;
+            let ours = |s: &Series| s.group == group && s.unit == unit;
             let fresh = series
                 .iter()
                 .rfind(|s| ours(s))
@@ -137,17 +166,14 @@ pub(crate) fn repetition(
                 series.retain(|s| !ours(s));
                 series.push(Series {
                     group,
-                    task,
+                    unit: unit.clone(),
                     step,
                     round,
                     outputs: BTreeSet::new(),
                     corrections: 0,
                 });
             }
-            if let Some(s) = series
-                .iter_mut()
-                .rfind(|s| s.group == group && s.task == task)
-            {
+            if let Some(s) = series.iter_mut().rfind(|s| ours(s)) {
                 s.round = s.round.max(round);
                 if step == Step::CodeReview {
                     s.step = Step::CodeReview;
@@ -177,7 +203,7 @@ pub(crate) fn repetition(
         .into_iter()
         .map(|s| Repetition {
             step: s.step,
-            task: s.task,
+            task: s.unit.as_ref().and_then(Unit::task),
             round: s.round,
             corrections: (!untraced).then_some(s.corrections),
         })
@@ -185,7 +211,7 @@ pub(crate) fn repetition(
 }
 
 /// The task (from 1) of the record's current plan an implementation item carried out: the one
-/// whose file its request names. `None` for an implementation of no task or of an earlier plan.
+/// whose file its request names. `None` for an implementation of no task.
 fn task_of(record: &IssueRecord, item: &Item) -> Option<usize> {
     record
         .flow
@@ -391,7 +417,7 @@ mod tests {
         let scoped: Vec<&Launch> = launches.iter().collect();
 
         assert_eq!(
-            repetition(&record, Phase::Review, &scoped, &items),
+            repetition(&record, &scoped, &items, &Installed::Unrecorded),
             [Repetition {
                 step: Step::CodeReview,
                 task: None,
@@ -417,7 +443,7 @@ mod tests {
         let scoped: Vec<&Launch> = launches.iter().collect();
 
         assert_eq!(
-            repetition(&record, Phase::Review, &scoped, &items)[0].corrections,
+            repetition(&record, &scoped, &items, &Installed::Unrecorded)[0].corrections,
             None
         );
     }
@@ -438,7 +464,7 @@ mod tests {
         let scoped: Vec<&Launch> = launches.iter().collect();
 
         assert_eq!(
-            repetition(&record, Phase::Review, &scoped, &items),
+            repetition(&record, &scoped, &items, &Installed::Unrecorded),
             [Repetition {
                 step: Step::CodeReview,
                 task: None,
@@ -479,7 +505,7 @@ mod tests {
         let scoped: Vec<&Launch> = launches.iter().collect();
 
         assert_eq!(
-            repetition(&record, Phase::Build, &scoped, &items),
+            repetition(&record, &scoped, &items, &Installed::Unrecorded),
             [
                 Repetition {
                     step: Step::TestReview,
@@ -512,8 +538,106 @@ mod tests {
         let scoped: Vec<&Launch> = launches.iter().collect();
 
         assert_eq!(
-            repetition(&record, Phase::Build, &scoped, &items)[0].task,
+            repetition(&record, &scoped, &items, &Installed::Unrecorded)[0].task,
             None
+        );
+    }
+
+    #[test]
+    fn a_task_file_reused_by_a_replan_keeps_the_earlier_reviews_off_the_new_task() {
+        use crate::records::FactEvent;
+        use ovenspring_core::flow::{Fact, Stage};
+        let (mut record, mut launches, mut items) = repeated(&[
+            ("implement-first", Step::Implement, 1, None),
+            ("first-1", Step::TestReview, 1, None),
+            (
+                "response-first",
+                Step::ReviewResponse,
+                1,
+                Some((true, &["first-1"])),
+            ),
+            ("first-2", Step::TestReview, 2, None),
+            ("implement-old", Step::Implement, 1, None),
+            ("test-1", Step::TestReview, 1, None),
+            (
+                "response-1",
+                Step::ReviewResponse,
+                1,
+                Some((true, &["test-1"])),
+            ),
+            ("test-2", Step::TestReview, 2, None),
+            (
+                "response-2",
+                Step::ReviewResponse,
+                2,
+                Some((true, &["test-2"])),
+            ),
+            ("test-3", Step::TestReview, 3, None),
+            ("implement-new", Step::Implement, 1, None),
+            ("test-new", Step::TestReview, 1, None),
+        ]);
+        record.begun_at = "2026-12-12T08:00:00Z".to_owned();
+        record.flow.tasks = [1, 2, 3]
+            .map(|n| ovenspring_core::flow::PlannedTask {
+                path: format!("plans/tasks/GH-208-task-0{n}.md"),
+            })
+            .to_vec();
+        // Both plans name the third task's file the same; the first plan began with its first.
+        for (name, task) in [
+            ("implement-first", 0),
+            ("implement-old", 2),
+            ("implement-new", 2),
+        ] {
+            let (_, it) = items.iter_mut().find(|(n, _)| n == name).unwrap();
+            it.body = crate::issues::task_request(&record.flow.tasks[task].path);
+        }
+        // The first plan's work ran before 11:00, when the second plan was installed.
+        for (minute, l) in launches.iter_mut().enumerate() {
+            let hour = if l.item.ends_with("-new") { 12 } else { 10 };
+            l.started_at = format!("2026-12-12T{hour}:{minute:02}:00Z");
+            l.phase = Some(Phase::Build);
+        }
+        let planned = |at: &str| FactEvent {
+            issue: "GH-208".to_owned(),
+            fact: Fact::PLANNED_NAME.to_owned(),
+            from: Stage::Running {
+                step: Step::Decompose,
+            },
+            to: Stage::Running {
+                step: Step::Implement,
+            },
+            sprint: Some("s".to_owned()),
+            at: at.to_owned(),
+        };
+        let facts = [
+            planned("2026-12-12T09:00:00Z"),
+            planned("2026-12-12T11:00:00Z"),
+        ];
+        let installed = Installed::of(&record, &launches, Some(&facts)).unwrap();
+        let scoped: Vec<&Launch> = launches.iter().collect();
+
+        assert_eq!(
+            repetition(&record, &scoped, &items, &installed),
+            [
+                Repetition {
+                    step: Step::TestReview,
+                    task: None,
+                    round: Some(2),
+                    corrections: Some(1)
+                },
+                Repetition {
+                    step: Step::TestReview,
+                    task: None,
+                    round: Some(3),
+                    corrections: Some(2)
+                },
+                Repetition {
+                    step: Step::TestReview,
+                    task: Some(3),
+                    round: Some(1),
+                    corrections: Some(0)
+                }
+            ]
         );
     }
 }

@@ -54,23 +54,37 @@ function seriesWords(r: Repetition): string {
 }
 
 /**
+ * The check a series repeats, as the owner tells it from the work under way: a test review names
+ * the task it checks, or says that task is unknown, so a repeated review of another task never
+ * reads as the current task's.
+ */
+function checkWords(r: Repetition): string {
+  if (r.step !== 'test-review') {
+    return STEP_NAME[r.step]
+  }
+  return r.task === null
+    ? `${STEP_NAME[r.step]}, task unknown`
+    : `${STEP_NAME[r.step]} of task ${r.task}`
+}
+
+/**
  * The repeated checks of an issue's current phase: a check past its first round, or one whose
- * findings were corrected. With several, each names its check (and the task a test review checks).
- * `null` when nothing repeated.
+ * findings were corrected. A lone review of the whole change reads as the issue's own rounds;
+ * otherwise each names its check. `null` when nothing repeated.
  */
 export function repetitionWords(repetition: readonly Repetition[]): string | null {
   const repeated = repetition.filter((r) => (r.round ?? 1) > 1 || (r.corrections ?? 0) > 0)
-  if (repeated.length === 0) {
+  const [only] = repeated
+  if (only === undefined) {
     return null
   }
-  if (repeated.length === 1 && repeated[0] !== undefined) {
-    return seriesWords(repeated[0])
+  if (repeated.length === 1 && only.step !== 'test-review') {
+    return seriesWords(only)
   }
   return repeated
     .map((r) => {
-      const check = `${STEP_NAME[r.step]}${r.task === null ? '' : ` of task ${r.task}`}`
       const words = seriesWords(r)
-      return `${check}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`
+      return `${checkWords(r)}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`
     })
     .join(' · ')
 }

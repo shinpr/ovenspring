@@ -65,6 +65,14 @@
   margin: 0;
 }
 
+/* The opened task, without the browser's fieldset box; disabled while its save is under way. */
+.task {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 /* A task edited as one form keeps its lines short enough to read. */
 .workspace {
   min-width: 0;

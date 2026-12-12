@@ -495,7 +495,9 @@ fn issue_row(
                 .filter(|l| l.phase == Some(phase))
                 .collect();
             let items = crate::history::items_of(work.store, record.key(), &in_phase, work.files)?;
-            crate::work::repetition(record, phase, &in_phase, &items)
+            let installed =
+                crate::history::Installed::of(record, work.launches, Some(&around.times.events))?;
+            crate::work::repetition(record, &in_phase, &items, &installed)
         }
         None => Vec::new(),
     };

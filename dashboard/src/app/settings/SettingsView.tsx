@@ -19,7 +19,7 @@ import { PaceTask } from './PaceTask.tsx'
 import { ProductTask } from './ProductTask.tsx'
 import styles from './Settings.module.css'
 import { StorageTask } from './StorageTask.tsx'
-import type { Save, SlackApp } from './TaskForm.tsx'
+import type { Reasons, Save, SlackApp } from './TaskForm.tsx'
 
 interface Props {
   section: SettingsTask
@@ -45,6 +45,17 @@ const TIMING: Record<SettingsTask, string | undefined> = {
   communication: 'Applies immediately',
 }
 
+/** How a save of `task` ended, said once the owner has left its form. */
+function endedWords(task: SettingsTask, reasons: Reasons): string {
+  const uncertain = reasons['uncertain']
+  if (uncertain !== undefined) {
+    return `${taskName(task)}: ${uncertain}`
+  }
+  return Object.keys(reasons).length === 0
+    ? `Saved · ${taskName(task)}`
+    : `Nothing was saved · ${taskName(task)}; its edits were discarded`
+}
+
 /**
  * The settings by what the owner comes to change, one task at a time. The roles' drafts are kept
  * here, above the tasks, so they survive a visit to Access for all roles.
@@ -62,34 +73,63 @@ export function SettingsView({
   const role = roleOf(search.get('role'))
   const run = search.get('run') ?? undefined
   const roles = useRoleEdits(settings, save)
-  const [discarded, setDiscarded] = useState<string | undefined>()
+  // What the status line says about tasks the owner left: edits dropped, or a save still under
+  // way and how it ended.
+  const [notice, setNotice] = useState<string | undefined>()
   const shown = useRef(section)
   // Which tasks have unsaved edits, as each form says; the roles' drafts are counted apart. Kept
   // by task, since the task opened says it has none before this sees which task was left.
   const edited = useRef<Partial<Record<SettingsTask, boolean>>>({})
+  // A save outlives its form when the owner leaves the task, so the view owns which tasks are
+  // saving: a task reopened mid-save takes no edit built on the values the save replaces.
+  const [sending, setSending] = useState<ReadonlySet<SettingsTask>>(new Set())
+  // Tasks left while their save was under way: their form is gone, so the view says how it ended.
+  const leftSending = useRef(new Set<SettingsTask>())
   const rolesEdited = roles.edited.length > 0
   const { discard } = roles
   useEffect(() => {
     // Leaving a task drops what was typed in it, except the roles' drafts while the owner checks
-    // Access; the owner is told what was dropped.
+    // Access, and except what is being saved; the owner is told what was dropped.
     const left = shown.current
     if (left === section) {
       return
     }
     shown.current = section
     const dropped: string[] = []
-    if (edited.current[left] === true) {
+    if (sending.has(left)) {
+      leftSending.current.add(left)
+    } else if (edited.current[left] === true) {
       dropped.push(taskName(left))
     }
     if (keepsRoleDrafts(left) && !keepsRoleDrafts(section) && rolesEdited) {
       dropped.push(taskName('agents'))
       discard()
     }
-    setDiscarded(
-      dropped.length === 0 ? undefined : `Unsaved edits discarded · ${dropped.join(', ')}`
-    )
+    const said = [
+      ...(sending.has(left) ? [`Saving · ${taskName(left)}`] : []),
+      ...(dropped.length === 0 ? [] : [`Unsaved edits discarded · ${dropped.join(', ')}`]),
+    ]
+    setNotice(said.length === 0 ? undefined : said.join(' · '))
     edited.current[left] = false
-  }, [section, rolesEdited, discard])
+  }, [section, rolesEdited, discard, sending])
+  const saveFor =
+    (task: SettingsTask): Save =>
+    async (part, body) => {
+      setSending((s) => new Set(s).add(task))
+      try {
+        const reasons = await save(part, body)
+        if (leftSending.current.delete(task)) {
+          setNotice(endedWords(task, reasons))
+        }
+        return reasons
+      } finally {
+        setSending((s) => {
+          const rest = new Set(s)
+          rest.delete(task)
+          return rest
+        })
+      }
+    }
   // One callback per task, so a form's effect runs only when its edited state changes.
   const callbacks = useRef(new Map<SettingsTask, (now: boolean) => void>())
   const onEditedFor = (id: SettingsTask): ((now: boolean) => void) => {
@@ -100,7 +140,7 @@ export function SettingsView({
     const made = (now: boolean): void => {
       edited.current[id] = now
       if (now) {
-        setDiscarded(undefined)
+        setNotice(undefined)
       }
     }
     callbacks.current.set(id, made)
@@ -109,7 +149,7 @@ export function SettingsView({
   const linkTo = (task: SettingsTask): string =>
     keepsRoleDrafts(task) ? rolePath(task, role, run) : `/settings/${task}`
   const timing = TIMING[section]
-  const shared = { settings, save, onEdited: onEditedFor(section) }
+  const shared = { settings, save: saveFor(section), onEdited: onEditedFor(section) }
   return (
     <div className={styles['layout']}>
       <nav className={styles['subnav']} aria-label="Settings">
@@ -138,10 +178,10 @@ export function SettingsView({
           </p>
         )}
         <p className={styles['discarded']} role="status">
-          {discarded}
+          {notice}
         </p>
         {/* A task's draft starts again from what is saved each time it is opened. */}
-        <div key={section}>
+        <fieldset key={section} className={styles['task']} disabled={sending.has(section)}>
           {section === 'agents' && (
             <AgentRoles settings={settings} skills={skills} role={role} run={run} edits={roles} />
           )}
@@ -154,7 +194,7 @@ export function SettingsView({
           {section === 'communication' && (
             <CommunicationTask {...shared} version={version} slackApp={slackApp} />
           )}
-        </div>
+        </fieldset>
       </div>
     </div>
   )

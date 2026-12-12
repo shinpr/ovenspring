@@ -97,6 +97,20 @@ describe('repetitionWords', () => {
   })
 })
 
+describe('repetitionWords of a test review', () => {
+  it('names the earlier task whose review repeated, even when it is the only repeated check', () => {
+    expect(
+      repetitionWords([series({ step: 'test-review', task: 1, round: 2, corrections: 1 })])
+    ).toBe('Test review of task 1: round 2 after one correction')
+  })
+
+  it('says the task is unknown when the records cannot tell it', () => {
+    expect(
+      repetitionWords([series({ step: 'test-review', task: null, round: 3, corrections: 2 })])
+    ).toBe('Test review, task unknown: round 3 after two corrections')
+  })
+})
+
 describe('issuePath', () => {
   it('names the sprint of the run', () => {
     expect(issuePath('GH-204', '20261201-0800')).toBe('/issues/GH-204?sprint=20261201-0800')

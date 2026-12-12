@@ -70,6 +70,33 @@ test('leaving a task says its edits were discarded only when it differs from wha
   await expect(page.getByText(/Unsaved edits discarded/)).toBeHidden()
 })
 
+test('a save still under way when the owner leaves and returns is kept, and is not undone by the next edit', async ({
+  page,
+}) => {
+  const sent = await serve(page, { delay: { '/settings/limits': 1500 } })
+  await page.goto('/settings/safety')
+  const form = page.getByRole('form', { name: 'Pace and limits' })
+  const escalation = form.getByRole('textbox', { name: 'Send-backs before the lead asks you' })
+  const status = page.getByText(/^(Saving|Saved|Unsaved edits discarded) ·/)
+
+  await escalation.fill('3')
+  await form.getByRole('button', { name: 'Save changes' }).click()
+  await page.getByRole('link', { name: 'Agent roles' }).click()
+  await expect(status).toHaveText('Saving · Pace and limits')
+  await page.getByRole('link', { name: 'Pace and limits' }).click()
+  await expect(escalation).toBeDisabled()
+  await expect(status).toHaveText('Saved · Pace and limits')
+  await expect(escalation).toHaveValue('3')
+  await form.getByRole('textbox', { name: 'Review rounds' }).fill('4')
+  await form.getByRole('button', { name: 'Save changes' }).click()
+  await expect(form.getByRole('status')).toHaveText('Saved.')
+
+  expect(sent.filter((r) => r.method === 'PUT').map((r) => r.body)).toEqual([
+    { issues_at_once: 3, review_rounds: null, fix_ci_rounds: null, escalation: 3 },
+    { issues_at_once: 3, review_rounds: 4, fix_ci_rounds: null, escalation: 3 },
+  ])
+})
+
 test('leaving after removing a kind says the change was discarded, unless the kind was blank', async ({
   page,
 }) => {
