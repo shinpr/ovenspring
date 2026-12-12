@@ -998,7 +998,7 @@ impl Daemon {
             Step::PrdReview => format!("Review the PRD of {key}{round}."),
             Step::CodebaseAnalysis => format!("Analyze the code {key} concerns."),
             Step::ScopeCheck => format!("Settle {key}'s scope with its codebase analysis."),
-            Step::Prototype => format!("Build the prototype of the screen {key} adds."),
+            Step::Prototype => format!("Build the prototype of the experience affected by {key}."),
             Step::UiAnalysis => format!("Gather the UI facts for {key}'s UI Spec."),
             Step::UiSpec => format!("Write the UI Spec of {key}."),
             Step::UiSpecReview => format!("Review the UI Spec of {key}{round}."),
