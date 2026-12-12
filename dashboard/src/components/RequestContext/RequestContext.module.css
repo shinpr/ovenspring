@@ -1,0 +1,44 @@
+.request {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-small);
+}
+
+.who,
+.ask,
+.actions {
+  margin: 0;
+}
+
+.who code {
+  color: var(--color-text-muted);
+}
+
+.held {
+  color: var(--color-text-muted);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-4);
+}
+
+.actions a {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: baseline;
+  color: var(--color-accent);
+  text-decoration-color: currentColor;
+}
+
+.actions a.primary {
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: var(--radius-control);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}

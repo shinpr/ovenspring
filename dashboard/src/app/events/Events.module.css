@@ -1,36 +1,25 @@
-/* The page as the binding events prototype lays it out: S-08. */
-
-.intro {
-  margin: var(--space-1) 0 0;
-  color: var(--color-text-muted);
-}
+/* Records' Events and runs: P7 as the owner journey prototype lays it out. */
 
 .group {
-  margin-top: var(--space-6);
+  margin-top: var(--space-5);
 }
 
 .heading {
   margin: 0 0 var(--space-2);
-  font-size: var(--text-section-title);
+  font-size: var(--text-lead);
   font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
+  line-height: 1.45;
 }
 
 .list {
-  margin: var(--space-5) 0 0;
+  margin: 0;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--color-line);
-}
-
-.list > * + * {
-  border-top: 1px solid var(--color-line);
 }
 
 .empty {
   margin: 0;
-  padding: var(--space-3) var(--space-2);
+  padding: var(--space-3) 0;
   color: var(--color-text-muted);
   border-bottom: 1px solid var(--color-line);
 }
@@ -43,12 +32,12 @@
 
 .note {
   margin: 0;
-  padding: 0 var(--space-2);
   font-size: var(--text-small);
 }
 
 .item {
-  padding: var(--space-3) var(--space-2);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-line);
 }
 
 .item > p {
@@ -72,29 +61,30 @@
   color: var(--color-ok);
 }
 
-/* What the factory did */
+/* Filters, with the scoped download beside them */
 
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px var(--space-4);
+  gap: var(--space-3) var(--space-5);
   align-items: center;
   font-size: var(--text-small);
 }
 
 .filters label {
   display: flex;
-  gap: 6px;
+  gap: var(--space-2);
   align-items: center;
   min-width: 0;
   max-width: 100%;
+  color: var(--color-text-muted);
 }
 
 .select {
-  width: 100%;
   min-width: 0;
   max-width: 100%;
-  padding: 5px 8px;
+  min-height: 24px;
+  padding: 4px 8px;
   border: 1px solid var(--color-field-border);
   border-radius: var(--radius-control);
   background-color: var(--color-raised);
@@ -102,8 +92,26 @@
   font: inherit;
 }
 
+.gap {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-small);
+  color: var(--color-fail);
+}
+
+/* Read by screen readers once a change of filters is answered; nothing to see. */
+.announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The days */
+
 .days {
-  margin-top: var(--space-5);
+  margin-top: var(--space-4);
 }
 
 .days > section + section {
@@ -111,48 +119,65 @@
 }
 
 .day {
-  margin: 0 0 var(--space-2);
+  margin: 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-field-border);
   font-size: var(--text-lead);
   font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
+  line-height: 1.45;
 }
 
-.day + .list {
-  margin-top: 0;
-}
-
-/* One line: clock · subject · sentence; below 620px the subject sits above the sentence. */
-.line {
+/* One entry: clock · Event or Run · issue · what happened · sprint. */
+.row {
   display: grid;
-  grid-template-columns: 52px 84px minmax(0, 1fr);
+  grid-template-columns: 52px 56px 84px minmax(0, 1fr) auto;
   gap: 2px var(--space-3);
-  padding: var(--space-2);
+  align-items: baseline;
+  padding: 9px 0;
   border-bottom: 1px solid var(--color-line);
   font-size: var(--text-small);
-  align-items: baseline;
 }
 
-.line q {
+.row q {
   quotes: "\201C" "\201D";
 }
 
-.clock,
-.subject {
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
+.clock {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.type {
   color: var(--color-text-muted);
 }
 
-.subject a {
+.issue {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  overflow-wrap: anywhere;
+}
+
+.issue a {
   color: inherit;
 }
 
-/* A sprint S-03 does not list is named in full, in the sentence's face, inside its column. */
-.sprintName {
-  font-family: var(--font-sans);
-  font-size: var(--text-small);
-  overflow-wrap: anywhere;
+.message a {
+  color: var(--color-accent);
+  text-decoration-color: currentColor;
+}
+
+.sprint {
+  color: var(--color-text-muted);
+  text-align: right;
+}
+
+.sprint a {
+  color: inherit;
+}
+
+.spent {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .after {
@@ -161,22 +186,25 @@
   color: var(--color-text-muted);
 }
 
-@media (max-width: 620px) {
-  .line {
-    grid-template-columns: 52px minmax(0, 1fr);
+/* Below the intermediate width what happened takes its own line under the entry's facts. */
+@media (max-width: 759px) {
+  .row {
+    grid-template-columns: 52px 56px minmax(0, 1fr) auto;
+    column-gap: 6px;
   }
 
-  .subject,
-  .sentence {
-    grid-column: 2;
+  .message {
+    grid-row: 2;
+    grid-column: 2 / -1;
   }
 }
 
 .more {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 14px;
-  padding: 0 var(--space-2);
-  align-items: center;
+  margin-top: var(--space-4);
+}
+
+.end {
+  margin: var(--space-4) 0 0;
+  font-size: var(--text-small);
+  color: var(--color-text-muted);
 }

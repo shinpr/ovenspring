@@ -46,7 +46,7 @@ Connect has four blocks: GitHub, Issues, How you talk with the factory, and Agen
 
 **GitHub.** The base branch (where issue branches start and merge), who merges (the factory, or you), and a token. Leave the token empty to use the token from your `gh` login (`gh auth login`).
 
-- The repository's `origin` must be a GitHub HTTPS address, `https://github.com/owner/name`, with no password in it. The factory's Git commands fetch and push with the token over HTTPS only, never with your credential helper or SSH key. With an SSH address (`git@github.com:owner/name`) or a password in the URL, Connect and Settings › General refuse to save and say which it is (a password shown as `***`), keeping the connection saved before. If `origin` changes to such an address while the factory runs, each of its Git commands is refused and the work stops with an exception naming the URL. To fix it, set `origin` to the repository's HTTPS address, save Settings › General, then run `ovenspring stop` and `ovenspring start` so the factory connects to that address.
+- The repository's `origin` must be a GitHub HTTPS address, `https://github.com/owner/name`, with no password in it. The factory's Git commands fetch and push with the token over HTTPS only, never with your credential helper or SSH key. With an SSH address (`git@github.com:owner/name`) or a password in the URL, Connect and Settings › GitHub and issue tracker refuse to save and say which it is (a password shown as `***`), keeping the connection saved before. If `origin` changes to such an address while the factory runs, each of its Git commands is refused and the work stops with an exception naming the URL. To fix it, set `origin` to the repository's HTTPS address, press **Check and save** under GitHub in Settings › GitHub and issue tracker, then run `ovenspring stop` and `ovenspring start` so the factory connects to that address.
 - A classic token needs the `repo` and `workflow` scopes. Without `workflow`, the factory can't push an issue that changes `.github/workflows`.
 - A fine-grained token needs, on this repository: **Contents**, **Pull requests** and **Issues** with read and write, **Checks** and **Commit statuses** with read, and **Workflows** with read and write. **Administration** with read is optional: with it the factory also reads classic branch protection, and without it GitHub's own merge check still holds back a pull request the protection blocks. Rerunning a diagnosed GitHub Actions job requires **Actions** with read and write.
 - The token's account opens the pull requests, pushes the branches, and is the author and committer of the factory's commits, with its GitHub noreply email address. If your branch rules require an approval from someone other than the author, use a token of an account that doesn't approve, such as a machine account. Otherwise nobody can give the approval the rule needs.
@@ -56,11 +56,11 @@ Connect has four blocks: GitHub, Issues, How you talk with the factory, and Agen
 - A Linear API key needs read and write access to the team: the factory moves issues between states and comments on them.
 - With Linear, the factory reads the team's issues in unstarted and started states, such as Todo and In Progress. Issues in Backlog or Triage are not read, so move an issue to Todo when it is ready for the factory.
 - The factory takes an open issue only while nobody is assigned to it, or only the factory's own account is: the token's account on GitHub Issues, the API key's user on Linear. An issue assigned to anyone else, even alongside the factory's account, is left to that person. No agent reads it and no sprint includes it until their assignment is removed. On Linear this applies in started states too, so an unassigned issue in In Progress, a reopened one included, can be taken. The lead takes into a sprint only the issues the sprint's purpose needs.
-- When your team splits an issue into sub-issues, the factory takes each piece of that work once, as the team split it, counting an issue with no parent as level 1 and each sub-issue one level below its parent. The **Sub-issue depth** setting says how far down it goes, and it is 1 until you choose another, so each top issue is taken as one piece of work and its sub-issues are left alone. With a larger depth, the factory takes the issues that have no sub-issues, open or closed, down to that level, and an issue at that level even when the team split it further. Whatever the depth, nothing below a closed issue, a Linear issue in Backlog or Triage, or an issue in another repository or Linear team is taken. The issues above the ones it takes are left alone: the factory never closes or changes them. You choose it during setup, in Connect's Issues block, so the first sprint proposal already follows it, and change it later under Connections → Issue tracker in Settings. It is stored as `[tracker] depth` in `.ovenspring/config.toml`, and a changed depth, like a change to the tree in the tracker, applies from the factory's next read of the tracker, without a restart. An issue the lead has already put in a sprint proposal stays in it.
+- When your team splits an issue into sub-issues, the factory takes each piece of that work once, as the team split it, counting an issue with no parent as level 1 and each sub-issue one level below its parent. The **Sub-issue depth** setting says how far down it goes, and it is 1 until you choose another, so each top issue is taken as one piece of work and its sub-issues are left alone. With a larger depth, the factory takes the issues that have no sub-issues, open or closed, down to that level, and an issue at that level even when the team split it further. Whatever the depth, nothing below a closed issue, a Linear issue in Backlog or Triage, or an issue in another repository or Linear team is taken. The issues above the ones it takes are left alone: the factory never closes or changes them. You choose it during setup, in Connect's Issues block, so the first sprint proposal already follows it, and change it later in Settings, under GitHub and issue tracker. It is stored as `[tracker] depth` in `.ovenspring/config.toml`, and a changed depth, like a change to the tree in the tracker, applies from the factory's next read of the tracker, without a restart. An issue the lead has already put in a sprint proposal stays in it.
 - The factory never takes an issue away from a person. When it starts an issue on GitHub, it adds its account to the assignees and removes no one. Linear allows one assignee, so there the factory only moves the issue to the team's first started state, such as In Progress, and never sets the assignee: an issue nobody assigned stays unassigned while the factory works on it. If a person assigns themselves to an issue the lead has already put in a sprint proposal, or one the factory has started, the factory keeps working on it and their assignment stays.
 - Dependencies come from the tracker: Linear's "blocked by" relations, and GitHub's blocked-by relationships between issues. An issue waits until the issues it depends on have merged.
 
-**How you talk with the factory.** Choose Slack, your coding agent session, or both. Your decisions reach you in each, and you can answer in either. You can change the choice later in Settings, under Connections.
+**How you talk with the factory.** Choose Slack, your coding agent session, or both. Your decisions reach you in each, and you can answer in either. You can change the choice later in Settings, under Communication.
 
 - **Slack**: where in Slack the factory talks with you, the app, its two tokens, the channel (in a channel only) and your member ID below are asked for only while Slack is chosen.
 - **Your coding agent session**: register Oven Spring's MCP server and status line in your CLI, as [Answering from your coding agent session](#answering-from-your-coding-agent-session) shows. An approval given there counts as yours.
@@ -71,7 +71,7 @@ Oven Spring talks to Slack over Socket Mode, so it needs no public address. See 
 
 First choose where in Slack the factory talks with you:
 
-- **In a channel**: others in the channel can read along. You can let several Slack members answer, in Settings under Who the factory answers.
+- **In a channel**: others in the channel can read along. You can let several Slack members answer, in Settings under Communication.
 - **In a direct message with the app**: only you and the app see it. The factory talks with exactly one Slack member there, and no channel is asked for. Everything works as in a channel: decisions with their buttons, reminders, attached documents, error notices and Preview.
 
 Each place has its own app manifest, and the setup page's **copy the manifest** copies the one for the place you chose. The app asks Slack only for what that place needs:
@@ -93,15 +93,15 @@ The check then tells you what it found:
 - "The app cannot message you directly. …" means the app was not created or updated from the direct message's manifest, or cannot open a direct message with that member. Paste the direct message's manifest into the app and install it again.
 - "This token still has the app's channel permissions. …" means the bot token was issued while the app had the channel's manifest. Slack keeps the permissions it gave an app until the app is removed from the workspace, so remove it, install it again, and enter the new bot token.
 
-**Moving between them.** Change the place in Settings, under Connections, in the Slack row. The app's permissions follow its manifest, so update the app first, as the row says:
+**Moving between them.** Change the place in Settings, under Communication. The app's permissions follow its manifest, so update the app first, as the form says:
 
-1. Copy the manifest for the new place from the Slack row.
+1. Copy the manifest for the new place from the form.
 2. In your Slack app's settings at [api.slack.com/apps](https://api.slack.com/apps), open App Manifest, paste it over the old one and save.
 3. Remove the app from your workspace: in Slack, open Tools & settings → Manage apps, choose the app and remove it. Reinstalling alone only adds permissions; removing it drops the ones it no longer needs.
 4. Install it again from your app's settings (Install App), and copy the new bot token.
-5. Enter the new bot token in the Slack row and press **Check and save**. The app-level token stays the same.
+5. Enter the new bot token there and press **Check and save**. The app-level token stays the same.
 
-The row checks the new place before saving, and keeps your entries when the check refuses. Once saved, every decision and ready-to-merge message still waiting for you is posted again in the new place, with its buttons, and you answer it there. Nothing more is posted in the former place; what is already there stays. A conversation with the lead started there is not moved: start it again in the new place. Changing the one member of a direct message, under Who the factory answers, moves what waits to the direct message with that member the same way.
+The form checks the new place before saving, and keeps your entries when the check refuses. Once saved, every decision and ready-to-merge message still waiting for you is posted again in the new place, with its buttons, and you answer it there. Nothing more is posted in the former place; what is already there stays. A conversation with the lead started there is not moved: start it again in the new place. Changing the one member of a direct message moves what waits to the direct message with that member the same way.
 
 **Agents.** Choose Claude Code, Codex, OpenCode or Antigravity. Every role starts on that CLI, and you can give each role a different one later in Settings. The CLI runs as it is set up on this machine, so install it and sign in before you continue. Setup doesn't test it: a run that fails pauses the factory and shows the CLI's error.
 
@@ -210,7 +210,7 @@ In a direct message with the app, every message is to the app, so it needs no me
 
 ### Answering from your coding agent session
 
-With your coding agent session chosen under How you talk with the factory (in Connect, or in Settings under Connections), you see and answer what waits on you from your own coding agent session. Register two commands in your CLI's own configuration.
+With your coding agent session chosen under How you talk with the factory (in Connect, or in Settings under Communication), you see and answer what waits on you from your own coding agent session. Register two commands in your CLI's own configuration.
 
 - `ovenspring status-line` shows in the status line what waits on you (`Oven Spring: 2 requests wait for you`), whether the factory is paused (`paused (resume it here)`, with `Paused because <reason>` on a second line unless you paused it without a reason), and, while error notices are on, the errors going on (`1 error going on: can't reach GitHub`). With nothing to show, it is empty.
 - `ovenspring mcp` is an MCP server that lists what waits on you, shows a request in full with its documents, and responds to it as its Slack message does. An approval opens a form, and only a checked **Approve** counts. Its `pause` (with an optional reason) and `resume` tools pause and resume the factory as `!pause` and `!resume` do.
@@ -255,10 +255,13 @@ A response given there has the same effect as one in Slack, and closes the reque
 
 The dashboard shows state, settings and records. Approvals and answers happen in the ways you chose, Slack or [your coding agent session](#answering-from-your-coding-agent-session), and where one waits with a Slack message, the dashboard links to it. On the dashboard itself you rewrite the goal, change settings and cancel issues.
 
+The header leads to three places: **Now**, **Records** and **Settings**. Below it, every page shows the product goal. Select the goal or **Rewrite** to change it; saving or canceling returns you to the page you came from, with its filters as they were.
+
 - **Now**: whether the factory is working or paused and why, what waits on you, how far the sprint has come, and what each issue is doing.
 - **Issue**: the issue's outcome and non-goals, where it is in Requirements, Design, Build, Review and Merge, every review finding with how it was answered, its runs and their cost, and **Cancel issue…**.
-- **Activity**: every agent run, filterable by sprint and issue, with its model, duration, cost and log.
-- **Sprints**: the current sprint and the ended ones, with their key results and cost.
+- **Records**, in two parts:
+  - **Sprints**: the current sprint and the ended ones, with their key results and cost.
+  - **Events and runs**: everything the factory recorded and every agent run, newest first across all sprints, with what is wrong now above them. Narrow it by sprint and issue together, or show only errors or the issue filter's drops and failures. Each run opens with its model, duration, cost and log. The older Activity and Events addresses open this list.
 - **Settings**: everything in `.ovenspring/config.toml`, plus the credentials.
 
 A run's cost is its tokens at API prices, worked out the same way on every CLI. A run on a model the factory has no price for shows none.
@@ -295,7 +298,7 @@ With `merge.by = "factory"`, the gate merges one pull request at a time, and onl
 
 **Held categories** are changes you approve before they merge: `schema`, `external-connection`, `infrastructure`, `ci` and `external-contract`. A change falls into one when its design declared it, or when a changed path matches the patterns you set for that category in Settings. A change under `.ovenspring/` at the repository root, in the agreements or knowledge folder, or to an `AGENTS.md` or `CLAUDE.md` at any depth, is always held. For the pull request a sprint review opens, [Close sprint](#a-sprint-from-your-side) is that approval.
 
-**Changes a person reviews** cover what paths can't name. Under Merging in Settings, give each kind a name and a description in your words, for example the name `payments` and the description `changes to how prices, discounts or refunds are calculated`. The design and the code review judge which kinds a change falls under, and such a change waits for your approval of its commit as a held one does.
+**Changes a person reviews** cover what paths can't name. Under Merge and review in Settings, give each kind a name and a description in your words, for example the name `payments` and the description `changes to how prices, discounts or refunds are calculated`. The design and the code review judge which kinds a change falls under, and such a change waits for your approval of its commit as a held one does.
 
 With `merge.by = "owner"`, the factory never merges. It tells you when a pull request is ready, in each way you chose, naming each change a person reviews that it falls under, and continues once you merge it on GitHub.
 
@@ -310,7 +313,7 @@ A step that fails, is blocked, or reaches a round limit you set becomes an **exc
 - **The way forward needs a command agents may not run.** The lead writes a recovery procedure and you decide on it in the ways you chose ([Recovery](#what-reaches-you)).
 - **You act outside the factory.** Merging or closing a pull request yourself, pushing to its branch, or repairing the environment is fine. The factory reads the current state and continues from there.
 - **You want an issue gone.** Cancel it from its page on the dashboard, or with **Cancel issue** on a question, recovery or stop about it, in Slack or your coding agent session. The factory stops its work, closes the pull request but keeps the branch, and records the cancellation on the tracker, with your words when you cancel from the dashboard.
-- **The same work keeps being sent back.** There is no limit by default. Under Safety and limits in Settings, **Round limits** sets how many rounds of reviews or CI fixes can run before the next one becomes an exception. To be asked yourself, set **Escalation**. At 3, when a review, a CI failure or the lead would send the same document, task or finished change back a third time, the lead asks you how to proceed and the issue waits for your answer. Corrections you or other people ask for don't count. After you answer, all of the issue's counts start again from zero.
+- **The same work keeps being sent back.** There is no limit by default. Under Pace and limits in Settings, **Round limits** sets how many rounds of reviews or CI fixes can run before the next one becomes an exception. To be asked yourself, set **Escalation**. At 3, when a review, a CI failure or the lead would send the same document, task or finished change back a third time, the lead asks you how to proceed and the issue waits for your answer. Corrections you or other people ask for don't count. After you answer, all of the issue's counts start again from zero.
 
 `ovenspring stop` ends the agents at work and the issues' running copies of the product. On the next `ovenspring start`, the steps that were running run again, and an implementation step first checks whether its work is already done.
 
@@ -320,7 +323,7 @@ A step that fails, is blocked, or reaches a round limit you set becomes an **exc
 
 Each run uses the repository's configuration for its CLI. On Claude Code, Codex and OpenCode, your user-level skills are left out, and so are connectors that act in your name, image generation, computer use and your browser. Claude Code and Codex also leave out your plugins. OpenCode loads them as it does in your own sessions, so install there only plugins you would let run unattended. Antigravity runs also use your own hooks, skills, MCP servers and plugins, and its built-in skills. Its image generation and built-in browser are kept out of every run.
 
-No MCP server reaches a run until you allow it, including the ones in the repository's `.mcp.json` and in your own configuration. Allow each by name under Agents in Settings. The factory finds it in the repository's `.mcp.json`, your `~/.claude.json` or your Codex configuration, and gives it to every run on every CLI. Antigravity runs also get your own Antigravity servers. For a web product, a browser server such as chrome-devtools lets the agents look at the pages they change while they test and review them.
+No MCP server reaches a run until you allow it, including the ones in the repository's `.mcp.json` and in your own configuration. Allow each by name in Settings, under Access for all roles. The factory finds it in the repository's `.mcp.json`, your `~/.claude.json` or your Codex configuration, and gives it to every run on every CLI. Antigravity runs also get your own Antigravity servers. For a web product, a browser server such as chrome-devtools lets the agents look at the pages they change while they test and review them.
 
 ### The guard
 
@@ -349,7 +352,7 @@ The dashboard listens on `127.0.0.1` only, and answers only requests addressed t
 
 When anyone can open issues in your tracker, the filter keeps the issues your own command rejects away from every agent. The factory runs the command on each open issue it can take (nobody else is assigned to it and the sub-issue rule takes it in) that the lead has not yet put in a sprint proposal, and only the issues it admits reach the agents.
 
-Set the command under Connections → Issue tracker in Settings, and leave the field empty for no filter. It is stored as `[tracker] filter` in `.ovenspring/config.toml`.
+Set the command in Settings, under GitHub and issue tracker, and leave the field empty for no filter. It is stored as `[tracker] filter` in `.ovenspring/config.toml`.
 
 This example uses `jq` and admits only issues with the `factory-ready` label. Save it as `.ovenspring/filter-issue.sh`, make it executable with `chmod +x .ovenspring/filter-issue.sh`, and enter `./.ovenspring/filter-issue.sh` as the command:
 
@@ -479,7 +482,7 @@ A role can also load skills from the repository, in the folder its CLI reads (`.
 
 ## Records and downloads
 
-The Sprints page and each issue's page download the records of that sprint or issue as one JSON Lines file, every record in time order, one per line. It covers each agent run with its usage and cost, state changes, decisions and approvals with who gave them in Slack, each step's result, commits and merges, and goal changes. Hand it to an agent to analyze where the time went, or keep it as an audit trail. Configured credentials and values in common token formats are masked.
+Each sprint in Records, each issue's page, and Events and runs narrowed to a sprint or an issue download the records of that sprint or issue as one JSON Lines file. With both chosen, the download holds the whole issue across its sprints. The file holds every record in time order, one per line. It covers each agent run with its usage and cost, state changes, decisions and approvals with who gave them in Slack, each step's result, commits and merges, and goal changes. Hand it to an agent to analyze where the time went, or keep it as an audit trail. Configured credentials and values in common token formats are masked.
 
 ## Where things live
 

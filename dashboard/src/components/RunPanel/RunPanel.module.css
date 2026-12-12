@@ -1,71 +1,84 @@
-.panel {
-  width: min(560px, 100vw);
-  max-width: 100vw;
-  height: 100vh;
-  max-height: 100vh;
-  margin: 0 0 0 auto;
-  padding: 20px;
-  border: 0;
-  border-left: 1px solid var(--color-line);
-  background: var(--color-bg);
+/* A run as a reading page: the session wide, how it ran and its role now beside it. */
+.intro > * + * {
+  margin-top: var(--space-2);
+}
+
+.issue {
+  margin: 0;
+  font-size: var(--text-small);
+}
+
+.issue a {
   color: var(--color-text);
-  overflow-y: auto;
+  text-decoration-color: var(--color-accent);
+  text-underline-offset: 2px;
 }
 
-.panel::backdrop {
-  background: rgb(0 0 0 / 25%);
-}
-
-/* Floated, so the phase and the title's first line run beside it. */
-.close {
-  float: right;
+.issue code {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  color: var(--color-text-muted);
 }
 
 .title {
   margin: 0;
-  font-size: var(--text-section-title);
+  max-width: 52ch;
+  font-size: var(--text-page-title);
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
+  text-wrap: pretty;
 }
 
-.facts {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: var(--space-1) 14px;
-  margin: var(--space-3) 0 0;
-  font-size: var(--text-small);
-}
-
-.facts dt {
-  color: var(--color-text-muted);
-}
-
-.facts dd {
+.lead {
   margin: 0;
+  font-size: var(--text-lead);
+  line-height: 1.45;
+}
+
+.why {
+  margin: 0;
+  font-size: var(--text-small);
   overflow-wrap: anywhere;
 }
 
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr);
+  gap: var(--space-5) var(--space-7);
+  align-items: start;
+  margin-top: var(--space-6);
+}
+
+.side > section + section {
+  margin-top: var(--space-6);
+}
+
+.rule,
 .subheading {
-  margin: 18px 0 6px;
+  margin: 0 0 var(--space-2);
   font-size: var(--text-lead);
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.45;
+}
+
+.rule {
+  margin-bottom: 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-field-border);
 }
 
 .messages {
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: var(--text-small);
+  line-height: 1.65;
 }
 
 .messages li {
-  padding: 6px 0;
-  border-top: 1px solid var(--color-line);
-}
-
-.said {
-  margin: 0;
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--color-line);
+  overflow-wrap: anywhere;
 }
 
 /* An agent's Markdown: paragraphs, lists, headings and code, spaced as body text. */
@@ -100,18 +113,65 @@
 }
 
 .markdown pre {
+  max-width: 100%;
   overflow-x: auto;
   white-space: pre;
 }
 
 .log {
-  margin: 14px 0 0;
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-small);
+}
+
+.config {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-small);
+}
+
+.config div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 0;
+}
+
+.config dt {
+  color: var(--color-text-muted);
+}
+
+.config dd {
+  margin: 0;
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.future,
+.edit {
+  margin: 0;
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+
+.edit {
+  margin-top: var(--space-2);
 }
 
 .muted {
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--text-small);
+}
+
+.log .muted {
+  margin: 0;
 }
 
 .ok {
@@ -122,11 +182,8 @@
   color: var(--color-fail);
 }
 
-.sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+@media (max-width: 959px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

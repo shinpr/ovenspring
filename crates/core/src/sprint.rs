@@ -326,7 +326,7 @@ pub fn next(state: &SprintState, fact: &SprintFact) -> (SprintState, Vec<SprintA
         ) => stopped(
             &mut s,
             &format!("its {step} step"),
-            "the step ended blocked or its agent's process died; its run is in Activity",
+            "the step ended blocked or its agent's process died; its run is in Records",
         ),
         (_, SprintFact::Stopped { operation, error }) => stopped(&mut s, operation, error),
         (S::Exception, SprintFact::ExceptionDone(out)) => after_exception(&mut s, out),

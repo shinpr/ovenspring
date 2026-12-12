@@ -14,7 +14,8 @@
   color: var(--color-accent);
 }
 
-.plain {
+.plain,
+.live {
   color: var(--color-text);
 }
 

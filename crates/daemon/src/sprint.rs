@@ -1134,7 +1134,7 @@ fn plan_settled(sprint: &SprintState, issues: &[IssueRecord]) -> bool {
 /// An issue `record` depends on that finished without merging, dropped or held for the review,
 /// read among `issues`, the issues of its own sprint (dependencies are keys of the same plan): it
 /// would wait on it for good.
-fn lost_dependency(record: &IssueRecord, issues: &[IssueRecord]) -> Option<String> {
+pub(crate) fn lost_dependency(record: &IssueRecord, issues: &[IssueRecord]) -> Option<String> {
     record
         .depends_on
         .iter()

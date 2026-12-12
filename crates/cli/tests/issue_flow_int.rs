@@ -5216,16 +5216,22 @@ fn assert_dashboard_shows_delivered(env: &Env, d: &ovenspring_daemon::Daemon) {
     let shown = json!({"issue": "ACME-123", "ask": "merge-on-github",
                        "title": "Export order history", "link": pr_url, "delivered": true});
     let dash = Dashboard::start(env);
+    // The wait as the dashboard shows it, with the ready message it was delivered in.
+    let waiting = |w: &Value| {
+        assert!(w["readyMessage"].is_string(), "{w}");
+        json!({"issue": w["issue"], "ask": w["ask"], "title": w["title"], "link": w["link"],
+               "delivered": w["delivered"]})
+    };
     let listed: Vec<Value> = dash.get("/api/v1/overview").json()["decisions"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|w| w["issue"] == "ACME-123")
-        .cloned()
+        .map(waiting)
         .collect();
     assert_eq!(listed, std::slice::from_ref(&shown));
     assert_eq!(
-        dash.get("/api/v1/issues/ACME-123").json()["decision"],
+        waiting(&dash.get("/api/v1/issues/ACME-123").json()["decision"]),
         shown
     );
 }

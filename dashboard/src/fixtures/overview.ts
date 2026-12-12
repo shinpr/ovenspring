@@ -1,6 +1,6 @@
 // The overview in the situations the golden states show, as the server answers it.
 
-import type { IssueRow, Overview, Position, Status } from '../api/types.gen.ts'
+import type { IssueRow, Overview, Position, Request, Status } from '../api/types.gen.ts'
 
 /** The moment the fixtures are seen at, so durations read the same every run. */
 export const NOW = new Date('2026-11-21T14:20:00Z')
@@ -31,10 +31,44 @@ const place: Position = {
   feedback: [],
 }
 
-const row = (key: string, title: string, now: Partial<Position>): IssueRow => ({
+/** An issue of the sprint with no runs yet, at `now`; `more` adds what its runs recorded. */
+export const row = (
+  key: string,
+  title: string,
+  now: Partial<Position>,
+  more: Partial<Omit<IssueRow, 'key' | 'title' | 'now'>> = {}
+): IssueRow => ({
   key,
   title,
   now: { ...place, ...now },
+  pullRequest: null,
+  phaseStartedAt: null,
+  runningSince: null,
+  repetition: [],
+  spend: { launches: 0, costUsd: 0, pending: 0, uncosted: 0 },
+  endingReason: null,
+  ...more,
+})
+
+/** A request on the owner with nothing recorded beyond its kind; `more` adds the rest. */
+export const request = (
+  ask: Request['ask'],
+  title: string,
+  more: Partial<Omit<Request, 'ask' | 'title'>> = {}
+): Request => ({
+  issue: null,
+  sprint: null,
+  ask,
+  title,
+  link: null,
+  delivered: false,
+  summary: null,
+  askedBy: null,
+  direct: [],
+  indirect: [],
+  proposed: [],
+  readyMessage: null,
+  ...more,
 })
 
 const issues: IssueRow[] = [
@@ -57,7 +91,7 @@ const issues: IssueRow[] = [
   }),
   row('ACME-145', 'Filter results by price and size', {
     section: 'waiting-to-start',
-    wait: { reason: 'after', keys: ['ACME-142'] },
+    wait: { reason: 'after', keys: ['ACME-142'], lost: null },
   }),
   row('ACME-146', 'Remove the old search endpoint', {
     section: 'done',
@@ -80,15 +114,17 @@ export const working: Overview = {
     startedAt: '2026-11-21T09:05:00Z',
     done: 2,
     total: 7,
+    spend: { launches: 0, costUsd: 0, pending: 0, uncosted: 0 },
   },
   decisions: [
-    {
+    request('approve-prototype', 'Results page for attribute search', {
       issue: 'ACME-142',
-      ask: 'approve-prototype',
-      title: 'Results page for attribute search',
+      sprint: '20261121-0905',
       link: 'https://acme.slack.test/archives/C01/p1',
       delivered: true,
-    },
+      askedBy: 'prototype',
+      direct: ['ACME-145'],
+    }),
   ],
   issues,
   tracker: 'linear',
@@ -98,6 +134,7 @@ export const working: Overview = {
   agreements: null,
   ways: ['slack'],
   slackPlace: 'channel',
+  previewEnabled: false,
 }
 
 /** The lead has a problem with one issue; the rest goes on. */

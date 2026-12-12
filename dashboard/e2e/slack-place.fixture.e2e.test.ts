@@ -1,5 +1,5 @@
-// Where in Slack the factory talks with the owner: Setup's Connect and Settings' Connections
-// (SlackRow, OwnersRow, WaysRow) with a channel or a direct message, in the production bundle
+// Where in Slack the factory talks with the owner: Setup's Connect and Settings' Communication
+// with a channel or a direct message, in the production bundle
 // against the fixture API (`serve`).
 //
 // GH-146. Governing design: `docs/design/slack-direct-message-design.md`
@@ -20,17 +20,17 @@
 //
 // Existing proof updated by the same task, not duplicated here: `setup.fixture.e2e.test.ts`
 // expects `place: 'channel'` in the channel's `PUT /setup` `slack` body; `ways.fixture.e2e.test.ts`
-// expects `place` in the `PUT /settings/ways` `slack` body when it adds Slack with a channel.
+// expects `place` in the `PUT /settings/communication` `slack` body when it adds Slack back.
 //
 // Proof owned elsewhere: each visual state of golden states 24 to 28 (SlackPlaceChoice, the
-// how-to by place, the update block, DmPerson's hint, the missing-field lists, OwnersRow's
-// summaries) and where each Refusal key renders in each form, by Storybook play tests (design,
+// how-to by place, the update block, the member's hint, the missing-field lists) and where each
+// Refusal key renders in each form, by Storybook play tests (design,
 // Integration Verification Points, Dashboard); the resume line by place (FactoryStatus, Run the
 // product) by stories; the server's handling of each request by the Rust unit tests in
 // `crates/server/src/{setup,settings}.rs`; `delivered`/`link` of a former place's wait by
 // overview.rs and history.rs unit tests (the dashboard renders them as it does today).
 
-import { expect, type Page, test } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import type { Settings, SlackConfig, Way } from '../src/api/types.gen.ts'
 import { settings } from '../src/fixtures/settings.ts'
 import { type Sent, serve } from './support.ts'
@@ -45,10 +45,6 @@ function withSlack(ways: Way[], slack: SlackConfig): Settings {
 
 const puts = (sent: Sent[]): unknown[][] =>
   sent.filter((r) => r.method === 'PUT').map((r) => [r.path, r.body])
-
-/** A Connections row, by the name its Change button carries. */
-const row = (page: Page, name: string) =>
-  page.locator('li').filter({ has: page.getByRole('button', { name: `Change ${name}` }) })
 
 // 1. Criteria: design AC Setup and Settings item 1, Manifests and check item 5 (Setup side);
 //    AC-105, AC-106, AC-107; UI Spec Setup (S-00) Connect, SlackPlaceChoice.
@@ -107,9 +103,9 @@ test('with a direct message chosen, Connect checks and saves the place, one memb
   })
 })
 
-// 2. Criteria: design AC Setup and Settings item 2, Manifests and check item 5 (SlackRow side);
-//    AC-060, AC-105, AC-106, AC-107, AC-109; UI Spec SlackRow, DmPerson, OwnersRow.
-test('moving the Slack row from a channel to a direct message keeps the draft on a refusal and saves the drafted place', async ({
+// 2. Criteria: design AC Setup and Settings item 2, Manifests and check item 5 (Settings side);
+//    AC-060, AC-105, AC-106, AC-107, AC-109; UI Spec Communication (Moving, Direct message).
+test('moving Slack from a channel to a direct message keeps the draft on a refusal and saves the drafted place', async ({
   page,
 }) => {
   // Arrange: a channel with two members; the first save refused for its member.
@@ -120,68 +116,66 @@ test('moving the Slack row from a channel to a direct message keeps the draft on
       channel: 'C0123456789',
       owners: [MEMBER, OTHER],
     }),
-    refuse: { slack: { 'slack.owners': noMember } },
+    refuse: { communication: { 'slack.owners': noMember } },
   })
-  await page.goto('/settings/connections')
+  await page.goto('/settings/communication')
+  const form = page.getByRole('form', { name: 'Communication' })
 
   // Act
-  await page.getByRole('button', { name: 'Change Slack' }).click()
-  const form = page.getByRole('form', { name: 'Slack' })
   await form.getByRole('radio', { name: 'In a direct message with the app' }).check()
   await expect(form.getByText('Update the Slack app first.')).toBeVisible()
   await expect(
     form.getByText(
-      'Checked before saving. Applies at once. What waits for you moves to the direct message, and nothing more is posted in the channel.'
+      'What waits for you moves to the direct message, and nothing more is posted in the channel.'
     )
   ).toBeVisible()
-  const person = form.getByRole('textbox', { name: 'Slack member ID' })
+  const person = form.getByRole('textbox', { name: 'Owner member ID' })
+  await expect(person).toHaveAccessibleDescription(
+    `Choose one member. Saving removes the other Slack owners (${MEMBER}, ${OTHER}).`
+  )
   await person.fill(UNKNOWN)
-  const bot = form.getByLabel('Bot token', { exact: true })
+  const bot = form.getByRole('textbox', { name: 'New bot token' })
   await bot.fill('xoxb-0003')
   await form.getByRole('button', { name: 'Check and save' }).click()
 
-  // Assert: the refusal under DmPerson, the draft kept, nothing saved.
+  // Assert: the refusal under the member, the draft kept, nothing saved.
   await expect(person).toHaveAccessibleDescription(
     /Slack has no member U0333333333 \(user_not_found\)\./
   )
   await expect(person).toBeFocused()
   await expect(person).toHaveValue(UNKNOWN)
   await expect(bot).toHaveValue('xoxb-0003')
-  // The Slack row's summary, above its open form, still names the saved channel.
-  await expect(page.getByText('Channel C0123456789', { exact: true })).toBeVisible()
 
   // Act
   await person.fill(MEMBER)
   await form.getByRole('button', { name: 'Check and save' }).click()
 
   // Assert
-  await expect(form).toBeHidden()
-  await expect(page.getByRole('button', { name: 'Change Slack' })).toBeFocused()
+  await expect(form.getByRole('status')).toHaveText('Saved.')
   // The refused save sent the drafted place with the entered member; the retry, the corrected one.
   const drafted = (owner: string) => [
-    '/settings/slack',
+    '/settings/communication',
     {
-      place: 'direct-message',
-      channel: 'C0123456789',
-      owners: [owner],
-      botToken: 'xoxb-0003',
-      appToken: null,
+      ways: ['slack'],
+      slack: {
+        place: 'direct-message',
+        channel: 'C0123456789',
+        owners: [owner],
+        botToken: 'xoxb-0003',
+        appToken: null,
+      },
+      notices: { errors: true },
     },
   ]
   expect(puts(sent)).toEqual([drafted(UNKNOWN), drafted(MEMBER)])
-  await expect(row(page, 'Slack').getByText(/^Direct message with/)).toHaveText(
-    `Direct message with ${MEMBER}`
-  )
-  await expect(row(page, 'Who the factory answers').getByText(/^In Slack:/)).toHaveText(
-    `In Slack: ${MEMBER}, in a direct message`
-  )
+  await expect(form.getByRole('radio', { name: 'In a direct message with the app' })).toBeChecked()
+  await expect(form.getByText('Connected when last saved.')).toBeVisible()
+  await expect(person).toHaveValue(MEMBER)
 })
 
-// 3. Criteria: design UI Action - API Contract Mapping, Save (OwnersRow); AC-106, AC-109;
-//    UI Spec OwnersRow (a direct message).
-test('with a direct message saved, Who the factory answers saves another member in the same place', async ({
-  page,
-}) => {
+// 3. Criteria: design UI Action - API Contract Mapping, Save (Communication, a direct message);
+//    AC-106, AC-109; UI Spec Communication (Direct message).
+test('with a direct message saved, another member is saved in the same place', async ({ page }) => {
   // Arrange
   const sent = await serve(page, {
     // A direct message reached from a channel keeps that channel's ID for a switch back.
@@ -191,35 +185,36 @@ test('with a direct message saved, Who the factory answers saves another member 
       owners: [MEMBER],
     }),
   })
-  await page.goto('/settings/connections')
+  await page.goto('/settings/communication')
+  const form = page.getByRole('form', { name: 'Communication' })
 
   // Act
-  await page.getByRole('button', { name: 'Change Who the factory answers' }).click()
-  const form = page.getByRole('form', { name: 'Who the factory answers' })
-  await form.getByRole('textbox', { name: 'Slack member ID' }).fill(OTHER)
-  await form.getByRole('button', { name: 'Save' }).click()
+  await form.getByRole('textbox', { name: 'Owner member ID' }).fill(OTHER)
+  await form.getByRole('button', { name: 'Check and save' }).click()
 
   // Assert
-  await expect(form).toBeHidden()
+  await expect(form.getByRole('status')).toHaveText('Saved.')
   expect(puts(sent)).toEqual([
     [
-      '/settings/slack',
+      '/settings/communication',
       {
-        place: 'direct-message',
-        channel: 'C0123456789',
-        owners: [OTHER],
-        botToken: null,
-        appToken: null,
+        ways: ['slack'],
+        slack: {
+          place: 'direct-message',
+          channel: 'C0123456789',
+          owners: [OTHER],
+          botToken: null,
+          appToken: null,
+        },
+        notices: { errors: true },
       },
     ],
   ])
-  await expect(row(page, 'Who the factory answers').getByText(/^In Slack:/)).toHaveText(
-    `In Slack: ${OTHER}, in a direct message`
-  )
+  await expect(form.getByRole('textbox', { name: 'Owner member ID' })).toHaveValue(OTHER)
 })
 
-// 4. Criteria: design UI Action - API Contract Mapping, Save (WaysRow adding Slack);
-//    AC-105, AC-106; UI Spec WaysRow (a kept connection), DmPerson.
+// 4. Criteria: design UI Action - API Contract Mapping, Save (Communication adding Slack back);
+//    AC-105, AC-106; UI Spec Communication (Slack off / returning, Direct message).
 test('adding Slack back with a kept direct message saves it with its place and member', async ({
   page,
 }) => {
@@ -231,22 +226,21 @@ test('adding Slack back with a kept direct message saves it with its place and m
       owners: [MEMBER],
     }),
   })
-  await page.goto('/settings/connections')
+  await page.goto('/settings/communication')
+  const form = page.getByRole('form', { name: 'Communication' })
 
   // Act
-  await page.getByRole('button', { name: 'Change How you talk with the factory' }).click()
-  const form = page.getByRole('form', { name: 'How you talk with the factory' })
-  await form.getByRole('checkbox', { name: 'Slack' }).check()
+  await form.getByRole('checkbox', { name: /^Slack/ }).check()
   await expect(form.getByRole('radio', { name: 'In a direct message with the app' })).toBeChecked()
-  await expect(form.getByRole('textbox', { name: 'Slack member ID' })).toHaveValue(MEMBER)
+  await expect(form.getByRole('textbox', { name: 'Owner member ID' })).toHaveValue(MEMBER)
   await expect(form.getByRole('textbox', { name: 'Channel ID' })).toHaveCount(0)
   await form.getByRole('button', { name: 'Check and save' }).click()
 
   // Assert
-  await expect(form).toBeHidden()
+  await expect(form.getByRole('status')).toHaveText('Saved.')
   expect(puts(sent)).toEqual([
     [
-      '/settings/ways',
+      '/settings/communication',
       {
         ways: ['slack', 'session'],
         slack: {
@@ -256,10 +250,9 @@ test('adding Slack back with a kept direct message saves it with its place and m
           botToken: null,
           appToken: null,
         },
+        notices: { errors: true },
       },
     ],
   ])
-  await expect(row(page, 'Slack').getByText(/^Direct message with/)).toHaveText(
-    `Direct message with ${MEMBER}`
-  )
+  await expect(form.getByText('Connected when last saved.')).toBeVisible()
 })

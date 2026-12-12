@@ -2,7 +2,14 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import type { LaunchRow } from '../../api/types.gen.ts'
 import { inReview, NO_DETAIL, runs } from '../../fixtures/issue.ts'
-import { NOW } from '../../fixtures/overview.ts'
+import {
+  GH204_QUESTION,
+  GH208_EARLIER,
+  GH208_LIVE,
+  JOURNEY_NOW,
+  PULL_57,
+} from '../../fixtures/journey.ts'
+import { NOW, request } from '../../fixtures/overview.ts'
 import { IssueView } from './IssueView.tsx'
 
 const meta = {
@@ -10,9 +17,9 @@ const meta = {
   args: {
     issue: inReview,
     ways: ['slack'],
+    previewEnabled: false,
     runs,
     now: NOW,
-    onOpenRun: fn(),
     onDownload: fn(async () => undefined),
     onCancel: fn(async () => undefined),
   },
@@ -21,153 +28,138 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-/** Golden state 5: an issue in Review, its current phase open with its runs. */
+const runPage = (run: LaunchRow | undefined): string => `/runs/${encodeURIComponent(run?.id ?? '')}`
+
+/** What a sighted owner reads in an element: the new-tab notes for screen readers left out. */
+function shown(element: HTMLElement | null): string {
+  return (element?.textContent ?? '').replace(/ (in Slack |on GitHub )?\(opens in a new tab\)/g, '')
+}
+
+/**
+ * Golden state 4: an issue in Review leads with its outcome and what it leaves out, then where it
+ * stands; its runs newest first with their total, the phases it reached, and its findings on demand.
+ */
 export const InReview: Story = {
-  play: async ({ canvasElement, args }) => {
+  play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent(inReview.title)
-    await expect(canvas.getByText(/is judging findings/)).toHaveTextContent(
-      'Executor is judging findings · for 3 min follow'
+    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent(
+      inReview.outcome ?? ''
     )
-    // The line's own "follow" comes before the path's.
-    const follows = canvas.getAllByRole('button', { name: 'follow' })
-    await expect(follows).toHaveLength(2)
-    await expect(canvas.getAllByText(/Code review, round 1/)).not.toHaveLength(0)
-    await expect(canvas.queryByText(/code-review round/)).toBeNull()
-    const path = canvas.getByRole('region', { name: 'Path' })
-    await expect(within(path).getByText(/^now/)).toBeVisible()
-    await userEvent.click(within(path).getByRole('button', { name: 'follow' }))
-    await expect(args.onOpenRun).toHaveBeenCalledWith(runs[0]?.id)
+    await expect(canvas.getByText(inReview.title)).toBeVisible()
+    await expect(canvas.getByText('Outside scope · Ranking by popularity')).toBeVisible()
+    await expect(canvas.getByText('Review', { selector: 'b' }).closest('p')).toHaveTextContent(
+      'Review · Judging findings'
+    )
+    await expect(canvas.getByRole('link', { name: 'Sprint record' })).toHaveAttribute(
+      'href',
+      '/sprints#sprint-20261121-0905'
+    )
+    await expect(canvas.getByRole('heading', { name: /^Runs/ })).toHaveTextContent(
+      'Runs $1.31 + pending + unreported'
+    )
+    const list = within(canvas.getByRole('list', { name: 'Runs, newest first' }))
+    const lines = list.getAllByRole('listitem')
+    await expect(lines.map((l) => within(l).getByRole('link').getAttribute('href'))).toEqual(
+      [runs[0], runs[1], runs[2], runs[3], runs[4]].map(runPage)
+    )
+    await expect(lines[0]).toHaveTextContent(/3 min, running · Cost pending$/)
+    const phases = canvas.getByRole('region', { name: 'Phase history' })
+    await expect(within(phases).getAllByRole('listitem')).toHaveLength(4)
+    await expect(within(phases).getByText(/– now$/)).toBeVisible()
+    await userEvent.click(canvas.getByText('Review findings · 3'))
     await expect(
-      within(path).getByText(
-        'Next: the quality checks, then the reviews check again, if a correction is applied; otherwise the push.'
-      )
-    ).toBeVisible()
-    await expect(canvas.getByText('Medium')).toBeVisible()
-    await expect(canvas.getByText('3 findings: 2 applied, 1 being judged.')).toBeVisible()
-    await expect(
-      canvas.getByText('5 runs, 1 running. $1.31 so far; 2 have no known cost.')
-    ).toBeVisible()
-    const opener = canvas.getByRole('button', { name: 'Cancel issue…' })
-    await expect(canvas.queryByRole('region', { name: 'Cancel this issue' })).toBeNull()
-    await userEvent.click(opener)
-    await expect(opener).toHaveAttribute('aria-expanded', 'true')
-    await expect(canvas.getByText(/marks it canceled on Linear/)).toBeVisible()
+      canvas.getByText(/The attribute name is put into the SQL text/).closest('li')
+    ).toHaveTextContent(/^Round 1 · Security review · .* Still unanswered$/)
   },
 }
 
-/** A cancel already sent stays sent when its panel is closed and opened again before the page shows the issue ended. */
-export const CancelSentThenReopened: Story = {
-  play: async ({ canvasElement, args }) => {
+/** A live issue's request from the overview sits where its position would, with where to act. */
+export const WaitingForYourMerge: Story = {
+  args: {
+    issue: GH208_LIVE,
+    now: JOURNEY_NOW,
+    requests: [
+      request('merge-on-github', GH208_LIVE.title, {
+        issue: 'GH-208',
+        sprint: GH208_LIVE.sprint,
+        link: PULL_57,
+        delivered: true,
+      }),
+    ],
+  },
+  play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const opener = canvas.getByRole('button', { name: 'Cancel issue…' })
-    await userEvent.click(opener)
-    await userEvent.click(canvas.getByRole('button', { name: 'Cancel the issue' }))
-    await expect(args.onCancel).toHaveBeenCalledTimes(1)
-    await userEvent.click(opener)
-    await userEvent.click(opener)
-    await expect(canvas.getByRole('button', { name: 'Cancel the issue' })).toBeDisabled()
-    await expect(canvas.getByText('Canceled. The work stops within seconds.')).toBeVisible()
+    await expect(canvas.getByRole('link', { name: /Merge #57 on GitHub/ })).toHaveAttribute(
+      'href',
+      PULL_57
+    )
+    await expect(canvas.queryByText('Review', { selector: 'b' })).toBeNull()
   },
 }
 
-/** Waiting for the owner: the action and where to take it. */
-export const WaitingForYou: Story = {
+/** Before the overview is read, the issue's own answer says what waits on the owner. */
+export const WaitingFromTheIssueAlone: Story = {
   args: {
     issue: {
       ...inReview,
-      now: { ...inReview.now, section: 'you', activity: null, next: null, since: null },
-      decision: {
-        issue: inReview.key,
-        ask: 'approve-merge',
-        title: inReview.title,
-        link: 'https://acme.slack.test/archives/C01/p2',
-        delivered: true,
-      },
+      key: 'GH-204',
+      sprint: GH204_QUESTION.sprint,
+      now: { ...inReview.now, section: 'you', phase: 'design', activity: null, next: null },
+      decision: GH204_QUESTION,
     },
   },
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    await expect(canvas.getByText('Waiting for you: Approve merge')).toBeVisible()
-    await expect(canvas.getByRole('link', { name: /Answer in Slack/ })).toBeVisible()
+    await expect(
+      within(canvasElement).getByText(/^Should the reminder go to the billing contact/)
+    ).toBeVisible()
   },
 }
 
-const waitingIssue = (link: string | null, delivered: boolean) => ({
-  ...inReview,
-  now: { ...inReview.now, section: 'you' as const, activity: null, next: null, since: null },
-  decision: {
-    issue: inReview.key,
-    ask: 'approve-merge' as const,
-    title: inReview.title,
-    link,
-    delivered,
-  },
-})
-const MESSAGE = 'https://acme.slack.test/archives/C01/p2'
-
-/** The Now line as a sighted owner reads it. */
-function nowLine(canvasElement: HTMLElement) {
-  const line = within(canvasElement)
-    .getByText(/^Waiting for you:/)
-    .closest('p')
-  return (line?.textContent ?? '').replace(/ \(opens in a new tab\)/g, '')
-}
-
-/** Both ways chosen, the message linked: answer in Slack, or in the session. */
-export const WaitingForYouWithBoth: Story = {
-  args: { issue: waitingIssue(MESSAGE, true), ways: ['slack', 'session'] },
+/**
+ * A key worked again: its earlier run's page shows that run's ending and why, its own answers and
+ * documents, and offers no cancel, whatever waits on the run under way.
+ */
+export const EarlierRunOfAReopenedKey: Story = {
+  args: { issue: GH208_EARLIER, now: JOURNEY_NOW, runs: [], requests: [] },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('link', { name: /Answer in Slack/ })).toHaveAttribute(
-      'href',
-      MESSAGE
+    await expect(canvas.getByText('Dropped', { selector: 'b' }).closest('p')).toHaveTextContent(
+      /^Dropped · .* · The rates belong to the importer, which GH-203 replaces\.$/
     )
-    await expect(nowLine(canvasElement)).toBe(
-      'Waiting for you: Approve merge Answer in Slack ↗ · or in your coding agent session'
+    await userEvent.click(canvas.getByText('Answered decisions'))
+    await expect(canvas.getByText('Drop this issue?').closest('li')).toHaveTextContent(
+      /Drop this issue\? Replied in your coding agent sessionYes, the importer covers it\.$/
     )
+    await userEvent.click(canvas.getByText('Documents'))
+    await expect(canvas.getByText('docs/prd/customer-rates-prd.md')).toBeVisible()
+    await expect(canvas.queryByText('Cancel this issue…')).toBeNull()
+    await expect(canvas.queryByRole('heading', { name: /^Runs/ })).toBeNull()
   },
 }
 
-/** Slack only, the message delivered without a link: answer in Slack, with nothing to open. */
-export const WaitingForYouDeliveredWithoutALink: Story = {
-  args: { issue: waitingIssue(null, true) },
-  play: async ({ canvasElement }) => {
-    await expect(nowLine(canvasElement)).toBe('Waiting for you: Approve merge Answer in Slack.')
-  },
-}
-
-/** Both ways chosen, nothing delivered to Slack yet: the session is where it is answered. */
-export const WaitingForYouUndeliveredWithBoth: Story = {
-  args: { issue: waitingIssue(null, false), ways: ['slack', 'session'] },
-  play: async ({ canvasElement }) => {
-    await expect(nowLine(canvasElement)).toBe(
-      'Waiting for you: Approve merge Answer in your coding agent session.'
-    )
-  },
-}
-
-/** Only the session chosen: answered there, with the message asked in Slack before still linked. */
-export const WaitingForYouWithTheSessionOnly: Story = {
-  args: { issue: waitingIssue(MESSAGE, true), ways: ['session'] },
+/** Part of the record could not be read: the page says so and keeps what it could read. */
+export const HistoryIncomplete: Story = {
+  args: { issue: { ...GH208_LIVE, historyIncomplete: true, answers: [], documents: [] } },
+  globals: { theme: 'dark' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(nowLine(canvasElement)).toBe(
-      'Waiting for you: Approve merge Answer in your coding agent session. · Slack message ↗'
-    )
-    await expect(canvas.getByRole('link', { name: /Slack message/ })).toHaveAttribute(
-      'href',
-      MESSAGE
-    )
-    await expect(canvas.queryByText(/Answer in Slack/)).toBeNull()
+    await expect(canvas.getByText(/^Part of this issue's history could not be read/)).toBeVisible()
+    await expect(canvas.getByText('Review findings · 2')).toBeVisible()
   },
 }
 
-/** The ways are unknown: no way is named, and the recorded message keeps its link. */
-export const WaitingForYouWhileTheWaysAreUnknown: Story = {
-  args: { issue: waitingIssue(MESSAGE, true), ways: null },
-  play: async ({ canvasElement }) => {
-    await expect(nowLine(canvasElement)).toBe('Waiting for you: Approve merge Slack message ↗')
+/** A cancel sent stays sent when the disclosure is closed and opened again. */
+export const CancelSentThenReopened: Story = {
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const opener = canvas.getByText('Cancel this issue…')
+    await userEvent.click(opener)
+    await expect(canvas.getByText(/Linear records the cancellation/)).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Cancel ACME-141' }))
+    await expect(args.onCancel).toHaveBeenCalledTimes(1)
+    await userEvent.click(opener)
+    await userEvent.click(opener)
+    await expect(canvas.getByRole('button', { name: 'Cancel ACME-141' })).toBeDisabled()
   },
 }
 
@@ -178,8 +170,6 @@ export const WaitingForAnIssueToEnd: Story = {
     issue: {
       ...inReview,
       pullRequest: null,
-      scale: null,
-      scaleEvidence: [],
       outcome: null,
       nonGoals: [],
       path: inReview.path.map((p) => ({
@@ -202,146 +192,31 @@ export const WaitingForAnIssueToEnd: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getAllByText(/^Starts when one of ACME-142, ACME-144 ends/)).toHaveLength(1)
-    await expect(canvas.getByText('No runs yet.')).toBeVisible()
-    await expect(canvas.queryByText('See them in Activity')).toBeNull()
-    await expect(canvas.getByRole('link', { name: 'Settings' })).toHaveAttribute(
-      'href',
-      '/settings/safety'
+    await expect(canvas.getByRole('heading', { level: 1 })).toHaveTextContent(inReview.title)
+    await expect(shown(canvas.getByText('Waiting to start', { selector: 'b' }).closest('p'))).toBe(
+      'Waiting to start · Starts when ACME-142 or ACME-144 ends: Settings limits how many run at once'
     )
+    await expect(canvas.queryByRole('heading', { name: /^Runs/ })).toBeNull()
+    await expect(canvas.queryByRole('region', { name: 'Phase history' })).toBeNull()
   },
 }
 
-/** An issue closed as already done: the phases it never reached say why, not what they hold. */
-export const ClosedFirst: Story = {
-  args: {
-    issue: {
-      ...inReview,
-      scale: null,
-      now: { ...inReview.now, section: 'done', ended: 'closed', endedAt: '2026-11-21T12:00:00Z' },
-      path: inReview.path.map((p) =>
-        p.phase === 'requirements' ? p : { ...p, state: 'skipped', startedAt: null, endedAt: null }
-      ),
-    },
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    await expect(canvas.getAllByText('Not needed: the issue was closed.')).toHaveLength(4)
-    await expect(canvas.queryByText(/The executor implements each task/)).toBeNull()
-    await expect(canvas.queryByRole('button', { name: 'Cancel issue…' })).toBeNull()
-    await expect(canvas.getByText('Not judged: the issue ended first.')).toBeVisible()
-  },
-}
-
-/**
- * A held run's page in the sprint it was carried out of: past work, so it offers no cancel, and
- * its prototype is that sprint's copy.
- */
-export const HeldInAnEarlierSprint: Story = {
-  args: {
-    issue: {
-      ...inReview,
-      sprint: '20261117-0900',
-      live: false,
-      prototype: true,
-      now: { ...inReview.now, section: 'done', ended: 'held', endedAt: '2026-11-20T17:00:00Z' },
-    },
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    await expect(canvas.queryByRole('button', { name: 'Cancel issue…' })).toBeNull()
-    await expect(canvas.getByRole('link', { name: 'Prototype' })).toHaveAttribute(
-      'href',
-      '/issues/ACME-141/prototype?sprint=20261117-0900'
-    )
-  },
-}
-
-/** The owner canceled with words that already end a sentence: the line keeps one period. */
+/** The owner canceled with words: the ending says them. */
 export const CanceledWithWords: Story = {
   args: {
     issue: {
       ...inReview,
       canceled: 'Billing takes this over.',
+      endingReason: 'Billing takes this over.',
       now: { ...inReview.now, section: 'done', ended: 'canceled', endedAt: '2026-11-21T12:00:00Z' },
     },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
-      canvas.getByText(/^Canceled by you at .*: Billing takes this over\.$/)
-    ).toBeVisible()
-  },
-}
-
-/** Waiting to start after one dependency merges. */
-export const WaitingForADependency: Story = {
-  args: {
-    runs: [],
-    issue: {
-      ...inReview,
-      now: {
-        ...inReview.now,
-        section: 'waiting-to-start',
-        phase: null,
-        activity: null,
-        next: null,
-        since: null,
-        wait: { reason: 'after', keys: ['ACME-142'] },
-      },
-    },
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    await expect(canvas.getByText('Starts after ACME-142 merges.')).toBeVisible()
-  },
-}
-
-/** A small change: Design is skipped and says why. */
-export const SmallChange: Story = {
-  args: {
-    issue: {
-      ...inReview,
-      scale: 'small',
-      path: inReview.path.map((p) =>
-        p.phase === 'design' ? { ...p, state: 'skipped', startedAt: null, endedAt: null } : p
-      ),
-    },
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    await expect(canvas.getByText('A small change goes straight to building.')).toBeVisible()
-  },
-}
-
-/** The last task's test review with no task to redo: the quality checks follow, not the remaining tasks. */
-export const LastTaskTestReview: Story = {
-  args: {
-    issue: {
-      ...inReview,
-      now: {
-        ...inReview.now,
-        phase: 'build',
-        activity: 'reviewing-tests',
-        next: { follows: 'quality-checks', ifApplied: null },
-      },
-      path: inReview.path.map((p) => {
-        switch (p.phase) {
-          case 'build':
-            return { ...p, state: 'now', endedAt: null }
-          case 'review':
-          case 'merge':
-            return { ...p, state: 'ahead', startedAt: null, endedAt: null }
-          default:
-            return p
-        }
-      }),
-    },
-  },
-  play: async ({ canvasElement }) => {
-    const path = within(canvasElement).getByRole('region', { name: 'Path' })
-    await expect(within(path).getByText('Next: the quality checks.')).toBeVisible()
-    await expect(within(path).queryByText(/the remaining tasks/)).toBeNull()
+      canvas.getByText('Canceled by you', { selector: 'b' }).closest('p')
+    ).toHaveTextContent(/· Billing takes this over\.$/)
+    await expect(canvas.queryByText('Cancel this issue…')).toBeNull()
   },
 }
 
@@ -364,7 +239,7 @@ const lead = (id: string, step: LaunchRow['step'], change: Partial<LaunchRow> = 
   }
 }
 
-/** Each design-phase step ran a preparation turn and its work; the path lists the step once. */
+/** Each design-phase step ran a preparation turn and its work; each reads as what it was. */
 export const PreparationTurns: Story = {
   args: {
     issue: {
@@ -400,19 +275,19 @@ export const PreparationTurns: Story = {
     ],
   },
   play: async ({ canvasElement }) => {
-    const path = within(within(canvasElement).getByRole('region', { name: 'Path' }))
-    await expect(path.getByText('1 run')).toBeInTheDocument()
-    await expect(path.getAllByText(/read the issue/)).toHaveLength(1)
-    await expect(path.getAllByText(/read the code/)).toHaveLength(1)
-    await expect(path.getAllByText(/decided which documents it needs/)).toHaveLength(1)
-    await expect(path.queryByText(/found nothing to ask you|asked you|told you/)).toBeNull()
-    await expect(
-      path.getByText(/checked whether to ask you anything before writing the design/)
-    ).toHaveTextContent('→ failed')
-    await expect(
-      path.getByText(/is checking whether to ask you anything before writing the design/)
-    ).toBeVisible()
-    await expect(path.getByRole('button', { name: 'follow' })).toBeVisible()
+    const list = within(within(canvasElement).getByRole('list', { name: 'Runs, newest first' }))
+    const names = list.getAllByRole('link').map((l) => l.textContent)
+    await expect(names).toEqual([
+      'Lead is checking whether to ask you anything before writing the design',
+      'Lead checked whether to ask you anything before writing the design',
+      'Lead decided which documents it needs',
+      'Lead told you something before deciding which documents it needs',
+      'Lead read the code',
+      'Lead asked you a question before reading the code',
+      'Lead read the issue',
+      'Lead found nothing to ask you before reading the issue',
+    ])
+    await expect(list.getAllByRole('listitem')[1]).toHaveTextContent('→ failed')
   },
 }
 
@@ -431,10 +306,9 @@ export const LeadJudgedDesignFindings: Story = {
     ],
   },
   play: async ({ canvasElement }) => {
-    const path = within(within(canvasElement).getByRole('region', { name: 'Path' }))
-    await userEvent.click(path.getByText('3 runs'))
-    await expect(path.getByText(/judged the 3 findings/)).toHaveTextContent(
-      'Lead judged the 3 findings → 2 applied · 1 declined'
-    )
+    const line = within(canvasElement)
+      .getByText(/judged the 3 findings/)
+      .closest('li')
+    await expect(line).toHaveTextContent(/Lead judged the 3 findings → 2 applied · 1 declined/)
   },
 }

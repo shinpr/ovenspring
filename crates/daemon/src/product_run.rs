@@ -174,7 +174,7 @@ fn unanswered() -> RunCommandsOutput {
         setup: None,
         start: None,
         ready: None,
-        reason: "The lead's run ended without an answer; its run is in Activity.".into(),
+        reason: "The lead's run ended without an answer; its run is in Records.".into(),
     }
 }
 

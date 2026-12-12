@@ -1026,7 +1026,7 @@ impl Daemon {
                 format!("Decompose the Work Plan of {key} into task files in {plans}/tasks/.")
             }
             Step::Implement => match filing.task.and_then(|t| record.flow.tasks.get(t)) {
-                Some(task) => format!("Carry out the task in {}.", task.path),
+                Some(task) => task_request(&task.path),
                 None => format!("Implement {key} within its requirements."),
             },
             Step::TestReview => format!(
@@ -2289,6 +2289,12 @@ fn correction_text(words: &str) -> String {
 }
 
 /// The records an item for `step` refers to, the issue's source first.
+/// An implementation item's request to carry out the task in the file at `path`: what tells
+/// which task an implementation was for.
+pub(crate) fn task_request(path: &str) -> String {
+    format!("Carry out the task in {path}.")
+}
+
 fn refs_of(record: &IssueRecord, step: Step, issue: &str) -> Vec<String> {
     let mut refs = vec![issue.to_owned()];
     refs.extend(record.answers.iter().cloned());

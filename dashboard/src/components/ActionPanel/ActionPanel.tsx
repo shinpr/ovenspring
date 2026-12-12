@@ -13,7 +13,7 @@ interface BodyProps {
 }
 
 /** What an action does, the fields and button that take it, and how it went. */
-export function ActionBody({ about, children, status, failure }: BodyProps) {
+function ActionBody({ about, children, status, failure }: BodyProps) {
   return (
     <>
       <p className={styles['about']}>{about}</p>

@@ -24,6 +24,7 @@ export interface EventsFixture {
   errorsNow: ErrorNow[]
   notices: boolean
   unreadable: boolean
+  attributionIncomplete: boolean
   issues: IssueTitle[]
 }
 
@@ -366,6 +367,7 @@ function framed(lines: Recorded[], more: Partial<EventsFixture> = {}): EventsFix
     errorsNow: [githubNow, filterNow],
     notices: true,
     unreadable: false,
+    attributionIncomplete: false,
     issues: issuesOf(all),
     ...more,
   }
@@ -448,19 +450,21 @@ const FIRST = 15
 const OLDER = 50
 
 /**
- * The server's answer to `show`, `issue` and `from` over the fixture's lines: the newest 15 that
- * match, or every match from `from` on, and the `from` that adds the next 50 older ones.
+ * The server's answer to `show`, `issue`, `sprint` and `from` over the fixture's lines: the newest
+ * 15 that match, or every match from `from` on, and the `from` that adds the next 50 older ones.
  */
 export function eventsPage(fixture: EventsFixture, query: URLSearchParams): EventsPage {
   const show = query.get('show') ?? 'all'
   const key = query.get('issue')
+  const sprint = query.get('sprint')
   const from = query.get('from')
   const matching = fixture.lines.filter(
     (l) =>
       (show === 'all' ||
         (show === 'errors' && l.error !== null) ||
         (show === 'filter' && (l.kind === 'filter-dropped' || l.error?.key === 'filter'))) &&
-      (key === null || l.issue?.key === key)
+      (key === null || l.issue?.key === key) &&
+      (sprint === null || l.sprint?.id === sprint)
   )
   const lines =
     from === null ? matching.slice(0, FIRST) : matching.filter((l) => l.seq >= Number(from))
@@ -470,6 +474,7 @@ export function eventsPage(fixture: EventsFixture, query: URLSearchParams): Even
     older: rest.length === 0 ? null : (rest[Math.min(OLDER, rest.length) - 1]?.seq ?? null),
     recorded: fixture.lines.length > 0,
     unreadable: fixture.unreadable,
+    attributionIncomplete: fixture.attributionIncomplete,
     errorsNow: fixture.errorsNow,
     notices: fixture.notices,
     issues: fixture.issues,

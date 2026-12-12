@@ -1,14 +1,8 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
-import type {
-  EventIssue,
-  EventSprint,
-  EventLine as Line,
-  NoticeState,
-} from '../../api/types.gen.ts'
+import type { EventIssue, EventLine as Line, NoticeState } from '../../api/types.gen.ts'
 import { ExternalLink } from '../../components/ExternalLink/ExternalLink.tsx'
 import { clock, clockOn } from '../../lib/time.ts'
-import { unmarked } from '../../lib/typed.tsx'
 import { eventSentence, type Part, trackerLinkName } from '../../lib/vocabulary.ts'
 import styles from './Events.module.css'
 
@@ -39,37 +33,6 @@ function Shown({ part }: { part: Part }): ReactNode {
 /** An issue key: a link to its page when the factory has a record of it, plain text otherwise. */
 export function IssueKey({ issue }: { issue: EventIssue }) {
   return issue.known ? <Link to={`/issues/${issue.key}`}>{issue.key}</Link> : issue.key
-}
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-/** A sprint by its purpose, or by when it was begun, which its id records: "YYYYMMDD-HHMM…". */
-function sprintName(sprint: EventSprint): string {
-  if (sprint.purpose !== null) {
-    return `Sprint: ${unmarked(sprint.purpose)}`
-  }
-  const [, month, date, hour, minute] = /^\d{4}(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(sprint.id) ?? []
-  const named = MONTHS[Number(month) - 1]
-  return named === undefined
-    ? `Sprint ${sprint.id}`
-    : `Sprint begun ${named} ${Number(date)}, ${hour}:${minute}`
-}
-
-function Subject({ line }: { line: Line }) {
-  if (line.issue !== null) {
-    return <IssueKey issue={line.issue} />
-  }
-  if (line.sprint === null) {
-    return null
-  }
-  const name = sprintName(line.sprint)
-  return line.sprint.listed ? (
-    <Link to={`/sprints#sprint-${line.sprint.id}`} aria-label={name} title={name}>
-      Sprint
-    </Link>
-  ) : (
-    <span className={styles['sprintName']}>{name}</span>
-  )
 }
 
 /**
@@ -119,38 +82,32 @@ function after(line: Line): string[] {
   }
 }
 
-/** One recorded line: clock · the issue or sprint it concerns · what happened. */
-export function EventLine({ line }: { line: Line }) {
+/** What a recorded line says happened: its error's word, its sentence, then who was told. */
+export function EventMessage({ line }: { line: Line }) {
   const role = line.error?.role
   const url = line.kind === 'filter-dropped' ? line.fields['url'] : undefined
   const second = after(line)
   return (
-    <li className={styles['line']} id={`event-${line.seq}`} tabIndex={-1}>
-      <span className={styles['clock']}>{clock(line.at)}</span>
-      <span className={styles['subject']}>
-        <Subject line={line} />
-      </span>
-      <span className={styles['sentence']}>
-        {role === 'started' || role === 'repeat' ? (
-          <span className={`${styles['word']} ${styles['fail']}`}>Error</span>
-        ) : null}
-        {role === 'cleared' ? (
-          <span className={`${styles['word']} ${styles['ok']}`}>Cleared</span>
-        ) : null}
-        {role === undefined ? null : ' '}
-        <Words parts={eventSentence(line)} />
-        {(second.length > 0 || typeof url === 'string') && (
-          <span className={styles['after']}>
-            {second.join(' ')}
-            {typeof url === 'string' && (
-              <>
-                {second.length > 0 && ' '}
-                <ExternalLink href={url}>{trackerLinkName(url)}</ExternalLink>
-              </>
-            )}
-          </span>
-        )}
-      </span>
-    </li>
+    <>
+      {role === 'started' || role === 'repeat' ? (
+        <span className={`${styles['word']} ${styles['fail']}`}>Error</span>
+      ) : null}
+      {role === 'cleared' ? (
+        <span className={`${styles['word']} ${styles['ok']}`}>Cleared</span>
+      ) : null}
+      {role === undefined ? null : ' '}
+      <Words parts={eventSentence(line)} />
+      {(second.length > 0 || typeof url === 'string') && (
+        <span className={styles['after']}>
+          {second.join(' ')}
+          {typeof url === 'string' && (
+            <>
+              {second.length > 0 && ' '}
+              <ExternalLink href={url}>{trackerLinkName(url)}</ExternalLink>
+            </>
+          )}
+        </span>
+      )}
+    </>
   )
 }

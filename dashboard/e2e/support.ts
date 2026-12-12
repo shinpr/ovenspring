@@ -1,14 +1,19 @@
 // The fixture API the e2e suites run the production bundle against, and how they compare it with a
 // prototype. The fixtures are typed by the server's generated types, so they are sent as they are.
 
-import { expect, type Locator, type Page, type Route } from '@playwright/test'
+import type { Page, Route } from '@playwright/test'
 import type {
+  Cli,
   Config,
+  Credential,
   EndedSprint,
+  HeldCredential,
   IssueDetail,
   LaunchDetail,
   LaunchRow,
   Overview,
+  RoleConfig,
+  Roles,
   Settings,
   SetupState,
   SetupStep,
@@ -22,6 +27,7 @@ import { ended, inReview, running, runs } from '../src/fixtures/issue.ts'
 import { NOW, working } from '../src/fixtures/overview.ts'
 import { settings, skills } from '../src/fixtures/settings.ts'
 import { started } from '../src/fixtures/setup.ts'
+import { ROLES } from '../src/lib/settings.ts'
 
 export interface Fixtures {
   /** The overview, or `null` for a factory that does not answer. */
@@ -30,10 +36,14 @@ export interface Fixtures {
   issue: IssueDetail
   /** Runs of the same key, by the sprint `/issues/<key>?sprint=<id>` names. */
   issueRuns: Record<string, IssueDetail>
+  /** The kept prototype pages of the issue, by the sprint of the run that made them. */
+  prototypes: Record<string, string>
   launches: LaunchRow[]
   /** The sprint of each launch, by id; a launch left out is the running sprint's. */
   launchSprints: Record<string, string>
   ended: EndedSprint[]
+  /** What `/sprints?current=true` answers: the current sprint first, then the ended ones. */
+  records: EndedSprint[]
   launch: LaunchDetail
   settings: Settings
   /** What the first save of a settings section answers; a section left out, or saved again, saves. */
@@ -48,9 +58,13 @@ export interface Fixtures {
   events: EventsFixture
   /** How long an answer waits, by path with its query, or by path alone, in milliseconds. */
   delay: Record<string, number>
+  /** Paths a read fails on, as a server that cannot read them answers. */
+  unreadable: string[]
   /** The browser's clock, fixed. */
   now: Date
 }
+
+type Fulfilled = Parameters<Route['fulfill']>[0]
 
 export interface Sent {
   method: string
@@ -65,43 +79,188 @@ function waysOf(body: unknown): Way[] {
   return Array.isArray(sent) ? sent.filter((w): w is Way => w === 'slack' || w === 'session') : []
 }
 
-/** The Slack connection a `slack` save, or the `slack` part of a `ways` save, sends. */
-function slackOf(body: unknown, path: string): SlackConfig | undefined {
-  const sent: unknown =
-    path === '/settings/ways' && typeof body === 'object' && body !== null && 'slack' in body
-      ? body.slack
-      : body
-  if (typeof sent !== 'object' || sent === null || !('place' in sent) || !('owners' in sent)) {
+/** The Slack connection a `slack` part sends; undefined when it sends none. */
+function slackOf(sent: unknown): SlackConfig | undefined {
+  const place = field(sent, 'place')
+  const owners = field(sent, 'owners')
+  if (place === undefined || !Array.isArray(owners)) {
     return undefined
   }
-  const channel = 'channel' in sent && typeof sent.channel === 'string' ? sent.channel : null
   return {
-    place: sent.place === 'direct-message' ? 'direct-message' : 'channel',
-    channel,
-    owners: Array.isArray(sent.owners) ? sent.owners.map(String) : [],
+    place: place === 'direct-message' ? 'direct-message' : 'channel',
+    channel: textOf(field(sent, 'channel')),
+    owners: owners.map(String),
   }
 }
 
+const countOf = (value: unknown): number | null => (typeof value === 'number' ? value : null)
+
 /**
- * The configuration after a settings save, with a saved Error notices choice, saved ways, a saved
- * Slack connection and where the agreements are kept, so the settings answered from then on carry them.
+ * The configuration after a settings save, as the server writes each task's section, so the
+ * settings answered from then on carry it.
  */
 function savedConfig(config: Config, path: string, body: unknown): Config {
-  const sent = typeof body === 'object' && body !== null ? body : {}
-  let saved = config
-  if (path === '/settings/notices') {
-    saved = { ...saved, notices: { errors: 'errors' in sent && sent.errors === true } }
+  switch (path) {
+    case '/settings/role-edits':
+      return { ...config, roles: { ...config.roles, ...rolesOf(body) } }
+    case '/settings/access':
+      return { ...config, ...accessOf(body) }
+    case '/settings/limits':
+      return {
+        ...config,
+        limits: {
+          issues_at_once: countOf(field(body, 'issues_at_once')) ?? config.limits.issues_at_once,
+          review_rounds: countOf(field(body, 'review_rounds')),
+          fix_ci_rounds: countOf(field(body, 'fix_ci_rounds')),
+          escalation: countOf(field(body, 'escalation')),
+        },
+      }
+    case '/settings/merging':
+      return { ...config, ...mergingOf(body) }
+    case '/settings/storage': {
+      const inRepository = field(body, 'agreementsInRepository') === true
+      return {
+        ...config,
+        agreements: {
+          in_repository: inRepository,
+          path: textOf(field(body, 'agreementsPath')) ?? config.agreements.path,
+        },
+        knowledge: { path: textOf(field(body, 'knowledgePath')) ?? config.knowledge.path },
+      }
+    }
+    case '/settings/app':
+      return {
+        ...config,
+        app:
+          field(body, 'runs') === 'nothing'
+            ? { nothing_to_run: true }
+            : {
+                setup: textOf(field(body, 'setup')),
+                start: textOf(field(body, 'start')),
+                ready: textOf(field(body, 'ready')),
+              },
+      }
+    case '/settings/connections': {
+      const tracker = field(body, 'tracker')
+      if (tracker === null || tracker === undefined) {
+        return config
+      }
+      const linear = field(tracker, 'kind') === 'linear'
+      return {
+        ...config,
+        tracker: {
+          kind: linear ? 'linear' : 'github',
+          team: linear ? textOf(field(tracker, 'team')) : null,
+          filter: textOf(field(tracker, 'filter')),
+          depth: countOf(field(tracker, 'depth')) ?? config.tracker.depth,
+        },
+      }
+    }
+    case '/settings/communication':
+      return {
+        ...config,
+        owner: { ways: waysOf(body) },
+        notices: { errors: field(field(body, 'notices'), 'errors') === true },
+        slack: slackOf(field(body, 'slack')) ?? config.slack ?? null,
+      }
+    default:
+      return config
   }
-  if (path === '/settings/general') {
-    const in_repository = 'agreementsInRepository' in sent && sent.agreementsInRepository === true
-    saved = { ...saved, agreements: { ...saved.agreements, in_repository } }
+}
+
+/** Who merges, the base branch, held paths, the kinds a person reviews and the review bots a
+ * `merging` save sends. */
+function mergingOf(
+  body: unknown
+): Pick<Config, 'repo' | 'merge' | 'held' | 'person_reviews' | 'review'> {
+  const held = field(body, 'held')
+  const kinds = field(body, 'personReviews')
+  return {
+    repo: { base_branch: textOf(field(body, 'baseBranch')) ?? '' },
+    merge: { by: field(body, 'mergeBy') === 'owner' ? 'owner' : 'factory' },
+    held: Object.fromEntries(
+      Object.entries(typeof held === 'object' && held !== null ? held : {}).flatMap(
+        ([category, sent]) => {
+          const paths = texts(sent)
+          return paths.length === 0 ? [] : [[category, { paths }]]
+        }
+      )
+    ),
+    person_reviews: Object.fromEntries(
+      typeof kinds === 'object' && kinds !== null
+        ? Object.entries(kinds).map(([name, what]) => [name, String(what)])
+        : []
+    ),
+    review: { bots: texts(field(body, 'bots')) },
   }
-  if (path === '/settings/ways') {
-    saved = { ...saved, owner: { ways: waysOf(body) } }
+}
+
+/** Where each token a save can send is found in its body, by the credential it replaces. */
+const TOKENS: ReadonlyArray<[Credential, string, string]> = [
+  ['github-token', 'github', 'githubToken'],
+  ['linear-api-key', 'tracker', 'apiKey'],
+  ['slack-bot-token', 'slack', 'botToken'],
+  ['slack-app-token', 'slack', 'appToken'],
+]
+
+/** The credentials held after a save, named by how each token sent ends, as the server names them. */
+function heldAfter(held: readonly HeldCredential[], body: unknown): HeldCredential[] {
+  return TOKENS.reduce<HeldCredential[]>(
+    (now, [credential, group, key]) => {
+      const token = field(field(body, group), key)
+      return typeof token === 'string'
+        ? [
+            ...now.filter((h) => h.credential !== credential),
+            { credential, ending: token.slice(-4) },
+          ]
+        : now
+    },
+    [...held]
+  )
+}
+
+/** A field of a sent body; undefined when the body has none. */
+const field = (body: unknown, key: string): unknown =>
+  typeof body === 'object' && body !== null ? Reflect.get(body, key) : undefined
+
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : [])
+
+const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+
+const CLIS: readonly Cli[] = ['claude', 'codex', 'opencode', 'agy']
+
+/** The roles a `role-edits` save sends, as the configuration keeps them. */
+function rolesOf(body: unknown): Partial<Roles> {
+  const sent = field(body, 'roles')
+  return Object.fromEntries(
+    (Array.isArray(sent) ? sent : []).flatMap((entry: unknown) => {
+      const role = ROLES.find((r) => r === field(entry, 'role'))
+      const cli = CLIS.find((c) => c === field(entry, 'cli'))
+      if (role === undefined || cli === undefined) {
+        return []
+      }
+      const config: RoleConfig = {
+        cli,
+        model: textOf(field(entry, 'model')),
+        effort: textOf(field(entry, 'effort')),
+        skills: texts(field(entry, 'skills')),
+        append: textOf(field(entry, 'append')) ?? '',
+      }
+      return [[role, config]]
+    })
+  )
+}
+
+/** The shared agent settings and denied commands an `access` save sends. */
+function accessOf(body: unknown): Pick<Config, 'agents' | 'guard'> {
+  const agents = field(body, 'agents')
+  return {
+    agents: {
+      permissions: field(agents, 'permissions') === 'bypass' ? 'bypass' : 'auto',
+      mcp: texts(field(agents, 'mcp')),
+    },
+    guard: { deny: texts(field(field(body, 'guard'), 'deny')) },
   }
-  const slack =
-    path === '/settings/slack' || path === '/settings/ways' ? slackOf(body, path) : undefined
-  return slack === undefined ? saved : { ...saved, slack }
 }
 
 /** Slack's check, as the server answers it for each place; the member's name is Slack's. */
@@ -124,6 +283,29 @@ async function delayed(delay: Fixtures['delay'], path: string, search: string): 
   }
 }
 
+/** A kept prototype page, as the server selects the copy: the working run's, or only the one the
+ * sprint names. */
+function prototypeOf(f: Fixtures, sprint: string | null): Fulfilled {
+  const html = f.prototypes[sprint ?? f.issue.sprint ?? '']
+  return html === undefined
+    ? { status: 404, contentType: 'text/plain', body: 'No prototype.' }
+    : { contentType: 'text/html', body: html }
+}
+
+/** The masked records of `scope` as the server names their file: one line, enough to save. */
+function exportOf(scope: string): Fulfilled {
+  const [kind, id] = scope.split(':')
+  if (id === undefined || (kind !== 'sprint' && kind !== 'issue')) {
+    return { status: 400, json: { errors: { scope: 'Ask for `sprint:<id>` or `issue:<key>`.' } } }
+  }
+  const name = kind === 'sprint' ? `sprint-${id}` : id
+  return {
+    headers: { 'content-disposition': `attachment; filename="ovenspring-${name}.jsonl"` },
+    contentType: 'application/x-ndjson',
+    body: `${JSON.stringify({ type: 'event', scope })}\n`,
+  }
+}
+
 /**
  * Answers `/api/v1/**` from fixtures and records every request the app sends. A saved goal and a
  * saved Error notices choice are served back from then on, as the server would.
@@ -133,9 +315,11 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     overview: working,
     issue: inReview,
     issueRuns: {},
+    prototypes: {},
     launches: runs,
     launchSprints: {},
     ended,
+    records: given.ended ?? ended,
     launch: running,
     settings,
     refuse: {},
@@ -144,6 +328,7 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     version: { running: '0.1.0', update: null },
     events: EVENTS.open,
     delay: {},
+    unreadable: [],
     now: NOW,
     ...given,
   }
@@ -168,11 +353,12 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     '/setup/check': (_query, body) => ({ found: slackFound(body) }),
     [`/issues/${f.issue.key}`]: (query) => {
       const sprint = query.get('sprint')
-      return sprint === null ? f.issue : f.issueRuns[sprint]
+      // As the server selects a run: the working one, or the one the sprint names.
+      return sprint === null || sprint === f.issue.sprint ? f.issue : f.issueRuns[sprint]
     },
     // The server accepts a cancel with no answer of its own; the request is what the tests read.
     [`/issues/${f.issue.key}/cancel`]: () => ({}),
-    '/sprints': () => f.ended,
+    '/sprints': (query) => (query.get('current') === 'true' ? f.records : f.ended),
     '/launches': (query) => {
       const issue = query.get('issue')
       const sprint = query.get('sprint')
@@ -189,14 +375,18 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
   }
   const refused = new Set<string>()
   /** A settings save: its section's first save refused as `refuse` says, else the saved settings. */
-  const saveSettings = (path: string, body: unknown): Parameters<Route['fulfill']>[0] => {
+  const saveSettings = (path: string, body: unknown): Fulfilled => {
     const section = path.replace('/settings/', '')
     const refusal = f.refuse[section]
     if (refusal !== undefined && !refused.has(section)) {
       refused.add(section)
       return { status: 400, json: { errors: refusal } }
     }
-    f.settings = { ...f.settings, config: savedConfig(f.settings.config, path, body) }
+    f.settings = {
+      ...f.settings,
+      config: savedConfig(f.settings.config, path, body),
+      held: heldAfter(f.settings.held, body),
+    }
     return { json: f.settings }
   }
   const write = async (route: Route, path: string, body: unknown): Promise<void> => {
@@ -218,6 +408,47 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     }
     await route.fulfill(saveSettings(path, body))
   }
+  /** Reads answered with a body of their own rather than JSON: a kept prototype, an export. */
+  const files: Record<string, (query: URLSearchParams) => Fulfilled> = {
+    [`/issues/${f.issue.key}/prototype`]: (query) => prototypeOf(f, query.get('sprint')),
+    '/export': (query) => exportOf(query.get('scope') ?? ''),
+  }
+  /** What a read answers: its fixture, or 500 for a path it cannot read, 404 for one it lacks. */
+  const read = (path: string, query: URLSearchParams, body: unknown): Fulfilled => {
+    if (f.unreadable.includes(path)) {
+      return {
+        status: 500,
+        json: { errors: { request: 'The factory could not read its records.' } },
+      }
+    }
+    if (path === '/overview') {
+      return f.overview === null
+        ? { status: 500, json: { errors: { request: 'down' } } }
+        : {
+            json: {
+              ...f.overview,
+              goal,
+              // As the server does: an unusable configuration is the factory's state.
+              status:
+                f.configError === null
+                  ? f.overview.status
+                  : {
+                      ...f.overview.status,
+                      state: 'settings-not-applied',
+                      configError: f.configError,
+                    },
+            },
+          }
+    }
+    const file = files[path]
+    if (file !== undefined) {
+      return file(query)
+    }
+    const answer = answers[path]?.(query, body)
+    return answer === undefined
+      ? { status: 404, json: { errors: { request: 'No such fixture.' } } }
+      : { json: answer }
+  }
   await page.clock.setFixedTime(f.now)
   await page.route('**/api/v1/**', async (route: Route) => {
     const request = route.request()
@@ -228,102 +459,9 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     await delayed(f.delay, path, url.search)
     if (request.method() === 'PUT') {
       await write(route, path, body)
-    } else if (path === '/overview') {
-      await route.fulfill(
-        f.overview === null
-          ? { status: 500, json: { errors: { request: 'down' } } }
-          : {
-              json: {
-                ...f.overview,
-                goal,
-                // As the server does: an unusable configuration is the factory's state.
-                status:
-                  f.configError === null
-                    ? f.overview.status
-                    : {
-                        ...f.overview.status,
-                        state: 'settings-not-applied',
-                        configError: f.configError,
-                      },
-              },
-            }
-      )
     } else {
-      const answer = answers[path]?.(url.searchParams, body)
-      await route.fulfill(
-        answer === undefined
-          ? { status: 404, json: { errors: { request: 'No such fixture.' } } }
-          : { json: answer }
-      )
+      await route.fulfill(read(path, url.searchParams, body))
     }
   })
   return sent
-}
-
-const HANKEN = new URL(
-  '../node_modules/@fontsource-variable/hanken-grotesk/files/hanken-grotesk-latin-wght-normal.woff2',
-  import.meta.url
-).href
-
-/**
- * Loads the product's font into a prototype, which names it without loading it; opened from its
- * file, it would measure its words in a fallback font.
- */
-export async function loadFont(prototype: Page): Promise<void> {
-  await prototype.addStyleTag({
-    content: `@font-face { font-family: "Hanken Grotesk Variable"; font-weight: 100 900; src: url("${HANKEN}") format("woff2"); }`,
-  })
-}
-
-/** The words a locator shows, as the owner sees them: hidden notes left out, spaces normalized. */
-export const words = async (shown: Locator): Promise<string> =>
-  (await shown.allInnerTexts()).join(' ').replace(/\s+/g, ' ').trim()
-
-export type Box = { x: number; width: number; y: number; height: number }
-
-type Measured = Record<string, { text: string; box: Box }>
-
-/** Each part's words, and its box from the row's top left. A part not shown fails. */
-export async function measure(
-  row: Locator,
-  parts: Readonly<Record<string, Locator>>,
-  where: string
-): Promise<Measured> {
-  await row.page().evaluate(() => document.fonts.ready)
-  const boxOf = async (shown: Locator, name: string): Promise<Box> => {
-    await expect(shown, `${where}: ${name} shown`).toBeVisible()
-    const box = await shown.boundingBox()
-    if (box === null) {
-      throw new Error(`${where}: ${name} has no box`)
-    }
-    return box
-  }
-  const origin = await boxOf(row, 'the row')
-  const measured: Measured = {}
-  for (const [name, shown] of Object.entries(parts)) {
-    const box = await boxOf(shown, name)
-    measured[name] = {
-      text: await words(shown),
-      box: { ...box, x: box.x - origin.x, y: box.y - origin.y },
-    }
-  }
-  return measured
-}
-
-export function expectSameBox(ours: Box, theirs: Box, name: string): void {
-  for (const side of ['x', 'y', 'width', 'height'] as const) {
-    expect(
-      Math.abs(ours[side] - theirs[side]),
-      `${name} ${side}: ours ${ours[side]}, prototype ${theirs[side]}`
-    ).toBeLessThanOrEqual(1)
-  }
-}
-
-/** The same parts, each with the same words and box. */
-export function expectSameParts(ours: Measured, theirs: Measured, where: string): void {
-  expect(Object.keys(ours), `${where}: parts`).toEqual(Object.keys(theirs))
-  for (const [name, { text, box }] of Object.entries(theirs)) {
-    expect(ours[name]?.text, `${where}: ${name} words`).toBe(text)
-    expectSameBox(ours[name]?.box ?? box, box, `${where}: ${name}`)
-  }
 }

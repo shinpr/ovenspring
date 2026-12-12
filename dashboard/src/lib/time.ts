@@ -29,7 +29,7 @@ export function clock(iso: string): string {
 }
 
 /** The local date, short: "Nov 21". */
-function day(iso: string): string {
+export function day(iso: string): string {
   return new Date(iso).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })
 }
 

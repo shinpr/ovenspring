@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { Waiting } from '../api/types.gen.ts'
+import type { Request } from '../api/types.gen.ts'
+
+type Waiting = Pick<Request, 'ask' | 'link' | 'delivered'>
+
 import { answer, decisionStatus, reach } from './ways.ts'
 
 describe('reach', () => {
@@ -32,7 +35,7 @@ const MESSAGE = 'https://acme.slack.test/archives/C01/p1'
 const PULL_REQUEST = 'https://github.com/acme/shop/pull/88'
 
 function wait(link: string | null, delivered: boolean): Waiting {
-  return { issue: 'ACME-142', ask: 'approve-prototype', title: 'Results page', link, delivered }
+  return { ask: 'approve-prototype', link, delivered }
 }
 const linked = wait(MESSAGE, true)
 const unlinked = wait(null, true)
@@ -44,7 +47,7 @@ describe('decisionStatus', () => {
     ['approve-on-github', ['slack']],
     ['merge-on-github', null],
   ] as const)('%s opens the pull request whatever the ways (%j)', (ask, ways) => {
-    const waiting: Waiting = { issue: null, ask, title: 'x', link: PULL_REQUEST, delivered: false }
+    const waiting: Waiting = { ask, link: PULL_REQUEST, delivered: false }
     expect(decisionStatus(ways, waiting)).toEqual({ at: 'github', pullRequest: PULL_REQUEST })
   })
 

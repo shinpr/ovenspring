@@ -1,0 +1,1147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oven Spring</title>
+<style>
+:root,:root[data-theme="light"]{--color-bg:#f7f3ec;--color-raised:#fffdf9;--color-line:#e4dccf;--color-field-border:#8a7c6b;--color-text:#2a1f16;--color-text-muted:#6e6152;--color-accent:#9c4416;--color-on-accent:#fffdf9;--color-ok:#3f6b33;--color-fail:#a3301c;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme]){--color-bg:#16110d;--color-raised:#1f1813;--color-line:#30271f;--color-field-border:#7a6c5c;--color-text:#f2e9dc;--color-text-muted:#ab9d8b;--color-accent:#f0a25a;--color-on-accent:#16110d;--color-ok:#a3c98f;--color-fail:#f08a72;color-scheme:dark}}
+:root[data-theme="dark"]{--color-bg:#16110d;--color-raised:#1f1813;--color-line:#30271f;--color-field-border:#7a6c5c;--color-text:#f2e9dc;--color-text-muted:#ab9d8b;--color-accent:#f0a25a;--color-on-accent:#16110d;--color-ok:#a3c98f;--color-fail:#f08a72;color-scheme:dark}
+:root{--font-sans:"Hanken Grotesk Variable","Hanken Grotesk",ui-sans-serif,system-ui,sans-serif;--font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular","Menlo",monospace;--text-page-title:30px;--text-section-title:22px;--text-lead:17px;--text-body:15px;--text-small:14px;--text-mono:13px;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:24px;--space-6:40px;--space-7:64px;--radius-control:4px;--width-content:1200px}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--color-bg);color:var(--color-text);font-family:var(--font-sans);font-size:var(--text-body);line-height:1.5;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:underline;text-decoration-color:var(--color-line);text-underline-offset:3px}
+a:hover{text-decoration-color:currentColor}
+a.link{color:var(--color-accent);text-decoration-color:currentColor}
+a:focus-visible,button:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+code,kbd,.mono{font-family:var(--font-mono);font-size:var(--text-mono)}
+kbd{padding:0 4px;border:1px solid var(--color-line);border-radius:var(--radius-control)}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.01em}
+p{margin:0}
+ul,ol{margin:0;padding:0;list-style:none}
+.muted{color:var(--color-text-muted)}
+.small{font-size:var(--text-small)}
+.yours{color:var(--color-accent);font-weight:600}
+.halt{color:var(--color-fail);font-weight:600}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.num{font-variant-numeric:tabular-nums}
+
+/* prototype controls: not part of the product */
+.proto{background:var(--color-line);color:var(--color-text);font:13px/1.4 var(--font-sans);padding:8px 16px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+.proto b{font-weight:600}
+.changes summary{border:0;padding:3px 0;font-size:13px;text-decoration:underline}
+.changes[open]{flex-basis:100%}
+.changes p{max-width:100ch;margin:8px 0}
+.proto label[hidden]{display:none}
+.proto label{display:flex;gap:6px;align-items:center}
+.proto select{font:inherit;background:var(--color-bg);color:var(--color-text);border:1px solid var(--color-field-border);border-radius:var(--radius-control);padding:2px 4px}
+
+/* chrome */
+.wrap{max-width:calc(var(--width-content) + 2*var(--space-6));margin:0 auto;padding-left:var(--space-6);padding-right:var(--space-6)}
+@media (max-width:759px){.wrap{padding-left:var(--space-4);padding-right:var(--space-4)}}
+.top-in{padding-top:var(--space-4);padding-bottom:var(--space-4);display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3) var(--space-6)}
+.brand{display:flex;align-items:center;gap:var(--space-3);color:var(--color-text);text-decoration:none}
+.brand svg{display:block;height:18px;width:auto}
+.brand .repo{font-size:var(--text-small);color:var(--color-text-muted)}
+.top-end{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3) var(--space-5)}
+nav.main{display:flex;gap:var(--space-5)}
+nav.main a{color:var(--color-text-muted);text-decoration:none;font-weight:500}
+nav.main a:hover{color:var(--color-text)}
+nav.main a[aria-current="page"]{color:var(--color-text);font-weight:700}
+.theme{font-size:var(--text-small);color:var(--color-text-muted);display:flex;gap:6px;align-items:center}
+.c{font:inherit;color:var(--color-text);background:var(--color-raised);border:1px solid var(--color-field-border);border-radius:var(--radius-control);padding:4px 8px}
+
+/* the goal: fixed, ahead of every page's content */
+.goal{border-top:1px solid var(--color-line);border-bottom:1px solid var(--color-line)}
+.goal-in{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:var(--space-1) var(--space-5);align-items:baseline;padding-top:var(--space-4);padding-bottom:var(--space-4)}
+.goal-t{font-size:20px;line-height:1.35;font-weight:500;letter-spacing:-.005em}
+@media (max-width:759px){.goal-in{grid-template-columns:1fr}}
+main{padding-top:var(--space-6);padding-bottom:var(--space-7)}
+main:focus{outline:none}
+
+.label{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--color-text-muted)}
+.btn{display:inline-flex;align-items:center;font:inherit;font-weight:600;font-size:var(--text-small);border-radius:var(--radius-control);padding:5px 10px;cursor:pointer;text-decoration:none;border:1px solid var(--color-field-border);background:transparent;color:var(--color-text);white-space:nowrap}
+.btn.primary{background:var(--color-accent);border-color:var(--color-accent);color:var(--color-on-accent)}
+.btn.text{border:0;padding:0;font-weight:400;color:var(--color-accent);text-decoration:underline;text-underline-offset:3px}
+
+details>summary{cursor:pointer;padding:7px 0;font-size:var(--text-small);font-weight:600;border-top:1px solid var(--color-line)}
+details>summary .muted{font-weight:400}
+details>.in{padding:0 0 var(--space-3)}
+.filters{display:flex;flex-wrap:wrap;gap:var(--space-3) var(--space-5);align-items:center;font-size:var(--text-small);margin-bottom:var(--space-4)}
+.filters label{display:flex;gap:var(--space-2);align-items:center;color:var(--color-text-muted)}
+.tabs{display:flex;flex-wrap:wrap;gap:var(--space-5);margin-bottom:var(--space-5);font-size:var(--text-small)}
+.tabs a{text-decoration:none;color:var(--color-text-muted)}
+.tabs a[aria-current="page"]{color:var(--color-text);font-weight:700}
+
+.settings-nav a{display:block;padding:6px 0;font-size:var(--text-small);text-decoration:none;color:var(--color-text-muted)}
+.settings-nav a[aria-current="true"]{color:var(--color-text);font-weight:700}
+.form{display:grid;gap:var(--space-3);max-width:520px;margin:var(--space-3) 0}
+.form[hidden]{display:none}
+.form label{display:grid;gap:var(--space-1);font-weight:600;font-size:var(--text-small)}
+.form .actions{display:flex;gap:var(--space-3);align-items:center}
+.frame{border:1px solid var(--color-line);border-radius:var(--radius-control);background:#fff;width:100%;height:460px;display:block}
+.goal-t{text-decoration:none;overflow-wrap:anywhere}
+.goal-t:hover{text-decoration:underline}
+.goal{background:var(--color-raised)}
+main{overflow-wrap:anywhere}
+main>*+*,section+section,aside>section+section{margin-top:var(--space-5)}
+h1{font-size:var(--text-page-title);line-height:1.22;max-width:52ch;text-wrap:pretty}
+h2,.lead{font-size:var(--text-lead);line-height:1.45}
+h3{font-size:var(--text-body)}
+h2{margin-bottom:var(--space-2)}
+h2 small{color:var(--color-text-muted);font-weight:400;margin-left:6px}
+.line,.meta,.actions{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 16px}
+.line{justify-content:space-between}
+.meta{font-size:var(--text-small);color:var(--color-text-muted)}
+.intro>*+*,.request>*+*,aside p+p{margin-top:8px}
+.state{display:inline-flex;align-items:center;gap:8px;font-weight:600}
+.state::before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
+.live::before{background:var(--color-ok)}
+.split,.preferences{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr);gap:24px 64px;align-items:start}
+.rule,.ledger-head{border-bottom:1px solid var(--color-field-border);padding-bottom:8px;margin-bottom:0}
+.entry,.request,.phase,.log li,.result{padding:12px 0;border-bottom:1px solid var(--color-line)}
+.entry:last-child{border:0}
+.ledger-head,.ledger-row{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) 116px 112px;gap:6px 24px;align-items:baseline}
+.ledger-row{padding:8px 0;border-bottom:1px solid var(--color-line)}
+.ledger-head>:nth-last-child(-n+2),.amount{text-align:right}
+.ledger-row .meta{gap:4px 10px;margin-top:0}
+.ledger-row .amount{font-size:var(--text-small)}
+.ledger-row .amount small{display:block;color:var(--color-text-muted);font-size:13px}
+.ledger-row .issue-link{font-size:16px}
+.ledger-row a{display:inline-flex;min-height:24px;align-items:baseline}
+.ledger-row .meta a{margin-left:59px}
+.ledger-row .request{grid-column:1/-1;border:0;padding:0 0 0 59px}
+.request{font-size:var(--text-small)}
+.request a,.ledger-row .meta a{text-decoration-color:currentColor}
+.ledger-row .request>*{display:inline;margin:0 10px 0 0}
+.ledger-row .request .actions{display:inline-flex}
+@media(max-width:959px){
+ .ledger-head{display:none}
+ .ledger-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 12px}
+ .ledger-row .amount{grid-column:2;grid-row:1}
+
+ .ledger-row .request{padding-left:0}
+ .ledger-row .meta a{margin-left:0}
+ .ledger-row .issue-link{display:block}
+ .ledger-row code{display:block}
+ .ledger-row>.amount[data-cost]{grid-row:2}
+ .amount:before{content:"In phase · ";color:var(--color-text-muted)}
+ .amount[data-cost]:before{content:"Cost · "}
+ .ledger-row>:nth-child(2){grid-column:1;grid-row:2}
+}
+.issue-link{display:flex;gap:12px;align-items:baseline;font-weight:500;text-decoration:none}
+.issue-link:hover span{text-decoration:underline}
+.issue-link code{flex:none;color:var(--color-text-muted);font-weight:400}
+.editor{max-width:720px;margin-inline:auto}
+.editor textarea{font-size:var(--text-lead);width:100%}
+.phase,.event{display:grid;grid-template-columns:110px 1fr;gap:8px 16px;align-items:baseline}
+.phase:last-child{border:0}
+.log{line-height:1.65;font-size:16px}
+.log li{padding:16px 0}
+.log li:last-child{border:0}
+.log code{display:block;white-space:pre-wrap;color:var(--color-text-muted)}
+.config{margin:0 0 16px}
+.config div{display:flex;justify-content:space-between;gap:8px;padding:6px 0}
+.config dt{color:var(--color-text-muted)}
+.config dd{margin:0;text-align:right}
+.result{display:grid;grid-template-columns:88px 1fr;align-items:baseline;gap:12px}
+.result summary{border:0;padding:4px 0;color:var(--color-text-muted);font-weight:400}
+.result details p{font-size:var(--text-small)}
+.tabs{margin:0}
+.workspace{max-width:820px;min-width:0}
+.workspace>*+*{margin-top:16px}
+.preferences .hint{display:block;color:var(--color-text-muted);font-size:14px;font-weight:400;line-height:1.45}
+.preferences .shared{font-size:14px;margin:6px 0 20px}
+.roles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.roles a{display:grid;align-content:start;text-decoration:none;font-size:14px;line-height:1.45;border-bottom:1px solid var(--color-line);padding:4px 0 10px}
+.roles a[aria-current]{border-color:var(--color-accent);box-shadow:0 1px var(--color-accent)}
+.roles a[aria-current] b,.edited{color:var(--color-accent)}
+.roles a:hover b{text-decoration:underline;text-underline-offset:3px}
+.roles .model,.roles .engine{font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.roles .engine{color:var(--color-text-muted)}
+.roles b{margin-bottom:4px;font-size:15px}
+.edited{font-size:13px;font-weight:500}
+.preferences .duty{font-size:14px;margin:12px 0}
+.preferences fieldset{padding:0;margin:0;border:0;min-width:0}
+.preferences .stack,.preferences .pair,.kind{display:grid;gap:12px 24px;align-items:start;min-width:0}
+.preferences .pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+.kind{grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto;gap:12px 16px}
+.kinds:empty{display:none}
+.kind .btn{min-height:39px}
+.kind:first-child .btn{margin-top:25px}
+.kind .field span{line-height:21px}
+@media(min-width:760px){
+ .kinds .kind+.kind{margin-top:12px}
+ .kind+.kind .field span{position:absolute;clip-path:inset(50%)}
+}
+.preferences textarea{field-sizing:content;resize:vertical;min-height:62px;max-height:15em}
+.kind textarea{min-height:39px}
+.preferences .field input,.preferences .field select{height:39px}
+.preferences .field .c{line-height:23px}
+.preferences [name=instructions]{min-height:85px}
+.preferences .pick .muted{font-weight:400}
+.preferences .pick .hint{margin-top:2px}
+.preferences details .btn.text{margin-top:6px}
+.part{padding:20px 0;border-top:1px solid var(--color-line)}
+.part+.part{margin-top:0}
+.part h2{font-size:18px;margin-bottom:10px}
+.pick{display:flex;gap:9px;cursor:pointer;font-weight:600;align-items:flex-start}
+.pick input{margin:4px 0 0;width:16px;height:16px;flex-shrink:0;accent-color:var(--color-accent)}
+.preferences .field{display:grid;gap:4px;font-size:14px;font-weight:600;min-width:0}
+.field .c{width:100%;font-weight:400;padding:7px 10px;min-width:0;font-size:15px}
+.field .c::placeholder{color:var(--color-text-muted);opacity:1}
+.field [type=number],.field [name=branch]{max-width:220px}
+.preferences :is(input,select,textarea,summary,button){scroll-margin-bottom:150px}
+.preferences .commit{padding:12px 0;background:var(--color-bg);border-top:1px solid var(--color-line);font-size:14px}
+.dirty .commit,.commit:has([role=status]:not(:empty)){position:sticky;bottom:0}
+.commit button:disabled{opacity:.55;cursor:default}
+.preferences .pair.numbers{max-width:464px}
+.preferences .setup-step{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.preferences .credential{display:grid;gap:4px;font-size:14px;min-width:0}
+.preferences .credential summary{display:flex;align-items:center;gap:12px;min-height:39px;padding:0;font-weight:400}
+.preferences .credential summary::-webkit-details-marker{display:none}
+.credential summary .link-action{text-decoration:underline;text-underline-offset:3px}
+.preferences .credential details[open] summary{margin-bottom:0}
+.preferences .credential details[open] summary .link-action{display:none}
+.preferences .credential input{width:100%;min-width:0;height:39px;padding:7px 10px;font-size:15px}
+.preferences [name=channel],.preferences [name=member]{max-width:24em}
+.preferences .part .cli-list{display:flex;flex-wrap:wrap;gap:8px 24px}
+@media(max-width:600px){.preferences .part .cli-list{display:grid;grid-template-columns:1fr 1fr;gap:10px}}
+.commit [role=status]:not(.halt){color:var(--color-text-muted)}
+.commit .actions{align-items:center;gap:6px 12px}
+.commit [role=status]:empty{display:none}
+.preferences details summary{border:0;color:var(--color-accent);padding:4px 0}
+.preferences details[open] summary{margin-bottom:8px}
+@media(max-width:759px){
+ .roles{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .preferences .pair{grid-template-columns:1fr}
+ .kind{grid-template-columns:minmax(0,1fr) auto;gap:8px 12px}
+ .kind .field:nth-of-type(2){grid-column:1/-1}
+ .kind .btn{grid-row:1;grid-column:2;margin-top:25px}
+ .preferences .kind+.kind{margin-top:16px;padding-top:16px;border-top:1px solid var(--color-line)}
+ .kind textarea{min-height:62px}
+ .ledger-row .amount{font-size:13px;max-width:112px}
+}
+.tabs a[aria-current]{text-decoration:underline;text-underline-offset:5px}
+.event{grid-template-columns:52px 68px 68px 1fr auto;font-size:var(--text-small);padding:9px 0;border-bottom:1px solid var(--color-line)}
+.preferences{grid-template-columns:220px minmax(0,1fr);gap:40px}
+.settings-nav a:is(:nth-child(3),:nth-child(7)){margin-top:14px;padding-top:16px;border-top:1px solid var(--color-line)}
+.form{max-width:100%}
+.form label,.c,.filters label,.proto label,.proto select{min-width:0;max-width:100%}
+.form input,.form select,.form textarea{width:100%;font-weight:400}
+summary{min-height:28px}
+button,a.btn,select{min-height:24px}
+:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+@media(max-width:959px){
+ .split,.preferences{grid-template-columns:1fr;gap:24px}
+ .settings-nav a:is(:nth-child(3),:nth-child(7)){margin:0;padding:6px 0;border:0}
+ .settings-nav{display:flex;gap:4px 16px;flex-wrap:wrap}
+ .goal-in{column-gap:12px}
+}
+@media(max-width:759px){
+ main{padding-top:24px}
+ h1{font-size:24px}
+ .goal-t{font-size:18px}
+ .goal-in{grid-template-columns:1fr auto}
+ .goal-t{grid-column:1/-1;grid-row:2}
+ .phase{grid-template-columns:1fr}
+ .event{grid-template-columns:52px 56px 1fr auto;column-gap:6px}
+ .event .message{grid-row:2;grid-column:2/-1}
+
+ .result{grid-template-columns:1fr;gap:4px}
+ .proto{gap:6px}
+ .proto>b{display:none}
+ .proto label{width:100%;justify-content:space-between}
+ .proto select{width:66%}
+ .top-end{width:100%;justify-content:space-between}
+ nav.main{gap:12px}
+}
+</style>
+</head>
+<body>
+<div class="proto" role="region" aria-label="Prototype controls (not part of the product)">
+  <b>PROTOTYPE · GH-192</b>
+  <label>Page <select id="p-page">
+    <option value="#/">P1 Hub</option>
+    <option value="#/decision/GH-204">P2 Decision material (from the notice)</option>
+    <option value="#/goal">P3 Goal</option>
+    <option value="#/issue/GH-208">P4 Review rounds (GH-208)</option>
+    <option value="#/issue/GH-204">P4 Issue (GH-204)</option>
+    <option value="#/issue/GH-202">P4 Issue, merged (GH-202)</option>
+    <option value="#/run/r-311">P5 Run by the lead (GH-204)</option>
+    <option value="#/run/r-301">P5 Run by the reviewer, finished (GH-202)</option>
+    <option value="#/run/r-288">P5 Run by the executor, finished (GH-202)</option>
+    <option value="#/sprint/s-14">P6 Sprint record, Dec 9</option>
+    <option value="#/sprint/s-13">P6 Sprint record, reviewed</option>
+    <option value="#/records/sprints">P7 Records: sprints</option>
+    <option value="#/records/events">P7 Records: events and runs</option>
+    <option value="#/settings/agents">P8 Settings</option>
+  </select></label>
+  <label>Factory state <select id="p-state">
+    <option value="normal">Working, nothing waits on you</option>
+    <option value="decision">A question and a merge</option>
+    <option value="prototype">Prototype approval</option>
+    <option value="paused">Stopped until you resume</option>
+    <option value="proposal">Next sprint proposed, waits on you</option>
+    <option value="review">Sprint review waits on you</option>
+  </select></label>
+  <label hidden>Settings sample <select id="sample"></select></label>
+  <details class="changes"><summary>Requirement changes</summary>
+    <div><p><b>Owner journey · Stages 1, 2, 6 and 7</b> — Catch up after quiet in Slack or time away. Decide whether to investigate, follow a request or leave the factory alone.</p>
+    <p><b>Now · P1 and P4 · AC-114, 116–118, 126–127</b> — Keep each issue in one place. Compare current work, endings, waits, time in phase, repeated corrections and reported costs. Find outstanding requests and their impact. Follow the conversation, GitHub pull request or available preview from the work.</p>
+    <p><b>Settings · P5 and P8 · AC-121, 125, 128</b> — Edit roles across tabs and save or cancel them together. Follow a run to its actual role. Compare alternatives, select multiple skills or servers, and see required fields as choices change. Check shared permissions and MCP servers without losing role edits. Save access changes separately.</p>
+    <p><b>Scope · AC-115, 124</b> — Use recorded facts. Key results are judged at review. Health ratings, forecasts and measurement of user outcomes stay outside the dashboard.</p></div>
+  </details>
+</div>
+
+<header>
+  <div class="wrap top-in">
+    <a class="brand" href="#/" aria-label="Oven Spring, Now">
+      <svg viewBox="0 -1 306.0 56" role="img" aria-hidden="true"><g fill="currentColor" fill-rule="evenodd">
+        <path transform="translate(1)" d="M2 29V23C2 10 9.5 2 20 2s17 7.8 17 20v8c0 7.2-3.9 11-10.5 11H13C6 41 2 37 2 29Zm6-1c0 5.2 1.6 7.4 5.8 7.4H26c3.8 0 5-1.7 5-6.4v-8c0-8.1-4.1-13.3-11-13.3S8 13.4 8 23Z"/>
+        <path transform="translate(40.8)" d="M0 13.5h6.7l7.1 20.6 7.1-20.6h6.2L17 40.5h-6.7Z"/>
+        <path transform="translate(68.6)" d="M27.2 25.7v1.7L8.1 31.1c1 3.2 3.4 4.9 7.8 4.9 3.8 0 6.9-1.2 10-3.5v5.7c-2.9 2.1-6.4 3.1-10.4 3.1C6.9 41.3 2 36.4 2 27.5 2 18.9 7.4 13 15.2 13c7.6 0 12 5.1 12 12.7ZM7.9 26.5l13.3-2.7c-.6-3.5-2.6-5.6-6.2-5.6-4.1 0-6.8 3.2-7.1 8.3Z"/>
+        <path transform="translate(98.4)" d="M2 40.5V25.8C2 18 7.1 13 14.9 13S28 18 28 25.8v14.7h-6V26c0-4.9-2.7-7.6-7.1-7.6S8 21.1 8 26v14.5Z"/>
+        <path transform="translate(139.2)" d="M29.8 4.4v6.1c-3.4-2.2-6.9-3.3-11-3.3-5.6 0-8.5 2.1-8.5 5.5 0 2.8 1.9 4.1 6.6 5.3l5.2 1.4c6.5 1.8 9.4 5.1 9.4 10.4 0 7.2-5.9 11.5-15.3 11.5-5.4 0-10.1-1.1-13.6-3.2v-6.4c3.9 2.7 8.3 4.1 13.4 4.1 5.7 0 9-1.9 9-5.6 0-2.8-1.9-4.5-6.4-5.7l-5.2-1.4C6.8 21.3 4 18.4 4 13.1 4 6.1 9.7 1.9 18.9 1.9c4.1 0 7.9.9 10.9 2.5Z"/>
+        <path transform="translate(174.0)" d="M2 51V25.8C2 18 7.3 13 15.2 13c8.2 0 13.6 5.7 13.6 14.4 0 8.5-4.8 13.5-12.4 13.5H8V51Zm6-15.5h7.3c4.8 0 7.5-2.9 7.5-8.2 0-5.4-2.9-8.9-7.6-8.9S8 21.2 8 26Z"/>
+        <path transform="translate(205.8)" d="M2 40.5V26c0-7.7 4.8-12.5 12.5-12.5h6.2v5.6h-5.6c-4.7 0-7.1 2.4-7.1 7.2v14.2Z"/>
+        <path transform="translate(228.6)" d="M3 3.2h6.3v6.2H3Zm-2 10.3h8.2v21.8h3.4v5.2H3.2V18.6H1Z"/>
+        <path transform="translate(243.4)" d="M2 40.5V25.8C2 18 7.1 13 14.9 13S28 18 28 25.8v14.7h-6V26c0-4.9-2.7-7.6-7.1-7.6S8 21.1 8 26v14.5Z"/>
+        <path transform="translate(274.2)" d="M28 25.5V50.8H9.5v3.9l-8-6.7 8-6.7v4.2H22v-7.8c-2.1 1.7-4.5 2.6-7.6 2.6C6.7 40.3 2 35.3 2 27c0-8.4 5.3-14 13.3-14C23.1 13 28 17.8 28 25.5ZM22 26c0-5-2.4-7.6-6.7-7.6C10.7 18.4 8 21.6 8 27s2.5 8.1 7 8.1c4.7 0 7-2.7 7-7.9Z"/>
+      </g></svg>
+      <span class="repo">acme/invoices</span>
+    </a>
+    <div class="top-end">
+      <nav class="main" aria-label="Main">
+        <a href="#/" data-nav="hub">Now</a>
+        <a href="#/records/sprints" data-nav="records">Records</a>
+        <a href="#/settings/agents" data-nav="settings">Settings</a>
+      </nav>
+      <label class="theme">Theme <select class="c" id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    </div>
+  </div>
+  <section class="goal" aria-labelledby="goal-l">
+    <div class="wrap goal-in">
+      <span class="label" id="goal-l">Product goal</span>
+      <a href="#/goal" class="goal-t" id="goal-text"></a>
+      <a class="link small" href="#/goal">Rewrite</a>
+    </div>
+  </section>
+</header>
+<main class="wrap" id="main" tabindex="-1"></main>
+
+<script>
+/* ---------- sample data (shapes the factory already records) ---------- */
+const PHASES = ["Requirements", "Design", "Build", "Review", "Merge"];
+const D = {
+  goal: "Small teams send invoices and get paid on time without chasing customers by hand.",
+  slack: "https://acme.slack.com/archives/C0F4/p1765500000",
+  channel: "#factory",
+  sprint: {
+    id: "s-14", began: "Dec 9", get cost(){ return spending(Object.keys(D.runs)).split(" + ")[0]+" reported"; },
+    purpose: "Overdue invoices get automatic reminders, and customers can pay by card from the invoice.",
+    krs: ["An overdue invoice gets a reminder without anyone writing it.", "A customer can pay an invoice by card from the invoice itself.", "The owner sees what each customer owes in one place."]
+  },
+  proposal: { purpose: "Customers can see and settle everything they owe from one link.", issues: ["GH-211", "GH-212", "GH-213"] },
+  issues: {
+    "GH-190": { title: "Format invoice numbers", outcome: "Invoice numbers follow the accountant’s format.", nongoals: [], deps: [] },
+    "GH-193": { title: "Check PDFs against the import", outcome: "Accountants can import every invoice PDF.", nongoals: [], deps: [] },
+    "GH-204": { title: "Send a reminder when an invoice is overdue", outcome: "An overdue invoice gets a polite reminder without anyone writing it.", nongoals: ["Charging late fees", "Reminders by SMS"], deps: [] },
+    "GH-205": { title: "Let customers pay by card from the invoice", outcome: "A customer pays an invoice by card from the link in it.", nongoals: ["Saving cards for later"], deps: [] },
+    "GH-206": { title: "Show what each customer owes", outcome: "The owner sees each customer's unpaid total in one place.", nongoals: [], deps: ["GH-204"] },
+    "GH-207": { title: "Export unpaid invoices to CSV", outcome: "The owner hands their accountant the unpaid invoices as a file.", nongoals: [], deps: ["GH-206"] },
+    "GH-208": { title: "Add a tax rate per customer", outcome: "Each customer's invoices use that customer's tax rate.", nongoals: [], deps: [] },
+    "GH-202": { title: "Number invoices per year", outcome: "Invoice numbers restart each year, as the accountant needs.", nongoals: ["Custom number formats"], deps: [] },
+    "GH-203": { title: "Remove the legacy PDF layout", outcome: "Only the current PDF layout is offered.", nongoals: [], deps: [] },
+    "GH-211": { title: "A customer page listing their open invoices", deps: [] },
+    "GH-212": { title: "Pay several invoices at once", deps: ["GH-211"] },
+    "GH-213": { title: "Receipt for a combined payment", deps: ["GH-212"] }
+  },
+  roles: {
+    lead: { name: "Lead", cli: "Claude Code", model: "claude-opus-5-5", effort: "max", skills: [], instructions: "Prefer existing job patterns." },
+    executor: { name: "Executor", cli: "Codex", model: "gpt-5.5-codex", effort: "high", skills: [], instructions: "" },
+    reviewer: { name: "Reviewer", cli: "Claude Code", model: "claude-opus-5-5", effort: "high", skills: ["security-review"], instructions: "" },
+    analyzer: { name: "Analyzer", cli: "Claude Code", model: "claude-sonnet-5-5", effort: "medium", skills: [], instructions: "" }
+  },
+  runs: {
+    "r-302": {issue:"GH-208",step:"Code review · Round 1",role:"reviewer",when:"Dec 12, 08:04",dur:"18 min",cost:"$1.44",used:{cli:"Claude Code",model:"claude-opus-5-5",effort:"high"},did:[["Agent","A customer without a rate loses the default tax."]],result:"One finding."},
+    "r-303": {issue:"GH-208",step:"Apply findings · Round 1",role:"executor",when:"Dec 12, 08:22",dur:"33 min",cost:"$2.32",used:{cli:"Codex",model:"gpt-5.5-codex",effort:"high"},did:[["Agent","I restored the default rate for customers without an override."]],result:"Applied one finding."},
+    "r-304": {issue:"GH-208",step:"Code review · Round 2",role:"reviewer",when:"Dec 12, 08:55",dur:"21 min",cost:"$1.55",used:{cli:"Claude Code",model:"claude-opus-5-5",effort:"high"},did:[["Agent","An explicit zero rate now triggers the default rate too."]],result:"One finding."},
+    "r-306": {issue:"GH-208",step:"Apply findings · Round 2",role:"executor",when:"Dec 12, 09:16",dur:"48 min",cost:"$3.26",used:{cli:"Codex",model:"gpt-5.5-codex",effort:"high"},did:[["Agent","I limited the default to missing values and added a zero-rate test."]],result:"Applied one finding."},
+    "r-312": {issue:"GH-208",step:"Code review · Round 3",role:"reviewer",when:"Dec 12, 10:04",dur:"6 min",cost:"$0.66",used:{cli:"Claude Code",model:"claude-opus-5-5",effort:"high"},did:[["Agent","I’m checking missing rates and explicit zero rates against the invoice totals."]],result:null},
+    "r-307": {issue:"GH-205",step:"Task 1 of 4",role:"executor",when:"Dec 12, 08:30",dur:"1 h 15 min",cost:"$3.12",used:{cli:"Codex",model:"gpt-5.5-codex",effort:"high"},did:[["Agent","I connected invoice links to payment sessions."]],result:"Checkout session created."},
+    "r-299": {issue:"GH-203",step:"Requirements",role:"lead",when:"Dec 9, 11:05",dur:"5 min",cost:"Unreported",used:{cli:"Claude Code",model:"claude-opus-5-5",effort:"high"},did:[["Agent","The legacy layout was removed last month."]],result:"Closed as already done."},
+    "r-305": { issue: "GH-204", step: "Requirements", role: "lead", when: "Dec 11, 09:02", dur: "6 min", cost: "$0.55", used: { cli: "Claude Code", model: "claude-opus-5-5", effort: "high" },
+      did: [["Agent", "I kept the scope to overdue invoices and excluded SMS and late fees."]], result: "Requirements written." },
+    "r-311": { issue: "GH-204", step: "Writing the design", role: "lead", when: "Dec 12, 09:58", dur: "12 min, running", cost: "$0.31 so far", used: { cli: "Claude Code", model: "claude-opus-5-5", effort: "high" },
+      did: [["Agent", "Reminders fit the existing scheduled jobs."], ["Tool · Read", "src/jobs/scheduler.ts"], ["Agent", "I’ll check how we avoid sending a second reminder if a job retries."]], result: null },
+    "r-310": { issue: "GH-205", step: "Task 2 of 4", role: "executor", when: "Dec 12, 09:45", dur: "25 min, running", cost: "$1.20 so far", used: { cli: "Codex", model: "gpt-5.5-codex", effort: "high" },
+      did: [["Agent", "Adding the payment form."]], result: null },
+    "r-280": { issue: "GH-202", step: "Requirements", role: "lead", when: "Dec 9, 10:05", dur: "4 min", cost: "$0.42", used: { cli: "Claude Code", model: "claude-opus-5-5", effort: "high" },
+      did: [["Agent", "This change only affects the year boundary. I wrote the requirements in the issue record."]], result: "Requirements written." },
+    "r-288": { issue: "GH-202", step: "Implementing", role: "executor", when: "Dec 9, 10:41", dur: "38 min", cost: "$2.10", used: { cli: "Codex", model: "gpt-5.5-codex", effort: "high" },
+      did: [["Agent", "Changed the numbering to restart on January 1."], ["Tool · Shell", "npm test  →  148 passed"]], result: "Committed with 148 tests passing." },
+    "r-301": { issue: "GH-202", step: "Code review", role: "reviewer", when: "Dec 10, 11:06", dur: "9 min", cost: "$0.80", used: { cli: "Claude Code", model: "claude-opus-5-5", effort: "medium" },
+      did: [["Agent", "I checked the January 1 reset against the invoice dates. The test uses the machine’s local midnight."], ["Agent", "The test misses the UTC year boundary. A customer west of UTC could get last year’s sequence for the first invoice of January."]], result: "One finding on year rollover." }
+  }
+};
+
+
+const $ = selector => document.querySelector(selector);
+const esc = value => String(value).replace(/[&<>"]/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;"}[c]));
+const external = (url, label, style="link") => `<a class="${style}" target="_blank" rel="noopener" href="${url}">${label}<span class="sr"> (new tab)</span></a>`;
+const github = "https://github.com/acme/invoices";
+const issueLink = k => `<a class="issue-link" href="#/issue/${k}"><code>${k}</code><span>${D.issues[k].title}</span></a>`;
+const disclosure = (title, body) => `<details><summary>${title}</summary><div class="in small">${body}</div></details>`;
+const previous = {
+  purpose:"Invoices are numbered and laid out the way accountants accept them.",
+  began:"Dec 2", cost:"$22.10",
+  krs:["Invoice numbers follow the accountant’s format.", "Every invoice PDF passes the accountant’s import."],
+  review:[["Met","GH-190 passed the format checks against the accountant’s examples."],["Not met","GH-193 was held for review before the import test ran."]],
+  issues:{"GH-190":{ending:"Merged", date:"Dec 6"}, "GH-193":{ending:"Held for review", date:"Dec 8"}}
+};
+D.sprint.review = [
+  ["Met", "The scheduled job sent one reminder for an overdue invoice and skipped a paid invoice in the GH-204 integration test."],
+  ["Met", "In the GH-205 checkout test, the customer paid from the invoice link and the invoice changed to paid."],
+  ["Met", "The GH-206 customer view showed the total of two unpaid invoices and excluded the paid one."]
+];
+const state = () => $("#p-state").value;
+const reviewed = () => ["review","proposal"].includes(state());
+const paused = () => state() === "paused";
+const sprintName = () => ({proposal:"Reviewed", review:"Review waiting for you", paused:"Paused"})[state()] || "Running";
+const sprintOf = k => previous.issues[k] ? "s-13" : "s-14";
+const approval = () => state() === "prototype";
+const savedReason = new Map();
+function positions(){
+  const pending = state() === "decision";
+  const positions = {
+    "GH-204": {phase:1, activity:"Writing the design", elapsed:"1 d 19 min",time:"12 min", ask:pending ? "Should reminders go directly to customers or to you to forward?" : approval() ? "Approve the reminder prototype or request changes." : null},
+    "GH-205": {phase:2, activity:"Task 2 of 4", elapsed:"1 h 40 min", time:"25 min"},
+    "GH-208": pending ? {phase:4, ask:"Merge pull request #57 into main.", merge:true} : {phase:3, activity:"Round 3 after two corrections", elapsed:"2 h 6 min", time:"6 min"},
+    "GH-206": {}, "GH-207": {},
+    "GH-202": {ending:"Merged",date:"Dec 10"},
+    "GH-203": {ending:"Closed · already done",date:"Dec 9"}
+  };
+  if (reviewed()) {
+    for (const k in positions) if (!positions[k].ending) positions[k] = {ending:k === "GH-208" ? "Held for review" : "Merged",date:"Dec 13"};
+  }
+  for (const [k,reason] of savedReason) positions[k] = {ending:"Canceled",reason};
+  return positions;
+}
+function dependents(k, items){
+  return Object.keys(items).filter(other => !items[other].ending && D.issues[other].deps.includes(k))
+    .flatMap(other => [other, ...dependents(other,items)]);
+}
+function waitFor(k){
+  const parent = D.issues[k].deps[0];
+  return savedReason.has(parent) ? `Lead to resolve canceled dependency ${parent}` : `After ${parent} merges`;
+}
+function contactWays(){
+  return prefs.talk.ways.length===2?"Slack and session":prefs.talk.ways[0];
+}
+function reply(text="Answer in Slack"){
+  const ways=contactWays();
+  const slack=ways!=="Session" ? external(D.slack,text,approval() && location.hash.startsWith("#/decision")?"btn primary":"link") : "";
+  const session=ways==="Slack" ? "" : slack ? "or in your coding agent session" : "Answer in your coding agent session";
+  return `<div class="actions">${slack}<span class="small">${session}</span></div>`;
+}
+function request(k,items){
+  const item=items[k];
+  const waits=dependents(k,items);
+  if(item.merge) return `<div class="request">${external(github+"/pull/57","Merge #57 into main on GitHub")}${contactWays()==="Session" ? "" : " · "+external("https://acme.slack.com/archives/C0F4/p1765500099","Preview from Slack")}</div>`;
+  return `<div class="request"><b>${item.ask}</b><span class="muted">${approval()?"UI Spec":"Design"} waits${waits.length ? " · then "+waits.join(" → ") : ""}</span>${reply()}</div>`;
+}
+function standing(k,item){
+  if(item.ending) return [item.ending,item.date].filter(Boolean).join(" · ");
+  if(item.phase==null) return "Waiting to start · "+waitFor(k);
+  return [PHASES[item.phase],item.elapsed,paused()?"On hold":item.activity,!paused() && "Current run · "+item.time].filter(Boolean).join(" · ");
+}
+function runIds(key){
+  return Object.keys(D.runs).filter(id=>D.runs[id].issue===key).reverse();
+}
+function spending(ids){
+  const runs=ids.map(runData);
+  const priced=runs.filter(r=>r.cost.startsWith("$"));
+  const known=priced.reduce((sum,r)=>sum+Number(r.cost.slice(1)),0);
+  const partial=runs.some(r=>!r.result) ? "Pending" : "Unreported";
+  if(!priced.length) return runs.length ? partial : "—";
+  return "$"+known.toFixed(2)+(priced.length===runs.length ? "" : " + "+partial.toLowerCase());
+}
+function work(items){
+  return `<div class="ledger num"><div class="ledger-head label"><span>Issue</span><span>Current work or ending</span><span>In phase</span><span>Issue cost</span></div>
+    ${Object.entries(items).map(([k,item])=>{
+      const ids=runIds(k);
+      const phase=PHASES[item.phase];
+      const now=item.ending || (item.ask ? "Waiting for you" : phase ? phase+(paused()?" · On hold":"") : "Waiting to start");
+      const detail=item.ending ? item.date : item.ask ? phase : !phase ? waitFor(k) : paused() && item.phase===1 ? "" : item.activity;
+      const recent=ids.length && !runData(ids[0]).result ? `<small>Run · ${item.time}</small>` : "";
+      return `<div class="ledger-row">
+        <div>${issueLink(k)}${k==="GH-208" && !item.merge && !item.ending ? '<div class="meta">'+external(github+"/pull/57","Review #57 on GitHub")+'</div>' : ""}</div>
+        <div><b class="${item.ask?"yours":""}">${now}</b><div class="meta">${detail || ""}</div></div>
+        <div class="amount">${item.elapsed || "—"}${recent}</div>
+        <div class="amount" data-cost>${spending(ids).replace(" + pending","<small>+ pending</small>")}</div>
+        ${item.ask ? request(k,items) : ""}
+      </div>`;
+    }).join("")}</div>`;
+}
+function hub(){
+  if(state() === "proposal") return `<div class="intro">
+    <div class="state yours">Waiting for your sprint approval</div><h1>${D.proposal.purpose}</h1>
+    ${reply("Review in Slack")}</div><section><h2 class="rule">Approval starts this sprint</h2>
+    ${D.proposal.issues.map(k=>`<div class="entry"><code>${k}</code>　${D.issues[k].title}</div>`).join("")}</section>`;
+  const items = positions();
+  const review = state() === "review";
+  const rows=Object.values(items);
+  const count=predicate=>rows.filter(predicate).length;
+  const needs=count(i=>i.ask);
+  const summary=[[count(i=>i.activity && !i.ask),paused()?"on hold":"in progress"],[needs,"waiting for you"],[count(i=>!i.ending && i.phase==null),"waiting to start"],[count(i=>i.ending==="Merged"),"merged"],[count(i=>i.ending && i.ending!=="Merged"),"ended without merging"]];
+  const status = paused() ? "Factory paused" : review ? "Waiting for your sprint review" : needs ? "Factory working" : "Factory working · Nothing needs you";
+  return `<div class="intro">
+    <div class="line"><div role="status" class="state ${paused() ? "halt" : review || needs ? "yours" : "live"}">${status}</div>
+    <div class="meta">Sprint begun ${D.sprint.began} · ${D.sprint.cost} <a href="#/sprint/s-14" class="link">${review ? "Key results and evidence" : "Sprint record"}</a></div></div>
+    <h1>${D.sprint.purpose}</h1>
+    <p class="meta num">${summary.filter(([n])=>n).map(([n,label])=>`<span class="${label==="waiting for you"?"yours":""}">${n} ${label}</span>`).join("")}</p>
+    </div>
+    ${paused() ? `<div class="intro"><h2 class="halt">Claude Code needs you to sign in.</h2>
+    <p>Sign in on this computer, then ${[contactWays()!=="Session" && "send <kbd>!resume</kbd> in "+external(D.slack,D.channel),contactWays()!=="Slack" && "resume in your coding agent session"].filter(Boolean).join(" or ")}.</p></div>` : ""}
+    ${review ? `<div class="intro"><p>Closing this sprint and proposing the next one wait for your answer.</p>${reply("Review in Slack")}</div>` : ""}
+    ${work(items)}`;
+}
+function decision(){
+  const items = positions();
+  const material = `<!doctype html><html lang="en"><title>Reminders</title><body style="font:16px system-ui;margin:5%;color:#222">
+    <h1>Overdue reminders</h1><p>Send one reminder to the customer if the invoice is still unpaid.</p>
+    <label>Send <select><option>3 days</option><option>7 days</option></select> after the due date</label>
+    <p><button onclick="this.nextElementSibling.textContent='Saved.'">Save reminder</button> <span role="status"></span></p></body></html>`;
+  return `<div class="line"><div class="intro">${issueLink("GH-204")}<h1>Approve the reminder prototype?</h1>
+    <p class="small muted">Approval unblocks the UI Spec and design. ${dependents("GH-204",items).join(" and ")} depend on GH-204.</p></div>${reply()}</div>
+    <iframe title="Reminder prototype" sandbox="allow-scripts" class="frame" srcdoc="${esc(material)}"></iframe>`;
+}
+function goal(){
+  return `<div class="editor"><h1>Rewrite the product goal</h1>
+    <form class="form" id="edit-goal"><label>Product goal<textarea required class="c" rows="4" name="goal">${esc(D.goal)}</textarea></label>
+    <p>The current sprint keeps its purpose. The next proposal uses the new goal.</p>
+    <div class="actions"><button type="submit" class="btn primary">Save goal</button><a href="${esc(lastPage)}">Cancel</a></div></form></div>`;
+}
+
+
+function runData(id){
+  const r = D.runs[id];
+  if(r.result) return r;
+  const item = positions()[r.issue];
+  const result = savedReason.has(r.issue) ? "Canceled" : item.merge ? "Review passed" : item.ask ? "Waiting for your answer" : paused() || reviewed() ? "Step finished" : "";
+  const prototype=id==="r-311" && approval();
+  const session = prototype ? {step:"Making a prototype",did:[["Agent","I built a reminder preview with two delivery intervals."]]} :
+    item.ask && !item.merge ? {did:[["Agent","I checked the existing scheduler. The design depends on who receives the email."],["Agent",item.ask]]} : {};
+  return {...r, ...session, result, dur:r.dur.split(",")[0], cost:result ? r.cost.split(" ")[0] : "Cost pending"};
+}
+function download(name,rows){
+  if(!rows.length) return "";
+  const data = rows.map(row=>JSON.stringify(row)).join("\n");
+  return `<a class="small muted" download="${name}.jsonl" href="data:application/octet-stream;charset=utf-8,${encodeURIComponent(data)}">Download ${name} (.jsonl)</a>`;
+}
+const phaseDates = {
+  "GH-202":["Dec 9, 10:05 – 10:40",null,"Dec 9, 10:41 – 13:02","Dec 9, 13:02 – Dec 10, 11:15","Dec 10, 11:15 – 16:40"],
+  "GH-204":["Dec 11, 09:02 – 09:50","Dec 11, 09:51"],
+  "GH-205":["Dec 11, 10:00 – 10:20","Dec 11, 10:20 – 14:08","Dec 12, 08:30"],
+  "GH-208":["Dec 10, 11:10 – 11:28",null,"Dec 11, 14:10 – 17:10","Dec 12, 08:04"],
+  "GH-203":["Dec 9, 11:05 – 11:10"],
+  "GH-190":["Dec 2, 10:30 – 11:00",null,"Dec 3, 09:00 – 11:15","Dec 4, 10:00 – 15:30","Dec 6, 09:50 – 10:10"],
+  "GH-193":["Dec 3, 11:00 – 11:20","Dec 4, 09:00 – 12:30"]
+};
+function issue(k){
+  const i = D.issues[k];
+  const items = positions();
+  const item = previous.issues[k] || items[k];
+  const pr = {"GH-202":52,"GH-208":57,"GH-190":48}[k];
+  const ids = runIds(k);
+  const history = [...(phaseDates[k] || [])];
+  if(item.merge) history.push("Dec 12, 10:10");
+  const cancel = disclosure("Cancel this issue…",`<form class="form" data-cancel="${k}">
+    <p>Work stops, the pull request closes and the branch stays. GitHub records the cancellation.</p>
+    <label>Reason for GitHub (optional)<textarea class="c" name="reason"></textarea></label>
+    <div><button type="submit" class="btn halt">Cancel ${k}</button></div></form>`);
+  return `<div class="intro">
+    <div class="meta"><code>${k}</code><a href="#/sprint/${sprintOf(k)}">Sprint begun ${previous.issues[k] ? previous.began : D.sprint.began}</a>
+      ${external(github+"/issues/"+k.slice(3),"Tracker issue")}${pr ? external(github+"/pull/"+pr,"Pull request #"+pr) : ""}</div>
+    <h1>${i.outcome}</h1>
+    ${i.nongoals.length ? `<p class="muted">Outside scope · ${i.nongoals.join(" · ")}</p>` : ""}
+    ${item.ask ? request(k,items) : `<p class="lead">${standing(k,item)} ${esc(item.reason || "")}</p>`}
+    </div>
+    <div class="split"><div>
+    ${ids.length ? `<section><h2 class="rule">Runs<small>${spending(ids)}</small></h2>${ids.map(id=>{
+      const r=runData(id);
+      return `<div class="entry"><div class="line"><a class="link" href="#/run/${id}">${r.step}</a><span class="small">${D.roles[r.role].name}</span></div>
+      <div class="line meta num"><span>${r.when}</span><span>${r.dur} · ${r.cost}</span></div></div>`;
+    }).join("")}</section>` : ""}
+    ${k==="GH-204" ? disclosure("Answered decisions","Dec 11 · Approve the requirements? Approved in Slack.") + disclosure("Documents","<code>docs/prd/invoice-reminders-prd.md</code>") : ""}
+    ${k==="GH-208" ? disclosure("Review findings · 2","Round 1 · Missing customer rates lost the default. Restored the fallback.<br>Round 2 · Zero rates also used the default. Limited the fallback to missing values and added a test.") : ""}
+    ${k==="GH-202" ? disclosure("Review findings · 1","The year rollover lacked a test at midnight UTC. Applied by adding the boundary test.") : ""}
+    </div><aside>
+    ${history.length ? `<h2 class="rule">Phase history</h2>${history.map((date,index)=>date ? `<div class="phase small"><span>${PHASES[index]}</span><span class="muted num">${date}</span></div>` : "").join("")}` : ""}
+    </aside></div>
+    <div class="intro">${download(k,recordsData().filter(row=>row.issue===k))}${item.ending ? "" : cancel}</div>`;
+}
+function run(id){
+  const r=runData(id);
+  const role=D.roles[r.role];
+  const fields=[["CLI","cli"],["Model","model"],["Effort","effort"]];
+  const changes=fields.filter(([,field])=>role[field]!==r.used[field]);
+  return `<div class="intro">${issueLink(r.issue)}
+    <h1>${r.step}</h1><p class="lead">${r.result || "Running"}</p>
+    </div>
+    <div class="split">
+      <section><h2 class="rule">Session</h2>
+        <ol class="log">${r.did.map(([who,text])=>`<li>${who==="Agent" ? esc(text) : `<code>${who}　${esc(text)}</code>`}</li>`).join("")}</ol>
+        ${disclosure("Full log",r.did.map(line=>`<p><code>${esc(JSON.stringify(line))}</code></p>`).join(""))}
+      </section>
+      <aside><section><h2 class="rule">${role.name} · This run</h2>
+        <dl class="config small">${fields.map(([name,field])=>`<div><dt>${name}</dt><dd>${r.used[field]}</dd></div>`).join("")}</dl>
+        <p class="meta num">${r.when} · ${r.dur} · ${r.cost}</p></section>
+        <section><h2>${role.name} · Future runs</h2>
+        <p class="small">${changes.length ? changes.map(([name,field])=>`${name} is now <b>${esc(role[field] || "default")}</b>.`).join(" ") : "Same CLI, model and effort."}</p>
+        <p><a class="link" href="#/settings/agents/${r.role}/${id}">Edit ${role.name.toLowerCase()} settings →</a></p></section>
+      </aside>
+    </div>`;
+}
+function sprint(id){
+  const old = id==="s-13";
+  const data = old ? previous : D.sprint;
+  const items = old ? previous.issues : positions();
+  const judged = old || reviewed();
+  const results = data.krs.map((text,index)=>{
+    const [verdict,evidence]=data.review[index];
+    return `<li class="result"><b>${judged ? verdict : index+1+"."}</b><div>${text}${judged ? disclosure("Evidence",evidence) : ""}</div></li>`;
+  }).join("");
+  return `<div class="intro"><p class="meta">${old ? "Reviewed" : sprintName()} · ${data.began}${old ? " – Dec 8" : judged ? " – Dec 13" : ""} · ${data.cost}</p>
+    <h1>${data.purpose}</h1></div>
+    <section><h2 class="rule">Key results</h2><ol>${results}</ol></section>
+    ${judged ? `<div>${disclosure("Issues and endings",work(items))}
+    ${disclosure("Working agreements",old ? "Test date rules at the year boundary." : "No changes.")}</div>` : work(items)}
+    <div>${download(id,recordsData().filter(row=>sprintOf(row.issue)===id))}</div>`;
+}
+const filters={sprint:"",issue:""};
+function recordsData(){
+  const rows=Object.keys(D.runs).map(id=>{
+    const r=runData(id);
+    return {when:r.when,issue:r.issue,id,text:`${r.step} · ${D.roles[r.role].name} · ${r.result ? r.dur : "running"} · ${r.cost}`};
+  });
+  rows.push({when:"Dec 10, 16:40",issue:"GH-202",text:"Merged #52 into main."},
+    {when:"Dec 6, 10:10",issue:"GH-190",text:"Merged #48 into main."});
+  if(paused()) rows.push({when:"Dec 12, 10:12",issue:"GH-208",text:"Claude Code could not start. Sign-in required."});
+  if(positions()["GH-204"].ask) rows.push({when:"Dec 12, 10:11",issue:"GH-204",text:positions()["GH-204"].ask});
+  for(const [issue,reason] of savedReason) rows.push({when:"Dec 12, 10:15", issue,text:"Canceled. "+reason});
+  const stamp = row=>row.when.replace(/Dec (\d+),/,(_,day)=>day.padStart(2,"0"));
+  return rows.sort((a,b)=>stamp(b).localeCompare(stamp(a)));
+}
+function options(values,selected){
+  return values.map(([value,label])=>`<option value="${esc(value)}" ${selected===value?"selected":""}>${esc(label)}</option>`).join("");
+}
+function records(tab){
+  const heading=`<div class="line"><h1>Records</h1><nav class="tabs" aria-label="Records">${[["sprints","Sprints"],["events","Events and runs"]].map(([id,title])=>`<a href="#/records/${id}" ${tab===id?'aria-current="page"':""}>${title}</a>`).join("")}</nav></div>`;
+  if(tab==="sprints") return heading+`<div>${[D.sprint,previous].map(data=>`<div class="entry intro"><p class="meta">${data.began} · ${data===previous?"Reviewed · 1 of 2 key results met":sprintName()} · ${data.cost}</p>
+    <h2><a href="#/sprint/${data.id || "s-13"}">${data.purpose}</a></h2></div>`).join("")}</div>`;
+  const rows=recordsData();
+  const shown=rows.filter(row=>(!filters.sprint || sprintOf(row.issue)===filters.sprint) && (!filters.issue || row.issue===filters.issue));
+  let day="";
+  return heading+`${paused() ? '<div><h2>Errors now</h2>Claude Code requires sign-in.</div>' : ""}
+    <div class="filters">
+    <label>Sprint<select class="c" id="sprint">${options([["","All sprints"],["s-14","Dec 9"],["s-13","Dec 2"]],filters.sprint)}</select></label>
+    <label>Issue<select class="c" id="issue">${options([["","All issues"],...[...new Set(rows.map(row=>row.issue))].map(k=>[k,k+" · "+D.issues[k].title])],filters.issue)}</select></label>
+    ${filters.issue || filters.sprint ? download(filters.issue || filters.sprint,shown) : ""}</div>
+    <div aria-live="polite">${shown.map(row=>{
+      const [date,time]=row.when.split(", ");
+      const heading=day===date?"":`<h2 class="rule">${date}</h2>`;
+      day=date;
+      return heading+`<div class="event"><span class="muted num">${time}</span><span>${row.id?"Run":"Event"}</span>
+      <a class="mono" href="#/issue/${row.issue}">${row.issue}</a><span class="message">${row.id?`<a class="link" href="#/run/${row.id}">${esc(row.text)}</a>`:esc(row.text)}</span>
+      <a class="muted" href="#/sprint/${sprintOf(row.issue)}">Sprint ${previous.issues[row.issue]?"Dec 2":"Dec 9"}</a></div>`;
+    }).join("") || "No records match these filters."}</div>`;
+}
+
+
+const groups={
+  agents:"Agent roles",access:"Access for all roles",pace:"Pace and limits",fit:"Merge and review",
+  product:"Product and previews",memory:"Agreements and knowledge",connections:"GitHub and issue tracker",talk:"Communication"
+};
+const paths=[
+  ["schema","Schema","db/migrations/**"],["services","External connections","src/clients/**"],
+  ["infra","Infrastructure","terraform/**"],["ci","CI",".github/workflows/**"],["contracts","External contracts","openapi/**"]
+];
+const prefs={
+  fit:{merge:"You",branch:"main",kinds:[["Pricing copy","Changes to the plans and prices customers see."],["Payment collection","Changes to when we charge a customer, retry a failed payment or issue a refund."]],bots:"copilot-pull-request-reviewer",schema:"db/migrations/**"},
+  pace:{parallel:"3",reviews:"3",fixes:"3",escalation:""},
+  product:{startup:"Commands",prepare:"npm ci",start:"npm run dev -- --port $PORT",ready:"http://localhost:$PORT/health"},
+  memory:{keep:"Repository",agreements:"docs/memory/agreements",knowledge:"docs/memory/knowledge"},
+  access:{permissions:"Auto",servers:["chrome-devtools"],deny:"npm publish"},
+  connections:{tracker:"GitHub Issues",depth:"1",filter:"",team:"",account:"signed-in gh"},
+  talk:{ways:["Slack","Session"],place:"Channel",channel:"C0F4",members:"U012345\nU078910",member:"",notices:["On"],connected:true}
+};
+const examples={
+  access:[["missing","Missing MCP server"],["empty","No MCP servers defined"]],
+  talk:[["new","Session only · add Slack"],["invalid","Next Slack check fails"]],
+  product:[["fail","Next startup fails"]],
+  connections:[["invalid","Next GitHub check fails"]]
+};
+const originalPrefs=structuredClone(prefs);
+const sample={};
+$("#sample").onchange=event=>{
+  sample[task]=event.target.value;
+  prefs[task]=structuredClone(originalPrefs[task]);
+  if(sample[task]==="new") Object.assign(prefs.talk,{ways:["Session"],connected:false,channel:"",members:""});
+  if(sample[task]==="missing") prefs.access.servers.push("docs");
+  if(sample[task]==="empty") prefs.access.servers=[];
+  render();
+};
+const duties={
+  lead:"Plans sprints, writes requirements and designs, and resolves exceptions.",
+  reviewer:"Checks documents, code, security and changes from sprint reviews.",
+  executor:"Implements tasks, runs checks and corrects findings and CI failures.",
+  analyzer:"Collects the evidence for sprint reviews."
+};
+const skills=[
+  ["security-review","Review authentication and access changes.",".claude/skills"],
+  ["invoice-tests","Check invoices against the payment fixtures.",".agents/skills"],
+  ["style-guide","Use the team’s writing conventions.","both"]
+];
+const available=cli=>skills.filter(([, ,folder])=>folder==="both" || cli==="OpenCode" || folder===(cli==="Claude Code"?".claude/skills":".agents/skills"));
+let saved,draft,task,roleDrafts,rolePath;
+const differs=(a,b)=>JSON.stringify(a)!==JSON.stringify(b);
+const hint=text=>text?`<span class="hint">${text}</span>`:"";
+const part=(title,content)=>`<section class="part"><h2>${title}</h2><div class="stack">${content}</div></section>`;
+function field(key,label,help="",attrs="",placeholder=""){
+  const value=esc(draft[key]??"");
+  return `<label class="field">${label}${attrs==="lines"?`<textarea class="c" name="${key}" rows="2" placeholder="${placeholder}">${value}</textarea>`:
+    `<input class="c" name="${key}" value="${value}" placeholder="${placeholder}" ${attrs}>`}${hint(help)}</label>`;
+}
+function count(key,label,help,empty){
+  return field(key,label,help,`type="number" min="1" ${empty?"":"required"}`,empty);
+}
+function secret(key,label,needed=false){
+  if(needed) return field(key,label,key==="linearToken"?"Linear → Settings → Security & access → Personal API keys.":key==="app"?"Basic Information → App-Level Tokens.":"OAuth & Permissions → Bot User OAuth Token.",'type="password" autocomplete="new-password" required',"Sample only");
+  const ending={bot:"5231",app:"6102",linearToken:"0042",githubToken:"6123"}[key];
+  return `<div class="credential"><b>${label}</b><details ${draft[key]?"open":""}>
+    <summary><span class="sr">${label} · </span><span class="muted">Saved · ••••${ending}</span><span class="link-action">Replace</span></summary>
+    <input type="password" class="c" aria-label="New ${label}" name="${key}" autocomplete="new-password" placeholder="Sample only" value="${esc(draft[key]||"")}">
+    <button type="button" data-keep="${key}" class="btn text">Keep saved credential</button></details></div>`;
+}
+function choices(key,legend,items,layout="pair"){
+  const multi=Array.isArray(draft[key]);
+  return `<fieldset><legend class="sr">${legend}</legend><div class="${layout}">${items.map(([value,title,help])=>
+    `<label class="pick"><input type="${multi?"checkbox":"radio"}" name="${key}" value="${esc(value)}" ${(multi?draft[key].includes(value):draft[key]===value)?"checked":""}><span>${title||value}${hint(help)}</span></label>`).join("")}</div></fieldset>`;
+}
+function merging(){
+  const manual=draft.merge==="You";
+  return part("Who merges",choices("merge","Who merges",[
+    ["You","","Get a notice when each pull request is ready. Merge it on GitHub yourself."],
+    ["Factory","The factory","Merge the exact commit that passed once all approvals are in."]
+  ])+hint("GitHub’s required checks and approvals still apply.")+field("branch","Base branch","Issue branches start here and merge back here. GitHub checks the branch before saving.","required"))+
+  part("Changes a person reviews",`<p>${manual?"The ready notice names matching changes.":"The factory waits for your approval on each match."}</p>
+    <div class="kinds">${draft.kinds.map(([name,description],i)=>`<fieldset class="kind">
+      <legend class="sr">Review kind ${i+1}</legend>
+      <label class="field"><span>Name</span><input class="c" name="kind${i}" value="${esc(name)}"></label>
+      <label class="field"><span>Changes covered</span><textarea class="c" name="desc${i}" rows="1">${esc(description)}</textarea></label>
+      <button type="button" class="btn text" data-remove="${i}" aria-label="Remove kind ${i+1}">Remove</button>
+    </fieldset>`).join("")}</div>
+    <div><button type="button" class="btn" id="add-kind">Add review kind</button></div>`)+
+  part("Factory approvals",`${manual?"<p>You merge every pull request. These rules apply only when the factory merges.</p>":""}
+    <p><b>Always held for you</b> · Changes to <code>.ovenspring/</code>, agreements, knowledge, <code>AGENTS.md</code> or <code>CLAUDE.md</code>, plus any of the five categories below declared in the design.</p>
+    <details><summary>Also hold by file path · <span id="path-count">${paths.filter(([key])=>draft[key]?.trim()).length}</span> of 5 categories</summary>
+    <div class="stack"><p class="hint">Catch changes the design missed. Enter one pattern per line. <code>*</code> stays within a folder and <code>**</code> crosses folders.</p>
+    ${paths.map(([key,label,example])=>field(key,label,"","lines","e.g. "+example)).join("")}</div></details>`)+
+  part("Review bots",field("bots","GitHub accounts, one per line","Agents answer these bots and anyone with write access.","lines"));
+}
+function roleFields(){
+  const cli=draft.cli,open=cli==="OpenCode";
+  const removed=saved.skills.filter(id=>!available(cli).some(([name])=>name===id));
+  const dirs=open?".claude/skills and .agents/skills":cli==="Claude Code"?".claude/skills":".agents/skills";
+  const levels=[["","Default"],["low","Low · faster"],["medium","Medium · balanced"],["high","High · deeper reasoning"],["xhigh","Extra high"]];
+  if(cli!=="Antigravity") levels.push(["max","Maximum"]);
+  return part("Agent CLI",choices("cli","Agent CLI",["Claude Code","Codex","OpenCode","Antigravity"].map(c=>[c]),"cli-list")+
+    hint("Switching clears model and effort and removes incompatible skills.")+
+    (removed.length?hint("Removed from this role · "+removed.join(", ")):"")+
+    (cli==="Antigravity"?`<p class="halt">Antigravity also loads your hooks, skills, MCP servers and plugins, plus its built-in skills.</p>`:"")+
+    `<div class="pair">${field("model",open?"Model (provider/model)":"Model","","","CLI default")}
+    ${open?field("effort","Effort (provider variant)","","","Default"):`<label class="field">Effort<select name="effort" class="c">${options(levels,draft.effort)}</select></label>`}</div>`)+
+    part("Repository skills",hint(`Load alongside the factory’s skills. Found in <code>${dirs}</code>.`)+
+    choices("skills","Repository skills",available(cli).map(([name,help])=>[name,name,help])))+
+    part("Instructions",field("instructions","Append to each "+draft.name.toLowerCase()+" prompt","","lines","No additional instructions"));
+}
+function access(){
+  const servers=[["chrome-devtools","Repository · .mcp.json"],["github","Claude Code","push, merge or approve pull requests"],["linear","Codex","change issues"],["slack","Claude Code","post as the factory"]];
+  if(saved.servers.includes("docs")) servers.push(["docs","No longer defined"]);
+  return part("Permission mode",choices("permissions","Permission mode",[
+    ["Auto","Auto (default)","Each CLI checks risky actions. If it refuses, the lead tries another way or asks you."],
+    ["Bypass","","Skip CLI permission checks on every run."]
+  ])+(draft.permissions==="Bypass"?`<p class="halt">Agents can delete files, rewrite worktree history and run any command the guard allows. The restrictions below still apply.</p>`:""))+
+  part("MCP servers",hint("Every role gets the servers you select. Antigravity also loads its own.")+
+    (sample.access==="empty"?hint("No servers found in .mcp.json or your Claude Code or Codex configuration."):choices("servers","MCP servers",servers.map(([name,source,risk])=>[name,`${name} <span class="muted">· ${source}</span>`,name==="docs"?"Runs cannot start. Restore the server or uncheck it.":risk?`Agents could ${risk}.`:""]))))+
+  part("Denied commands",`<p><b>Always blocked in the shell</b> · <code>git push</code>, <code>git commit</code>, <code>gh pr merge</code>, pull request approvals and GitHub’s merge and review endpoints.</p>`+
+    field("deny","Additional patterns, one per line","Each command in a chain is checked separately. * matches any text. Keep production credentials off this machine.","lines"));
+}
+function limits(){
+  return part("Parallel work",count("parallel","Issues at once","Other issues wait. More parallel work uses agent plans faster."))+
+    part("Round limits",`<p>The lead steps in when either limit is reached. Blank means no limit (default).</p>
+    <div class="pair numbers">${count("reviews","Review rounds","","No limit")}${count("fixes","CI fixes","","No limit")}</div>`)+
+    part("Escalation",count("escalation","Send-backs before the lead asks you","Each document, task and finished change has its own count. Leave blank for off (default).","Off"));
+}
+function product(){
+  return part("How each issue’s copy runs",choices("startup","How the product runs",[
+    ["Commands","Start the product","Agents check a running copy. You can start a preview from Slack."],
+    ["Nothing","Nothing to run","Agents use tests only. Merge requests have no preview."]
+  ])+(draft.startup==="Commands"?
+    field("prepare","Prepare (optional)","Runs before each start.")+field("start","Start on $PORT","","required")+
+    field("ready","Readiness URL (optional)","Use $PORT in the URL that answers when the copy is ready.")+
+    hint("Saving starts one copy to check these commands."):""));
+}
+function memory(){
+  return part("Where to keep what the factory learns",choices("keep","Storage",[
+    ["Repository","In the repository (default)","Review changes in a pull request at sprint close."],
+    ["Machine","Only on this machine","The factory picks a local folder. Changes stay on this machine."]
+  ])+hint("Switching leaves existing files where they are.")+(draft.keep==="Repository"?
+    `<div class="pair">${field("agreements","Working agreements folder","How the factory works.","required")}
+    ${field("knowledge","Knowledge folder","What the factory learns about the product.","required")}</div>`+hint("Choose folders tracked by Git."):""));
+}
+function connections(){
+  return part("GitHub",`<p><b>acme/invoices</b> · acme-bot via ${saved.account} ${hint("Connected when last saved. The factory pushes, opens pull requests and merges as this account.")}</p>
+    ${saved.account==="signed-in gh"?`<details ${draft.githubToken?"open":""}><summary>Use a GitHub token</summary>${field("githubToken","Token","Use another account if the author can’t approve.",'type="password" autocomplete="new-password"',"Sample only")}</details>`:secret("githubToken","GitHub token")}`)+
+    part("Issue tracker",hint("The factory marks issues started and done here.")+choices("tracker","Issue tracker",[
+      ["GitHub Issues","","Issues in acme/invoices."],["Linear","","Todo and In Progress issues for one team."]
+    ])+(draft.tracker==="Linear"?`<div class="pair">${field("team","Team key","The prefix in ACME-141 is ACME.","required")}
+    ${secret("linearToken","API key",!saved.linear)}</div>`:""))+
+    part("Which issues reach agents",field("filter","Filter command","Rejected issues never reach agents.","","Admit all candidates")+
+      count("depth","Sub-issue depth","1 takes each top issue as one task. Increase it to take smaller pieces down to that level. Applies on the next tracker read."));
+}
+function slackFields(){
+  const channel=draft.place==="Channel",moving=saved.connected && saved.place!==draft.place;
+  const multiple=saved.members.trim().split(/\s+/).length>1;
+  return part("Slack",choices("place","Where in Slack",[["Channel","","One or more owners."],["DM","Direct message","Exactly one owner."]])+
+    (!saved.connected||moving?`<div class="stack"><div class="setup-step"><b>${moving?"Update":"Create"} the Slack app for ${channel?"a channel":"direct messages"}</b>
+      <button type="button" class="btn" id="manifest">Copy manifest</button></div>
+      <p>${moving?"Replace the App Manifest and save. Remove the app from your workspace to clear old permissions, then reinstall it. Pending requests move to the new conversation and posts in the old one stop.":"In Slack, create an app from the manifest. Enable Socket Mode, create an app-level token with connections:write and install the app."}</p></div>`:
+      hint(saved.ways.includes("Slack")?"Connected when last saved.":"Your saved connection and members will be checked again."))+
+    (channel?`<div class="pair">${field("channel","Channel ID","Invite the app first. Find the ID in channel details.","required","C…")}
+      ${saved.connected?field("members","Owner member IDs, one per line","Only listed members can answer, approve or pause. Removing yourself ends your access in Slack.","lines"):
+      field("member","Your member ID","After saving, you can add other owners.","required","U…")}</div>`:
+      field("member","Owner member ID",moving&&multiple?"Choose one member. Saving removes all other Slack owners.":"Only this member can answer, approve and pause in Slack.",'required pattern="\\S+"',"U…"))+
+    hint("Find member IDs in Slack under Profile → More → Copy member ID.")+
+    `<div class="pair">${secret("bot",moving?"New bot token":"Bot token",moving||!saved.connected)}${secret("app","App-level token",!saved.connected)}</div>`);
+}
+function communication(){
+  const slack=draft.ways.includes("Slack"),session=draft.ways.includes("Session");
+  return part("Where to send decisions",choices("ways","Where to send decisions",[
+    ["Slack","","Includes reminders and conversations with the lead."],["Session","Coding agent session","Claude Code or Codex via Oven Spring’s MCP server."]
+  ])+(slack&&session?hint("Decisions reach both. Answer in either."):"")+
+  (!slack&&saved.connected?hint("Slack is off. The connection and members stay saved."):"")+
+  (session?`<p>Anyone answering through this repository’s MCP server counts as the owner. Approvals identify only MCP.</p>`:"")+
+  (!slack&&!session?`<p class="halt">Choose at least one way to receive decisions.</p>`:""))+
+  (slack?slackFields():"")+
+  part("Error notices",choices("notices","Error notices",[["On","Send error notices (default)",[slack&&"Slack reports when errors start and clear.",session&&"Your session shows ongoing errors.","Errors always appear in Records."].filter(Boolean).join(" ")]],"stack"));
+}
+const views={fit:merging,agents:roleFields,access,pace:limits,product,memory,connections,talk:communication};
+function checksOnSave(){
+  return task==="connections" || (task==="product" && draft.startup==="Commands") ||
+    (task==="talk" && draft.ways.includes("Slack"));
+}
+function settings(group,role,from){
+  task=group;
+  if(!Object.hasOwn(D.roles,role)) role="lead";
+  const agent=task==="agents";
+  saved=agent?D.roles[role]:prefs[group];
+  if(agent) roleDrafts??=structuredClone(D.roles);
+  draft=agent?roleDrafts[role]:structuredClone(saved);
+  const source=Object.hasOwn(D.runs,from)&&runData(from);
+  if(agent) rolePath="#/settings/agents/"+role+(source?"/"+from:"");
+  const shared=prefs.access;
+  const timing={agents:"From each changed role’s next run",product:"From the next start",connections:"Connections checked before saving",talk:"Applies immediately",access:"Every role · From the next run"};
+  return `<div class="preferences"><nav class="settings-nav" aria-label="Settings">
+    ${Object.entries(groups).map(([id,name])=>{
+      const resume=id==="agents" && group==="access" && roleDrafts;
+      const edited=resume && differs(roleDrafts,D.roles);
+      return `<a href="${resume?rolePath:"#/settings/"+id}" ${id===group?'aria-current="true"':""}>${name}${edited?'<span class="edited"> · Edited</span>':""}</a>`;
+    }).join("")}</nav>
+    <div class="workspace">
+    ${agent&&source?`<a class="link small" href="#/run/${from}">← ${source.step} · ${source.issue} · ${source.when}</a>`:""}
+    <div class="line"><h1>${groups[group]}</h1><span class="hint">${timing[group]||"From the next run"}</span></div>
+    ${agent?`<p class="shared"><a class="link" href="#/settings/access">Access for all roles</a> · ${shared.permissions} · MCP servers · ${shared.servers.join(", ")||"None"}</p>
+    <nav class="roles" aria-label="Roles">${Object.entries(roleDrafts).map(([id,item])=>`<a href="#/settings/agents/${id}${source?"/"+from:""}" data-tab="${id}" ${role===id?'aria-current="page"':""}>
+      <b>${item.name}<span class="edited" hidden> · Edited</span></b><span class="model"></span><span class="engine"></span></a>`).join("")}</nav>
+    <p class="duty">${duties[role]}</p>`:""}
+    <form id="preferences" autocomplete="off" ${agent?`data-role="${role}"`:""}>
+    <div id="controls">${views[group]()}</div>
+    <div class="commit"><div class="actions"><button class="btn primary" type="submit"></button>
+    <button type="reset" class="btn">Cancel</button><span role="status" tabindex="-1"></span></div></div></form></div></div>`;
+}
+function redraw(target){
+  const expanded=[...document.querySelectorAll("#controls details[open]")].map(el=>el.querySelector("[name]").name);
+  $("#controls").innerHTML=views[task]();
+  for(const name of expanded){
+    const details=document.getElementsByName(name)[0]?.closest("details");
+    if(details) details.open=true;
+  }
+  target?.().focus({preventScroll:true});
+  showChanges();
+}
+function showChanges(){
+  const form=$("#preferences");
+  const agent=task==="agents";
+  let count=0;
+  if(agent){
+    for(const tab of document.querySelectorAll("[data-tab]")){
+      const key=tab.dataset.tab,role=roleDrafts[key];
+      const dirty=differs(role,D.roles[key]);
+      if(dirty) count++;
+      tab.querySelector(".edited").hidden=!dirty;
+      tab.querySelector(".model").textContent=role.model||"Default model";
+      tab.querySelector(".engine").textContent=role.cli+" · "+(role.effort||"Default effort");
+    }
+  }
+  const dirty=agent?count>0:differs(draft,saved);
+  form.classList.toggle("dirty",dirty);
+  form.querySelector(".primary").disabled=!dirty && !checksOnSave() && !draft.servers?.includes("docs");
+  form.querySelector("[type=reset]").disabled=!dirty;
+  const status=form.querySelector("[role=status]");
+  status.className="";
+  const message=dirty?"Unsaved changes":"";
+  if(status.textContent!==message) status.textContent=message;
+  const saveRoles=count?`Save ${count} role${count===1?"":"s"}`:"Save roles";
+  form.querySelector(".primary").textContent=agent?saveRoles:checksOnSave()?"Check and save":"Save changes";
+  form.querySelector("[type=reset]").textContent=agent?"Cancel all":"Cancel";
+}
+$("#main").addEventListener("input",event=>{
+  const input=event.target;
+  if(input.form?.id!=="preferences") return;
+  const {name,value,type}=input;
+  input.setCustomValidity("");
+  const kind=name.match(/^(kind|desc)(\d+)$/);
+  if(kind) draft.kinds[kind[2]][kind[1]==="kind"?0:1]=value;
+  else if(type==="checkbox") draft[name]=new FormData(input.form).getAll(name);
+  else if(!value&&!Object.hasOwn(saved,name)) delete draft[name];
+  else draft[name]=value;
+  if(name==="place") delete draft.bot;
+  if(name==="tracker"&&value!=="Linear"){
+    delete draft.linearToken;
+    draft.team=saved.team;
+  }
+  if(task==="fit"&&paths.some(([key])=>key===name)){
+    $("#path-count").textContent=paths.filter(([key])=>draft[key]?.trim()).length;
+  }
+  if(name==="cli"){
+    const keep=available(value).map(([id])=>id);
+    draft.skills=draft.skills.filter(id=>keep.includes(id));
+    draft.model=draft.effort="";
+  }
+  if(["cli","merge","ways","place","tracker","keep","startup","permissions"].includes(name)){
+    redraw(()=>[...document.getElementsByName(name)].find(node=>node.value===value));
+  }else showChanges();
+  const active=document.activeElement;
+  if($("#preferences.dirty") && active.getBoundingClientRect().bottom>$(".commit").getBoundingClientRect().top){
+    active.scrollIntoView({block:"nearest"});
+  }
+});
+$("#main").addEventListener("click",event=>{
+  const button=event.target.closest("#preferences button");
+  if(!button) return;
+  if(button.dataset.keep){
+    delete draft[button.dataset.keep];
+    button.closest("details").querySelector("input").value="";
+    button.closest("details").open=false;
+    button.closest("details").querySelector("summary").focus();
+    showChanges();
+  }else if(button.id==="add-kind"){
+    draft.kinds.push(["",""]);
+    redraw(()=>$(`[name=kind${draft.kinds.length-1}]`));
+    document.activeElement.scrollIntoView({block:"nearest"});
+  }else if(button.hasAttribute("data-remove")){
+    const index=Number(button.dataset.remove);
+    draft.kinds.splice(index,1);
+    redraw(()=>$(`[name=kind${Math.min(index,draft.kinds.length-1)}]`)||$("#add-kind"));
+  }else if(button.id==="manifest") button.textContent="Copied (simulation)";
+});
+function saveSettings(){
+  const status=$("#preferences [role=status]");
+  const fail=msg=>{status.textContent=msg;status.className="halt";};
+  if(task==="agents"){
+    Object.assign(D.roles,roleDrafts);
+    refreshSettings("Role changes saved.");
+    return;
+  }
+  if(task==="access"&&draft.servers.includes("docs")) return fail("Restore docs or uncheck it.");
+  if(sample[task]==="invalid" && (task==="connections"||draft.ways.includes("Slack"))){
+    sample[task]=$("#sample").value="";
+    const token=task==="talk"?"bot":"githubToken";
+    const input=document.getElementsByName(token)[0];
+    const details=input.closest("details");
+    if(details) details.open=true;
+    input.focus();
+    return fail(task==="talk"?"Slack refused the bot token. Replace it and try again.":"GitHub could not connect. Check the account or token and try again.");
+  }
+  if(task==="fit"){
+    const kinds=[],names=new Set();
+    for(const [i,pair] of draft.kinds.entries()){
+      const [name,description]=pair.map(v=>v.trim());
+      if(!name&&!description) continue;
+      if(!name||names.has(name)||!description){
+        const field=$(`[name=${!name||names.has(name)?"kind":"desc"}${i}]`);
+        field.focus();
+        return fail(names.has(name)?"Use a different name for each kind.":"Give each kind a name and description.");
+      }
+      kinds.push([name,description]);
+      names.add(name);
+    }
+    draft.kinds=kinds;
+  }
+  if(task==="product"){
+    if(draft.startup==="Nothing") draft.prepare=draft.start=draft.ready="";
+    else if(sample.product==="fail"||draft.start.trim()==="exit 1"){
+      sample.product=$("#sample").value="";
+      return fail("Did not start. Exit code 1. Saved commands unchanged.");
+    }
+  }
+  if(task==="connections"){
+    if(draft.tracker==="Linear"&&draft.linearToken) draft.linear=true;
+    if(draft.tracker!=="Linear") draft.team="";
+    if(draft.githubToken) draft.account="saved token";
+  }
+  if(task==="talk"){
+    if(!draft.ways.length) return fail("Choose Slack, your session or both.");
+    if(!draft.ways.includes("Slack")){
+      for(const key of ["place","channel","members","member"]) draft[key]=saved[key];
+    }else{
+      const owners=draft.place==="DM"||!saved.connected?draft.member:draft.members;
+      const members=owners.split("\n").map(v=>v.trim()).filter(Boolean);
+      if(!members.length||members.some(v=>/\s/.test(v))) return fail("Enter one Slack member ID per line.");
+      draft.member=members.length===1?members[0]:"";
+      draft.members=members.join("\n");
+      draft.connected=true;
+    }
+  }
+  for(const key of ["bot","app","githubToken","linearToken"]) delete draft[key];
+  Object.assign(saved,draft);
+  refreshSettings("Saved.");
+}
+function refreshSettings(message){
+  const scroll=scrollY;
+  if(task==="agents") roleDrafts=null;
+  render();
+  const status=$("#preferences [role=status]");
+  status.textContent=message;
+  status.focus({preventScroll:true});
+  window.scrollTo(0,scroll);
+}
+let lastPage="#/";
+function render(){
+  const hash=location.hash || "#/";
+  const [,page,id,role,from]=hash.split("/");
+  const switching=roleDrafts && task==="agents" && page==="settings" && id==="agents";
+  if(page!=="settings" || (id!=="agents" && id!=="access")) roleDrafts=null;
+  const scroll=scrollY;
+  let html, area="";
+  if(page==="decision"){ $("#p-state").value="prototype"; html=decision(); }
+  else if(page==="goal") html=goal();
+  else if(page==="issue" && D.issues[id]?.outcome) html=issue(id);
+  else if(page==="run" && Object.hasOwn(D.runs,id)) html=run(id);
+  else if(page==="sprint" && ["s-13","s-14"].includes(id)){html=sprint(id);area="records";}
+  else if(page==="records"){html=records(id);area="records";}
+  else if(page==="settings" && Object.hasOwn(groups,id)){html=settings(id,role,from);area="settings";}
+  else {html=hub();area="hub";}
+  if(page!=="goal") lastPage=hash;
+  const example=area==="settings" && examples[id];
+  $("#sample").parentElement.hidden=!example;
+  if(example) $("#sample").innerHTML=options([["","Configured"],...example],sample[id]);
+  $("#p-state").parentElement.hidden=area==="settings";
+  $("#main").innerHTML=html;
+  if(area==="settings") showChanges();
+  $("#goal-text").textContent=D.goal;
+  document.title=$("h1").textContent+" · Oven Spring";
+  for(const a of document.querySelectorAll("nav.main a")){
+    if(a.dataset.nav===area) a.setAttribute("aria-current","page");
+    else a.removeAttribute("aria-current");
+  }
+  const picker=$("#p-page");
+  picker.querySelector("[data-current]")?.remove();
+  if(![...picker.options].some(option=>option.value===hash)){
+    const current=new Option(page==="settings" ? "P8 Settings · "+(D.roles[role]?.name || $("h1").textContent) : (page==="issue" ? "P4 Issue · "+id : "P5 Run · "+$("h1").textContent),hash);
+    current.dataset.current="";
+    picker.add(current);
+  }
+  picker.value=hash;
+  if(switching){
+    $(".roles [aria-current]").focus({preventScroll:true});
+    window.scrollTo(0,scroll);
+    return;
+  }
+  const control=$("[data-role] [name=cli]:checked");
+  if(navigator.userActivation.hasBeenActive) (control || $("#main")).focus({preventScroll:true});
+  window.scrollTo(0,0);
+  if(control && document.hasFocus()) control.scrollIntoView({block:"nearest"});
+}
+// The dashboard permits scripts in the prototype frame but blocks native submissions.
+$("#main").addEventListener("click",event=>{
+  const button=event.target.closest('button[type="submit"]');
+  if(!button) return;
+  event.preventDefault();
+  const form=button.form;
+  if(form.id==="preferences"){
+    for(const input of form.querySelectorAll("input[required]")){
+      input.setCustomValidity(input.value && !input.value.trim()?"Enter a value.":"");
+    }
+  }
+  if(!form.reportValidity()) return;
+  if(form.id==="preferences") return saveSettings();
+  const data=Object.fromEntries(new FormData(form));
+  const {cancel}=form.dataset;
+  if(form.id==="edit-goal"){
+    if(!data.goal.trim()){
+      form.elements.goal.setCustomValidity("Enter a product goal.");
+      form.elements.goal.reportValidity();
+      form.elements.goal.oninput=()=>form.elements.goal.setCustomValidity("");
+      return;
+    }
+    D.goal=data.goal.trim();
+    location.hash=lastPage;
+  } else if(cancel){
+    savedReason.set(cancel,data.reason);
+    render();
+  }
+});
+$("#main").addEventListener("reset",event=>{
+  if(event.target.id==="preferences"){
+    event.preventDefault();
+    refreshSettings(task==="agents"?"All role changes discarded.":"Changes discarded.");
+    return;
+  }
+  const details=event.target.closest("details");
+  if(details){details.open=false;details.querySelector("summary").focus();}
+  else render();
+});
+$("#main").addEventListener("change",event=>{
+  const input=event.target;
+  if(input.id==="issue" || input.id==="sprint"){
+    filters[input.id]=input.value;
+    render();
+    document.getElementById(input.id).focus();
+  }
+});
+$("#theme").onchange=event=>{
+  if(event.target.value) document.documentElement.dataset.theme=event.target.value;
+  else delete document.documentElement.dataset.theme;
+};
+$("#p-page").onchange=event=>{location.hash=event.target.value;};
+$("#p-state").onchange=()=>{
+  savedReason.clear();
+  if(location.hash.startsWith("#/decision") && !approval()) location.hash="#/";
+  else render();
+};
+window.addEventListener("hashchange",()=>{
+  const discarded=$("#preferences.dirty") && task;
+  if(location.hash.startsWith("#/decision")) savedReason.clear();
+  render();
+  if(discarded && discarded!==task && !(discarded==="agents" && roleDrafts) && $("#preferences")) $("#preferences [role=status]").textContent=`Unsaved edits discarded · ${groups[discarded]}`;
+});
+render();
+</script>
+</body>
+</html>

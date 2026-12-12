@@ -13,6 +13,7 @@ const dropped: IssueDetail = {
   sprint: S,
   live: false,
   title: 'Find products by colour',
+  outcome: null,
   pullRequest: null,
   now: {
     ...inReview.now,
@@ -60,18 +61,21 @@ test("an ended sprint's issue opens that sprint's run of the issue", async ({ pa
     launchSprints: { [inS.id]: S },
   })
   await page.goto('/sprints')
-  await page.getByText(/key results met/).click()
+  await page.getByRole('link', { name: sprintWithK().purpose }).click()
+  await page.getByText('Issues and endings').click()
   const row = page.getByRole('listitem').filter({ hasText: dropped.title })
   await expect(row).toContainText('Dropped')
 
-  await row.getByRole('link', { name: K }).click()
+  await row.getByRole('link', { name: new RegExp(`^${K}`) }).click()
 
   await expect(page).toHaveURL(`/issues/${K}?sprint=${S}`)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(dropped.title)
-  await expect(page.getByRole('button', { name: 'open run' })).toHaveCount(1)
-  await expect(page.getByText('10:00–10:12')).toBeVisible()
-  await expect(page.getByText('16:30–16:45')).toHaveCount(0)
-  await expect(page.getByText('1 run. $0.25 so far.')).toBeVisible()
+  const listed = page.getByRole('list', { name: 'Runs, newest first' }).getByRole('listitem')
+  await expect(listed).toHaveCount(1)
+  await expect(listed).toContainText('Nov 18, 10:00')
+  await expect(listed).toContainText('12 min · $0.25')
+  await expect(page.getByText(/Nov 21, 16:30/)).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: /^Runs/ })).toHaveText('Runs $0.25')
   const paths = sent.map((r) => r.path)
   expect(paths).toContain(`/issues/${K}?sprint=${S}`)
   expect(paths).toContain(`/launches?issue=${K}&sprint=${S}`)
@@ -88,7 +92,7 @@ test('a run that is not the working record offers no cancel', async ({ page }) =
   await page.goto(`/issues/${K}?sprint=${S}`)
 
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(heldCopy.title)
-  await expect(page.getByRole('button', { name: 'Cancel issue…' })).toHaveCount(0)
+  await expect(page.getByText('Cancel this issue…')).toHaveCount(0)
 })
 
 test('a cancel names the run its page shows', async ({ page }) => {
@@ -100,10 +104,10 @@ test('a cancel names the run its page shows', async ({ page }) => {
   }
   const sent = await serve(page, { issue: live })
   await page.goto(`/issues/${K}`)
-  await page.getByRole('button', { name: 'Cancel issue…' }).click()
-  await page.getByRole('textbox', { name: /Why/ }).fill('Not needed any more.')
+  await page.getByText('Cancel this issue…').click()
+  await page.getByRole('textbox', { name: /Reason for Linear/ }).fill('Not needed any more.')
 
-  await page.getByRole('button', { name: 'Cancel the issue' }).click()
+  await page.getByRole('button', { name: `Cancel ${K}` }).click()
 
   await expect(page.getByText('Canceled. The work stops within seconds.')).toBeVisible()
   expect(sent.filter((r) => r.method === 'POST')).toEqual([
@@ -126,19 +130,19 @@ test('a cancel form opened for one run does not cancel the next run of the key',
   }
   const sent = await serve(page, { issue: runA })
   await page.goto(`/issues/${K}`)
-  await page.getByRole('button', { name: 'Cancel issue…' }).click()
-  await page.getByRole('textbox', { name: /Why/ }).fill('About the first run.')
+  await page.getByText('Cancel this issue…').click()
+  await page.getByRole('textbox', { name: /Reason for Linear/ }).fill('About the first run.')
   // From here the page's polls answer run B, as the server does once B begins.
   await page.route(`**/api/v1/issues/${K}`, (route) => route.fulfill({ json: runB }))
 
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(runB.title, { timeout: 10_000 })
+  await expect(page.getByText(runB.title, { exact: true })).toBeVisible({ timeout: 10_000 })
 
-  await expect(page.getByRole('region', { name: 'Cancel this issue' })).toBeHidden()
+  await expect(page.getByRole('textbox', { name: /Reason for Linear/ })).toBeHidden()
   expect(sent.filter((r) => r.method === 'POST')).toEqual([])
-  await page.getByRole('button', { name: 'Cancel issue…' }).click()
-  await expect(page.getByRole('textbox', { name: /Why/ })).toHaveValue('')
-  await page.getByRole('textbox', { name: /Why/ }).fill('About the second run.')
-  await page.getByRole('button', { name: 'Cancel the issue' }).click()
+  await page.getByText('Cancel this issue…').click()
+  await expect(page.getByRole('textbox', { name: /Reason for Linear/ })).toHaveValue('')
+  await page.getByRole('textbox', { name: /Reason for Linear/ }).fill('About the second run.')
+  await page.getByRole('button', { name: `Cancel ${K}` }).click()
   await expect(page.getByText('Canceled. The work stops within seconds.')).toBeVisible()
   expect(sent.filter((r) => r.method === 'POST')).toEqual([
     {
@@ -147,21 +151,4 @@ test('a cancel form opened for one run does not cancel the next run of the key',
       body: { words: 'About the second run.', begunAt: runB.begunAt },
     },
   ])
-})
-
-test("a run's prototype page frames that run's copy", async ({ page }) => {
-  const sent = await serve(page, {
-    issueRuns: { [S]: { ...dropped, prototype: true } },
-  })
-  await page.goto(`/issues/${K}?sprint=${S}`)
-
-  await page.getByRole('link', { name: 'Prototype' }).click()
-
-  await expect(page).toHaveURL(`/issues/${K}/prototype?sprint=${S}`)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Prototype: ${dropped.title}`)
-  await expect(page.getByTitle(`Prototype of ${K}`)).toHaveAttribute(
-    'src',
-    `/api/v1/issues/${K}/prototype?sprint=${S}`
-  )
-  expect(sent.filter((r) => r.path === `/issues/${K}?sprint=${S}`).length).toBeGreaterThan(0)
 })

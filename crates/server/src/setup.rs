@@ -270,6 +270,15 @@ pub(crate) fn save_connection(
     held: &Credentials,
     checked: &CheckedGitHub,
 ) -> Result<(), String> {
+    forget_connection(context, checked)?;
+    credentials::write(&context.credentials, held).map_err(|e| e.to_string())?;
+    record_connection(&context.store, &checked.connection)
+}
+
+/// Records the checked token's account and removes the connection recorded before: what comes
+/// before writing the credentials a GitHub check passed with, after which only
+/// `record_connection` makes the new connection usable.
+pub(crate) fn forget_connection(context: &Context, checked: &CheckedGitHub) -> Result<(), String> {
     checked
         .identity
         .record(&context.store)
@@ -277,12 +286,10 @@ pub(crate) fn save_connection(
     context
         .store
         .remove_record(GITHUB_ACCOUNT)
-        .map_err(|e| e.to_string())?;
-    credentials::write(&context.credentials, held).map_err(|e| e.to_string())?;
-    record_connection(&context.store, &checked.connection)
+        .map_err(|e| e.to_string())
 }
 
-/// The GitHub check Connect and Settings › General run: the service check, then `origin`'s URL as
+/// The GitHub check Connect and Settings run: the service check, then `origin`'s URL as
 /// the factory's Git commands would take it, so no connection their first fetch refuses is
 /// reported as passed or recorded.
 pub(crate) fn check_github(
@@ -616,7 +623,7 @@ fn fetch_base(context: &Context, base: &str) -> Result<(), String> {
         .filter(|remote| !remote.is_empty())
         .ok_or(
             "The repository the GitHub connection was checked for is not recorded; \
-             save Settings › General to check it again.",
+             check it again in Settings › GitHub and issue tracker.",
         )?;
     let stored = credentials::read(&context.credentials).map_err(|e| e.to_string())?;
     let token = ovenspring_integrations::github::selected_token(stored.github.token)

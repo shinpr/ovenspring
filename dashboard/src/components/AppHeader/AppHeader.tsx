@@ -8,13 +8,11 @@ import { controlClass } from '../Field/Field.tsx'
 import { Wordmark } from '../Wordmark/Wordmark.tsx'
 import styles from './AppHeader.module.css'
 
-export type Area = 'now' | 'activity' | 'events' | 'sprints' | 'settings'
+export type Area = 'now' | 'records' | 'settings'
 
 const LINKS: ReadonlyArray<{ area: Area; href: string; label: string }> = [
   { area: 'now', href: '/', label: 'Now' },
-  { area: 'activity', href: '/activity', label: 'Activity' },
-  { area: 'events', href: '/events', label: 'Events' },
-  { area: 'sprints', href: '/sprints', label: 'Sprints' },
+  { area: 'records', href: '/sprints', label: 'Records' },
   { area: 'settings', href: '/settings', label: 'Settings' },
 ]
 
@@ -85,7 +83,7 @@ export function AppHeader({ repository, version, current, navigation = true }: P
     <header className={styles['header']}>
       <div className={styles['inner']}>
         <div className={styles['brand']}>
-          <Link className={styles['wordmark']} to="/" aria-label="Oven Spring">
+          <Link className={styles['wordmark']} to="/" aria-label="Oven Spring, Now">
             <Wordmark className={styles['wordmarkSvg']} />
           </Link>
           {version !== undefined && <span className={styles['version']}>v{version.running}</span>}
