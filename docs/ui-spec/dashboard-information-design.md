@@ -4,7 +4,7 @@ The [owner journey](../prd/oven-spring-product-wide-prd.md#owner-journey) determ
 
 ## 1. Principles
 
-Start with the owner's task. The most frequent visit is a glance between other work. Give that visit the hub. Give each deeper task its own place, reachable when needed. A notice can take the owner straight to decision material. Bring a fact forward only when the owner needs to act.
+Start with the owner's task. After quiet in Slack or time away, the owner needs a familiar overview even when nothing asks for a reply. Show evidence of movement and repetition together. Let the owner decide what warrants investigation. Keep conversation in Slack or the coding agent session, code review on GitHub and behavior checks in previews.
 
 ## 2. Weight scale
 
@@ -13,9 +13,9 @@ Each item has one weight in a given state. Weight describes the attention it des
 | Weight | Given to |
 |---|---|
 | **Fixed** | The goal, on every page except setup, ahead of the content |
-| **Strong** | Only what needs the owner now: a decision waiting on them (including a merge), where to answer on P2, or a stop until they resume the factory |
+| **Strong** | A stop requiring the owner to resume, or the available ways to answer on the decision material page |
 | **Normal** | The answer to the page's one question (section 3) |
-| **Quiet** | Facts that support the answer: times, counts, costs, identifiers; actions the owner takes rarely |
+| **Quiet** | Supporting facts such as identifiers, secondary dates and infrequent actions |
 | **On demand** | Detail, one step away behind a link or an expansion |
 | **Absent** | What no stage uses on the page: placeholders for situations that are not happening ("nothing is wrong"), internal records on the hub, controls no stage gives the owner |
 
@@ -23,14 +23,14 @@ Each item has one weight in a given state. Weight describes the attention it des
 
 | Page | Role | Stage | The question it answers | Entered from |
 |---|---|---|---|---|
-| P1 Hub | Hub | 1 | Can I leave it running? | Opening the dashboard; the navigation |
+| P1 Hub (Now) | Hub | 1 | What has moved, what still needs me and what merits investigation? | Opening the dashboard or using the navigation |
 | P2 Decision material | Spoke | 2 | What am I deciding, and does this material settle it? | The notice's link only |
 | P3 Goal | Spoke | 5 | What changes if I rewrite the goal? | The goal on every page after setup |
 | P4 Issue | Record | 1 (on demand), 7, 8 | What value does this issue deliver, and where does it stand or how did it go? | P1, P2, P6, P7 |
 | P5 Run | Record | 7 | What was this agent asked, what did it do, and with which configuration? | P4, P7 |
-| P6 Sprint record | Record | 4 (history), 7 | Did the sprint reach its outcome? | The navigation; P1 |
+| P6 Sprint record | Record | 4, 7 | What work advanced the sprint purpose and how did the review judge its key results? | Navigation or P1 |
 | P7 Records | Record | 7 | What happened, over time? | The navigation |
-| P8 Settings | Spoke | 6, 7 | How does the factory fit our way of working, and how is each agent configured? | The navigation; P5 |
+| P8 Settings | Spoke | 6, 7 | How is the factory configured, what would a change do and where can I make it? | Navigation or P5 |
 | P9 Setup | Once | 8 | What is still needed before the factory can start? | The first start |
 
 Answering a decision, resuming after a pause, approving a sprint and judging its outcome (stages 2 to 4) happen in Slack or the session. The dashboard shows their state and points to the chosen channel or session, linking the Slack message whenever available (AC-049); controls that answer on the dashboard would make a second place to answer and serve no stage.
@@ -39,13 +39,14 @@ Answering a decision, resuming after a pause, approving a sprint and judging its
 
 ### P1 Hub (stage 1)
 
-In the normal state, reading it takes seconds and asks nothing of the owner.
+Keep the factory state, sprint purpose, work and requests in predictable places as issues advance, pause or wait for the owner. Keep the product goal and purpose prominent. Give each issue one position in the overview.
 
-- **Strong, only while true**: each decision waiting on the owner (what is asked, which issue it concerns when applicable, and where to answer it); a pull request waiting for the owner to merge (AC-068), with its destination. Show a stop that needs the owner (why, when it can resume, where to resume).
-- **Normal**: whether the factory is working; the sprint's purpose and progress toward that outcome; each issue of the sprint by who has it now: waiting on the owner, being worked on (and in which phase), waiting to start (and on what), ended (and how).
-- **Quiet**: elapsed times, counts.
-- **On demand**: an issue (P4), the sprint's record (P6).
-- **Absent**: internal events, run lists, costs, setting values, an empty "errors" area, sections for states the sprint is not in.
+- **Strong while stopped** — why the factory needs the owner, when it can resume and where to resume it.
+- **Normal** — factory state and sprint purpose. Compare each issue’s current phase and activity, dependency or other wait, hold or ending. Show where time and reported cost went and evidence of repeated reviews and corrections in the same phase. Distinguish time in a phase from a single run and incomplete costs from zero.
+- **Normal while pending** — make every outstanding request discoverable, including earlier ones. Give a concise ask, affected work including indirect dependencies, and the destination for action. Keep the rest of the sprint visible. For a sprint decision show what approval or closure holds.
+- **Quiet** — supporting counts, dates and issue identifiers.
+- **On demand** — issue history and runs via P4, sprint record via P6. Link the appropriate request or pull request when applicable.
+- **Absent** — full event and run lists, conversation transcripts, health verdicts, forecasts, outcome scores, setting values and empty state sections.
 
 ### P2 Decision material (stage 2)
 
@@ -65,7 +66,7 @@ The owner arrives from the notice and returns to Slack or the session to answer.
 
 Lead with the value of the issue. Work history supports that account.
 
-- **Strong, only while true**: the decision waiting on the owner, and where to answer it.
+- **Normal while pending** — the issue’s own request, what depends on it and where to respond. Link the applicable GitHub pull request for code review and the existing merge request or notice for preview access when offered.
 - **Normal**: the outcome the issue delivers and its non-goals; where it stands now, or how it ended.
 - **Quiet**: the sprint it belongs to; the tracker issue and pull request; the phases it went through with their times; cancelling the issue (stage 8), placed after the record.
 - **On demand**: the decisions answered and their answers; review findings and what was done with each; the documents written; the runs (P5) with their cost.
@@ -92,12 +93,16 @@ The owner chooses the scope of an investigation. Apply a sprint filter only when
 
 ### P8 Settings (stages 6 and 7)
 
-Give the settings for the current task normal weight. Group them by what the owner is doing. State a shared default once.
+Start with current values in the controls. Group related decisions so owners can compare alternatives and see the consequences of a draft before saving. Show only applicable inputs. Use a compact indicator for unsaved edits. Show which changes Save and Cancel affect and when they take effect. Omit a running summary of saved values. State shared defaults once. Put fixed rules, exceptions and risks beside the choices they affect.
 
-1. **Fit to your way of working** (stage 6): who merges and the base branch; changes always held for the owner; kinds of change a person reviews; review bots; commands the agents may not run; how the product runs; where the working agreements and knowledge are kept; how strongly the repository's skills are read.
-2. **Agents** (stage 7): per role, the CLI, model and effort, extra skills, additional instructions, MCP servers. The page can open at one role.
-3. **Pace and limits**: issues at once, round limits, escalation.
-4. **Connections and how you talk with the factory**: GitHub, the tracker, Slack or the session, who the factory answers, error notices. Set at setup and rarely changed.
+- **Agent roles** is the starting point for tuning the factory after setup. A run opens its own role. Show each role’s current draft model, CLI and effort together for comparison. Switching tabs preserves edits to all fields, including repository skills and instructions. Mark changed roles and save or cancel them together from any tab. Changes apply from each role’s next run. Show the selected role’s work. Adapt effort and available skills to the CLI, showing cleared values and any skills removed. Keep the summary and link to shared access outside the role selector and edit access separately.
+- **Access for all roles** puts permission mode, the shared MCP server selection and denied commands together. Show what bypass removes, what remains blocked and what each service can reach. Servers and role skills each allow zero or more choices. When owners visit from Agent roles, mark pending role edits on the Agent roles link and return them to the selected tab with all drafts intact. Save and Cancel here affect only shared access.
+- **Pace and limits** separates concurrency, round limits that bring in the lead and escalation that asks the owner.
+- **Merge and review** connects the base branch and who merges to what requires approval or appears in the ready notice. Separate fixed holds from extra path patterns. Keep each review kind’s name, description and Remove action together as entries grow or wrap. Owners can add kinds and list review bots.
+- **Product and previews** compares starting a copy with tests alone. Show preparation, start and readiness for a runnable product, the startup check and the effect on previews.
+- **Agreements and knowledge** makes one storage choice for both. Show the two tracked folders only for repository storage and explain what happens to existing files.
+- **GitHub and issue tracker** identifies the repository and acting account. Switching from GitHub Issues to Linear reveals the team and API key. Keep the intake filter and sub-issue depth available for either tracker.
+- **Communication** offers Slack and the coding agent session on equal terms. Require at least one. Show whose answers count, how error notices reach them and, for Slack, the connection and owner details required for a channel or a direct message. Explain changes to access and pending requests before saving.
 
 ### P9 Setup (stage 8)
 
@@ -111,11 +116,11 @@ The paths the journey uses:
 
 | Flow | Stage | Path |
 |---|---|---|
-| F1 Glance | 1 | Open the dashboard → P1 answers → leave. No click is needed in the normal state |
-| F2 Decide | 2 | Notice → P2 → answer in Slack or the session. From P1 or P4: the waiting decision → where it is answered |
+| F1 Catch up | 1 | Open Now → compare completed and remaining work, repeated steps, elapsed time and cost → leave or follow an issue to P4 |
+| F2 Decide | 2 | P1 or P4 → relevant Slack message or chosen session → answer there. Notice → P2 → return to answer. Follow a pull request to GitHub for code review or merge, and an eligible notice or merge request to its preview |
 | F3 Rewrite the goal | 5 | Goal on any page after setup → P3 → save → back where the owner was |
-| F4 Fit | 6 | Navigation → P8, group 1 |
-| F5 Dig and tune | 7 | P1, P6 or P7 → P4 → P5 → P8 at the role that produced the run |
+| F4 Fit | 6 | Navigation → P8 → choose a task → compare current values and effects → save or cancel |
+| F5 Dig and tune | 7 | P1, P6 or P7 → P4 → P5 → P8 at the role that produced the run → compare and edit roles → optionally check shared access and return to the drafts → save or cancel roles together |
 | F6 Look back | 4 | Navigation → P6 → P4 |
 
-The notice is the only entry to P2. From P6, investigate a run through its issue. Keep navigation focused on these paths and the actions required by the feature PRDs.
+Use only destinations available for that work and the chosen ways of communicating. A preview starts through the existing Slack or session flow when offered (AC-031, AC-095). The notice is the only entry to P2. From P6, investigate a run through its issue. Keep navigation focused on these paths and the actions required by the feature PRDs.

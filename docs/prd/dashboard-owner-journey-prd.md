@@ -4,7 +4,7 @@
 
 ### One-line Summary
 
-Rebuild every dashboard page after setup so the owner can tell at a glance whether the sprint's work is on its way and they can leave the factory running, see what depends on a decision waiting for them, and follow a run to the settings of the role that produced it.
+After quiet in Slack or time away, owners can judge whether to leave the factory running, follow outstanding requests and investigate or tune the work from evidence.
 
 ### Background
 
@@ -18,6 +18,8 @@ The redesign covers "the dashboard as a whole after setup", following the [owner
 
 On progress while a sprint runs, the owner answered (GH-192): "While a sprint is running, I want to see at a glance what outcome we are working toward, how the work to deliver it is progressing, and whether I can leave the factory running. The actual outcome depends on what happens after the work reaches users, which is beyond what the factory can observe. Progress during a sprint means progress of the work toward the intended outcome. Key results are assessed at the sprint review. Follow the information and navigation design for what belongs on the hub and what belongs in the sprint record."
 
+The owner clarified after trying the prototype that Slack handles routine interaction. Quiet periods and returning after an absence make it hard to distinguish progress from repeated work or find missed requests. The dashboard restores that context and explains what the factory’s settings do.
+
 ## User Stories
 
 ### Primary Users
@@ -28,15 +30,16 @@ The owner: the developer who runs Oven Spring on their repository and hands it i
 
 ```
 As an owner
-I want the dashboard to answer, on each page, the question I opened it with
-So that a glance tells me I can leave the factory running, a decision shows me what waits on it, and a poor result leads me to the setting that produced it
+I want to see what changed, what keeps repeating and what still needs me
+So that I can decide whether to leave the factory alone or investigate without reading every Slack message
 ```
 
 ### Use Cases
 
-1. Between other tasks, the owner opens the dashboard, sees the outcome the sprint works toward, where each of its issues stands and that nothing needs them, and leaves without clicking (owner journey stage 1).
-2. A decision is waiting. On the hub or the issue's page, the owner sees what is asked, which issue it concerns, what waits on the answer and where to answer it; from the notice, they open the decision material, then answer in Slack or their session (stage 2).
+1. Slack has gone quiet. The owner sees one issue moving through implementation and another returning to review after multiple corrections. They compare elapsed time and cost and open the latter issue to inspect the runs (stages 1 and 7).
+2. Returning after time away, the owner finds an earlier question and a merge alongside the rest of the sprint. They see the impact of each, follow the question to its conversation and the pull request to GitHub, and use a preview when offered (stage 2).
 3. A result disappoints. The owner opens the issue, then the run that produced it, reads what the agent was asked (the step and the issue) and what it did, with which configuration, and goes straight to that role's settings to change it (stage 7).
+4. Before changing how reviews work, the owner checks the saved policy and sees when the lead would step in and when the owner would be asked (stage 6).
 
 ## Functional Requirements
 
@@ -49,18 +52,20 @@ All requirements below are `desired-future`. The [information and navigation des
   - AC-113: The capabilities the feature PRDs give the dashboard keep working after the redesign: their validation, permissions, failure recovery, local-only access (AC-055), sandboxed prototypes, themes and WCAG 2.2 AA (AC-048). Setup is unchanged.
 
 - [ ] **Tell at a glance whether the sprint's work is on its way** (the owner's answer on GH-192)
-  - AC-114: While a sprint runs, the hub shows the sprint's purpose, as the outcome the work is toward, and each of the sprint's issues by who has it now: waiting on the owner, being worked on (with its phase), waiting to start (with what it waits on), or ended (with how it ended). The hub also states whether the factory is working or stopped, and a stop that needs the owner says why, when the factory can resume and where to resume it (AC-043).
+  - AC-114: Now keeps the product goal, sprint purpose and factory state prominent. Across working, waiting and paused states the owner can find the same issue and compare its position in a consistent overview. Each issue appears once with its current activity and phase, hold, request, wait to start and cause, or ending and how it ended. A stop requiring the owner shows why, when and where to resume (AC-043).
+  - AC-126: On Now the owner can compare where time and reported cost went across sprint issues. When review and correction repeat within a phase, the owner can see the repetition and time in that phase even if the latest run just started, then follow the issue to the relevant runs and findings. Use existing records. Distinguish pending or unreported cost from zero.
   - AC-115: While a sprint runs, neither the hub nor the sprint record shows a measure or a judgment for a key result, only the key results as written (AC-124); key results are judged at the sprint review (AC-041).
   - AC-116: When nothing waits on the owner and the factory is working, the hub asks nothing of the owner: it shows no decision area, no error area and no section for a state the sprint is not in.
 
 - [ ] **See what depends on a decision waiting for the owner**
   - AC-117: Each decision waiting on the owner, on the hub and on its issue's page, shows what is asked, which issue it concerns when it concerns one, what waits on the answer, and where to answer it, linking the Slack message when it has one (AC-049). What waits on the answer names the work the decision itself holds (AC-030): for a sprint approval, the proposed sprint's issues (AC-016); for the sprint review, closing the sprint and the next sprint's proposal (AC-041); for a decision on an issue, that issue's own work and the sprint's issues that wait on that issue, directly or through other issues, as the sprint records their dependencies.
-  - AC-118: A pull request waiting for the owner to merge appears on the hub with where it is merged (AC-068).
+  - AC-118: Now keeps outstanding requests discoverable until resolved, including older requests alongside newer ones, without displacing unrelated work or repeating the conversation. A pull request awaiting the owner’s merge links to GitHub (AC-068).
+  - AC-127: From the relevant work on Now or the issue, the owner can reach the available conversation, GitHub pull request for code review or merge, and the existing way to start a preview for behavior checks when offered. Respect the chosen channels and preview availability (AC-031, AC-095, AC-066).
   - AC-119: A link in a notice opens the decision's material: what is being decided, for which issue, the material itself (a prototype works in the page), what waits on the answer, and the ways to answer (the Slack message, or the coding agent session when the owner chose it). The page offers no control that answers the decision. A prototype approval link the factory posted in Slack (AC-031), including one posted before the redesign, keeps opening this page with the prototype the issue's link selects today: the issue's prototype from the sprint now working it, or from its latest sprint when no sprint is working it.
 
 - [ ] **Follow a run to the settings of the role that produced it**
   - AC-120: From an issue's page and from the records, the owner opens a run and sees what the agent was asked (the step and the issue) and what it did (the session exchange), its result, and its role, CLI, model, effort, duration and cost (AC-111).
-  - AC-121: The run page tells apart the configuration that run used from the role's current settings, and one link opens settings at that role, where the owner changes its CLI, model, effort, skills, instructions or MCP servers for future runs.
+  - AC-121: The run distinguishes its recorded configuration from current settings. One link opens that role’s CLI, model, effort, skills and instructions for future runs. The role view shows the shared MCP servers and permission mode and links directly to their editor for all roles (AC-052, AC-058).
 
 - [ ] **Look back and investigate**
   - AC-122: The issue page leads with the outcome the issue delivers and its non-goals, then where it stands or how it ended; its sprint, tracker issue and pull request, its phases with their times, its answered decisions, its review findings and what was done with each, its documents and its runs with their cost stay reachable from it (AC-044), and the owner can still cancel an issue that has not ended there (AC-067).
@@ -68,12 +73,14 @@ All requirements below are `desired-future`. The [information and navigation des
   - AC-124: The sprint record shows a sprint's purpose and its key results as written; while the sprint runs, its progress (as on the hub); once reviewed, the sprint review's judgment on each key result with its evidence one step away. It also shows the sprint's dates and cost, its issues and how each ended, and the changes it made to the working agreements.
 
 - [ ] **Settings grouped by what the owner is doing**
-  - AC-125: Settings are grouped as section 4 (P8) of the information and navigation design gives them: fitting the factory to the team's way of working (who merges and the base branch, changes always held, kinds of change a person reviews, review bots, commands agents may not run, how the product runs, where the working agreements and knowledge are kept, how strongly the repository's skills are read); agents per role; pace and limits (issues at once, round limits, escalation, AC-083); and connections and how the owner talks with the factory. A shared default is stated once.
+  - AC-125: Owners can go directly to the task in P8 of the information and navigation design. In Agent roles, owners can compare models and effort, switch tabs without losing edits, see which roles have unsaved changes and save or cancel all role edits together. Owners can open Access for all roles and return to the selected role with every role edit intact. Saving or canceling shared access affects only shared access. In Pace and limits, round limits remain separate from escalation (AC-083). Regrouping preserves all existing settings and their scope.
+  - AC-128: Owners edit current values directly. They can distinguish fixed rules from choices, identify unsaved changes and tell which edits Save and Cancel affect without a persistent list of previous values. Each repeated entry keeps its fields and actions together. They can compare alternatives, select multiple values where allowed and see required inputs and available options change with their choices. Explain defaults, risks, affected work and timing where they influence the decision. Cancel or a failed check preserves the saved values. A successful save shows the new values.
 
 ### Future / Out of Scope
 
 | Capability | Disposition | Reason |
 |---|---|---|
+| New health assessments, completion forecasts and measurement of actual user outcomes | out-of-scope | The owner judges the recorded work. The factory cannot observe its effect on users. |
 | Redesigning setup | out-of-scope | The issue covers "the dashboard as a whole after setup". |
 | Answering owner decisions on the dashboard | out-of-scope | Decisions are made in Slack or the owner's coding agent session (AC-049). |
 | A measure or judgment per key result while a sprint runs | out-of-scope | The owner's answer on GH-192: "Progress during a sprint means progress of the work toward the intended outcome. Key results are assessed at the sprint review." |
@@ -97,9 +104,10 @@ All requirements below are `desired-future`. The [information and navigation des
 
 ### Qualitative Metrics
 
-1. With the factory working and nothing waiting on the owner, the hub shows, without a click, the outcome the sprint works toward, where each of its issues stands, and that the owner can leave the factory running (AC-114, AC-116).
+1. Without opening another page, the owner can distinguish activity in a repeated review cycle from progress to another phase, compare elapsed time and reported costs and see what finished and what remains (AC-114–116, AC-126).
 2. With a decision waiting, the hub shows what waits on its answer, including a decision with no issue such as a sprint approval, without the owner opening any other issue (AC-117).
 3. From an issue, the owner reaches one of its runs and, from there, that role's settings in one link each (AC-120, AC-121).
+4. The owner can distinguish round limits from escalation, change either from its explanation, and identify whether an agent setting affects one role or every role. They can edit two roles, check permissions and available MCP servers, return to both drafts and save or cancel both from either tab without changing shared access. They can select several skills or servers, see what changing CLI removes, supply the details Linear needs and choose between checked startup commands and tests alone (AC-125, AC-128).
 
 ### UI Quality Metrics
 
