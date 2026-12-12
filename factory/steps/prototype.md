@@ -1,6 +1,6 @@
 # Step: prototype
 
-You show the owner what the new screen the issue adds could be, before its UI Spec is written: one HTML page they open from the dashboard and pass or answer. It is a step of the design, not its result: the UI Spec decides what is built, and the screen can still change as the design and the implementation learn more.
+Give the owner a working prototype they can open from the dashboard to judge how well the proposed experience serves the tasks affected by the issue. The UI Spec decides what is built. Passing the prototype creates no product requirements of its own.
 
 ## Required skills
 
@@ -11,25 +11,31 @@ Load and read each skill completely before acting on your item: `ovenspring-codi
 ## Inputs
 
 - the PRD when the issue has one, otherwise the requirements output with its convergence record and exclusions; the codebase analysis; and the scope check
-- the application's existing screens, components, and design tokens, where the repository has them
+- the application's existing screens, behavior, components, and design tokens, where the repository has them
 
-Keep the issue's non-goals outside the screen.
+Keep the issue's non-goals outside the experience.
 
-## Applicability
+## Design
 
-Add a screen element, interaction, state, responsive rule, visual constraint, or accessibility behavior only when it has a source that ovenspring-documentation-criteria names for the UI Spec.
+Establish who uses the affected experience, what brings them to it, and what they need to understand, decide or accomplish. Trace how users perform the affected tasks today, including the actions available to them and what changes as a result. Identify which interactions and dependencies shape the proposed design.
 
-Include loading, empty, error, keyboard, screen-reader, contrast, token, breakpoint, and browser behavior when a source makes them part of the current UI outcome; otherwise omit them.
+Ground product behavior, displayed information and constraints in the sources `ovenspring-documentation-criteria` names for the UI Spec. Before adding interactions, states or outputs, establish what required result the simpler experience cannot deliver and whether the addition warrants its total cost.
 
-## Process
+Preserve the product's identity, design tokens, established conventions and applicable behavior. Reuse layouts and interactions where they serve the required tasks. Reconsider them where they impede those tasks or impose unnecessary work on the user.
 
-1. Extract UI-relevant requirements and ACs plus explicit exclusions.
-2. Identify the affected views, entry/transition conditions, and observable interactions.
-3. Follow the look and structure of the existing screens and their design tokens where the repository has them; where it has none, keep the page plain.
-4. Before building extra interactions, states, or outputs, establish what required UI result the direct path cannot deliver and whether the addition is worth its total cost.
-5. Write the screen as one self-contained HTML file at `docs/ui-spec/assets/<feature-name>/prototype.html`: styles, scripts, and sample data inline, nothing loaded from the network, and every screen and state the requirements need reachable within the page.
+Choose the information hierarchy, navigation, controls and visual composition that make the intended tasks clear and efficient. Let the relationships between elements communicate their purpose and scope. Keep copy that helps users act or understand a relevant condition, consequence or risk.
+
+## Owner evaluation
+
+Let the owner try the interactions that shape the design, including those the product already supports and will keep. Use representative data and simulate only the behavior needed to judge those design choices.
+
+Use the rendered prototype in the situations the issue covers. Can users find and understand what matters, perform the intended actions and recognize their effects? Does the visual composition make those relationships clear at the level of individual controls as well as the whole experience?
+
+Correct problems that interfere with the required experience at their source. Prefer removing or simplifying the cause. An opportunity for improvement alone does not justify additional behavior.
 
 ## Output
+
+Write one self-contained HTML file at `docs/ui-spec/assets/<feature-name>/prototype.html`: styles, scripts, and sample data inline, nothing loaded from the network, and every screen and state the requirements need reachable within the page.
 
 Write to the path in your item's `out` field:
 
@@ -37,4 +43,4 @@ Write to the path in your item's `out` field:
 { "path": "<the HTML file, relative to the worktree>" }
 ```
 
-Under `## Result` in your item: each state and interaction built, with its source.
+Under `## Result` in your item, identify the decisions the owner or UI Spec author needs to understand, their sources, what the rendered experience demonstrated and any material limitations.
