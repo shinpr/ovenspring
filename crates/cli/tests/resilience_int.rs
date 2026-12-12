@@ -277,7 +277,7 @@ fn a_push_that_cannot_bring_the_branch_in_stops_the_issue_for_the_lead() {
 #[test]
 fn a_restart_after_a_crash_stops_the_agent_the_old_daemon_left_before_relaunching() {
     let env = Env::new();
-    let (mut first, _) = setup(&env, "", &json!({"requirements": [{"hang": true}]}));
+    let (mut first, _) = setup(&env, CODEX_LEAD, &json!({"requirements": [{"hang": true}]}));
     first
         .begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
@@ -310,6 +310,11 @@ fn a_restart_after_a_crash_stops_the_agent_the_old_daemon_left_before_relaunchin
         "the agent the old daemon left still runs"
     );
     let rows = ovenspring_daemon::history::launch_rows(second.store(), None, None).unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.cost_usd.is_some_and(|cost| (cost - 2.29).abs() < 1e-9)),
+        "{rows:?}"
+    );
     assert!(
         rows.iter()
             .all(|r| r.result != ovenspring_daemon::history::RunResult::Running),

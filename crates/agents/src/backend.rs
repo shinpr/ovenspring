@@ -781,6 +781,7 @@ pub struct Outcome {
     pub session: Option<String>,
     /// The model the CLI says it ran, when its stream names it.
     pub model: Option<String>,
+    /// Tokens consumed by this launch, excluding earlier turns of a resumed session.
     pub usage: Tokens,
     pub cost_usd: Option<f64>,
     pub error: Option<String>,
@@ -1172,39 +1173,88 @@ fn claude_recorded_error(session: &str, home: &Path) -> Option<RecordedError> {
     })
 }
 
-/// Completes `outcome` from what the CLI recorded in `session` beside its stream: the model, which
+/// A Codex exec appends one turn to its rollout. A stop before task_started must
+/// never pick up the previous turn. Multiple matching turns are ambiguous.
+fn codex_turn<'a>(records: &'a [Value], started_at: &str) -> Option<(&'a [Value], &'a [Value])> {
+    let start = started_at.parse::<jiff::Timestamp>().ok()?;
+    let mut turn = None;
+    for (index, record) in records.iter().enumerate() {
+        if record["type"] == "event_msg"
+            && record.pointer("/payload/type").and_then(Value::as_str) == Some("task_started")
+        {
+            let time = record["timestamp"]
+                .as_str()?
+                .parse::<jiff::Timestamp>()
+                .ok()?;
+            if time >= start && turn.replace(index).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(records.split_at(turn?))
+}
+
+fn codex_total(records: &[Value]) -> Option<&Value> {
+    records
+        .iter()
+        .rev()
+        .find_map(|r| r.pointer("/payload/info/total_token_usage"))
+}
+
+/// Codex includes cached tokens in input. Subtract the session counters before
+/// separating the cache, and leave inconsistent or missing counts unpriced.
+fn codex_usage(before: &[Value], turn: &[Value]) -> Option<Tokens> {
+    let end = codex_total(turn)?;
+    let start = codex_total(before);
+    if start.is_none() && before.iter().any(|r| r["type"] == "turn_context") {
+        // A previous turn with no recorded baseline is not a new session.
+        return None;
+    }
+    let delta = |key: &str| {
+        let counter = |total: &Value| match total.get(key) {
+            None if key == "cache_write_input_tokens" => Some(0),
+            value => value?.as_u64(),
+        };
+        counter(end)?.checked_sub(match start {
+            Some(total) => counter(total)?,
+            None => 0,
+        })
+    };
+    let cache_read = delta("cached_input_tokens")?;
+    let cache_write = delta("cache_write_input_tokens")?;
+    Some(Tokens {
+        input: delta("input_tokens")?
+            .checked_sub(cache_read)?
+            .checked_sub(cache_write)?,
+        output: delta("output_tokens")?,
+        cache_read,
+        cache_write,
+    })
+}
+
+/// Completes `outcome` from what the CLI recorded in its session beside its stream: the model, which
 /// Codex's stream does not name, and the tokens used up to wherever the launch ended, which a
 /// launch stopped before its stream's final event reports nowhere else.
-pub fn read_session(cli: Cli, session: &str, outcome: &mut Outcome, at: &SessionPlaces<'_>) {
+pub fn read_session(cli: Cli, started_at: &str, outcome: &mut Outcome, at: &SessionPlaces<'_>) {
+    let Some(session) = outcome.session.as_deref() else {
+        return;
+    };
     match cli {
         Cli::Codex => {
-            let records: Vec<Value> = codex_rollouts(session, at.codex_home)
-                .iter()
-                .flat_map(|f| json_lines(f))
-                .collect();
+            let files = codex_rollouts(session, at.codex_home);
+            let [file] = files.as_slice() else { return };
+            let records = json_lines(file);
+            let Some((before, turn)) = codex_turn(&records, started_at) else {
+                return;
+            };
             if outcome.model.is_none() {
-                outcome.model = records
+                outcome.model = turn
                     .iter()
-                    .filter(|r| r.get("type").and_then(Value::as_str) == Some("turn_context"))
+                    .filter(|r| r["type"] == "turn_context")
                     .find_map(|r| r.pointer("/payload/model").and_then(Value::as_str))
                     .map(str::to_owned);
             }
-            // Each token count holds the session's total so far. Its input includes what was read
-            // from or written to the cache.
-            if let Some(total) = records
-                .iter()
-                .rev()
-                .find_map(|r| r.pointer("/payload/info/total_token_usage"))
-            {
-                let cache_read = u(total, "cached_input_tokens");
-                let cache_write = u(total, "cache_write_input_tokens");
-                outcome.usage = Tokens {
-                    input: u(total, "input_tokens").saturating_sub(cache_read + cache_write),
-                    output: u(total, "output_tokens"),
-                    cache_read,
-                    cache_write,
-                };
-            }
+            outcome.usage = codex_usage(before, turn).unwrap_or_default();
         }
         Cli::Claude if outcome.usage == Tokens::default() => {
             // A message is recorded once per part it wrote, each time with its usage so far.
@@ -2429,9 +2479,15 @@ mod tests {
         write(
             &codex_home.join("sessions/2026/11/25/rollout-2026-11-25T10-00-00-t-3.jsonl"),
             &[
+                json!({"type":"event_msg","timestamp":"2026-11-25T10:00:01Z","payload":{"type":"task_started"}}),
+                json!({"type":"turn_context","payload":{"model":"previous"}}),
+                count(50, 30, 10, 4),
+                json!({"type":"event_msg","timestamp":"2026-11-25T10:01:01Z","payload":{"type":"task_started"}}),
+                count(100, 40, 20, 5),
+                json!({"type":"event_msg","timestamp":"2026-11-25T10:02:01Z","payload":{"type":"task_started"}}),
                 json!({"type": "turn_context", "payload": {"model": "gpt-6.2-sol"}}),
-                count(100, 40, 0, 5),
-                count(900, 500, 300, 60),
+                count(200, 80, 20, 10),
+                count(1000, 540, 320, 65),
             ],
         );
         let mut stopped = read_stream(Cli::Codex, r#"{"type":"thread.started","thread_id":"t-3"}"#);
@@ -2440,7 +2496,7 @@ mod tests {
             codex_home: &codex_home,
         };
 
-        read_session(Cli::Codex, "t-3", &mut stopped, &at);
+        read_session(Cli::Codex, "2026-11-25T10:02:00Z", &mut stopped, &at);
 
         assert_eq!(stopped.model.as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(
@@ -2452,6 +2508,41 @@ mod tests {
                 cache_write: 300
             }
         );
+    }
+
+    #[test]
+    fn a_codex_launch_without_an_identifiable_increment_is_unpriced() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = SessionPlaces {
+            home: dir.path(),
+            codex_home: dir.path(),
+        };
+        let path = dir
+            .path()
+            .join("sessions/2026/11/25/rollout-2026-11-25T10-00-00-t-3.jsonl");
+        let started = json!({"type":"event_msg","timestamp":"2026-11-25T10:02:01Z","payload":{"type":"task_started"}});
+        let count = |output| {
+            json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{
+                "input_tokens":100,"cached_input_tokens":40,"output_tokens":output
+            }}}})
+        };
+        for suffix in [
+            vec![],
+            vec![started.clone()],
+            vec![started.clone(), count(4)],
+            vec![started.clone(), count(8), started.clone(), count(10)],
+        ] {
+            let mut records = vec![
+                json!({"type":"event_msg","timestamp":"2026-11-25T10:00:01Z","payload":{"type":"task_started"}}),
+                count(5),
+            ];
+            records.extend(suffix);
+            write(&path, &records);
+            let mut outcome =
+                read_stream(Cli::Codex, r#"{"type":"thread.started","thread_id":"t-3"}"#);
+            read_session(Cli::Codex, "2026-11-25T10:02:00Z", &mut outcome, &at);
+            assert_eq!(outcome.usage, Tokens::default(), "{records:?}");
+        }
     }
 
     #[test]
@@ -2476,7 +2567,7 @@ mod tests {
             codex_home: &dir.path().join(".codex"),
         };
 
-        read_session(Cli::Claude, "s-4", &mut stopped, &at);
+        read_session(Cli::Claude, "2026-11-25T10:00:00Z", &mut stopped, &at);
 
         assert_eq!(
             stopped.usage,
