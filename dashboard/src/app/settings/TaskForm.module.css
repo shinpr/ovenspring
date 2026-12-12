@@ -3,6 +3,11 @@
   scroll-margin-bottom: 150px;
 }
 
+.controls {
+  /* Only disables the controls while a save is under way; lays nothing out. */
+  display: contents;
+}
+
 .commit {
   display: flex;
   flex-wrap: wrap;

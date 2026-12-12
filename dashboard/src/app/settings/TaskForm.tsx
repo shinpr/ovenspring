@@ -74,15 +74,13 @@ export function useTask<D>({ saved, same, onEdited }: TaskOptions<D>): Task<D> {
     owns: (key: string) => boolean,
     done: string
   ): Promise<void> => {
-    // What this save sends: an edit made while it is under way stays a draft once it is saved.
-    const sent = draft
     setSaving(true)
     setOutcome(undefined)
     try {
       const reasons = await send()
       const keys = Object.keys(reasons)
       if (keys.length === 0) {
-        setDraft((current) => (current === sent ? undefined : current))
+        setDraft(undefined)
         setErrors({})
         setOutcome({ text: done, failed: false, focus: true })
         return
@@ -159,8 +157,9 @@ interface Props {
 
 /**
  * A settings task's form: its controls, then actions that stay in view while there are unsaved
- * changes. Save and Cancel act on this task alone; the outcome, or the first refused field, takes
- * the focus once it is said.
+ * changes. Save and Cancel act on this task alone; the controls take no edit while a save is under
+ * way, so what is saved is what was sent. The outcome, or the first refused field, takes the focus
+ * once it is said.
  */
 export function TaskForm({
   name,
@@ -197,7 +196,9 @@ export function TaskForm({
         onSave()
       }}
     >
-      {children}
+      <fieldset className={styles['controls']} disabled={saving}>
+        {children}
+      </fieldset>
       <div className={`${styles['commit']} ${sticky ? styles['sticky'] : ''}`}>
         <Button variant="primary" type="submit" disabled={!edited || saving}>
           {saving ? savingLabel : saveLabel}

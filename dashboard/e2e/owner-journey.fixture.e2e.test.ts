@@ -1443,7 +1443,7 @@ test('pace and limits keep round limits and escalation separate in one save', as
 
 // Design § State Transitions and Invariants (conflicting actions), § Error Handling (write
 // uncertainty).
-test('an edit made while a save is under way stays a draft once the save returns', async ({
+test('a task takes no edit while its save is under way, so Saved means everything shown is saved', async ({
   page,
 }) => {
   await serve(page, { delay: { '/settings/limits': 400 } })
@@ -1454,12 +1454,13 @@ test('an edit made while a save is under way stays a draft once the save returns
 
   await escalation.fill('3')
   await form.getByRole('button', { name: 'Save changes' }).click()
-  await reviews.fill('4')
+  await expect(reviews).toBeDisabled()
+  await expect(escalation).toBeDisabled()
   await expect(form.getByRole('status')).toHaveText('Saved.')
 
+  await expect(reviews).toBeEnabled()
   await expect(escalation).toHaveValue('3')
-  await expect(reviews).toHaveValue('4')
-  await expect(form.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+  await expect(form.getByRole('button', { name: 'Save changes' })).toBeDisabled()
 })
 
 test('an uncertain save whose settings cannot be read again sends nothing more until they are read', async ({
