@@ -5912,6 +5912,16 @@ fn a_thread_reply_that_changes_the_approved_prd_takes_the_issue_back_to_its_requ
             "prd-review"
         ]
     );
+    let scope_turns: Vec<_> = launches_for(&env, KEY)
+        .iter()
+        .filter(|(_, prompt)| prompt.contains(&format!("-scope-check-{KEY}")))
+        .map(|(argv, _)| resumed(argv))
+        .collect();
+    assert_eq!(
+        scope_turns,
+        [false, true, true],
+        "the work resumes preparation, then the answer resumes that work"
+    );
     let rerun = &filed_items(&env, KEY, "requirements")[1];
     let refs = field_of(rerun, "refs").unwrap();
     assert!(

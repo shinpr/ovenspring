@@ -940,6 +940,7 @@ fn a_reply_to_a_design_approval_goes_back_to_the_lead_as_the_answer() {
         },
     );
     let request = d.decisions().unwrap().remove(0);
+    assert!(d.issue("ACME-125").unwrap().unwrap().resume.is_none());
     let posted = stub.message_of(&request.id);
     let upload = stub.calls("files.getUploadURLExternal");
     assert_eq!(
@@ -978,6 +979,17 @@ fn a_reply_to_a_design_approval_goes_back_to_the_lead_as_the_answer() {
         },
     );
 
+    assert_eq!(
+        env.events()
+            .iter()
+            .filter(|e| e["event"] == "filed"
+                && e["issue"] == "ACME-125"
+                && e["step"] == "design"
+                && e["turn"] == "prepare")
+            .count(),
+        2,
+        "a revision starts with its own preparation"
+    );
     let answered = d.decisions().unwrap().remove(0);
     assert_eq!(answered.status, DecisionStatus::Answered);
     assert_eq!(answered.answer.unwrap().text.as_deref(), Some(reply));
@@ -1360,8 +1372,8 @@ fn a_correction_under_a_preparation_notice_replaces_the_step_and_only_the_replac
             .iter()
             .filter(|m| m["metadata"]["event_payload"]["kind"] == "preparation")
             .count(),
-        1,
-        "the replacement goes on as the work turn, with no second preparation"
+        2,
+        "the replacement starts a new dialogue with the correction"
     );
     assert_eq!(
         thread_posts(&stub, &thread),

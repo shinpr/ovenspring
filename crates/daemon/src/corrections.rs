@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::conversation::{Conversation, Turn, turn_text};
-use crate::issues::{Correction, IssueRecord, Resume, record_path};
+use crate::issues::{Correction, IssueRecord, record_path};
 use crate::owner::{By, DecisionStatus, TextAnswer, decision_path, reply_reaches};
 use crate::{Daemon, DaemonError};
 
@@ -681,8 +681,7 @@ impl Daemon {
     }
 
     /// Replaces item `name` with one that runs its step again with the words among its sources
-    /// and in its request. A work turn after its preparation goes on as a work turn, in its
-    /// session. What the stopped attempt left in the worktree stays for the next one to look at.
+    /// and in its request. The replacement starts fresh and keeps the worktree.
     fn replace_item(
         &mut self,
         target: &ItemRef,
@@ -698,21 +697,8 @@ impl Daemon {
         } = target;
         let (step, unit) = (*step, *unit);
         let file = self.store.active_dir().join(format!("{name}.md"));
-        let old = if file.exists() {
-            Some(self.store.read_item(&file)?)
-        } else {
-            None
-        };
         let record = self.record_of(key)?;
         if !record.answers.iter().any(|a| a == source) {
-            let resume = match &old {
-                Some(item) if !item.front.prepare && record.in_dialogue(step) => Some(Resume {
-                    step,
-                    session: self.session_of(name)?.or_else(|| item.front.resume.clone()),
-                    question: None,
-                }),
-                _ => None,
-            };
             self.update_issue(key, |r| {
                 r.answers.push(source.to_owned());
                 r.correction = Some(Correction {
@@ -720,12 +706,10 @@ impl Daemon {
                     unit,
                     words: words.to_owned(),
                 });
-                if resume.is_some() {
-                    r.resume = resume;
-                }
+                r.resume = None;
             })?;
         }
-        if old.is_some() {
+        if file.exists() {
             self.stop_launch(name)?;
             self.store.archive_item(&file)?;
             self.event(&json!({"event": "item-replaced", "issue": key, "item": name}))?;
