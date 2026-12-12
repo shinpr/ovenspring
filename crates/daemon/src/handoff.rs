@@ -270,11 +270,21 @@ fn finding(record: &IssueRecord, key: &str, id: &str) -> Value {
 
 /// `prior_feedback` for a check that rechecks after a correction: one entry per judgment the
 /// receiver of its findings recorded, the original finding carried in `evidence`.
-fn prior_feedback(record: &IssueRecord, key: &str) -> Value {
+fn prior_feedback(record: &IssueRecord, key: &str, base: &str) -> Value {
     let outstanding = maintained_findings(record, key);
     // An exception can correct the document itself. Its output records the lead's
     // decision; an exception from an earlier round is unrelated to this correction.
-    let correction = latest_exception(record).map_or_else(|| correction_ref(record), str::to_owned);
+    let correction = if let Some(decision) = latest_exception(record) {
+        decision.to_owned()
+    } else if Review::try_from(key.to_owned()).is_ok() {
+        // Quality has already committed the correction. A diff from last_commit would be empty.
+        match correction_trees(record, base) {
+            Some(trees) => change_diff(&trees),
+            None => "Correction trees unavailable. Judge the finding against the current implementation.".into(),
+        }
+    } else {
+        correction_ref(record)
+    };
     let entries: Vec<Value> = dispositions_for(record, key)
         .iter()
         .filter_map(|d| {
@@ -807,7 +817,7 @@ impl Ctx<'_> {
             .and_then(|out| out.check_result());
         match result {
             Some(CheckResult::Findings | CheckResult::MaintainedApply) => {
-                let feedback = prior_feedback(r, &key);
+                let feedback = prior_feedback(r, &key, self.base);
                 if !feedback.as_array().is_some_and(Vec::is_empty) {
                     v.push(("prior_feedback", Some(Entry::Json(feedback))));
                     return;
@@ -1165,6 +1175,10 @@ mod tests {
                    "dispositions": [{"id": "F001", "disposition": "apply", "reason": "a.ts:1 breaks AC-1",
                                      "review": "code-review/1"}]}),
         );
+        record.last_commit = Some("post-quality".into());
+        record.change = Some(Change::Ended {
+            trees: Some(("before".into(), "after".into())),
+        });
         record.outputs.insert("code-review/1".into(), review);
         record.outputs.insert("review-response".into(), response);
         record
@@ -1201,6 +1215,12 @@ mod tests {
             .expect("a recheck receives prior_feedback");
         assert_eq!(feedback[0]["id"], "F001");
         assert_eq!(feedback[0]["disposition"], "apply");
+        assert!(
+            feedback[0]["evidence"]["correction"]
+                .as_str()
+                .unwrap()
+                .contains("git diff before after")
+        );
     }
 
     fn two_units_raise_f001(dir: &std::path::Path) -> IssueRecord {
@@ -1309,7 +1329,7 @@ mod tests {
                     "executor": {"disposition": "apply", "reason": "r1"}}])
         );
         let given = |key: &str| {
-            prior_feedback(&record, key)
+            prior_feedback(&record, key, "main")
                 .as_array()
                 .unwrap()
                 .iter()
@@ -1370,8 +1390,8 @@ mod tests {
                  "executor": {"disposition": "apply", "reason": "r2"}}
             ])
         );
-        assert_eq!(prior_feedback(&record, "code-review/1"), json!([]));
-        let unit_2: Vec<serde_json::Value> = prior_feedback(&record, "code-review/2")
+        assert_eq!(prior_feedback(&record, "code-review/1", "main"), json!([]));
+        let unit_2: Vec<serde_json::Value> = prior_feedback(&record, "code-review/2", "main")
             .as_array()
             .unwrap()
             .iter()

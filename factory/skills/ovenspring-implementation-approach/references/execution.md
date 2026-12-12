@@ -1,13 +1,5 @@
 # Implementation execution
 
-## Preparation
-
-When your item involves UI code or its tests, read these files before deciding what to change; they hold criteria beyond the required skills:
-
-- `references/frontend.md` in the ovenspring-coding-principles, ovenspring-ai-development-guide, and ovenspring-testing-principles skills
-- the ovenspring-ai-development-guide stack reference for the UI code's stack, when one is listed
-- for UI E2E tests, `references/e2e.md` in the ovenspring-testing-principles skill
-
 ## Input Parameters
 
 Workflow callers use the applicable canonical fields below:
@@ -57,8 +49,8 @@ Update an existing-test expectation only when the value boundary or an evidence-
 
 Any YES is an implementation defect to correct.
 
-### Step3: Similar Function Reuse Decision
-Find plausible candidates by ovenspring-coding-principles Reference Representativeness and apply the authoritative boundary below for escalation. For candidates that can materially change the selected implementation:
+### Step3: Responsibility and reuse
+Identify the decision the change makes and where the product already makes it, including for other consumers of the same records. Use ovenspring-coding-principles Reference Representativeness to judge those candidates. For candidates that can materially change the selected implementation:
 1. Compare responsibility, contract, lifecycle, and representative repository usage.
 2. Record one `reuseDecisions` entry:
    - `reuse` or `extend` when those dimensions are compatible;
