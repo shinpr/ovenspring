@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { Link, useLocation } from 'react-router'
 import { api } from '../../api/client.ts'
-import { usePoll } from '../../api/usePoll.ts'
+import type { EndedSprint, Overview } from '../../api/types.gen.ts'
+import { type Polled, usePoll } from '../../api/usePoll.ts'
 import { Contact } from '../../components/Contact/Contact.tsx'
 import { saveFile } from '../../lib/download.ts'
 import appStyles from '../App.module.css'
@@ -42,6 +43,22 @@ function Unknown({ id }: { id: string | null }) {
 }
 
 /** Records' sprints at `/sprints`, and one sprint's record at `/sprints#sprint-<id>`. */
+/**
+ * The overview's live work for `sprint`: the overview when it describes this sprint, `null` once
+ * the sprint is not the current one, and `undefined` while a current sprint's work is not known,
+ * so a sprint under way is never shown as a finished record.
+ */
+function liveOf(sprint: EndedSprint, overview: Polled<Overview>): Overview | null | undefined {
+  if (sprint.endedAt !== null) {
+    return null
+  }
+  const live = overview.data
+  if (live?.sprint?.id === sprint.id) {
+    return live
+  }
+  return live !== undefined && !overview.failed ? null : undefined
+}
+
 export function SprintsPage() {
   const { overview } = useShell()
   const { hash } = useLocation()
@@ -95,7 +112,8 @@ export function SprintsPage() {
       {contact}
       <SprintRecord
         sprint={sprint}
-        live={sprint.endedAt === null && live?.sprint?.id === sprint.id ? live : null}
+        live={liveOf(sprint, overview)}
+        liveRead={{ failed: overview.failed, answeredAt: overview.answeredAt }}
         runs={data.runs}
         now={new Date()}
         onDownload={() => saveFile(`sprint:${sprint.id}`)}

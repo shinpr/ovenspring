@@ -15,9 +15,10 @@ import { ExternalLink } from '../../components/ExternalLink/ExternalLink.tsx'
 import { RecordDownload } from '../../components/RecordDownload/RecordDownload.tsx'
 import { RequestContext } from '../../components/RequestContext/RequestContext.tsx'
 import { RunLine } from '../../components/RunLine/RunLine.tsx'
+import { settingsPath } from '../../lib/settings.ts'
 import { clock, day, dayAndClock } from '../../lib/time.ts'
 import { nextInPhase, PHASE, STEP_NAME } from '../../lib/vocabulary.ts'
-import { spendWords, sprintPath, standing } from '../../lib/work.ts'
+import { LIMITS_WORDS, spendWords, sprintPath, standing } from '../../lib/work.ts'
 import appStyles from '../App.module.css'
 import styles from './Issue.module.css'
 
@@ -229,7 +230,14 @@ function Position({ issue, now }: { issue: IssueDetail; now: Date }) {
         <b className={said.yours ? styles['accent'] : undefined}>{said.head}</b>
         {said.detail !== '' && ' · '}
         {said.detail !== '' && (
-          <span className={said.problem ? styles['problem'] : undefined}>{said.detail}</span>
+          <span className={said.problem ? styles['problem'] : undefined}>
+            {said.detail}
+            {said.limits && (
+              <>
+                : <Link to={settingsPath('limits')}>{LIMITS_WORDS}</Link>
+              </>
+            )}
+          </span>
         )}
       </p>
       {next !== undefined && <p className={styles['muted']}>Next: {next}</p>}

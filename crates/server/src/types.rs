@@ -71,6 +71,8 @@ fn roots(d: &mut Declarations) {
     d.visit::<crate::settings::RoleSection>();
     d.visit::<crate::settings::RoleEditsSection>();
     d.visit::<crate::settings::AccessSection>();
+    d.visit::<crate::settings::AccessAgents>();
+    d.visit::<crate::settings::AccessGuard>();
     d.visit::<crate::settings::TrackerSection>();
     d.visit::<crate::settings::SlackSection>();
     d.visit::<crate::settings::WaysSection>();

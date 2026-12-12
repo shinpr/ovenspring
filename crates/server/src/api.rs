@@ -345,9 +345,12 @@ fn mask_launch(row: &mut history::LaunchRow, secrets: Option<&[&str]>) {
     mask(&mut row.issue_title, secrets);
 }
 
-/// A request's decision text, the free text it adds to the wait.
+/// A request's decision text and its proposed issues' titles, the free text it adds to the wait.
 fn mask_request(request: &mut overview::Request, secrets: Option<&[&str]>) {
     mask(&mut request.summary, secrets);
+    for proposed in &mut request.proposed {
+        mask(&mut proposed.title, secrets);
+    }
 }
 
 /// The free text an issue's page adds to its record: its request, the owner's answers and the

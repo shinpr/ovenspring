@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, useParams, useSearchParams } from 'react-router'
 import { ApiError, api } from '../../api/client.ts'
 import type { LaunchRow, Settings, Skills } from '../../api/types.gen.ts'
@@ -10,6 +10,15 @@ import { SettingsView } from './SettingsView.tsx'
 const UNCERTAIN = {
   uncertain:
     'The save did not finish, so some of it may be written. The settings were read again; check them before saving again.',
+}
+
+/**
+ * A save that may have written part of what it was sent, when the settings could not be read
+ * again: what is shown may no longer be saved, so no save is sent until they are read.
+ */
+const UNREAD = {
+  uncertain:
+    'The save did not finish, so some of it may be written, and the settings could not be read again. Your changes are kept; save again once the settings can be read, and check them first.',
 }
 
 /** The run a link from it names, read for its step, issue and start; undefined until read. */
@@ -44,17 +53,22 @@ export function SettingsPage() {
   const source = useSourceRun(search.get('run') ?? undefined)
   const [loaded, setLoaded] = useState<{ settings: Settings; skills: Skills } | undefined>()
   const [failed, setFailed] = useState<string | undefined>()
-  const load = useCallback(async (): Promise<void> => {
+  // Set while an uncertain save could not be followed by a read: the shown values may be stale.
+  const stale = useRef<boolean>(false)
+  /** Reads the settings; resolves to whether they were read. */
+  const load = useCallback(async (): Promise<boolean> => {
     try {
       const [settings, skills] = await Promise.all([api.settings(), api.skills()])
       setLoaded({ settings, skills })
       setFailed(undefined)
+      return true
     } catch (e) {
       setFailed(
         e instanceof ApiError && e.status === 409
           ? `The configuration file cannot be read: ${e.errors['request'] ?? 'it is not set up'}. Fix it in .ovenspring/config.toml.`
           : 'The settings could not be read.'
       )
+      return false
     }
   }, [])
   useEffect(() => {
@@ -76,6 +90,13 @@ export function SettingsPage() {
       source={source}
       slackApp={{ manifests: setup.slackManifests, check: api.checkSetup }}
       save={async (part, body) => {
+        if (stale.current) {
+          if (!(await load())) {
+            return UNREAD
+          }
+          stale.current = false
+          return UNCERTAIN
+        }
         try {
           const settings = await api.saveSettings(part, body)
           setLoaded((l) => (l === undefined ? l : { ...l, settings }))
@@ -86,9 +107,10 @@ export function SettingsPage() {
           if (e instanceof ApiError && e.status === 400 && Object.keys(e.errors).length > 0) {
             return e.errors
           }
-          await load()
+          const read = await load()
+          stale.current = !read
           overview.refresh()
-          return UNCERTAIN
+          return read ? UNCERTAIN : UNREAD
         }
       }}
     />

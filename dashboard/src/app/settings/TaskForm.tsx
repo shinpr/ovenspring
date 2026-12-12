@@ -74,13 +74,15 @@ export function useTask<D>({ saved, same, onEdited }: TaskOptions<D>): Task<D> {
     owns: (key: string) => boolean,
     done: string
   ): Promise<void> => {
+    // What this save sends: an edit made while it is under way stays a draft once it is saved.
+    const sent = draft
     setSaving(true)
     setOutcome(undefined)
     try {
       const reasons = await send()
       const keys = Object.keys(reasons)
       if (keys.length === 0) {
-        setDraft(undefined)
+        setDraft((current) => (current === sent ? undefined : current))
         setErrors({})
         setOutcome({ text: done, failed: false, focus: true })
         return

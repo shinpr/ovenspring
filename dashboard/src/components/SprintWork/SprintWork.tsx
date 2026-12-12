@@ -1,7 +1,8 @@
 import { Link } from 'react-router'
 import type { IssueRow, Request, Way } from '../../api/types.gen.ts'
+import { settingsPath } from '../../lib/settings.ts'
 import { duration } from '../../lib/time.ts'
-import { concerns, issuePath, spendWords, standing } from '../../lib/work.ts'
+import { concerns, issuePath, LIMITS_WORDS, spendWords, standing } from '../../lib/work.ts'
 import { ExternalLink } from '../ExternalLink/ExternalLink.tsx'
 import { RequestContext } from '../RequestContext/RequestContext.tsx'
 import styles from './SprintWork.module.css'
@@ -25,7 +26,7 @@ function Row({
   previewEnabled,
   now,
 }: Omit<Props, 'issues'> & { row: IssueRow }) {
-  const { head, yours, detail, problem } = standing(row, requests.length > 0, now)
+  const { head, yours, detail, problem, limits } = standing(row, requests.length > 0, now)
   const spend = spendWords(row.spend)
   const ownsPull = requests.some(
     (r) => r.ask === 'merge-on-github' || r.ask === 'approve-on-github'
@@ -50,6 +51,11 @@ function Row({
         {detail !== '' && (
           <p className={problem ? `${styles['detail']} ${styles['problem']}` : styles['detail']}>
             {detail}
+            {limits && (
+              <>
+                : <Link to={settingsPath('limits')}>{LIMITS_WORDS}</Link>
+              </>
+            )}
           </p>
         )}
       </div>

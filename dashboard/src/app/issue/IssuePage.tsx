@@ -27,7 +27,12 @@ export function IssuePage() {
       {contact}
       <IssueView
         issue={issue}
-        requests={overview.data?.decisions.filter((r) => concerns(r, key, issue.sprint))}
+        // A failed overview read keeps its last decisions; the issue's own answer is current.
+        requests={
+          overview.failed
+            ? undefined
+            : overview.data?.decisions.filter((r) => concerns(r, key, issue.sprint))
+        }
         ways={overview.data?.ways ?? null}
         previewEnabled={overview.data?.previewEnabled ?? false}
         runs={data.runs}

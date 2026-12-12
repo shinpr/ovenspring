@@ -16,7 +16,7 @@ use ovenspring_core::output::{
 use ovenspring_core::phase::Phase;
 use ovenspring_core::sprint::{SprintStage, SprintState};
 use ovenspring_core::step::Step;
-use ovenspring_integrations::channel::Place;
+use ovenspring_integrations::channel::{DecisionKind, Place};
 use ovenspring_store::{Store, StoreError};
 use serde::Serialize;
 use serde_json::Value;
@@ -547,11 +547,17 @@ fn path(record: &IssueRecord, now: &Position, launches: &[Launch]) -> Vec<PhaseS
                 (None, Some(_)) if ran => PhaseState::Done,
                 (None, Some(_)) => PhaseState::Skipped,
             };
+            // The phase under way has not ended, whichever of its runs did.
+            let ended_at = if matches!(state, PhaseState::Now) {
+                None
+            } else {
+                runs.iter().filter_map(|l| l.ended_at.clone()).max()
+            };
             PhaseSpan {
                 phase,
                 state,
                 started_at: crate::work::phase_started(runs.iter().copied(), phase),
-                ended_at: runs.iter().filter_map(|l| l.ended_at.clone()).max(),
+                ended_at,
             }
         })
         .collect()
@@ -727,7 +733,13 @@ fn answers(store: &Store, record: &IssueRecord) -> Result<Vec<AnsweredDecision>,
         })
         .filter_map(|d| {
             let answer = d.answer?;
-            let (asked, _) = crate::owner::split_details(&d.text);
+            // A recovery's question is its summary: the procedure it ran is never served.
+            let text = if matches!(d.kind, DecisionKind::Recovery) {
+                crate::recovery::summary(&d.text)
+            } else {
+                &d.text
+            };
+            let (asked, _) = crate::owner::split_details(text);
             Some(AnsweredDecision {
                 question: if asked.is_empty() {
                     d.title

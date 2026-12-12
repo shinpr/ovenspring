@@ -20,7 +20,7 @@
 // the tasks that change those features (design § Integration Verification Points bullet 4). The
 // tests below are only the journeys no existing file proves.
 
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Page, type Route, test } from '@playwright/test'
 import type { EventLine, IssueDetail, LaunchDetail, LaunchRow } from '../src/api/types.gen.ts'
 import { EVENTS, type EventsFixture } from '../src/fixtures/events.ts'
 import { inReview, NO_DETAIL, running, runs } from '../src/fixtures/issue.ts'
@@ -42,7 +42,7 @@ import {
   QUESTION_MESSAGE,
   requests,
 } from '../src/fixtures/journey.ts'
-import { missing, request } from '../src/fixtures/overview.ts'
+import { missing, NOW, request, working } from '../src/fixtures/overview.ts'
 import { settings } from '../src/fixtures/settings.ts'
 import { type Sent, serve } from './support.ts'
 
@@ -418,6 +418,37 @@ test("an earlier prototype notice opens that occurrence's material and the ways 
   )
   await expect(main.getByRole('link', { name: /Answer in Slack/ })).toHaveCount(0)
   await expect(main).not.toContainText('Prototype waits.')
+})
+
+// AC-117; design § State Transitions and Invariants (obsolete messages).
+test('an answered prototype approval is not asked again while the overview cannot be read', async ({
+  page,
+}) => {
+  const approval = request('approve-prototype', GH208_LIVE.title, {
+    issue: 'GH-208',
+    sprint: JOURNEY_SPRINT,
+    askedBy: 'prototype',
+    link: PROTOTYPE_MESSAGE,
+    delivered: true,
+  })
+  await serve(page, {
+    overview: { ...catchUp, decisions: [approval] },
+    // The issue already answers with the approval given: it waits on nothing.
+    issue: { ...GH208_LIVE, prototype: true, decision: null },
+    prototypes: { [JOURNEY_SPRINT]: copy('B') },
+    now: JOURNEY_NOW,
+  })
+  await page.goto('/issues/GH-208/prototype')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Approve this prototype?')
+
+  await page.route('**/api/v1/overview', (route) =>
+    route.fulfill({ status: 500, json: { errors: { request: 'down' } } })
+  )
+
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Prototype', {
+    timeout: 10_000,
+  })
+  await expect(page.getByRole('main').getByRole('link', { name: /Answer in Slack/ })).toHaveCount(0)
 })
 
 // AC-122, AC-079; UI Spec Golden State 4 (first part).
@@ -926,6 +957,72 @@ test.describe('Records names a missing source and keeps what it can read', () =>
   })
 })
 
+// AC-123; UI Spec P7 Filtered and Empty / failed.
+test('Show errors with only successful runs says nothing matches and keeps run-only issues to choose', async ({
+  page,
+}) => {
+  await serve(page, {
+    overview: catchUp,
+    events: history([line('2026-12-12T11:00:00Z', 'daemon-started')], {
+      errorsNow: [],
+      issues: [],
+    }),
+    launches: REOPENED_RUNS,
+    records: [JOURNEY_RECORD, EARLIER_RECORD],
+    now: JOURNEY_NOW,
+  })
+
+  await page.goto('/events?show=errors')
+
+  await expect(page.getByText('No records match these filters.')).toBeVisible()
+  await expect(page.getByText('Nothing has been recorded yet.')).toHaveCount(0)
+  await expect(
+    page.getByRole('combobox', { name: 'Issue' }).getByRole('option', { name: /^GH-204/ })
+  ).toHaveCount(1)
+})
+
+// UI Spec P7 Errors now; design § UI Error State Design (unreadable events make Errors now unknown).
+test('events that stop being readable make Errors now unknown while their lines stay listed', async ({
+  page,
+}) => {
+  await serve(page, {
+    overview: catchUp,
+    events: history(REOPENED.lines, { errorsNow: [] }),
+    launches: REOPENED_RUNS,
+    records: [JOURNEY_RECORD, EARLIER_RECORD],
+    now: JOURNEY_NOW,
+  })
+  await page.goto('/events')
+  await expect(timelineRows(page)).toHaveCount(5)
+  await expect(page.getByRole('heading', { name: 'Errors now' })).toHaveCount(0)
+
+  await page.route('**/api/v1/events*', (route) =>
+    route.fulfill({ status: 500, json: { errors: { request: 'down' } } })
+  )
+
+  await expect(page.getByText('Not known while the events cannot be read.')).toBeVisible({
+    timeout: 10_000,
+  })
+  await expect(timelineRows(page)).toHaveCount(5)
+})
+
+// UI Spec § Transition Conditions (a capacity wait leads to Pace and limits).
+test('an issue waiting for a free place leads to the limit in Pace and limits', async ({
+  page,
+}) => {
+  await serve(page, { overview: working, now: NOW })
+  await page.goto('/')
+
+  const row = workRow(page, 'ACME-147')
+  await expect(row).toContainText(
+    'Starts when ACME-141 or ACME-144 ends: Settings limits how many run at once'
+  )
+  await row.getByRole('link', { name: 'Settings limits how many run at once' }).click()
+
+  await expect(page).toHaveURL('/settings/safety')
+  await expect(page.getByRole('form', { name: 'Pace and limits' })).toBeVisible()
+})
+
 // AC-123, AC-046, AC-076; design § UI Action - API Contract Mapping (Download).
 test('the Records download names the selected scope', async ({ page }) => {
   const sent = await serve(page, {
@@ -997,6 +1094,46 @@ test.describe("the sprint record shows key results as written while running and 
     await expect(workRow(page, 'GH-208')).toContainText('Round 3 after two corrections')
     await expect(workRow(page, 'GH-208')).toContainText('In phase 2 h 6 min')
     await expect(workRow(page, 'GH-202')).toContainText('Merged')
+  })
+
+  // UI Spec P6 Active; design § UI Error State Design (P2–P6 partial).
+  test('a running sprint whose overview cannot be read says its work is unknown rather than ended', async ({
+    page,
+  }) => {
+    await serve(page, {
+      overview: null,
+      records: [JOURNEY_RECORD, EARLIER_RECORD],
+      now: JOURNEY_NOW,
+    })
+
+    await page.goto(`/sprints#sprint-${JOURNEY_SPRINT}`)
+
+    const main = page.getByRole('main')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(JOURNEY_RECORD.purpose)
+    await expect(main).toContainText("This sprint's current work could not be read")
+    await expect(main.getByText('ended without merging')).toHaveCount(0)
+    await expect(page.getByRole('region', { name: 'Sprint work' })).toHaveCount(0)
+  })
+
+  test('a running sprint keeps its last read work marked as of that read when the overview fails', async ({
+    page,
+  }) => {
+    await serve(page, {
+      overview: catchUp,
+      records: [JOURNEY_RECORD, EARLIER_RECORD],
+      now: JOURNEY_NOW,
+    })
+    await page.goto(`/sprints#sprint-${JOURNEY_SPRINT}`)
+    await expect(workRow(page, 'GH-208')).toBeVisible()
+
+    await page.route('**/api/v1/overview', (route) =>
+      route.fulfill({ status: 500, json: { errors: { request: 'down' } } })
+    )
+
+    await expect(page.getByText(/The dashboard lost contact with the factory/)).toBeVisible({
+      timeout: 10_000,
+    })
+    await expect(workRow(page, 'GH-208')).toContainText('In phase 2 h 6 min')
   })
 
   test('at owner review each judgment opens its evidence and a target the review did not judge stays apart', async ({
@@ -1304,6 +1441,59 @@ test('pace and limits keep round limits and escalation separate in one save', as
   ])
 })
 
+// Design § State Transitions and Invariants (conflicting actions), § Error Handling (write
+// uncertainty).
+test('an edit made while a save is under way stays a draft once the save returns', async ({
+  page,
+}) => {
+  await serve(page, { delay: { '/settings/limits': 400 } })
+  await page.goto('/settings/safety')
+  const form = page.getByRole('form', { name: 'Pace and limits' })
+  const reviews = form.getByRole('textbox', { name: 'Review rounds' })
+  const escalation = form.getByRole('textbox', { name: 'Send-backs before the lead asks you' })
+
+  await escalation.fill('3')
+  await form.getByRole('button', { name: 'Save changes' }).click()
+  await reviews.fill('4')
+  await expect(form.getByRole('status')).toHaveText('Saved.')
+
+  await expect(escalation).toHaveValue('3')
+  await expect(reviews).toHaveValue('4')
+  await expect(form.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+})
+
+test('an uncertain save whose settings cannot be read again sends nothing more until they are read', async ({
+  page,
+}) => {
+  await serve(page)
+  await page.goto('/settings/safety')
+  const form = page.getByRole('form', { name: 'Pace and limits' })
+  const escalation = form.getByRole('textbox', { name: 'Send-backs before the lead asks you' })
+  await expect(escalation).toHaveValue('')
+  const writes: string[] = []
+  await page.route('**/api/v1/settings/limits', (route) => {
+    writes.push(route.request().method())
+    return route.fulfill({ status: 500, json: { errors: { request: 'lost' } } })
+  })
+  const unreadable = (route: Route) =>
+    route.fulfill({ status: 500, json: { errors: { request: 'down' } } })
+  await page.route('**/api/v1/settings', unreadable)
+
+  await escalation.fill('3')
+  await form.getByRole('button', { name: 'Save changes' }).click()
+  await expect(form.getByRole('alert')).toContainText('could not be read again')
+  await form.getByRole('button', { name: 'Save changes' }).click()
+  await expect(form.getByRole('alert')).toContainText('could not be read again')
+  expect(writes).toEqual(['PUT'])
+  await expect(escalation).toHaveValue('3')
+
+  await page.unroute('**/api/v1/settings', unreadable)
+  await form.getByRole('button', { name: 'Save changes' }).click()
+  await expect(form.getByRole('alert')).toContainText('The settings were read again')
+  expect(writes).toEqual(['PUT'])
+  await expect(escalation).toHaveValue('3')
+})
+
 // AC-125, AC-128; design § Settings tasks (Connections paragraph), § Integration Verification
 // Points bullet 3.
 test('a Connections form sends only the edited groups and a recheck sends the saved values', async ({
@@ -1362,6 +1552,31 @@ test('a Connections form sends only the edited groups and a recheck sends the sa
     expect(sent.some((r) => r.path.includes(token))).toBe(false)
     expect(page.url()).not.toContain(token)
   }
+})
+
+// Design § Settings tasks (Connections: an unavailable Linear service cannot block token repair).
+test('a GitHub token is replaced while Linear has no key held', async ({ page }) => {
+  const sent = await serve(page, {
+    settings: {
+      ...settings,
+      config: { ...settings.config, tracker: { kind: 'linear', team: 'ACME', depth: 1 } },
+      held: settings.held.filter((h) => h.credential !== 'linear-api-key'),
+    },
+  })
+  await page.goto('/settings/connections')
+  const form = page.getByRole('form', { name: 'GitHub and issue tracker' })
+
+  await form.getByText('Use a GitHub token').click()
+  await form.getByRole('textbox', { name: 'GitHub token' }).fill('ghp_repaired')
+  await form.getByRole('button', { name: 'Check and save' }).click()
+
+  await expect(form.getByRole('status')).toHaveText('Saved.')
+  expect(puts(sent).map(({ path, body }) => ({ path, body }))).toEqual([
+    {
+      path: '/settings/connections',
+      body: { github: { githubToken: 'ghp_repaired' }, tracker: null },
+    },
+  ])
 })
 
 // AC-128; design § Settings tasks (communication row).
@@ -1446,6 +1661,37 @@ test('each Settings remedy opens the task holding the control that fixes it', as
   await page.getByRole('link', { name: 'Turn them on in Settings' }).click()
   await expect(page).toHaveURL('/settings/communication')
   await expect(page.getByRole('checkbox', { name: /Send error notices/ })).toBeVisible()
+})
+
+// Design § Security Considerations (agent Markdown: safe links, no automatic external loading).
+test('a run message loads no image from outside and links only to web pages', async ({ page }) => {
+  const outside: string[] = []
+  await page.route('https://images.example.test/**', (route) => {
+    outside.push(route.request().url())
+    return route.abort()
+  })
+  await serve(page, {
+    launch: {
+      ...R301,
+      messages: [
+        '![build badge](https://images.example.test/badge.svg)',
+        'See [the pull request](https://github.com/acme/storefront/pull/57) or [mail](mailto:owner@example.test).',
+      ],
+    },
+  })
+
+  await page.goto('/runs/r-301')
+
+  const session = page.getByRole('region', { name: 'Session' })
+  await expect(session).toContainText('[image: build badge]')
+  await expect(session.locator('img')).toHaveCount(0)
+  await expect(session.getByRole('link', { name: /the pull request/ })).toHaveAttribute(
+    'href',
+    'https://github.com/acme/storefront/pull/57'
+  )
+  await expect(session.getByRole('link', { name: /mail/ })).toHaveCount(0)
+  await expect(session).toContainText('or mail.')
+  expect(outside).toEqual([])
 })
 
 // AC-113, AC-048; UI Spec § Layout Constraints, § Accessibility Requirements (reflow).

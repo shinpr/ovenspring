@@ -62,12 +62,20 @@ const sameConnections = (a: ConnectionsDraft, b: ConnectionsDraft): boolean =>
 
 const ENTER_KEY = 'Enter the Linear API key.'
 
-/** The groups a draft sends, GitHub's and the tracker's only when changed, or why it cannot. */
+/**
+ * The groups a draft sends, GitHub's and the tracker's only when changed, or why it cannot. Only a
+ * changed tracker is checked here, so a GitHub token is repaired whatever the tracker lacks.
+ */
 function connectionsOf(
   draft: ConnectionsDraft,
   saved: ConnectionsDraft,
   keyHeld: boolean
 ): { body: ConnectionsSection } | { refused: Reasons } {
+  const token = draft.token.trim()
+  const github = token === '' ? null : { githubToken: token }
+  if (!trackerEdited(draft, saved)) {
+    return { body: { github, tracker: null } }
+  }
   const tracker = trackerOf(draft)
   const depth = count(tracker.depth, false)
   const refused: Record<string, string> = {}
@@ -80,13 +88,7 @@ function connectionsOf(
   if (Object.keys(refused).length > 0) {
     return { refused }
   }
-  const token = draft.token.trim()
-  return {
-    body: {
-      github: token === '' ? null : { githubToken: token },
-      tracker: trackerEdited(draft, saved) ? { ...tracker, depth: Number(depth) } : null,
-    },
-  }
+  return { body: { github, tracker: { ...tracker, depth: Number(depth) } } }
 }
 
 const held = (settings: Settings, credential: Credential): string | undefined =>

@@ -10,8 +10,8 @@ import { useShell } from '../Shell.tsx'
 import styles from './Prototype.module.css'
 
 /**
- * The prototype approval waiting on this run of the issue: from the live overview when it is read,
- * else the issue's own answer. A past run's copy waits on nothing, and no other request belongs
+ * The prototype approval waiting on this run of the issue: from the live overview while its last
+ * read succeeded, else the issue's own answer, so an approval answered meanwhile is not asked again. A past run's copy waits on nothing, and no other request belongs
  * here, whatever else waits first.
  */
 function approval(issue: IssueDetail, decisions: readonly Request[] | undefined): Request | null {
@@ -40,7 +40,7 @@ export function PrototypePage() {
   if (data === undefined) {
     return contact
   }
-  const request = approval(data, overview.data?.decisions)
+  const request = approval(data, overview.failed ? undefined : overview.data?.decisions)
   // The copy of the run the issue answer resolved, so the frame and the issue link name the same run.
   const run = data.sprint === null ? '' : `?${new URLSearchParams({ sprint: data.sprint })}`
   return (

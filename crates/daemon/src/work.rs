@@ -77,6 +77,9 @@ pub struct Repetition {
 struct Series {
     /// The review round after the build, or another check by its step.
     group: Step,
+    /// For a test review, the task (from 1) whose implementation it checks; `None` when that is
+    /// not known.
+    task: Option<usize>,
     step: Step,
     round: Option<u32>,
     /// The outputs of the checks in the series: what a correction's answers point to.
@@ -111,29 +114,40 @@ pub(crate) fn repetition(
         .collect();
     let mut series: Vec<Series> = Vec::new();
     let mut untraced = false;
+    // The task the latest implementation carried out, as its item names the task file.
+    let mut implemented: Option<usize> = None;
     for (name, item) in items {
         if !in_phase.contains(name.as_str()) || item.front.prepare {
             continue;
         }
         let step = item.front.step;
+        if step == Step::Implement {
+            implemented = task_of(record, item);
+        }
         if step.is_check() {
             let group = group_of(step);
+            let task = implemented.filter(|_| step == Step::TestReview);
             let round = item.front.round;
+            let ours = |s: &Series| s.group == group && s.task == task;
             let fresh = series
                 .iter()
-                .rfind(|s| s.group == group)
+                .rfind(|s| ours(s))
                 .is_none_or(|s| matches!((s.round, round), (Some(last), Some(now)) if now < last));
             if fresh {
-                series.retain(|s| s.group != group);
+                series.retain(|s| !ours(s));
                 series.push(Series {
                     group,
+                    task,
                     step,
                     round,
                     outputs: BTreeSet::new(),
                     corrections: 0,
                 });
             }
-            if let Some(s) = series.iter_mut().rfind(|s| s.group == group) {
+            if let Some(s) = series
+                .iter_mut()
+                .rfind(|s| s.group == group && s.task == task)
+            {
                 s.round = s.round.max(round);
                 if step == Step::CodeReview {
                     s.step = Step::CodeReview;
@@ -159,16 +173,26 @@ pub(crate) fn repetition(
             }
         }
     }
-    let task = (!record.flow.tasks.is_empty()).then_some(record.flow.task + 1);
     series
         .into_iter()
         .map(|s| Repetition {
             step: s.step,
-            task: task.filter(|_| s.step == Step::TestReview),
+            task: s.task,
             round: s.round,
             corrections: (!untraced).then_some(s.corrections),
         })
         .collect()
+}
+
+/// The task (from 1) of the record's current plan an implementation item carried out: the one
+/// whose file its request names. `None` for an implementation of no task or of an earlier plan.
+fn task_of(record: &IssueRecord, item: &Item) -> Option<usize> {
+    record
+        .flow
+        .tasks
+        .iter()
+        .position(|t| item.body.contains(&crate::issues::task_request(&t.path)))
+        .map(|i| i + 1)
 }
 
 /// Whether a judgment item applied at least one finding.
@@ -421,6 +445,75 @@ mod tests {
                 round: Some(1),
                 corrections: Some(0)
             }]
+        );
+    }
+    #[test]
+    fn test_reviews_of_two_tasks_stay_two_series_each_with_its_own_task() {
+        let (mut record, mut launches, mut items) = repeated(&[
+            ("implement-1", Step::Implement, 1, None),
+            ("test-1", Step::TestReview, 1, None),
+            (
+                "response-1",
+                Step::ReviewResponse,
+                1,
+                Some((true, &["test-1"])),
+            ),
+            ("test-2", Step::TestReview, 2, None),
+            ("implement-2", Step::Implement, 1, None),
+            ("test-3", Step::TestReview, 1, None),
+        ]);
+        record.flow.tasks = [
+            "plans/tasks/GH-208-task-01.md",
+            "plans/tasks/GH-208-task-02.md",
+        ]
+        .map(|path| ovenspring_core::flow::PlannedTask { path: path.into() })
+        .to_vec();
+        record.flow.task = 1;
+        for (name, task) in [("implement-1", 0), ("implement-2", 1)] {
+            let (_, it) = items.iter_mut().find(|(n, _)| n == name).unwrap();
+            it.body = crate::issues::task_request(&record.flow.tasks[task].path);
+        }
+        for l in &mut launches {
+            l.phase = Some(Phase::Build);
+        }
+        let scoped: Vec<&Launch> = launches.iter().collect();
+
+        assert_eq!(
+            repetition(&record, Phase::Build, &scoped, &items),
+            [
+                Repetition {
+                    step: Step::TestReview,
+                    task: Some(1),
+                    round: Some(2),
+                    corrections: Some(1)
+                },
+                Repetition {
+                    step: Step::TestReview,
+                    task: Some(2),
+                    round: Some(1),
+                    corrections: Some(0)
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_test_review_after_an_implementation_of_no_known_task_names_no_task() {
+        let (mut record, mut launches, items) = repeated(&[
+            ("implement-1", Step::Implement, 1, None),
+            ("test-1", Step::TestReview, 1, None),
+        ]);
+        record.flow.tasks = vec![ovenspring_core::flow::PlannedTask {
+            path: "plans/tasks/GH-208-task-01.md".into(),
+        }];
+        for l in &mut launches {
+            l.phase = Some(Phase::Build);
+        }
+        let scoped: Vec<&Launch> = launches.iter().collect();
+
+        assert_eq!(
+            repetition(&record, Phase::Build, &scoped, &items)[0].task,
+            None
         );
     }
 }

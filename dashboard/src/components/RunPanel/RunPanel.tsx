@@ -1,7 +1,8 @@
 import Markdown from 'markdown-to-jsx'
-import { Fragment } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { Cli, LaunchDetail, RoleConfig, Settings } from '../../api/types.gen.ts'
+import { outbound } from '../../lib/outbound.ts'
 import { futureRuns, type RunSetting, rolePath } from '../../lib/settings.ts'
 import { dayAndClock } from '../../lib/time.ts'
 import { CLI, ROLE, resultTone, runCost, runSentence, runTime } from '../../lib/vocabulary.ts'
@@ -29,9 +30,36 @@ function issuePath(key: string, sprint: string | null): string {
 
 const defaultOf = (cli: Cli): string => `${CLI[cli]}'s default`
 
-/** What an agent wrote, in Markdown; raw HTML in it stays text, since an agent wrote it. */
+/**
+ * A Markdown link an agent wrote: an absolute web address opens as an outside link; anything else,
+ * a path into the dashboard included, stays text.
+ */
+function WrittenLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const to = href === undefined ? null : outbound(href)
+  return to === null ? children : <ExternalLink href={to}>{children}</ExternalLink>
+}
+
+/** A Markdown image an agent wrote: its words, since opening the run loads nothing from outside. */
+function WrittenImage({ alt }: { alt?: string }) {
+  return <>{alt === undefined || alt === '' ? '[image]' : `[image: ${alt}]`}</>
+}
+
+/**
+ * What an agent wrote, in Markdown. Raw HTML in it stays text, links lead only to web pages, and
+ * images are named rather than loaded, since an agent wrote it.
+ */
 function Written({ text }: { text: string }) {
-  return <Markdown options={{ disableParsingRawHTML: true, forceBlock: true }}>{text}</Markdown>
+  return (
+    <Markdown
+      options={{
+        disableParsingRawHTML: true,
+        forceBlock: true,
+        overrides: { a: WrittenLink, img: WrittenImage },
+      }}
+    >
+      {text}
+    </Markdown>
+  )
 }
 
 function Said({ run }: { run: LaunchDetail }) {

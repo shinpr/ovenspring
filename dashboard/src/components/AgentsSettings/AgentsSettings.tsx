@@ -41,7 +41,7 @@ export function accessSection(draft: AccessDraft): AccessSection {
 /** Whether two drafts save the same: servers compare as a set, patterns as the server keeps them. */
 export function sameAccess(a: AccessDraft, b: AccessDraft): boolean {
   const [x, y] = [accessSection(a), accessSection(b)]
-  const servers = (s: AccessSection): readonly string[] => s.agents.mcp ?? []
+  const servers = (s: AccessSection): readonly string[] => s.agents.mcp
   return (
     x.agents.permissions === y.agents.permissions &&
     servers(x).length === servers(y).length &&

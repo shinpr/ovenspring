@@ -571,6 +571,82 @@ fn a_sprint_decision_waiting_on_the_owner_is_titled_by_the_sprints_purpose() {
     );
 }
 
+#[test]
+fn a_proposed_issue_title_is_masked_or_withheld_when_credentials_cannot_be_read() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let secret = "lin_api_heldvalue0123456789";
+    let mut held = ovenspring_store::credentials::Credentials::default();
+    held.linear.api_key = Some(secret.into());
+    ovenspring_store::credentials::write(&dash.credentials, &held).unwrap();
+    let snapshot = dash.store.source("issues/GH-300.md");
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    std::fs::write(
+        &snapshot,
+        format!(
+            "# GH-300: Rotate {secret}\n\n- URL: https://github.com/acme/storefront/issues/300\n"
+        ),
+    )
+    .unwrap();
+    dash.store
+        .write_record(
+            "sprint.json",
+            &SprintState {
+                id: "20261124-2113".into(),
+                stage: SprintStage::AwaitingApproval,
+                plan: Some(SprintPlanOutput {
+                    purpose: "Keys rotate".into(),
+                    key_results: vec![],
+                    issues: vec![ovenspring_core::output::PlannedIssue {
+                        key: "GH-300".into(),
+                        depends_on: vec![],
+                    }],
+                    message: "m".into(),
+                }),
+                review: None,
+                agreements_pr: None,
+                agreements_url: None,
+                agreements_need_approval: false,
+                agreements_pushed_at: None,
+                started_at: None,
+                ended_at: None,
+                failed: None,
+                failure: None,
+                resume: None,
+                proposed_toward: None,
+            },
+        )
+        .unwrap();
+    let proposal = DecisionRecord {
+        kind: DecisionKind::Sprint,
+        issue: None,
+        sprint: Some("20261124-2113".into()),
+        title: "Sprint proposal".into(),
+        ..decision("sprint-1", "unused", "unused", DecisionStatus::Pending)
+    };
+    dash.store
+        .write_isolated("decisions/sprint-1.json", &proposal)
+        .unwrap();
+
+    let masked = dash.get("/api/v1/overview").json();
+
+    assert_eq!(
+        masked["decisions"][0]["proposed"],
+        json!([{"key": "GH-300", "title": "Rotate [masked]"}])
+    );
+
+    std::fs::remove_file(&dash.credentials).unwrap();
+    std::fs::create_dir(&dash.credentials).unwrap();
+
+    let withheld = dash.get("/api/v1/overview").json();
+
+    assert!(!withheld.to_string().contains(secret), "{withheld}");
+    assert_eq!(
+        withheld["decisions"][0]["proposed"],
+        json!([{"key": "GH-300", "title": null}])
+    );
+}
+
 /// A sprint whose working agreements' pull request is open and waits to merge, with GitHub
 /// requiring an approving review on it when `need_approval`.
 fn applying_agreements(store: &Store, need_approval: bool) {
@@ -1253,6 +1329,9 @@ fn an_issue_is_read_back_from_the_records_its_run_left() {
         .map(|(p, s)| (p.to_owned(), s.to_owned()))
     );
     assert!(issue["path"][0]["endedAt"].is_string(), "{issue}");
+    // Design's completed runs leave it open: the phase under way has no end.
+    assert!(issue["path"][1]["startedAt"].is_string(), "{issue}");
+    assert_eq!(issue["path"][1]["endedAt"], Value::Null, "{issue}");
     assert_eq!(dash.get("/api/v1/issues/NOPE-1").status, 404);
 }
 
@@ -2216,6 +2295,45 @@ fn a_role_edits_save_refused_on_the_second_role_writes_neither_and_the_corrected
         json!({"permissions": "bypass", "mcp": ["chrome-devtools"]})
     );
     assert_eq!(config.guard.deny, ["npm publish"]);
+}
+
+#[test]
+fn an_access_save_that_leaves_out_a_shared_field_writes_nothing() {
+    let env = Env::new();
+    env.configure(ROLES_AND_ACCESS);
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let before = config_bytes(&env.repo);
+
+    for body in [
+        json!({"agents": {"permissions": "auto", "mcp": []}, "guard": {}}),
+        json!({"agents": {"permissions": "auto"}, "guard": {"deny": []}}),
+        json!({"agents": {"mcp": []}, "guard": {"deny": []}}),
+    ] {
+        let refused = dash.put("/api/v1/settings/access", &body);
+        assert_eq!(refused.status, 400, "{body}: {}", refused.body);
+    }
+    assert_eq!(config_bytes(&env.repo), before);
+}
+
+#[test]
+fn a_malformed_settings_save_does_not_repeat_what_was_submitted() {
+    let env = Env::new();
+    env.configure(ROLES_AND_ACCESS);
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let pasted = "lin_api_pastedvalue0123456789";
+
+    let refused = dash.put(
+        "/api/v1/settings/connections",
+        &json!({"github": null, "tracker": {"kind": pasted}}),
+    );
+
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused.json()["errors"]["request"].is_string(),
+        "{}",
+        refused.body
+    );
+    assert!(!refused.body.contains(pasted), "{}", refused.body);
 }
 
 #[test]
@@ -3430,6 +3548,29 @@ fn the_issue_page_serves_its_own_occurrences_answers_documents_and_ending() {
             json!(true)
         ]
     );
+}
+
+#[test]
+fn an_answered_recovery_serves_its_summary_without_the_procedure() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_reopened_issue(&dash.store, "plain");
+    let mut recovery = answered(
+        "r-1",
+        JOURNEY_SPRINT,
+        "The lockfile is stale.\n\nApprove runs exactly this, in the issue's checkout:\n\n```sh\n#!/bin/sh\nrm -rf node_modules\n```\n\nResolved tells the factory you fixed it yourself; a reply goes back to the lead.",
+        json!({"kind": "approve", "text": null, "user": "U01", "at": "2026-12-12T10:30:00Z"}),
+    );
+    recovery.kind = DecisionKind::Recovery;
+    recovery.procedure = Some("r-1.sh".into());
+    dash.store
+        .write_isolated("decisions/r-1.json", &recovery)
+        .unwrap();
+
+    let working = dash.get("/api/v1/issues/GH-204").json();
+
+    assert!(!working.to_string().contains("rm -rf"), "{working}");
+    assert_eq!(working["answers"][1]["question"], "The lockfile is stale.");
 }
 
 #[test]

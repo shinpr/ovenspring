@@ -75,13 +75,26 @@ export function useRoleEdits(settings: Settings, save: Save): RoleEdits {
     refused,
     saving,
     save: async () => {
+      // What this save sends: a role edited while it is under way stays a draft once it is saved.
+      const sent = drafts
       setSaving(true)
       try {
         const reasons = await save('role-edits', {
           roles: edited.map((each) => roleSection(each, draftOf(each))),
         })
         if (Object.keys(reasons).length === 0) {
-          clear()
+          setDrafts((current) => {
+            const kept: Partial<Record<Role, RoleDraft>> = {}
+            for (const each of ROLES) {
+              const later = current[each]
+              if (later !== undefined && later !== sent[each]) {
+                kept[each] = later
+              }
+            }
+            return kept
+          })
+          setErrors({})
+          setRefused(undefined)
           setOutcome({ text: 'Role changes saved.', failed: false, focus: true })
           return undefined
         }

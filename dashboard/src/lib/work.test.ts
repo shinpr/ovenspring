@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { Repetition, Spend } from '../api/types.gen.ts'
-import { issuePath, repetitionWords, spendWords } from './work.ts'
+import type { LaunchRow, Repetition, Spend } from '../api/types.gen.ts'
+import { runs } from '../fixtures/issue.ts'
+import { issuePath, repetitionWords, spendOf, spendWords } from './work.ts'
 
 const spend = (s: Partial<Spend>): Spend => ({
   launches: 0,
@@ -8,6 +9,29 @@ const spend = (s: Partial<Spend>): Spend => ({
   pending: 0,
   uncosted: 0,
   ...s,
+})
+
+describe('spendOf', () => {
+  const [first] = runs
+  if (first === undefined) {
+    throw new Error('the fixture runs are empty')
+  }
+  const run = (costUsd: number | null, endedAt: string | null): LaunchRow => ({
+    ...first,
+    costUsd,
+    endedAt,
+  })
+
+  it('keeps running and ended runs without a price apart from the priced sum', () => {
+    const spent = spendOf([
+      run(0.5, '2026-12-12T10:00:00Z'),
+      run(null, null),
+      run(null, '2026-12-12T11:00:00Z'),
+      run(null, '2026-12-12T12:00:00Z'),
+    ])
+    expect(spent).toEqual({ launches: 4, costUsd: 0.5, pending: 1, uncosted: 2 })
+    expect(spendWords(spent)).toEqual({ amount: '$0.50', unpriced: '+ pending + unreported' })
+  })
 })
 
 describe('spendWords', () => {

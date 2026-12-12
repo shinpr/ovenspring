@@ -1,5 +1,6 @@
 import { Link } from 'react-router'
 import type { EndedSprint, LaunchRow, Overview, Role } from '../../api/types.gen.ts'
+import { Contact } from '../../components/Contact/Contact.tsx'
 import { RecordDownload } from '../../components/RecordDownload/RecordDownload.tsx'
 import { SprintWork } from '../../components/SprintWork/SprintWork.tsx'
 import {
@@ -12,14 +13,19 @@ import {
 import { day, days } from '../../lib/time.ts'
 import { written } from '../../lib/typed.tsx'
 import { CLI, ENDING, ROLE } from '../../lib/vocabulary.ts'
-import { issuePath } from '../../lib/work.ts'
+import { issuePath, spendOf, spendWords } from '../../lib/work.ts'
 import appStyles from '../App.module.css'
 import styles from './Sprints.module.css'
 
 interface Props {
   sprint: EndedSprint
-  /** The overview, when it describes this sprint: its live rows, requests and state. */
-  live: Overview | null
+  /**
+   * The overview, when it describes this sprint: its live rows, requests and state. `null` when the
+   * sprint's work is not under way; `undefined` while a current sprint's work is not known.
+   */
+  live: Overview | null | undefined
+  /** How the overview was last read: a failed read leaves the live work as it was then. */
+  liveRead?: { failed: boolean; answeredAt: Date | undefined }
   /** The sprint's runs, its issues' and its own. */
   runs: readonly LaunchRow[]
   now: Date
@@ -112,20 +118,16 @@ function Issues({ sprint }: { sprint: EndedSprint }) {
   )
 }
 
+/** A role's runs and cost, worded as every other scope's: what has no price stays beside the sum. */
 function RoleCost({ role, runs }: { role: Role; runs: readonly LaunchRow[] }) {
   const clis = [...new Set(runs.map((r) => CLI[r.cli]))].join(' and ')
-  const costed = runs.filter((r) => r.costUsd !== null)
-  const spent = costed.reduce((sum, r) => sum + (r.costUsd ?? 0), 0)
+  const { amount, unpriced } = spendWords(spendOf(runs))
   return (
     <>
       <dt>{ROLE[role]}</dt>
       <dd>
-        {runs.length} {runs.length === 1 ? 'run' : 'runs'} on {clis} ·{' '}
-        {costed.length === 0 ? (
-          <span className={styles['muted']}>no reported cost</span>
-        ) : (
-          `$${spent.toFixed(2)}`
-        )}
+        {runs.length} {runs.length === 1 ? 'run' : 'runs'} on {clis} · {amount}
+        {unpriced !== null && <span className={styles['muted']}> {unpriced}</span>}
       </dd>
     </>
   )
@@ -159,20 +161,40 @@ function CostByRole({ runs }: { runs: readonly LaunchRow[] }) {
  * once its review is with the owner or done, each result's judgment with its evidence one step
  * away, its issues' endings and its working-agreement changes.
  */
-export function SprintRecord({ sprint, live, runs, now, onDownload }: Props) {
+export function SprintRecord({
+  sprint,
+  live,
+  liveRead = { failed: false, answeredAt: undefined },
+  runs,
+  now,
+  onDownload,
+}: Props) {
   const lines = keyResultLines(sprint.planned, sprint.keyResults)
+  // A failed read shows the work as it was last read, its clocks stopped at that read.
+  const shownAt = liveRead.failed && liveRead.answeredAt !== undefined ? liveRead.answeredAt : now
   const work =
     live === null ? (
       <Issues sprint={sprint} />
     ) : (
-      <SprintWork
-        issues={live.issues}
-        sprint={sprint.id}
-        requests={live.decisions}
-        ways={live.ways}
-        previewEnabled={live.previewEnabled}
-        now={now}
-      />
+      <>
+        {live !== undefined || liveRead.failed ? (
+          <Contact
+            what="This sprint's current work"
+            answeredAt={live === undefined ? undefined : liveRead.answeredAt}
+            failed={liveRead.failed}
+          />
+        ) : null}
+        {live !== undefined && (
+          <SprintWork
+            issues={live.issues}
+            sprint={sprint.id}
+            requests={live.decisions}
+            ways={live.ways}
+            previewEnabled={live.previewEnabled}
+            now={shownAt}
+          />
+        )}
+      </>
     )
   return (
     <>

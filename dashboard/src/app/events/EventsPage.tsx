@@ -69,16 +69,19 @@ function useSources(show: Filter['show']) {
   })
   const runs = usePoll('timeline-runs', () => api.launches({}))
   const records = usePoll('timeline-sprints', api.sprintRecords)
-  const all =
-    events.data === undefined && runs.data === undefined
-      ? undefined
-      : timeline(events.data?.lines ?? [], runs.data ?? [], show)
-  // Unknown while the events cannot be read; nothing to say before they first answer.
-  const errors =
-    events.data === undefined && !events.failed ? undefined : (events.data?.errorsNow ?? null)
+  const read = events.data !== undefined || runs.data !== undefined
+  const lines = events.data?.lines ?? []
+  const all = read ? timeline(lines, runs.data ?? [], show) : undefined
+  // What the filters choose from: every run, whatever Show keeps, beside the lines read.
+  const inventory = read ? timeline(lines, runs.data ?? [], 'all') : undefined
+  // Whether anything is recorded at all, whatever the filters keep.
+  const recorded = (events.data?.recorded ?? false) || (runs.data?.length ?? 0) > 0
+  // Unknown while the events cannot be read, even with lines last read; nothing to say before
+  // they first answer.
+  const errors = events.failed ? null : events.data?.errorsNow
   const settled =
     (events.data !== undefined || events.failed) && (runs.data !== undefined || runs.failed)
-  return { events, runs, records, all, errors, settled }
+  return { events, runs, records, all, inventory, recorded, errors, settled }
 }
 
 /**
@@ -137,16 +140,19 @@ function useAnnouncement(key: string, count: number | undefined) {
   }
 }
 
-/** What the list says when it lists nothing: nothing recorded at all, or nothing matching. */
+/**
+ * What the list says when it lists nothing: nothing recorded at all, or nothing matching. Whether
+ * anything is recorded does not depend on the filters, Show included.
+ */
 function emptyOf(
-  all: readonly Row[] | undefined,
+  recorded: boolean,
   matches: readonly Row[] | undefined,
   complete: boolean
 ): Empty | null {
-  if (all === undefined || matches === undefined || matches.length > 0) {
+  if (matches === undefined || matches.length > 0) {
     return null
   }
-  if (all.length > 0) {
+  if (recorded) {
     return 'no-match'
   }
   return complete ? 'nothing-recorded' : null
@@ -164,7 +170,9 @@ export function EventsPage() {
   const { overview } = useShell()
   const filter = filterOf(params)
   const key = keyOf(filter)
-  const { events, runs, records, all, errors, settled } = useSources(filter.show)
+  const { events, runs, records, all, inventory, recorded, errors, settled } = useSources(
+    filter.show
+  )
   const matches = all === undefined ? undefined : matching(all, filter)
   const { rows, more, older } = useWindow(matches, key, settled)
   const announcement = useAnnouncement(key, matches?.length)
@@ -172,14 +180,14 @@ export function EventsPage() {
   return (
     <EventsView
       {...filter}
-      sprints={sprintOptions(records.data ?? [], all ?? [], filter.sprint)}
-      issues={issueOptions(all ?? [], events.data?.issues ?? [], filter.issue)}
+      sprints={sprintOptions(records.data ?? [], inventory ?? [], filter.sprint)}
+      issues={issueOptions(inventory ?? [], events.data?.issues ?? [], filter.issue)}
       onFilter={(next) => {
         announcement.expect(keyOf(next))
         setParams(paramsOf(next))
       }}
       rows={rows}
-      empty={emptyOf(all, matches, !events.failed && !runs.failed)}
+      empty={emptyOf(recorded, matches, !events.failed && !runs.failed)}
       more={more}
       onOlder={older}
       events={{ failed: events.failed, answeredAt: events.answeredAt }}

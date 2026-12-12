@@ -2,7 +2,7 @@
 // which requests belong to which issue's run. Now, the issue page and the sprint record share these
 // words so their figures compare.
 
-import type { IssueRow, Position, Repetition, Request, Spend } from '../api/types.gen.ts'
+import type { IssueRow, LaunchRow, Position, Repetition, Request, Spend } from '../api/types.gen.ts'
 import { when } from './time.ts'
 import { activityWords, ENDING, failure, PHASE, problemWords, STEP_NAME } from './vocabulary.ts'
 
@@ -26,6 +26,16 @@ export function spendWords(spend: Spend): { amount: string; unpriced: string | n
   return {
     amount: `$${spend.costUsd.toFixed(2)}`,
     unpriced: unpriced.length === 0 ? null : `+ ${unpriced.join(' + ')}`,
+  }
+}
+
+/** The spend of `runs`, counted as the server counts a scope's, so a role's cost reads like a sprint's. */
+export function spendOf(runs: readonly LaunchRow[]): Spend {
+  return {
+    launches: runs.length,
+    costUsd: runs.reduce((sum, r) => sum + (r.costUsd ?? 0), 0),
+    pending: runs.filter((r) => r.costUsd === null && r.endedAt === null).length,
+    uncosted: runs.filter((r) => r.costUsd === null && r.endedAt !== null).length,
   }
 }
 
@@ -81,6 +91,9 @@ export function sprintPath(id: string): string {
   return `/sprints#sprint-${encodeURIComponent(id)}`
 }
 
+/** What links a wait for a free place to the limit that makes it, in Pace and limits. */
+export const LIMITS_WORDS = 'Settings limits how many run at once'
+
 /** What a waiting issue waits on before it starts; empty when nothing is recorded. */
 function waitWords(position: Position): string {
   const wait = position.wait
@@ -89,8 +102,8 @@ function waitWords(position: Position): string {
   }
   if (wait.reason === 'place') {
     return wait.heldBy.length === 0
-      ? 'Starts when an issue ends: Settings limits how many run at once'
-      : `Starts when ${wait.heldBy.join(' or ')} ends: Settings limits how many run at once`
+      ? 'Starts when an issue ends'
+      : `Starts when ${wait.heldBy.join(' or ')} ends`
   }
   if (wait.lost !== null) {
     return `The lead resolves ${wait.lost}, which ended without merging`
@@ -108,6 +121,8 @@ export interface Standing {
   detail: string
   /** The detail names a problem the lead is handling. */
   problem: boolean
+  /** It waits for a free place: the detail continues with `LIMITS_WORDS`, linked to the limit. */
+  limits: boolean
 }
 
 /**
@@ -127,14 +142,21 @@ export function standing(
       yours: false,
       detail: [at, work.endingReason].filter((w) => w !== null).join(' · '),
       problem: false,
+      limits: false,
     }
   }
   if (waits || p.section === 'you') {
     const detail = p.phase === null ? '' : PHASE[p.phase]
-    return { head: 'Waiting for you', yours: true, detail, problem: false }
+    return { head: 'Waiting for you', yours: true, detail, problem: false, limits: false }
   }
   if (p.section === 'waiting-to-start') {
-    return { head: 'Waiting to start', yours: false, detail: waitWords(p), problem: false }
+    return {
+      head: 'Waiting to start',
+      yours: false,
+      detail: waitWords(p),
+      problem: false,
+      limits: p.wait?.reason === 'place',
+    }
   }
   const phase = p.phase === null ? 'In progress' : PHASE[p.phase]
   const problem = failure(p)
@@ -147,5 +169,6 @@ export function standing(
     yours: false,
     detail: detail.filter((w) => w !== null && w !== '').join(' · '),
     problem: problem !== null && !p.onHold,
+    limits: false,
   }
 }

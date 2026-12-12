@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ovenspring_agents::{assets, mcp};
 use ovenspring_core::config::{
     AgentsConfig, Cli, Config, ConfigError, GuardConfig, Limits, MergeBy, NoticesConfig,
-    ReviewConfig, Role, SlackConfig, SlackPlace, TrackerKind, Way,
+    Permissions, ReviewConfig, Role, SlackConfig, SlackPlace, TrackerKind, Way,
 };
 use ovenspring_core::output::Approval;
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
@@ -290,8 +290,23 @@ pub struct RoleEditsSection {
 #[derive(Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccessSection {
-    agents: AgentsConfig,
-    guard: GuardConfig,
+    agents: AccessAgents,
+    guard: AccessGuard,
+}
+
+/// What every launch gets, each field named: an omitted one would reset a saved choice.
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AccessAgents {
+    permissions: Permissions,
+    mcp: Vec<String>,
+}
+
+/// The commands no agent may run, named: an omitted list would drop every saved denial.
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AccessGuard {
+    deny: Vec<String>,
 }
 
 /// `merging`: who merges into which branch, the kinds of change a person reviews, what is held by
@@ -390,9 +405,15 @@ pub struct WaysSection {
     slack: Option<SlackSection>,
 }
 
+/// The body as section `T`, or a refusal that names no submitted value: Serde's own message can
+/// quote one, such as credential text pasted into the wrong field.
 fn parse<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, Refusal> {
-    serde_json::from_value(body)
-        .map_err(|e| Refusal::Invalid(BTreeMap::from([("request".to_owned(), e.to_string())])))
+    serde_json::from_value(body).map_err(|_| {
+        Refusal::Invalid(BTreeMap::from([(
+            "request".to_owned(),
+            "The request does not have this section's fields and values.".to_owned(),
+        )]))
+    })
 }
 
 /// A value the owner typed, or `None` when the field was left empty.
@@ -711,7 +732,10 @@ fn apply(
         }
         SettingsSection::Access => {
             let access: AccessSection = parse(body)?;
-            config.agents = access.agents;
+            config.agents = AgentsConfig {
+                permissions: access.agents.permissions,
+                mcp: access.agents.mcp,
+            };
             config.guard.deny = lines(access.guard.deny);
             vec![]
         }
