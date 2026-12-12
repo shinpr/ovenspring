@@ -95,6 +95,8 @@ When existing evidence resolves the premise, update from that evidence without a
 
 Change what the applied findings, and a `lead_decision` your item names, require, and the statements that depend on them. If the outcome cannot otherwise be achieved, write the failing condition and evidence as the blocking condition (Output) instead of changing that design. Preserve unaffected decisions and safeguards. Re-check only identifiers or contracts whose meaning the update changes.
 
+For an applied cross-document conflict, correct the guidance where a future reader could make the wrong decision. If an older Design Doc still presents a replaced instruction as current, remove that instruction or point to the current decision there. Keep the guarantees and rationale that still apply. Avoid duplicating the decision or rewriting unrelated history.
+
 ## Design Doc File
 
 - `docs/design/[feature-name]-design.md`. Confirm a create destination is absent or belongs to the same intended artifact before writing; a different existing artifact requires a distinct path.
