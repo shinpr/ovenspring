@@ -550,9 +550,6 @@ impl Daemon {
             let Some(mut record) = self.issue(key)? else {
                 return Ok(());
             };
-            if let Some(change) = also.take() {
-                change(&mut record);
-            }
             let (state, actions) = flow::next(&record.flow, &fact, self.flow_limits());
             let from = record.flow.stage.clone();
             if let Fact::Done {
@@ -568,7 +565,17 @@ impl Daemon {
                     dispatch: Dispatch::Pending,
                 });
             }
+            // A session belongs to unfinished work. Only an answer to that work's
+            // question carries it across a stage change into the next filing.
+            if from != state.stage
+                && !matches!((&from, &fact), (Stage::Asking { .. }, Fact::OwnerAnswered))
+            {
+                record.resume = None;
+            }
             record.flow = state;
+            if let Some(change) = also.take() {
+                change(&mut record);
+            }
             if matches!(
                 (&from, &fact),
                 (Stage::Committing { after: waiting }, Fact::Committed { after: made })
@@ -998,7 +1005,7 @@ impl Daemon {
             Step::PrdReview => format!("Review the PRD of {key}{round}."),
             Step::CodebaseAnalysis => format!("Analyze the code {key} concerns."),
             Step::ScopeCheck => format!("Settle {key}'s scope with its codebase analysis."),
-            Step::Prototype => format!("Build the prototype of the screen {key} adds."),
+            Step::Prototype => format!("Build the prototype of the experience affected by {key}."),
             Step::UiAnalysis => format!("Gather the UI facts for {key}'s UI Spec."),
             Step::UiSpec => format!("Write the UI Spec of {key}."),
             Step::UiSpecReview => format!("Review the UI Spec of {key}{round}."),
@@ -1156,8 +1163,10 @@ impl Daemon {
         record: &IssueRecord,
     ) -> Result<(), DaemonError> {
         let key = record.key();
-        // The filed item already carries the words. Consuming them here also covers a restart
-        // between writing the item and saving the issue, for work and preparation turns alike.
+        if item.front.prepare {
+            return self.take_prepared(path, item, key);
+        }
+        // Keep the correction in the request through preparation and the work it introduces.
         if record
             .correction
             .as_ref()
@@ -1165,14 +1174,7 @@ impl Daemon {
         {
             self.update_issue(key, |r| r.correction = None)?;
         }
-        if item.front.prepare {
-            return self.take_prepared(path, item, key);
-        }
         let key = key.to_owned();
-        let session = self.session_of(&item_name(path))?;
-        let dialogue = self
-            .issue(&key)?
-            .is_some_and(|r| r.in_dialogue(item.front.step));
         let unit = item.front.unit;
         let (fact, answered) = match item.front.status {
             Status::Done => self.done_fact(&key, item)?,
@@ -1223,18 +1225,22 @@ impl Daemon {
                 if batch_judgment {
                     r.owe_replies();
                 }
-                if dialogue {
-                    r.resume = Some(Resume {
-                        step,
-                        session: session.clone(),
-                        question: None,
-                    });
-                }
             }
         })?;
         let fact = self.after_done(&key, fact)?;
-        self.apply(&key, fact)?;
-        Ok(())
+        if !record.in_dialogue(step) {
+            return self.apply(&key, fact);
+        }
+        let session = self.session_of(&item_name(path))?;
+        self.apply_with(&key, fact, |r| {
+            if r.flow.stage == (Stage::Asking { step }) {
+                r.resume = Some(Resume {
+                    step,
+                    session,
+                    question: None,
+                });
+            }
+        })
     }
 
     /// A preparation turn ended: its message reaches the owner (as a question that waits, or as
@@ -1258,19 +1264,18 @@ impl Daemon {
         if let (Some(message), false) = (&prepared.message, asks) {
             self.tell_owner(key, message)?;
         }
-        self.update_issue(key, |r| {
+        self.apply_with(key, Fact::Prepared { step, asks }, |r| {
             r.last_item = Some(archived);
             r.resume = Some(Resume {
                 step,
                 session,
                 question: prepared.message.filter(|_| asks),
             });
-        })?;
-        self.apply(key, Fact::Prepared { step, asks })
+        })
     }
 
     /// The session the latest launch of `item` recorded.
-    pub(crate) fn session_of(&self, item: &str) -> Result<Option<String>, DaemonError> {
+    fn session_of(&self, item: &str) -> Result<Option<String>, DaemonError> {
         Ok(crate::records::launch_lines(&self.store)?
             .into_iter()
             .rev()

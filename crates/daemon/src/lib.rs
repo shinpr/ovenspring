@@ -178,6 +178,7 @@ pub(crate) struct Running {
 
 /// What a launch's end is read from: its CLI's stream in `log`, and what was known before it ran.
 struct Launched {
+    started_at: String,
     cli: Cli,
     attempt: u32,
     log: PathBuf,
@@ -566,6 +567,7 @@ impl Daemon {
                     self.record_stopped(
                         &name,
                         &Launched {
+                            started_at: left.at.clone(),
                             cli: left.cli,
                             attempt: left.attempt,
                             log: PathBuf::from(&left.log),
@@ -1033,6 +1035,7 @@ impl Daemon {
 
         // A launch that does not start read nothing: the review's place stays as it was.
         let replaced = self.record_launch_place(item.front.step)?;
+        let started_at = jiff::Timestamp::now().to_string();
         let started = self
             .copy_kept(&launch.launch_dir)
             .and_then(|()| self.start_process(path, &spec, &log))
@@ -1048,6 +1051,7 @@ impl Daemon {
                 resumed: resume.is_some(),
                 cli_error: self.errors.state.latest_failure(ErrorKey::of_cli(role.cli)),
                 launch: Launched {
+                    started_at: started_at.clone(),
                     cli: role.cli,
                     attempt,
                     log: log.clone(),
@@ -1062,7 +1066,7 @@ impl Daemon {
         records::append_launch(
             &self.store,
             &records::LaunchLine::Start(records::LaunchStart {
-                at: jiff::Timestamp::now().to_string(),
+                at: started_at,
                 role: item.front.to,
                 item: name,
                 step: item.front.step,
@@ -1326,9 +1330,12 @@ impl Daemon {
         let output = fs::read_to_string(&launch.log).unwrap_or_default();
         let mut outcome = backend::read_stream(launch.cli, &output);
         outcome.session = outcome.session.or_else(|| launch.session.clone());
-        if let Some(session) = outcome.session.clone() {
-            backend::read_session(launch.cli, &session, &mut outcome, &self.session_places());
-        }
+        backend::read_session(
+            launch.cli,
+            &launch.started_at,
+            &mut outcome,
+            &self.session_places(),
+        );
         outcome.model = outcome.model.or_else(|| launch.model.clone());
         (output, outcome)
     }

@@ -30,6 +30,7 @@ the script, and without one answers that nothing is for the owner.
 
 Records go to FAKE_AGENT_RECORD, or `records/` next to its directory.
 """
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -49,6 +50,32 @@ if sys.argv[1:] == ["--version"]:
 
 def arg_after(flag, default=None):
     return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else default
+
+
+def codex_turn(cache_write):
+    session = sys.argv[-2] if "resume" in sys.argv else f"fake-{time.time_ns()}"
+    model = arg_after("-m", "gpt-6.2-sol")
+    path = os.path.join(root, "home", ".codex", "sessions", "2026", "11", "21",
+                        f"rollout-2026-11-21T10-00-00-{session}.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    total = {"input_tokens": 1000000, "cached_input_tokens": 400000,
+             "cache_write_input_tokens": cache_write, "output_tokens": 100000}
+    with open(path, "a+") as f:
+        last = None
+        f.seek(0)
+        for line in f:
+            previous = json.loads(line)["payload"].get("info", {}).get("total_token_usage")
+            if previous:
+                last = previous
+        if last:
+            total = {k: v + last[k] for k, v in total.items()}
+        f.write(json.dumps({"type": "event_msg", "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "payload": {"type": "task_started"}}) + "\n")
+        f.write(json.dumps({"type": "turn_context", "payload": {"model": model}}) + "\n")
+        f.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count",
+                            "info": {"total_token_usage": total}}}) + "\n")
+    print(json.dumps({"type": "thread.started", "thread_id": session}), flush=True)
+    return total
 
 
 if cli == "opencode":
@@ -165,19 +192,7 @@ if prepare or os.path.exists(script_path):
         sys.exit(1)
     if run.get("hang"):
         if cli == "codex":
-            # What Codex has recorded when it is stopped mid-turn: its session and the tokens so
-            # far, whose input includes what was read from and written to the cache.
-            session = f"fake-{time.time_ns()}"
-            path = os.path.join(root, "home", ".codex", "sessions", "2026", "11", "21",
-                                f"rollout-2026-11-21T10-00-00-{session}.jsonl")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            total = {"input_tokens": 1000000, "cached_input_tokens": 400000,
-                     "cache_write_input_tokens": 100000, "output_tokens": 100000}
-            with open(path, "a") as f:
-                f.write(json.dumps({"type": "turn_context", "payload": {"model": "gpt-6.2-sol"}}) + "\n")
-                f.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count",
-                                    "info": {"total_token_usage": total}}}) + "\n")
-            print(json.dumps({"type": "thread.started", "thread_id": session}), flush=True)
+            codex_turn(100000)
         child = subprocess.Popen(["sleep", "600"])
         if run.get("app"):
             subprocess.run(["ovenspring", "app", "run", "--", "true"], check=True)
@@ -237,20 +252,7 @@ if cli == "claude":
     print(json.dumps({"type": "result", "is_error": done.returncode != 0, "total_cost_usd": 0.01,
                       "result": said, "usage": {"input_tokens": 10, "output_tokens": 5}}))
 elif cli == "codex":
-    # Codex names the model and the tokens used only in its session record, whose input includes
-    # what was read from the cache.
-    session = f"fake-{time.time_ns()}"
-    model = sys.argv[sys.argv.index("-m") + 1] if "-m" in sys.argv else "gpt-6.2-sol"
-    path = os.path.join(root, "home", ".codex", "sessions", "2026", "11", "21",
-                        f"rollout-2026-11-21T10-00-00-{session}.jsonl")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    total = {"input_tokens": 1000000, "cached_input_tokens": 400000,
-             "cache_write_input_tokens": 0, "output_tokens": 100000}
-    with open(path, "a") as f:
-        f.write(json.dumps({"type": "turn_context", "payload": {"model": model}}) + "\n")
-        f.write(json.dumps({"type": "event_msg", "payload": {"type": "token_count",
-                            "info": {"total_token_usage": total}}}) + "\n")
-    print(json.dumps({"type": "thread.started", "thread_id": session}))
+    total = codex_turn(0)
     print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": said}}))
     print(json.dumps({"type": "turn.completed", "usage": total}))
 elif cli == "agy":

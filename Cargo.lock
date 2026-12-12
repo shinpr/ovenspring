@@ -979,6 +979,7 @@ dependencies = [
 name = "ovenspring-agents"
 version = "0.8.5"
 dependencies = [
+ "jiff",
  "ovenspring-core",
  "ovenspring-store",
  "serde",
