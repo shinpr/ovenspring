@@ -71,6 +71,48 @@ fn a_codex_run_is_priced_by_the_model_its_session_records() {
 }
 
 #[test]
+fn a_resumed_codex_run_adds_only_its_own_usage_to_issue_history() {
+    let env = Env::new();
+    env.configure("[roles.lead]\ncli = \"codex\"\n");
+    env.script_agents(&json!({"requirements": [{"output": {"decision": "ask",
+        "question": "Include archived orders?", "structuralScale": "small",
+        "convergence": {"outcome": "Export orders"}, "evidence": "README.md"}}]}));
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon_on(&env, channel.clone());
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    let pending = |d: &ovenspring_daemon::Daemon| {
+        d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.status == ovenspring_daemon::owner::DecisionStatus::Pending)
+    };
+    run_until(&mut d, |_| {}, |d| pending(d).is_some());
+    channel.push_event(channel.reply_to(&pending(&d).unwrap().id, "Yes.", "U0123456789"));
+    let ends = || {
+        launch_lines(&env)
+            .into_iter()
+            .filter(|l| l["ended"] == true)
+            .collect::<Vec<_>>()
+    };
+    run_until(&mut d, |_| {}, |_| ends().len() >= 3);
+    let runs = ends();
+    assert!(runs[0]["session"].is_string());
+    for run in &runs {
+        assert_eq!(run["session"], runs[0]["session"]);
+        assert_eq!(
+            run["usage"],
+            json!({"input":600_000,"cache_read":400_000,"cache_write":0,"output":100_000})
+        );
+        assert!((run["cost_usd"].as_f64().unwrap() - 2.24).abs() < 1e-9);
+    }
+    let issue = ovenspring_daemon::history::issue_detail(d.store(), "ACME-123", None, None)
+        .unwrap()
+        .unwrap();
+    assert!((issue.cost_usd - 6.72).abs() < 1e-9);
+}
+
+#[test]
 fn an_agy_run_is_priced_by_the_model_its_stream_names() {
     let env = Env::new();
     env.install_fake_agents();

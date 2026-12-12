@@ -9,6 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+jiff = "1.0.1"
 ovenspring-core = { version = "0.8.5", path = "../core" }
 ovenspring-store = { version = "0.8.5", path = "../store" }
 serde = { version = "1.0.229", features = ["derive"] }
