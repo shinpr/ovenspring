@@ -21,7 +21,7 @@ Judge each change against the standard that defines it, and nothing else:
 - It is an agreement: an instruction an agent acts on, in positive form, specific to this repository, stated only here and consistent with the factory's rules and the other agreements, changing how existing work is done rather than adding artifacts or steps, holding only the instruction.
 - It sits in the file of the roles it concerns, and each changed file is written whole from what remains.
 - Every line it drops or rewrites has its basis: a fact in the sprint's facts, or the passage, code, or other file that shows it no longer meets its definition, addresses a particular event, or answers a problem that would cost less than it does.
-- A knowledge change states a fact that changes how the factory acts in its area and that the code, the documents and the tests do not already show, and has the record behind it.
+- A knowledge change cites evidence for a fact that guides later work, is absent from the code, documents and tests, and remains useful after any preferable repository fix identified under step 2.
 
 A change that meets its standard passes whatever its wording. Raise a finding for each change that does not, with the passage or fact behind it and the smallest correction, and name every place the same cause shows, so one round corrects them all. On a recheck, judge the remaining findings from the latest check and list only those still maintained, under their original IDs.
 
