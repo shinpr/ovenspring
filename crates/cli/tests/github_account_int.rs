@@ -186,18 +186,20 @@ fn commit_to_base_as_person(env: &Env, path: &str) -> String {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "note\n").unwrap();
     git(&scratch, &["add", path]);
-    git(
-        &scratch,
-        &[
-            "-c",
-            "user.name=dev",
-            "-c",
-            "user.email=dev@example.com",
-            "commit",
-            "-q",
-            "-m",
-            "A person's change",
-        ],
+    // A factory launch exports both identities, which take precedence over git -c user.*.
+    let commit = std::process::Command::new("git")
+        .current_dir(&scratch)
+        .env("GIT_AUTHOR_NAME", "dev")
+        .env("GIT_AUTHOR_EMAIL", "dev@example.com")
+        .env("GIT_COMMITTER_NAME", "dev")
+        .env("GIT_COMMITTER_EMAIL", "dev@example.com")
+        .args(["commit", "-q", "-m", "A person's change"])
+        .output()
+        .unwrap();
+    assert!(
+        commit.status.success(),
+        "git commit: {}",
+        String::from_utf8_lossy(&commit.stderr)
     );
     git(
         &scratch,

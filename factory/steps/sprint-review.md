@@ -26,7 +26,7 @@ An agreement is an instruction an agent acts on, in positive form, specific to t
 
 Knowledge is a fact about this product, its code, or the environment it runs in that changes how the factory acts there, and that the code, the documents, and the tests do not show: a cause the sprint's failures traced, something the owner told the factory that no record held, or what a step's research settled. Its title states the fact; under it, when it applies and where it stops applying, and the sprint record that showed it.
 
-1. Keep an agreement or knowledge file only while it meets its definition, addresses a cause rather than a particular event, and answers a problem that would cost more than it does; whatever the sprint did, rewrite or drop one that does not.
+1. Keep an agreement or knowledge file only while it meets its definition, addresses a cause and saves more than it costs to carry. When repository code or tests can remove the cause, compare that fix with the recurring cost of a workaround. If the fix is preferable, recommend it to the owner in the review and keep only knowledge later work would still need after the fix. Rewrite or drop entries that fail this standard even if the sprint never encountered them.
 2. Where the sprint's work met its occasion (the choice an agreement governs, a choice a knowledge file's fact bears on):
    - The problem it answers occurred: the problem still needs an answer, and whether this one is that answer is in question. When the choice did not apply or read it, place it where the choice is made (a knowledge file, by its title). Otherwise change what produces the problem, then keep, rewrite, or drop it by what remains for it to answer.
    - The choices went as it asks without it: drop it.
