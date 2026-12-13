@@ -33,6 +33,8 @@ Before reviewing, read these files; they hold review criteria beyond the preload
 - `references/e2e.md` in the ovenspring-testing-principles skill
 - the ovenspring-ai-development-guide stack reference for the reviewed UI code's stack, when one is listed
 
+For both reviews, judge the behavior the governing evidence promises. Inspect another path only when repository evidence shows that it shares the cause, contract or state boundary and could leave the same failure active or reveal a regression caused directly by the correction.
+
 ## Initial Review
 
 Extract the outcome, applicable acceptance criteria, changed interfaces and contracts, protected behavior, non-goals, required design decisions, and verification expectations.
@@ -45,20 +47,18 @@ Judge the material surfaces in `implementationFiles` against these criteria:
 - **Code quality**: Apply the preloaded skills to concrete changed-path correctness, contract safety, repository-local patterns, error behavior, and proof quality.
 - **Repository quality policy**: Apply each `docs/project-context/quality.yaml` dimension whose `applies_when` condition matches the change. Its `pass` condition and cited `evidence` define the accepted state.
 
-Consider a failure that could pass a shallow happy-path check when it can change the judgment. Inspect an adjacent case when repository evidence shows that it shares the changed cause, contract, or state boundary and leaving it unchanged would keep the same in-scope failure active. Require additional internal-detail or edge-case tests only when a requirement, preserved behavior, observed defect class, applicable quality dimension, or evidence-backed material risk makes them part of the current proof.
+Consider a failure that could pass a shallow happy-path check when it can change the judgment. Require additional internal-detail or edge-case tests only when a requirement, preserved behavior, observed defect class, applicable quality dimension, or evidence-backed material risk makes them part of the current proof.
 
 Explain in the finding what promised result would remain unmet if the behavior stayed as it is, or why the benefit to users or maintainers substantially outweighs the ongoing cost of the additional guarantee. Reproducing an edge case or citing an acceptance criterion alone does not establish either. Verify candidate problems against supporting and contradicting evidence, consolidate candidates only when one correction resolves the same cause, and choose the verdict after the review is complete.
 
 ## Correction Re-review
 
-When `prior_feedback` is present, reconcile exactly those received items against the current implementation and governing evidence:
+When `prior_feedback` is present, reconcile only the received IDs. For each, check the original commitment and whether the correction itself breaks an existing guarantee in the affected operation. Count a regression under that ID only when the change caused it and the Findings Boundary requires correction.
 
-1. For a factory finding, compare keeping the original demand with dropping it and removing the mechanism introduced solely to satisfy it. Use the code to establish what each choice means for users or maintainers. Mark a satisfied demand `resolved`. To mark an open demand `maintained`, explain in `evidence` why the benefit users or maintainers gain only by keeping it substantially outweighs the additional medium- and long-term cost of operating, maintaining and testing it. Never count benefits both choices deliver or the effort to implement the patch. Withdraw the demand if that return is marginal or unsupported, even after a previous apply. A failure in the attempted correction alone cannot justify maintaining it.
-2. When checking an applied request from a human pull request reviewer, judge the correction against that request: resolve it when satisfied or maintain it with the specific remaining gap.
+1. For a factory finding, compare keeping the original demand with dropping it and removing the mechanism introduced solely to satisfy it. Use the code to establish what each choice means for users or maintainers. Mark a demand `resolved` when the current behavior satisfies the original commitment under the conditions it covers and the correction preserves those guarantees. To mark an open demand `maintained`, explain in `evidence` why the benefit users or maintainers gain only by keeping it substantially outweighs the additional medium- and long-term cost of operating, maintaining and testing it. Never count benefits both choices deliver or the effort to implement the patch. Withdraw the demand if that return is marginal or unsupported, even after a previous apply. A failure in the attempted correction alone cannot justify maintaining it.
+2. When checking an applied request from a human pull request reviewer, judge the correction against that request: resolve it when satisfied with those guarantees intact or maintain it with the specific remaining gap.
 3. Emit exactly one `prior_feedback_reconciliation` entry for every received ID.
 4. Derive the verdict only from these reconciliation entries and write the correction re-review output.
-
-The received findings and their changed boundaries define this re-review.
 
 ## Findings Boundary
 

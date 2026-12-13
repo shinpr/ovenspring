@@ -17,33 +17,11 @@ Inspect only the paths needed to establish the cause and affected boundary:
 
 Treat a reviewer's patch suggestion as evidence of intent, not repository authority.
 
-## Cause Tests
+## Cause and scope
 
-Classify a code problem as structural when one or more observed failures originate from misplaced ownership, duplicated policy, contradictory contracts, invalid dependency direction, or an unnecessary abstraction. Similar functions or repeated syntax alone do not justify a shared abstraction.
+Judge the cost of the simplest correction that preserves the commitment. If ownership, duplicated policy or conflicting contracts cause the failure, consider removing the mechanism or returning its decision to the existing owner. A local correction is sufficient when the owner is sound and it closes the failure for the supported uses that share the cause.
 
-Classify it as local when the responsible unit and its contract remain sound after one bounded correction and no same-cause instance remains.
-
-For a newly introduced mechanism that produces internal contradictions, compare removing it, simplifying it, or routing the behavior through the existing owner. Patching each contradiction is eligible only when the mechanism itself remains the most maintainable owner.
-
-For a defective existing structure, compare:
-
-- refactoring the existing owner when that alone resolves the requested behavior;
-- refactoring it first and then adding the new behavior;
-- changing the responsibility or architecture when the current boundary cannot remain coherent;
-- a local or interim patch with its retained structural debt made explicit.
-
-## Candidate Comparison
-
-Compare code candidates for a confirmed problem:
-
-1. Does the change occur at the responsibility that owns the rule?
-2. Does it remove or reduce contradictory states, duplicated decisions, and parallel paths?
-3. Does it preserve or intentionally migrate external contracts?
-4. Does it localize the next likely change?
-5. Can the affected behavior, callers, data, and integration boundary be verified?
-6. Among candidates that satisfy the above, which has the best lifecycle value?
-
-A smaller diff is evidence of lower change volume, not evidence of better maintainability. A larger refactor is eligible when it is causally necessary and adequately protected.
+Weigh what future changes and tests would have to maintain. The reviewer's suggested patch and the size of its diff do not determine that cost.
 
 ## Verification Safety
 
