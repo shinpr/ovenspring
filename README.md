@@ -1,21 +1,21 @@
 # Oven Spring
 
-Oven Spring is a software factory for your repository. Give it a product goal and the issues already in your tracker, and it proposes a sprint in Slack. Approve it or tell it what to change. Its coding agents then take each issue from requirements through review and merge.
+Oven Spring is a software factory that runs on your machine. Connect GitHub Issues or Linear and set a product goal. Oven Spring proposes a sprint by picking open issues that together deliver one result toward that goal. Once you approve it, coding agents take those issues from requirements through review, CI and merge.
 
-Issues stay as their requesters wrote them. You don't write specs, split the work into tasks or assign it. When something needs a person, such as product behavior nothing in the repository decides or a prototype of a new screen, the question reaches you in Slack.
+Keep writing issues the way you do today. You don't have to turn them into specs, split them into tasks or assign them. When the agents need a product decision, they ask you in Slack, in your own Claude Code or Codex session, or both.
 
-Only the work that depends on a decision waits for it. In the middle of this sprint, a prototype waits for the owner's approval while one issue is in review and another waits for CI:
+Only the work that depends on your answer waits. Here the factory asks whether overdue invoice reminders should go to the billing contact or the account owner. Two more issues depend on that decision. Meanwhile, one agent is adding a tax breakdown to invoices and another is reviewing the default rate for new customers.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/now-dark.png">
-  <img src="assets/now-light.png" width="800" alt="The dashboard's Now screen: the product goal, a sprint with 2 of 7 issues ended, a prototype waiting for the owner's approval, two issues in progress, two waiting to start and two done">
+  <img src="assets/now-light.png" width="800" alt="Now shows six billing issues. GH-204 needs an answer in Slack, GH-206 and GH-207 depend on it, and GH-208 is on review round three after two corrections.">
 </picture>
 
-Oven Spring can merge the exact commit that passed your checks and approvals, or tell you in Slack when a pull request is ready for you to merge. Your CI, branch rules, review bots and reviewers apply to its pull requests as they do to anyone's. It is one executable that runs on your machine, with Linear or GitHub Issues and the agent CLI you already use: Claude Code, Codex, OpenCode or Antigravity.
+When you come back after a few hours, open **Now** to see what happened. The last issue has spent over two hours in review. The current run is only six minutes old, but this is the third round. Open the issue to see what the reviewer found each time. From a run you can read the session, see which model did the work and [change the settings for that role](docs/GUIDE.md#the-dashboard).
 
 ## How a sprint runs
 
-The lead, the agent that plans the work and talks to you, proposes a sprint from the goal and the open issues: one purpose, the issues it needs in dependency order, and the key results that will show whether the purpose was reached. You approve it in Slack, or reply and the lead revises it.
+One agent, the lead, plans the sprint around your goal and talks to you. Each proposal explains what the sprint should accomplish, which issues belong together and how you'll judge the result. Here's one in Slack. You can approve it or reply with what you'd change.
 
 <img src="assets/slack-sprint-proposal.png" width="800" alt="A sprint proposal in Slack: the goal, the sprint's purpose, three measures of success and three issues in order, approved by the owner">
 
@@ -28,34 +28,28 @@ The lead, the agent that plans the work and talks to you, proposes a sprint from
 
 Issues then run in parallel, each on its own branch and worktree. Small changes go straight to implementation. Larger ones get a design, and it is reviewed before any code is written. After implementation, separate code and security reviews run, and for each finding the agent that wrote the code records what it fixed or why it declined the change.
 
-When every issue has ended, the sprint review reaches you in Slack. It judges each key result with its evidence and proposes changes to the working agreements every agent reads, and to the factory's knowledge of your codebase. You reply with what you think, or close the sprint. If the review changes the working agreements or the knowledge, closing the sprint opens a pull request with those changes. Once it merges, the agents read the revised versions in the next sprint, and its proposal follows.
+When every issue has ended, the lead reviews each key result against the evidence and tells you what merged, what was held and what was dropped. You can ask for changes or close the sprint. If the lead proposes [working agreements or knowledge](docs/GUIDE.md#working-agreements-and-knowledge), you review those too. You can keep them in the repository or just on this machine.
 
 ## What you decide
 
-The product goal is a few sentences on the dashboard, rewritten whenever priorities change. Every agent run receives it with the current sprint's purpose, and the lead plans each sprint from it.
+Every agent gets your product goal and the current sprint's purpose. When priorities change, rewrite the goal at the top of the dashboard. The lead uses it for the next proposal. The sprint in progress keeps its purpose.
 
-Beyond the goal, these decisions reach you in Slack:
-
-- the sprint the lead proposes, and its result at the end
-- product behavior that nothing in the repository decides
-- a design that adds an external connection or changes infrastructure, CI, the database schema, or a contract used outside the repository
-- a prototype of a new screen
-- the PRDs an issue writes or updates, when it contains several independently valuable outcomes or changes behavior existing PRDs state
-- the merge of a change in a category you hold for yourself
-- a recovery step that needs more than the agents are allowed to do
+You can try a proposed screen on the dashboard before approving it. The lead asks you to approve new or revised product requirements documents. It also brings you designs that affect infrastructure, CI, the database schema, external connections or external contracts. You decide whether to allow a recovery step outside the agents' permissions. The guide lists [each request and how to answer](docs/GUIDE.md#what-reaches-you).
 
 ## When work merges
 
-Agents don't decide when their own work merges. If you let Oven Spring merge, a gate does, and besides the approvals GitHub requires, it waits for yours in Slack on a change to the database schema, infrastructure, CI, external connections or contracts, or any other kind you name. A guard stops the agents' commands that push, merge, approve, or match the commands you deny. [Safeguards](docs/GUIDE.md#safeguards) in the guide has the details.
+You choose who merges. If you want to merge on GitHub yourself, Oven Spring tells you when the pull request is ready. If you let the factory merge, it waits for your checks, branch rules and required approvals on the exact commit it will merge.
 
-The gate trusts the base branch's required checks and adds none of its own. If they include no end-to-end tests, a regression that no other check covers can merge. [Before you start](docs/GUIDE.md#before-you-start) lists what to prepare.
+You can reserve particular changes for yourself. Under **Settings › Merge and review**, describe them in your own words, for example, “changes to how we calculate refunds.” The factory asks for your approval before merging a change of that kind. See [what the gate checks](docs/GUIDE.md#when-the-factory-merges) and [which commands the guard blocks](docs/GUIDE.md#the-guard).
+
+The gate adds no checks of its own. Make end-to-end tests a required check on your base branch so they run before a change can merge. [Before you start](docs/GUIDE.md#before-you-start) lists what to prepare.
 
 ## Requirements
 
 - macOS or Linux, on arm64 or x86_64
-- `git` 2.46 or later, and a repository hosted on GitHub
+- `git` 2.46 or later, and a GitHub repository with an HTTPS `origin`
 - Linear or GitHub Issues
-- A Slack workspace where you can create an app
+- For decisions, a Slack workspace where you can create an app, a Claude Code or Codex session with [Oven Spring's MCP server](docs/GUIDE.md#answering-from-your-coding-agent-session), or both
 - Claude Code, Codex, OpenCode or Antigravity, installed and signed in on the same machine
 - Whatever the repository needs to build, test and run
 - Checks the base branch requires, end-to-end tests among them ([Before you start](docs/GUIDE.md#before-you-start))
@@ -76,21 +70,21 @@ From inside the repository:
 ovenspring start
 ```
 
-The dashboard opens in your browser on its setup page. There you connect GitHub, your issues and Slack, choose the agent CLI, let the lead find how the product runs, and write the goal. The first sprint proposal then arrives in Slack. [Setting up](docs/GUIDE.md#setting-up) in the guide goes through each step, the Slack app included.
+The dashboard opens in your browser. Connect GitHub and your tracker, choose where to answer questions and select the CLI the agents will use. The lead finds how to run your product, or you can say there's nothing to run. Set the goal and you'll get your first sprint proposal. The [setup guide](docs/GUIDE.md#setting-up) covers each step.
 
-After setup you work through Slack and the dashboard. The terminal is only for `ovenspring start`, which also reopens the dashboard when the factory is already running, and `ovenspring stop`.
+Run `ovenspring start` again to reopen the dashboard. Use `ovenspring stop` to stop the factory for this repository.
 
 ## Cost
 
-Agent usage is billed by your CLIs' providers, as it is when you use them yourself. The dashboard shows what every run cost at API prices, from the tokens it used, with totals for each issue and sprint. The measure is the same on every CLI and whatever plan you pay on, so you can weigh what a sprint delivered against what it took. [Choosing agents for each role](docs/GUIDE.md#choosing-agents-for-each-role) covers where a cheaper model fits.
+You pay for agent usage under your existing CLI plans. The dashboard estimates cost at API prices from reported token usage so you can compare runs, issues and sprints across providers. It flags costs still pending or unreported. See [Choosing agents for each role](docs/GUIDE.md#choosing-agents-for-each-role).
 
 ## What it adds to your repository
 
-- `.ovenspring/config.toml`, written by setup and edited from the dashboard's Settings
-- the working agreements and the factory's knowledge, in `.ovenspring/agreements/` and `.ovenspring/knowledge/` unless you choose other folders, which reach the base branch through the pull request each sprint review opens
-- the design documents of the issues that needed them, merged with their code
+Setup writes `.ovenspring/config.toml`. You can edit it from Settings. When an issue needs a design, the document merges with its code.
 
-Credentials, decisions, logs and the factory's state stay outside the repository.
+Working agreements and knowledge go in `.ovenspring/agreements/` and `.ovenspring/knowledge/` by default. You can change the folders or choose **Only on this machine** in Settings.
+
+Credentials, decision records, logs and the factory's state stay outside the repository.
 
 ## Why I built it
 

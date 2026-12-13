@@ -1,18 +1,16 @@
 # Oven Spring guide
 
-This guide is for the owner: the person who points Oven Spring at a repository, sets its product goal and makes the decisions it brings to them. Setup records you as the owner, and you can add more in Settings. The factory answers every owner and counts each one's approval the same way, so "you" below means any of them.
+As the owner, you set the product goal and decide which work to hand over. The factory brings you decisions in Slack, in your Claude Code or Codex session, or both. If you use a Slack channel, you can add other owners in **Settings › Communication**. Any one of you can answer.
 
-The guide covers what to prepare, the setup and where it tends to go wrong, what a sprint looks like from your side, and the safeguards around the agents. The [README](../README.md) has the overview and the install command.
+[Install Oven Spring](../README.md#install) if you haven't already. If it's running and you want to catch up, go to [the dashboard](#the-dashboard).
 
 ## Before you start
 
-No one has to review the factory's pull requests before they merge. Two things in the repository therefore decide how far you can trust what it merges.
+If you let the factory merge, a pull request can reach your base branch without anyone reading the diff. Check what your repository requires before you hand over that decision.
 
 **End-to-end tests among the required checks.** The merge gate waits for the checks the base branch requires and adds none of its own. Without end-to-end tests, the gate cannot catch a regression that none of the other checks cover, such as a change that breaks how a page, its API and the database work together. If the base branch requires no checks at all, the gate has nothing to wait for. Set up CI with end-to-end tests as a required check before the first sprint.
 
 **Production credentials kept off the machine.** The [guard](#the-guard) stops honest mistakes, such as an agent running a deploy command you denied. It cannot stop an agent that finds another way to reach production, so keep production credentials where the factory's machine can't use them.
-
-Two more things are worth doing.
 
 **Write down what the product must keep true.** Agents weigh every change, test and review finding by the harm a failure would do to the people who use the product, in the order the repository's agent instructions file (`AGENTS.md` or `CLAUDE.md`) gives. Without one, they weigh by direct harm to users. A short section is enough:
 
@@ -30,7 +28,7 @@ use it, in this order:
 4. Daily use and appearance.
 ```
 
-**Keep your existing gates.** Branch rules, required approvals, review bots and command-blocking hooks all apply to the factory's pull requests. The factory waits for the approvals the rules require and for the review bots you list in Settings, and answers reviewers the way it answers its own reviews.
+**Keep your existing gates.** Branch rules, required approvals, review bots and command-blocking hooks all apply to the factory's pull requests. The factory waits for required approvals and [checks for review bots](#how-an-issue-travels). It weighs review comments on GitHub the same way it weighs its own findings.
 
 The factory runs on your machine, one background process per repository, and works while that machine is awake. After a reboot, run `ovenspring start` again in the repository and the work picks up where it stopped.
 
@@ -46,7 +44,7 @@ Connect has four blocks: GitHub, Issues, How you talk with the factory, and Agen
 
 **GitHub.** The base branch (where issue branches start and merge), who merges (the factory, or you), and a token. Leave the token empty to use the token from your `gh` login (`gh auth login`).
 
-- The repository's `origin` must be a GitHub HTTPS address, `https://github.com/owner/name`, with no password in it. The factory's Git commands fetch and push with the token over HTTPS only, never with your credential helper or SSH key. With an SSH address (`git@github.com:owner/name`) or a password in the URL, Connect and Settings › GitHub and issue tracker refuse to save and say which it is (a password shown as `***`), keeping the connection saved before. If `origin` changes to such an address while the factory runs, each of its Git commands is refused and the work stops with an exception naming the URL. To fix it, set `origin` to the repository's HTTPS address, press **Check and save** under GitHub in Settings › GitHub and issue tracker, then run `ovenspring stop` and `ovenspring start` so the factory connects to that address.
+- The repository's `origin` must be a GitHub HTTPS address, `https://github.com/owner/name`, with no password in it. The factory's Git commands fetch and push with the token over HTTPS only, never with your credential helper or SSH key. With an SSH address (`git@github.com:owner/name`) or a password in the URL, Connect and Settings › GitHub and issue tracker refuse to save and say which it is (a password shown as `***`), keeping the connection saved before. If `origin` changes to such an address while the factory runs, each of its Git commands is refused and the work stops with an exception naming the URL. To fix it, set `origin` to the repository's HTTPS address, press **Check GitHub again** in Settings › GitHub and issue tracker, then run `ovenspring stop` and `ovenspring start` so the factory connects to that address.
 - A classic token needs the `repo` and `workflow` scopes. Without `workflow`, the factory can't push an issue that changes `.github/workflows`.
 - A fine-grained token needs, on this repository: **Contents**, **Pull requests** and **Issues** with read and write, **Checks** and **Commit statuses** with read, and **Workflows** with read and write. **Administration** with read is optional: with it the factory also reads classic branch protection, and without it GitHub's own merge check still holds back a pull request the protection blocks. Rerunning a diagnosed GitHub Actions job requires **Actions** with read and write.
 - The token's account opens the pull requests, pushes the branches, and is the author and committer of the factory's commits, with its GitHub noreply email address. If your branch rules require an approval from someone other than the author, use a token of an account that doesn't approve, such as a machine account. Otherwise nobody can give the approval the rule needs.
@@ -65,7 +63,7 @@ Connect has four blocks: GitHub, Issues, How you talk with the factory, and Agen
 - **Slack**: where in Slack the factory talks with you, the app, its two tokens, the channel (in a channel only) and your member ID below are asked for only while Slack is chosen.
 - **Your coding agent session**: register Oven Spring's MCP server and status line in your CLI, as [Answering from your coding agent session](#answering-from-your-coding-agent-session) shows. An approval given there counts as yours.
 
-Oven Spring talks to Slack over Socket Mode, so it needs no public address. See [Slack in a channel or a direct message](#slack-in-a-channel-or-a-direct-message) for setting up the app.
+If you chose only your coding agent session, skip to [Agents](#agents). Slack uses Socket Mode, so you don't need a public address.
 
 #### Slack in a channel or a direct message
 
@@ -103,7 +101,9 @@ The check then tells you what it found:
 
 The form checks the new place before saving, and keeps your entries when the check refuses. Once saved, every decision and ready-to-merge message still waiting for you is posted again in the new place, with its buttons, and you answer it there. Nothing more is posted in the former place; what is already there stays. A conversation with the lead started there is not moved: start it again in the new place. Changing the one member of a direct message moves what waits to the direct message with that member the same way.
 
-**Agents.** Choose Claude Code, Codex, OpenCode or Antigravity. Every role starts on that CLI, and you can give each role a different one later in Settings. The CLI runs as it is set up on this machine, so install it and sign in before you continue. Setup doesn't test it: a run that fails pauses the factory and shows the CLI's error.
+#### Agents
+
+Choose Claude Code, Codex, OpenCode or Antigravity. Every role starts on that CLI, and you can give each role a different one later in Settings. The CLI runs as it is set up on this machine, so install it and sign in before you continue. Setup doesn't test it: a run that fails pauses the factory and shows the CLI's error.
 
 ### Run the product
 
@@ -119,7 +119,7 @@ Otherwise each issue gets a separate copy of the product in its worktree. Agents
 
 Each copy gets its own `PORT` and data folder (`OVENSPRING_DATA_DIR`), so several issues can run their copies side by side. A product that keeps its local database or files in a fixed place will collide with itself. Point that place at `OVENSPRING_DATA_DIR`.
 
-When the check fails, the page shows where and the last output. Edit the commands and continue to try again.
+If the check fails, the page shows which command failed and its last output. Edit the commands and try again. You can change them later in **Settings › Product and previews**.
 
 If the lead's agent fails here, the factory pauses and the page shows the CLI's error. Fix the cause (usually signing in to the CLI), then resume: mention the bot in Slack with `!resume`, or send `!resume` in your direct message with it ([commands](#talking-to-the-lead)), or call `resume` from [your coding agent session](#answering-from-your-coding-agent-session), in the ways you chose. The lead then reads the repository again.
 
@@ -128,6 +128,12 @@ If the lead's agent fails here, the factory pauses and the page shows the CLI's 
 Write where the product is heading, in a few sentences. The lead plans every sprint from it, so describe the state you want the product or its users to reach. A list of tasks gives the lead nothing to choose by. For example: "Shop owners can run a sale without asking us: they set the discount, the dates and the products themselves, and customers see the right price everywhere."
 
 **Start** saves the goal and opens Now. The lead then proposes the first sprint, and the proposal reaches you in each way you chose. Work starts when you approve it. You can rewrite the goal any time from the band at the top of every dashboard screen. The next proposal uses the new text, and the running sprint carries on.
+
+### Before you approve the first sprint
+
+Check **Settings › Merge and review** against the way your team works. If you already use review bots, enter their GitHub accounts under **Review bots**. Under **Changes a person reviews**, describe changes you want to see before they merge. You can let the factory merge routine changes and [keep approval of the rest](#when-the-factory-merges).
+
+If you want to start with one issue at a time, set **Issues at once** to 1 under **Pace and limits**. You can raise it later. Each issue runs in its own worktree, but the agents share your provider's usage limits.
 
 ## A sprint from your side
 
@@ -138,17 +144,22 @@ Write where the product is heading, in a few sentences. The lead plans every spr
    - **Closed, already done.** The code already did what the issue asks, and the lead closed it with the evidence.
    - **Dropped.** The lead judged the issue can't go on, from an [exception](#when-something-goes-wrong). It posts the reason on the tracker and marks the issue canceled.
    - **Held for the review.** You pressed **Hold** on its merge request. The pull request stays open, and a later sprint can take the issue up, which puts it back at the merge gate and asks for your approval again.
-4. When every issue has ended, the sprint review arrives: each key result met or not with its evidence, what merged, was held or dropped, and the proposed changes to the working agreements and the knowledge. Reply with what you think, or press **Close sprint**.
+4. When every issue has ended, the lead tells you which key results were met and gives the evidence. The review lists what merged, what was held or dropped and any proposed changes to working agreements and knowledge. Reply with what you think or choose **Close sprint**.
 
 A reply about how the factory works revises the review. A reply about what to build next reaches the next proposal.
 
-**Close sprint** ends the sprint without approving the next one. It opens a pull request with the agreement and knowledge changes. Those changes are [always held](#when-the-factory-merges) for you, and closing the sprint counts as that approval. With `merge.by = "factory"`, the pull request merges once its checks pass. With `merge.by = "owner"`, it reaches you, linked, for you to merge on GitHub. The next sprint is proposed after it merges, or at once when nothing changed.
+**Close sprint** ends this sprint. You approve the next proposal separately. If the review changes the working agreements or knowledge, closing the sprint approves those changes too.
 
 ### Working agreements and knowledge
 
-Both are how the factory learns from one sprint to the next, and both live in the repository: in `.ovenspring/agreements/` and `.ovenspring/knowledge/` unless you set other folders in Settings. Runs read them from the base branch and each sprint review commits to them, so the folders you choose must be ones git tracks. That is also how you keep `.ovenspring/` out of git. Point both folders elsewhere, ignore `.ovenspring/`, and the configuration stays on your machine.
+In **Settings › Agreements and knowledge**, choose where the factory keeps both.
 
-**Working agreements** are what the factory learned about its own work: one file shared by every role, and one per role. Every run reads the shared file and its role's file from the base branch. At each sprint review the lead goes through every agreement and asks whether the problem it answers came up. An agreement that didn't prevent its problem gets rewritten, or moved to the file of the role that makes the choice it is about. One whose occasion never arose is dropped when it was about a single event. A new agreement is added only for a gap the sprint showed and nothing else covers, because every agreement is one more thing each run has to keep in mind. An agreement is a line or two:
+- **In the repository (default)**. Closing the sprint opens a pull request only if the review changes a file. With `merge.by = "factory"`, the factory merges it once the gate clears. With `merge.by = "owner"`, you get a link to merge it on GitHub. The next proposal follows the merge. The folders must be tracked by Git. To keep `.ovenspring/` out of Git, choose tracked folders elsewhere in the repository and ignore `.ovenspring/`.
+- **Only on this machine**. Closing the sprint applies the changes locally without a pull request. The factory can propose the next sprint immediately.
+
+Switching locations leaves existing files in place. The factory reads from the new location on its next run.
+
+**Working agreements** tell agents how to work in this repository. Every run reads the shared file and the file for its role. For example, the executor might need to run checks in a particular order.
 
 ```markdown
 <!-- .ovenspring/agreements/executor.md -->
@@ -156,17 +167,19 @@ Both are how the factory learns from one sprint to the next, and both live in th
   surfaces as unrelated test failures first.
 ```
 
-**Knowledge** holds facts about the product, its code or its environment that change how the factory acts there and that the code and documents don't show: a quirk of the deploy target, why a module is shaped the way it is, what you told the lead in a thread. It is a folder of Markdown notes, and runs read the ones that bear on a choice before making it:
+**Knowledge** records facts that affect a decision and are missing from the code, tests and documents. Agents read the relevant notes before making that decision. A shop's search index might run on a schedule managed outside the repository.
 
 ```markdown
 <!-- .ovenspring/knowledge/search-index.md -->
 # Search sees product edits only after the nightly rebuild
 
-Edits reach the search index at the 02:00 rebuild (`jobs/reindex.ts`). A test
-that edits a product and then searches for it must run the rebuild itself.
+The hosting service rebuilds the production index at 02:00 UTC. A product
+edited after that keeps its old listing until the next rebuild.
+
+Confirmed by the owner during the catalog sprint.
 ```
 
-Each review keeps a note that the sprint's work read and found true, rewrites one that proved wrong or incomplete, and drops one whose subject no longer exists.
+At sprint review, the lead checks whether each entry still helps. If a fix in the repository would cost less than repeating a workaround, the lead recommends the fix and keeps only what agents would still need to know afterward.
 
 ### What reaches you
 
@@ -177,7 +190,7 @@ The table names each message as Slack shows it, with its buttons. A decision tha
 | Sprint proposal | No sprint is running | **Approve**, or reply |
 | Question | A decision only you can make, such as product behavior that nothing in the repository decides, or work that has reached the [Escalation](#when-something-goes-wrong) number you set | Reply in the thread, or **Cancel issue** |
 | PRD approval | An issue contains several independently valuable outcomes, or changes behavior existing PRDs state; every PRD it writes or updates is attached | **Approve**, or reply |
-| Prototype approval | An issue adds a new screen; the message links to the prototype on the dashboard | **Approve**, or reply |
+| Prototype approval | The lead has a screen for you to try. Open the prototype on the dashboard and check the actions you use | **Approve**, or reply |
 | Design approval | A design adds an external connection or changes infrastructure, CI, the schema or an external contract; the design is attached | **Approve**, or reply |
 | Merge request | A pull request touches a held category or a change a person reviews | **Preview**, **Approve merge**, **Hold**, or reply to talk it over |
 | Ready to merge | You merge (`merge.by = "owner"`) and a pull request is ready | **Preview**, then merge on GitHub, or reply to talk it over |
@@ -194,7 +207,7 @@ A recovery shows the procedure exactly as it will run, what it changes, and whet
 
 ### Talking to the lead
 
-Mention the bot in the channel to talk with the lead about anything; it answers in the thread. You can also reply without a mention under any of its messages except pause and error notices. A reply to something still waiting on you is your answer to it, except under a merge request or a ready-to-merge message, where you talk it over with the lead.
+In Slack, mention the bot in the channel to talk with the lead. It answers in the thread. You can also reply without a mention under any of its messages except pause and error notices. A reply to something still waiting on you is your answer to it, except under a merge request or a ready-to-merge message, where you talk it over with the lead.
 
 The lead takes your messages in order, one at a time. When one corrects work under way, the running step starts over with your words, or the issue goes back to an earlier step. While the lead decides, the issue you are talking about doesn't move on or merge, so nothing builds on what you are correcting. The factory then says in the thread what it did, or why it couldn't. You still approve and merge as each message says, with its buttons or on GitHub.
 
@@ -253,24 +266,25 @@ A response given there has the same effect as one in Slack, and closes the reque
 
 ### The dashboard
 
-The dashboard shows state, settings and records. Approvals and answers happen in the ways you chose, Slack or [your coding agent session](#answering-from-your-coding-agent-session), and where one waits with a Slack message, the dashboard links to it. On the dashboard itself you rewrite the goal, change settings and cancel issues.
+When Slack goes quiet or you've been away, open **Now**. The product goal stays above every page after setup. Select **Rewrite** to change it. Saving or canceling returns you to the page you came from with your filters intact.
 
-The header leads to three places: **Now**, **Records** and **Settings**. Below it, every page shows the product goal. Select the goal or **Rewrite** to change it; saving or canceling returns you to the page you came from, with its filters as they were.
+**Can I leave it running?** Check the factory status and the sprint purpose first. If the factory is paused, Now tells you why and how to resume. If a question is waiting, the issue shows what your answer would unblock, including work that depends on another waiting issue. Follow **Answer in Slack** to the original message or answer in [your coding agent session](#answering-from-your-coding-agent-session), whichever you set up. You can try a prototype on the dashboard before you answer.
 
-- **Now**: whether the factory is working or paused and why, what waits on you, how far the sprint has come, and what each issue is doing.
-- **Issue**: the issue's outcome and non-goals, where it is in Requirements, Design, Build, Review and Merge, every review finding with how it was answered, its runs and their cost, and **Cancel issue…**.
-- **Records**, in two parts:
-  - **Sprints**: the current sprint and the ended ones, with their key results and cost.
-  - **Events and runs**: everything the factory recorded and every agent run, newest first across all sprints, with what is wrong now above them. Narrow it by sprint and issue together, or show only errors or the issue filter's drops and failures. Each run opens with its model, duration, cost and log. The older Activity and Events addresses open this list.
-- **Settings**: everything in `.ovenspring/config.toml`, plus the credentials.
+**Why is this taking so long?** Compare the time in the current phase with the time on the current run. In the [README example](../README.md#oven-spring), a six-minute run is part of a review that has taken over two hours. Two corrections have already sent it to a third round. Open the issue to see what the reviewer found and how the executor responded. The issue page also shows the intended result, what's out of scope and the runs behind it. You can cancel the issue there.
 
-A run's cost is its tokens at API prices, worked out the same way on every CLI. A run on a model the factory has no price for shows none.
+**Would a different model help?** Open a run from the issue or from **Records › Events and runs**. Read the session alongside **This run**, which shows the configuration recorded at the time. Compare it with **Future runs**. For a code review, **Edit reviewer settings** takes you straight to Reviewer. After saving, follow **Back to the run** to check what changed. The original run keeps its recorded settings.
 
-The dashboard keeps the same address across restarts while its port stays free, so a bookmark keeps working. To find it again, mention the bot with `!dashboard`, or run `ovenspring start`, which reopens it when the factory is running.
+**What did the sprint deliver?** Open **Sprint record** from Now or find an earlier sprint in **Records › Sprints**. During the sprint, Now shows how the work is progressing. At review, the lead judges each key result and gives the evidence. A merged pull request alone can't tell you how the change worked for your users.
+
+**Events and runs** lists activity newest first. Filter by sprint and issue together, show only errors, or check which issues the tracker filter dropped. The old Activity and Events addresses open this list. See [Records and downloads](#records-and-downloads) to take the history with you.
+
+Costs use reported tokens at API prices. A total marked **pending** can grow as runs finish. **Unreported** means some usage couldn't be priced, so the total covers only the runs with a known cost.
+
+Bookmark the dashboard. Its address stays the same across restarts while the port stays free. To find it again, ask the Slack bot for `!dashboard` or run `ovenspring start` in the repository.
 
 ## How an issue travels
 
-The lead first reads the issue as its requester wrote it and defines one observable outcome, the non-goals, and each requirement with its source. It then judges the issue's scale from the code. If the code already does what the issue asks, the lead closes the issue with that evidence.
+The lead reads the original issue, identifies the intended result and records where each requirement came from and what falls outside the issue. It then judges the issue's scale from the code. If the code already does what the issue asks, the lead closes the issue with that evidence.
 
 | Scale | When | What runs |
 |---|---|---|
@@ -280,9 +294,9 @@ The lead first reads the issue as its requester wrote it and defines one observa
 
 Design documents merge with the code in one pull request. The factory asks you to approve a design when the change requires it. When implementation reveals a mistake in the design, both are corrected.
 
-The factory makes the commits, and commits the implementation once it passes the repository's quality checks.
+The factory commits the implementation once it passes the repository's quality checks.
 
-A code review and a security review run on every issue, as separate runs. The executor judges each finding against the issue and records what it fixed or why it declined the change. A finding that calls for a design change goes back to the author. Comments on the pull request get the same treatment when they come from an account with write access to the repository or from a review bot listed in Settings. Each gets a reply in its thread, with the commit that applied it or the reason it was declined. Comments from anyone else get no response and change nothing.
+After implementation, separate agents review the code and check security. The executor judges each finding against the issue and records what it fixed or why it declined the change. A finding that calls for a design change goes back to the author. Comments on the pull request get the same treatment when they come from an account with write access to the repository or from a review bot listed in Settings. Each gets a reply in its thread, with the commit that applied it or the reason it was declined. Comments from anyone else get no response and change nothing.
 
 When you list any review bot in Settings, the factory waits after CI passes for the two bots it can track, Claude Code Review and Codex. It waits up to 30 minutes for one that is running. One that shows no sign of running within 3 minutes counts as not installed for that push. With no bot listed, there is no wait.
 
@@ -323,7 +337,7 @@ A step that fails, is blocked, or reaches a round limit you set becomes an **exc
 
 Each run uses the repository's configuration for its CLI. On Claude Code, Codex and OpenCode, your user-level skills are left out, and so are connectors that act in your name, image generation, computer use and your browser. Claude Code and Codex also leave out your plugins. OpenCode loads them as it does in your own sessions, so install there only plugins you would let run unattended. Antigravity runs also use your own hooks, skills, MCP servers and plugins, and its built-in skills. Its image generation and built-in browser are kept out of every run.
 
-No MCP server reaches a run until you allow it, including the ones in the repository's `.mcp.json` and in your own configuration. Allow each by name in Settings, under Access for all roles. The factory finds it in the repository's `.mcp.json`, your `~/.claude.json` or your Codex configuration, and gives it to every run on every CLI. Antigravity runs also get your own Antigravity servers. For a web product, a browser server such as chrome-devtools lets the agents look at the pages they change while they test and review them.
+In **Settings › Access for all roles**, list the MCP servers you want to share with every role. The factory finds it in the repository's `.mcp.json`, your `~/.claude.json` or your Codex configuration, and gives it to every run on every CLI. Antigravity also loads its own configured servers, even when they are absent from that list. For a web product, a browser server such as chrome-devtools lets the agents look at the pages they change while they test and review them.
 
 ### The guard
 
@@ -340,7 +354,7 @@ OpenCode runs no hook. The factory sets its permissions to deny the same command
 
 ### Permission mode
 
-By default every run uses its CLI's auto mode, which checks risky actions. When it refuses one a step needs, the lead finds another way or asks you.
+Permission mode applies to all roles. The default is **Auto**, which checks risky actions on CLIs that support it. When it refuses one a step needs, the lead finds another way or asks you.
 
 **Bypass** skips the permission checks of Claude Code, Codex and Antigravity for every run. Agents can then delete files, rewrite history in their worktree, and run any command your denied commands don't name. The guard still stops pushes, merges, approvals and your denied commands. OpenCode runs the same in either mode.
 
@@ -369,7 +383,7 @@ esac
 
 If `jq` is missing or the input cannot be read, the script exits 1 and the issue goes on as if no filter were set.
 
-The factory runs the command once for each new or changed issue; an unchanged issue is not checked again. It runs it through `sh -c` from the repository root, in the factory's environment, and sends one UTF-8 JSON object without a trailing newline on stdin:
+The factory runs the command once for each new or changed issue. It skips unchanged issues. It runs it through `sh -c` from the repository root, in the factory's environment, and sends one UTF-8 JSON object without a trailing newline on stdin:
 
 ```json
 {"key":"...", "title":"...", "body":"...", "url":"...", "labels":["..."], "author":"...", "comments":[{"author":"...", "body":"..."}]}
@@ -393,7 +407,7 @@ Once the lead puts an issue in a sprint proposal, the factory keeps the version 
 
 ## Configuration
 
-Setup writes `.ovenspring/config.toml`, and Settings edits it. The factory reads the file from your checkout, so you can also edit it directly, and a change applies from the next run. Committing it is optional; the factory works the same either way, and committing lets your team see the settings. Unknown keys are errors: the factory keeps running on the last valid file, and Settings shows what is wrong with the new one.
+Setup writes `.ovenspring/config.toml`, and Settings edits it. The factory reads the file from your checkout, so you can also edit it directly, and Settings tells you when a change takes effect. Committing it is optional; the factory works the same either way, and committing lets your team see the settings. Unknown keys are errors: the factory keeps running on the last valid file, and Settings shows what is wrong with the new one.
 
 ```toml
 [repo]
@@ -461,6 +475,7 @@ issues_at_once = 3
 # escalation = 3                   # off when unset
 
 [agreements]
+in_repository = true               # false keeps both agreements and knowledge on this machine
 path = ".ovenspring/agreements"
 
 [knowledge]
@@ -472,17 +487,19 @@ path = ".ovenspring/knowledge"
 | Role | Does |
 |---|---|
 | lead | Plans sprints, defines requirements, writes designs and prototypes, plans tasks, handles exceptions, writes the sprint review, talks to you |
-| executor | Implements tasks with their tests, applies review findings, fixes CI, resolves merge conflicts |
+| executor | Implements tasks with their tests, judges review findings, fixes CI and resolves merge conflicts |
 | reviewer | Reviews documents, code and security, and checks the sprint review |
 | analyzer | Collects the facts a sprint review needs, without judging them |
 
-Choosing models is a cost decision. If cost matters, give the strong models to design and review, the lead first. The executor can run on a cheaper model. In my runs the price was time: implementation ran slower. If cost doesn't matter, run every role on the same strong model. If you worry that a design and its implementation share the same blind spots, give only the reviewer a different model. A change applies from the role's next run.
+Open **Settings › Agent roles** and choose a role. You can change several roles, switch between their tabs and save them together. **Access for all roles** has its own save for permission mode, MCP servers and denied commands. You can visit it and return without losing role edits. Save before moving to any other settings page.
+
+You can choose a cheaper model for the executor. In my runs, implementation took longer. If you're weighing that tradeoff, check the time and cost of the whole issue, including corrections. If you worry that design and implementation share the same blind spots, try a different model for the reviewer. Each changed role picks up its settings on its next run.
 
 A role can also load skills from the repository, in the folder its CLI reads (`.claude/skills` for Claude Code, `.agents/skills` for Codex and Antigravity, either for OpenCode), on top of the factory's skills. The factory's skills exist only in its worktrees and never enter a commit. Additional instructions are appended to the end of every prompt of the role.
 
 ## Records and downloads
 
-Each sprint in Records, each issue's page, and Events and runs narrowed to a sprint or an issue download the records of that sprint or issue as one JSON Lines file. With both chosen, the download holds the whole issue across its sprints. The file holds every record in time order, one per line. It covers each agent run with its usage and cost, state changes, decisions and approvals with who gave them in Slack, each step's result, commits and merges, and goal changes. Hand it to an agent to analyze where the time went, or keep it as an audit trail. Configured credentials and values in common token formats are masked.
+Each sprint in Records, each issue's page, and Events and runs narrowed to a sprint or an issue download the records of that sprint or issue as one JSON Lines file. With both chosen, the download holds the whole issue across its sprints. The file holds every record in time order, one per line. It covers each agent run with its usage and cost, state changes, decisions and approvals, including who answered in Slack, each step's result, commits and merges, and goal changes. Hand it to an agent to analyze where the time went, or keep it as an audit trail. Configured credentials and values in common token formats are masked.
 
 ## Where things live
 
@@ -490,8 +507,8 @@ Each sprint in Records, each issue's page, and Events and runs narrowed to a spr
 |---|---|
 | The executable | `~/.local/bin/ovenspring` |
 | Configuration | `.ovenspring/config.toml` in the repository |
-| Working agreements | `.ovenspring/agreements/`, or the folder you set |
-| Knowledge | `.ovenspring/knowledge/`, or the folder you set |
+| Working agreements | `.ovenspring/agreements/` or your chosen folder in the repository, or local state with **Only on this machine** |
+| Knowledge | `.ovenspring/knowledge/` or your chosen folder in the repository, or local state with **Only on this machine** |
 | Issue branches | `ovenspring/<issue key>` |
 | Credentials | `~/.config/ovenspring/credentials/` (`$XDG_CONFIG_HOME` when set), readable by you only |
 | State, worktrees and logs | `~/Library/Application Support/ovenspring/repos/` on macOS, `~/.local/state/ovenspring/repos/` on Linux (`$XDG_STATE_HOME` when set) |
