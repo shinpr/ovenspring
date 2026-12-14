@@ -484,3 +484,27 @@ export const PausedWithBoth: Story = {
     ).toBeVisible()
   },
 }
+
+/** Paused by the owner's plain `!pause`: nothing to fix, so every resume line leaves it to them. */
+export const PausedByTheOwner: Story = {
+  args: {
+    overview: {
+      ...paused,
+      ways: ['slack', 'session'],
+      status: { ...paused.status, reason: 'paused by the owner' },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(
+      canvas.getByText('Paused by the owner. Nothing new starts until you resume.')
+    ).toBeVisible()
+    await expect(canvas.getByText(/^Resume with/)).toHaveTextContent(
+      `Resume with @${paused.mention} !resume in Slack when you're ready.`
+    )
+    await expect(
+      canvas.getByText("Resume it from your coding agent session when you're ready.")
+    ).toBeVisible()
+    await expect(canvas.queryByText(/fixed/)).toBeNull()
+  },
+}

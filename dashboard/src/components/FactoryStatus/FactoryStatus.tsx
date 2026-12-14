@@ -5,7 +5,7 @@ import { ResumeInSlack } from '../../lib/resume.tsx'
 import { settingsPath } from '../../lib/settings.ts'
 import { clock, dayAndClock } from '../../lib/time.ts'
 import { typed } from '../../lib/typed.tsx'
-import { asSentence, TRACKER } from '../../lib/vocabulary.ts'
+import { asSentence, OWNER_PAUSE, TRACKER } from '../../lib/vocabulary.ts'
 import { answer, reach, sessionChosen, slackChosen } from '../../lib/ways.ts'
 import { ExternalLink } from '../ExternalLink/ExternalLink.tsx'
 import styles from './FactoryStatus.module.css'
@@ -224,11 +224,20 @@ function sentence(reason: string): string {
   return asSentence(reason.charAt(0).toUpperCase() + reason.slice(1))
 }
 
+/** How a resume line ends: an owner's plain pause has nothing to fix, so the owner resumes when
+ * ready; any other reason is a cause to fix first. */
+function resumeEnding(reason: string | null) {
+  if (reason === null) {
+    return '.'
+  }
+  return reason === OWNER_PAUSE ? " when you're ready." : ' once its cause is fixed.'
+}
+
 /** Paused: its cause, and how to resume in each chosen way. */
 function paused(o: Overview, reason: string | null): Said {
   const slack = slackChosen(o.ways)
   const session = sessionChosen(o.ways)
-  const once = reason === null ? '.' : ' once its cause is fixed.'
+  const once = resumeEnding(reason)
   return {
     title: 'Paused',
     tone: 'halt',
