@@ -88,6 +88,25 @@ test.describe('filters narrow the list from the URL and say when nothing matches
 
     await expect(page.getByText('No records match these filters.')).toBeVisible()
   })
+
+  test('on separate rows the Sprint, Issue and Show dropdowns start at one left edge', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 800 })
+    await serve(page, { events: EVENTS.open, launches: [], now: EVENTS_NOW })
+    await page.goto('/events')
+    await expect(lines(page)).toHaveCount(15)
+
+    const boxes = await Promise.all(
+      ['Sprint', 'Issue', 'Show'].map((name) => page.getByRole('combobox', { name }).boundingBox())
+    )
+
+    const tops = boxes.map((box) => box?.y)
+    expect(new Set(tops).size).toBe(3)
+    const lefts = boxes.map((box) => box?.x)
+    expect(lefts[1]).toBe(lefts[0])
+    expect(lefts[2]).toBe(lefts[0])
+  })
 })
 
 test.describe('issue and sprint subjects lead to their pages, the sprint scrolled into view once loaded', () => {

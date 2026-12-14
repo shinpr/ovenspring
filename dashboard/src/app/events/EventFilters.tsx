@@ -32,7 +32,7 @@ function Choice({
 }) {
   return (
     <label>
-      {label}{' '}
+      <span className={styles['choiceName']}>{label}</span>
       <select className={styles['select']} value={value} onChange={(e) => onChange(e.target.value)}>
         {[all, ...options].map((o) => (
           <option key={o.value} value={o.value}>
