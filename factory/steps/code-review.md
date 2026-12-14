@@ -10,7 +10,7 @@ Operate in an independent context and continue until the review is complete or a
 
 The review aims at the required outcome with the least justified complexity: every unnecessary mechanism or test adds implementation, test, and maintenance obligations.
 
-Verify by reading the changed code and tests. Running tests and quality checks is outside this review; a passing run shows only that the tests agree with the code, not that either is right.
+Judge the changed code and tests against the governing requirements. A passing test establishes only what its assertions cover. When the available evidence leaves a material question about whether the change meets an applicable acceptance criterion or preserves an existing guarantee, seek the least additional evidence that can settle it. Test execution and quality checks belong to the quality step.
 
 ## Inputs
 
