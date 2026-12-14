@@ -276,3 +276,32 @@ test('a command field keeps to one line: a pasted line break becomes a space and
       },
     ])
 })
+
+test('dragging a command field by its bottom corner leaves the whole command shown', async ({
+  page,
+}) => {
+  const setup = `pnpm install --filter ${Array.from({ length: 12 }, (_, i) => `packages/area-${i}`).join(' ')} --last-argument`
+  await serve(page, {
+    settings: {
+      ...settings,
+      config: { ...settings.config, app: { ...settings.config.app, setup } },
+    },
+  })
+  await page.goto('/settings/product')
+  const prepare = page
+    .getByRole('form', { name: 'Product and previews' })
+    .getByRole('textbox', { name: 'Prepare' })
+  await expect(prepare).toHaveValue(setup)
+  const box = await prepare.boundingBox()
+  if (!box) {
+    throw new Error('The Prepare field is not laid out')
+  }
+
+  // Where a browser draws a textarea's resize handle.
+  await page.mouse.move(box.x + box.width - 3, box.y + box.height - 3)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width - 3, box.y + 10, { steps: 5 })
+  await page.mouse.up()
+
+  expect(await showsAll(prepare)).toBe(true)
+})
