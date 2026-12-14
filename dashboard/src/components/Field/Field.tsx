@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, useId, useState } from 'react'
+import { type ComponentPropsWithoutRef, type ReactNode, type Ref, useId, useState } from 'react'
 import styles from './Field.module.css'
 
 interface Props {
@@ -53,6 +53,38 @@ export function Field({ label, optional = false, hint, error, children, classNam
 
 export const controlClass = styles['control'] ?? ''
 export const monoControlClass = `${styles['control'] ?? ''} ${styles['mono'] ?? ''}`
+/** For a `textarea` holding lines: it grows with them, so every line reads without scrolling. */
+export const growClass = styles['grow'] ?? ''
+
+type LineProps = Omit<ComponentPropsWithoutRef<'textarea'>, 'value' | 'onChange' | 'rows'> & {
+  value: string
+  onChange: (value: string) => void
+}
+
+/**
+ * A one-line value, such as a command, wrapped so all of it reads without scrolling inside the
+ * field. It keeps to one line as an `input` does: Enter submits the form, and a line break pasted
+ * in becomes a space.
+ */
+export function LineInput({ value, onChange, className, ...rest }: LineProps) {
+  return (
+    <textarea
+      {...rest}
+      className={[className, styles['line']].filter(Boolean).join(' ')}
+      rows={1}
+      value={value}
+      onChange={(e) => onChange(e.target.value.replace(/\r\n|\r|\n/g, ' '))}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' || e.nativeEvent.isComposing) {
+          return
+        }
+        e.preventDefault()
+        // As an input's Enter does: a disabled Save ignores the click.
+        e.currentTarget.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click()
+      }}
+    />
+  )
+}
 
 interface SecretProps {
   /** What the value is, for the Show and Hide button's name. */

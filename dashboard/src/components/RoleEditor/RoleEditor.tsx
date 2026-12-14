@@ -2,7 +2,7 @@ import { Fragment, type ReactNode, type Ref } from 'react'
 import type { Cli, Role, RoleConfig, RoleSection, Skills } from '../../api/types.gen.ts'
 import { AGY_LOADS, CLI, ROLE } from '../../lib/vocabulary.ts'
 import { CheckGroup, RadioGroup } from '../Choices/Choices.tsx'
-import { controlClass, Field } from '../Field/Field.tsx'
+import { controlClass, Field, growClass } from '../Field/Field.tsx'
 import { Pair, Part } from '../Part/Part.tsx'
 import { Warning } from '../Warning/Warning.tsx'
 import styles from './RoleEditor.module.css'
@@ -311,7 +311,7 @@ export function RoleEditor({
           {(control) => (
             <textarea
               {...control}
-              className={`${controlClass} ${styles['instructions']}`}
+              className={`${controlClass} ${growClass}`}
               rows={4}
               placeholder="No additional instructions"
               value={draft.append}
