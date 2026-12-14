@@ -1084,7 +1084,7 @@ function decision(f: Fields): Part[] {
 }
 
 /** The reason an owner's `!pause` without words records. */
-const OWNER_PAUSE = 'paused by the owner'
+export const OWNER_PAUSE = 'paused by the owner'
 
 /** Whether the owner did it from their coding agent session, which records `via: "mcp"`. */
 function fromSession(f: Fields): boolean {
