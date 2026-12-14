@@ -6,7 +6,13 @@ import { flushSync } from 'react-dom'
 import type { Approval, Config, MergeBy, MergingSection, Settings } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import { RadioGroup } from '../../components/Choices/Choices.tsx'
-import { controlClass, Field, monoControlClass } from '../../components/Field/Field.tsx'
+import {
+  controlClass,
+  Field,
+  growClass,
+  LineInput,
+  monoControlClass,
+} from '../../components/Field/Field.tsx'
 import { Part } from '../../components/Part/Part.tsx'
 import styles from './Settings.module.css'
 import { type Reasons, type Save, TaskForm, useTask } from './TaskForm.tsx'
@@ -69,6 +75,8 @@ function entered(kinds: readonly Kind[]): Kind[] {
     .filter((k) => k.name !== '' || k.description !== '')
 }
 
+/** The `name` each kind's Name control carries, so Add and Remove can move the focus to one. */
+const KIND_NAME = 'kind-name'
 const nameKey = (id: number): string => `kind.${id}.name`
 const descriptionKey = (id: number): string => `kind.${id}.description`
 
@@ -129,9 +137,8 @@ export function MergingTask({ settings, save, onEdited }: Props) {
   const set = (change: Partial<MergingDraft>): void => task.change({ ...draft, ...change })
   const kindsList = useRef<HTMLDivElement>(null)
   const addButton = useRef<HTMLButtonElement>(null)
-  // Each kind's Name is its only `input`; its description is a `textarea`.
-  const names = (): HTMLInputElement[] =>
-    Array.from(kindsList.current?.querySelectorAll('input') ?? [])
+  const names = (): HTMLTextAreaElement[] =>
+    Array.from(kindsList.current?.querySelectorAll(`textarea[name="${KIND_NAME}"]`) ?? [])
   // The draft is rendered before the focus moves, so it finds the kinds as they now are.
   const add = (): void => {
     flushSync(() =>
@@ -228,15 +235,14 @@ export function MergingTask({ settings, save, onEdited }: Props) {
               <legend className={styles['hidden']}>Review kind {index + 1}</legend>
               <Field label="Name" error={errors[nameKey(kind.id)]} className={styles['kindName']}>
                 {(control) => (
-                  <input
+                  <LineInput
                     {...control}
+                    name={KIND_NAME}
                     className={controlClass}
                     value={kind.name}
-                    onChange={(e) =>
+                    onChange={(name) =>
                       set({
-                        kinds: draft.kinds.map((k) =>
-                          k.id === kind.id ? { ...k, name: e.target.value } : k
-                        ),
+                        kinds: draft.kinds.map((k) => (k.id === kind.id ? { ...k, name } : k)),
                       })
                     }
                   />
@@ -250,7 +256,7 @@ export function MergingTask({ settings, save, onEdited }: Props) {
                 {(control) => (
                   <textarea
                     {...control}
-                    className={`${controlClass} ${styles['grow']}`}
+                    className={`${controlClass} ${growClass} ${styles['covered']}`}
                     rows={1}
                     value={kind.description}
                     onChange={(e) =>
@@ -302,7 +308,7 @@ export function MergingTask({ settings, save, onEdited }: Props) {
                 {(control) => (
                   <textarea
                     {...control}
-                    className={`${monoControlClass} ${styles['grow']}`}
+                    className={`${monoControlClass} ${growClass}`}
                     rows={2}
                     placeholder={`e.g. ${example}`}
                     value={draft.held[category] ?? ''}
@@ -323,7 +329,7 @@ export function MergingTask({ settings, save, onEdited }: Props) {
           {(control) => (
             <textarea
               {...control}
-              className={`${monoControlClass} ${styles['grow']}`}
+              className={`${monoControlClass} ${growClass}`}
               rows={2}
               value={draft.bots}
               onChange={(e) => set({ bots: e.target.value })}

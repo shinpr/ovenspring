@@ -45,6 +45,19 @@ textarea.control {
   resize: vertical;
 }
 
+/* Lines entered one per line: the field grows with what it holds. */
+.grow {
+  field-sizing: content;
+  min-height: 62px;
+}
+
+/* One line, wrapped to show all of it. Not resizable: dragging it smaller would hide the end of the
+   value. As specific as textarea.control, and after it, so its resize wins. */
+textarea.line {
+  field-sizing: content;
+  resize: none;
+}
+
 .mono {
   font-family: var(--font-mono);
   font-size: var(--text-mono);

@@ -7,7 +7,7 @@ import type {
   Shown,
 } from '../../api/types.gen.ts'
 import { CheckGroup, RadioGroup } from '../Choices/Choices.tsx'
-import { controlClass, Field } from '../Field/Field.tsx'
+import { controlClass, Field, growClass } from '../Field/Field.tsx'
 import { Part } from '../Part/Part.tsx'
 import { Warning } from '../Warning/Warning.tsx'
 import styles from './AgentsSettings.module.css'
@@ -180,7 +180,7 @@ export function AgentsSettings({ draft, available, alwaysDenied, onChange, error
           {(control) => (
             <textarea
               {...control}
-              className={controlClass}
+              className={`${controlClass} ${growClass}`}
               rows={3}
               value={draft.deny}
               onChange={(e) => set({ deny: e.target.value })}

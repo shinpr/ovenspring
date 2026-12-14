@@ -135,12 +135,6 @@
   max-width: 120px;
 }
 
-/* A list entered one per line grows with what it holds. */
-.grow {
-  field-sizing: content;
-  min-height: 62px;
-}
-
 .refused {
   margin: 0;
   color: var(--color-fail);
@@ -190,7 +184,8 @@
   border: 0;
 }
 
-.kind .grow {
+/* Changes covered starts at one line, as its Name does. */
+.kind .covered {
   min-height: 39px;
 }
 

@@ -11,7 +11,7 @@ import type {
 } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import { RadioGroup } from '../../components/Choices/Choices.tsx'
-import { controlClass, Field, monoControlClass } from '../../components/Field/Field.tsx'
+import { controlClass, Field, LineInput, monoControlClass } from '../../components/Field/Field.tsx'
 import { Pair, Part } from '../../components/Part/Part.tsx'
 import { count, WHOLE_NUMBER } from '../../lib/count.ts'
 import { SUB_ISSUE_DEPTH_HINT } from '../../lib/vocabulary.ts'
@@ -248,13 +248,13 @@ export function ConnectionsTask({ settings, save, onEdited }: Props) {
       <Part title="Which issues reach agents">
         <Field label="Filter command" hint="Rejected issues never reach agents.">
           {(control) => (
-            <input
+            <LineInput
               {...control}
               className={monoControlClass}
               spellCheck={false}
               placeholder="Admit all candidates"
               value={draft.filter}
-              onChange={(e) => set({ filter: e.target.value })}
+              onChange={(filter) => set({ filter })}
             />
           )}
         </Field>

@@ -14,7 +14,7 @@ import type {
 } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import { CheckGroup } from '../../components/Choices/Choices.tsx'
-import { controlClass, Field, monoControlClass } from '../../components/Field/Field.tsx'
+import { controlClass, Field, growClass, monoControlClass } from '../../components/Field/Field.tsx'
 import { Pair, Part } from '../../components/Part/Part.tsx'
 import { NONE_CHOSEN, WaysChoice } from '../../components/WaysChoice/WaysChoice.tsx'
 import { WAYS } from '../../lib/ways.ts'
@@ -438,7 +438,7 @@ function SavedSlack({ settings, state, slackApp, errors, change, recheck, busy }
             {(control) => (
               <textarea
                 {...control}
-                className={monoControlClass}
+                className={`${monoControlClass} ${growClass}`}
                 rows={2}
                 value={draft.members}
                 onChange={(e) => change({ members: e.target.value })}

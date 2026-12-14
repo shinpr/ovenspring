@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, type Locator, test } from '@playwright/test'
 import { settings } from '../src/fixtures/settings.ts'
 import { serve } from './support.ts'
 
@@ -184,4 +184,124 @@ test('a Merge and review save leaves where the files are kept', async ({ page })
   ])
   await page.getByRole('link', { name: 'Agreements and knowledge' }).click()
   await expect(page.getByRole('radio', { name: /Only on this machine/ })).toBeChecked()
+})
+
+/** Whether the field shows all its text, without scrolling inside it either way. */
+async function showsAll(field: Locator): Promise<boolean> {
+  return field.evaluate((e) => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight)
+}
+
+test('long saved values read in full in their fields before any is focused', async ({ page }) => {
+  const command = (start: string): string =>
+    `${start} --filter ${Array.from({ length: 12 }, (_, i) => `packages/area-${i}`).join(' ')} --last-argument`
+  const name = 'Payments, refunds and the invoices customers download from their account page'
+  const config = {
+    ...settings.config,
+    person_reviews: { [name]: 'How customers are charged or refunded' },
+    app: { setup: command('pnpm install'), start: command('pnpm dev --port $PORT') },
+    tracker: { ...settings.config.tracker, filter: command('./scripts/admit-issue') },
+    roles: {
+      ...settings.config.roles,
+      lead: {
+        ...settings.config.roles.lead,
+        append: Array.from({ length: 8 }, (_, i) => `Instruction line ${i + 1}.`).join('\n'),
+      },
+    },
+    guard: { deny: Array.from({ length: 7 }, (_, i) => `terraform apply ${i} *`) },
+    slack: {
+      place: 'channel' as const,
+      channel: 'C0123456789',
+      owners: Array.from({ length: 6 }, (_, i) => `U012345678${i}`),
+    },
+  }
+  await serve(page, { settings: { ...settings, config } })
+  // Each field with the whole saved text it must hold; list entries read one per line.
+  const fields: Array<[string, string, string, string]> = [
+    ['/settings/merging', 'Merge and review', 'Name', name],
+    ['/settings/product', 'Product and previews', 'Prepare', config.app.setup],
+    ['/settings/product', 'Product and previews', 'Start', config.app.start],
+    ['/settings/connections', 'GitHub and issue tracker', 'Filter command', config.tracker.filter],
+    [
+      '/settings/agents?role=lead',
+      'Lead role',
+      'Append to each lead prompt',
+      config.roles.lead.append,
+    ],
+    [
+      '/settings/access',
+      'Access for all roles',
+      'Additional patterns, one per line',
+      config.guard.deny.join('\n'),
+    ],
+    [
+      '/settings/communication',
+      'Communication',
+      'Owner member IDs, one per line',
+      config.slack.owners.join('\n'),
+    ],
+  ]
+
+  const shown: Record<string, boolean> = {}
+  for (const [path, form, label, saved] of fields) {
+    await page.goto(path)
+    const field = page.getByRole('form', { name: form }).getByRole('textbox', { name: label })
+    await expect(field).toHaveValue(saved)
+    shown[label] = await showsAll(field)
+  }
+
+  expect(shown).toEqual(Object.fromEntries(fields.map(([, , label]) => [label, true])))
+})
+
+test('a command field keeps to one line: a pasted line break becomes a space and Enter saves', async ({
+  page,
+}) => {
+  const sent = await serve(page)
+  await page.goto('/settings/connections')
+  const filter = page
+    .getByRole('form', { name: 'GitHub and issue tracker' })
+    .getByRole('textbox', { name: 'Filter command' })
+
+  await filter.fill('./scripts/admit-issue\n--label ready')
+  await filter.press('Enter')
+
+  await expect(filter).toHaveValue('./scripts/admit-issue --label ready')
+  await expect
+    .poll(() => sent.filter((r) => r.method === 'PUT').map((r) => ({ path: r.path, body: r.body })))
+    .toEqual([
+      {
+        path: '/settings/connections',
+        body: expect.objectContaining({
+          tracker: expect.objectContaining({ filter: './scripts/admit-issue --label ready' }),
+        }),
+      },
+    ])
+})
+
+test('dragging a command field by its bottom corner leaves the whole command shown', async ({
+  page,
+}) => {
+  const setup = `pnpm install --filter ${Array.from({ length: 12 }, (_, i) => `packages/area-${i}`).join(' ')} --last-argument`
+  await serve(page, {
+    settings: {
+      ...settings,
+      config: { ...settings.config, app: { ...settings.config.app, setup } },
+    },
+  })
+  await page.goto('/settings/product')
+  const prepare = page
+    .getByRole('form', { name: 'Product and previews' })
+    .getByRole('textbox', { name: 'Prepare' })
+  await expect(prepare).toHaveValue(setup)
+  const box = await prepare.boundingBox()
+  if (!box) {
+    throw new Error('The Prepare field is not laid out')
+  }
+
+  // Where a browser draws a textarea's resize handle.
+  await page.mouse.move(box.x + box.width - 3, box.y + box.height - 3)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width - 3, box.y + 10, { steps: 5 })
+  await page.mouse.up()
+
+  expect(await showsAll(prepare)).toBe(true)
 })

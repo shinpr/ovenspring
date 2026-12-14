@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import type { AppConfig, RunRequest } from '../../api/types.gen.ts'
 import { RadioGroup } from '../Choices/Choices.tsx'
-import { controlClass, Field } from '../Field/Field.tsx'
+import { controlClass, Field, LineInput } from '../Field/Field.tsx'
 
 export interface RunDraft {
   runs: 'commands' | 'nothing'
@@ -97,15 +97,26 @@ export function RunChoice({ draft, onChange, startError, status, nothingReason }
                   hint={f.hint}
                   error={f.key === 'start' ? startError : undefined}
                 >
-                  {(control) => (
-                    <input
-                      {...control}
-                      className={controlClass}
-                      spellCheck={false}
-                      value={draft[f.key]}
-                      onChange={(e) => set({ [f.key]: e.target.value })}
-                    />
-                  )}
+                  {(control) =>
+                    f.key === 'ready' ? (
+                      <input
+                        {...control}
+                        className={controlClass}
+                        spellCheck={false}
+                        value={draft.ready}
+                        onChange={(e) => set({ ready: e.target.value })}
+                      />
+                    ) : (
+                      // A command's last arguments stay in view however long it is.
+                      <LineInput
+                        {...control}
+                        className={controlClass}
+                        spellCheck={false}
+                        value={draft[f.key]}
+                        onChange={(command) => set({ [f.key]: command })}
+                      />
+                    )
+                  }
                 </Field>
               ))}
             </>
