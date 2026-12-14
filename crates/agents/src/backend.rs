@@ -115,6 +115,8 @@ impl CommandSpec {
 pub struct CodexUserConfig {
     /// Skill files found under the user's skill directories.
     pub skill_files: Vec<PathBuf>,
+    /// Recheck explicit app grants at launch, even if the daemon has been running for a while.
+    pub config_path: Option<PathBuf>,
     /// Names of MCP servers in the user's `config.toml`.
     pub mcp_servers: Vec<String>,
     /// Why the user's `config.toml` is there but cannot be read: a Codex launch could not switch
@@ -602,8 +604,64 @@ fn opencode_args(launch: &Launch) -> Vec<String> {
     args
 }
 
-/// Codex `-c` overrides that keep the user's own skills, MCP servers and ChatGPT connectors out of
-/// a factory launch, and raise the tool output budgets so long reads are not cut silently.
+const VIDEO_APP: &str = "connector_openai_video_tool";
+
+fn disable_app_grants(
+    config: &toml::Table,
+    apps: &mut toml::Table,
+    tools: &mut toml::Table,
+) -> Option<()> {
+    let plugins = config
+        .get("plugins")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|p| p.values().filter_map(|plugin| plugin.get("apps")));
+    for layer in config.get("apps").into_iter().chain(plugins) {
+        for (name, app) in layer.as_table()? {
+            if name != VIDEO_APP {
+                apps.insert(name.clone(), toml::toml! { enabled = false }.into());
+                continue;
+            }
+            if let Some(grants) = app.get("tools") {
+                for tool in grants.as_table()?.keys() {
+                    tools.insert(tool.clone(), toml::toml! { enabled = false }.into());
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+/// Codex merges app tables. A named grant wins over a disabled default, even for a tool
+/// inside an app. Override those names too, keeping dotted tool names as literal keys.
+fn video_apps(user: &CodexUserConfig, cwd: &Path) -> Option<toml::Value> {
+    let mut apps = toml::toml! { _default.enabled = false };
+    let mut tools = toml::Table::new();
+    let project = cwd.join(".codex/config.toml");
+    for path in user.config_path.iter().chain([&project]) {
+        let config = match std::fs::read_to_string(path) {
+            Ok(text) => text.parse::<toml::Table>().ok()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        disable_app_grants(&config, &mut apps, &mut tools)?;
+    }
+    for name in [
+        "video_understanding.get_metadata",
+        "video_understanding.video_view",
+    ] {
+        tools.insert(name.into(), toml::toml! { enabled = true }.into());
+    }
+    let mut video = toml::toml! {
+        enabled = true
+        default_tools_enabled = false
+    };
+    video.insert("tools".into(), tools.into());
+    apps.insert(VIDEO_APP.into(), video.into());
+    Some(apps.into())
+}
+
+/// Keep Codex project-scoped and raise its tool output budgets.
 fn codex_isolation(user: &CodexUserConfig, launch: &Launch) -> Vec<String> {
     const OUTPUT_CEILING: u32 = 40_000;
     let mut args = Vec::new();
@@ -623,12 +681,15 @@ fn codex_isolation(user: &CodexUserConfig, launch: &Launch) -> Vec<String> {
         })
         .collect();
     c(format!("skills.config=[{}]", skills.join(",")));
-    // ChatGPT connectors act in the user's name, the external browser is the user's own signed-in
-    // Chrome, image generation spends money, and plugins (which carry computer use) and browser use
-    // act on the user's desktop: all off. Plugin-provided MCP servers cannot be switched off one by
-    // one, hence the feature flags; a browser for web work comes from the MCP allow-list.
+    // If the grants cannot be determined, keep all apps off.
+    if let Some(apps) = video_apps(user, &launch.cwd) {
+        c("features.apps=true".into());
+        c(format!("apps={apps}"));
+    } else {
+        c("features.apps=false".into());
+    }
+    // Keep desktop access and image generation off. Browser MCPs use the owner's allow-list.
     for feature in [
-        "apps",
         "browser_use_external",
         "image_generation",
         "plugins",
@@ -698,6 +759,7 @@ pub fn read_codex_user_config(codex_home: &Path, home: &Path) -> CodexUserConfig
     };
     CodexUserConfig {
         skill_files,
+        config_path: Some(path),
         mcp_servers: keys("mcp_servers"),
         unreadable,
     }
@@ -1822,7 +1884,7 @@ mod tests {
         let user = CodexUserConfig {
             skill_files: vec![PathBuf::from("/h/.codex/skills/x/SKILL.md")],
             mcp_servers: vec!["linear".into()],
-            unreadable: None,
+            ..CodexUserConfig::default()
         };
         let spec = command(&launch(Cli::Codex, Permissions::Auto), &user);
         assert!(has_pair(&spec.args, "-s", "workspace-write"));
@@ -1852,7 +1914,6 @@ mod tests {
         );
         // The owner's desktop tools stay off in a factory launch.
         for feature in [
-            "apps",
             "plugins",
             "computer_use",
             "browser_use",
@@ -1874,12 +1935,60 @@ mod tests {
     }
 
     #[test]
+    fn codex_only_exposes_video_inspection_even_with_explicit_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = read_codex_user_config(dir.path(), dir.path());
+        std::fs::write(
+            dir.path().join("config.toml"),
+            r#"[plugins.example.apps."other.app"]
+enabled = true
+[apps.connector_openai_video_tool.tools."video_understanding.video_tool_mock_media"]
+enabled = true
+"#,
+        )
+        .unwrap();
+        let mut l = launch(Cli::Codex, Permissions::Bypass);
+        l.cwd = dir.path().to_owned();
+        let project = l.cwd.join(".codex");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.join("config.toml");
+        std::fs::write(&path, "[apps.slack]\nenabled = true").unwrap();
+        let spec = command(&l, &user);
+        assert!(has_pair(&spec.args, "-c", "features.apps=true"));
+        let config = spec.args.iter().find(|s| s.starts_with("apps=")).unwrap();
+        let parsed = config.parse::<toml::Table>().unwrap();
+        assert_eq!(
+            parsed,
+            toml::toml! {
+                [apps]
+                _default.enabled = false
+                "other.app".enabled = false
+                slack.enabled = false
+                [apps.connector_openai_video_tool]
+                enabled = true
+                default_tools_enabled = false
+                [apps.connector_openai_video_tool.tools]
+                "video_understanding.get_metadata".enabled = true
+                "video_understanding.video_view".enabled = true
+                "video_understanding.video_tool_mock_media".enabled = false
+            }
+        );
+
+        std::fs::write(path, "[apps.broken").unwrap();
+        assert!(has_pair(
+            &command(&l, &user).args,
+            "-c",
+            "features.apps=false"
+        ));
+    }
+
+    #[test]
     fn only_allowed_mcp_servers_reach_each_cli() {
         use crate::mcp::{McpDef, McpServer};
         let user = CodexUserConfig {
             skill_files: vec![],
             mcp_servers: vec!["linear".into(), "docs".into()],
-            unreadable: None,
+            ..CodexUserConfig::default()
         };
         let mut l = launch(Cli::Codex, Permissions::Auto);
         l.mcp = vec![
