@@ -80,6 +80,12 @@
   color: var(--color-text-muted);
 }
 
+/* One width for Sprint, Issue and Show, so their dropdowns line up whichever starts a row.
+   3em holds "Sprint", the widest of the three. */
+.choiceName {
+  min-width: 3em;
+}
+
 .select {
   min-width: 0;
   max-width: 100%;
