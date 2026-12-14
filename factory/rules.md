@@ -21,6 +21,7 @@ The product goal says where the product is heading, and the sprint purpose says 
 ## How the factory works
 
 - **Value in usable units.** Deliver in usable units, and carry each unit to its result before starting the next unit, so value reaches the users soonest.
+- **Judge the interaction over time.** When motion or timing matters to the UI, can users tell their action registered, follow what changed, and stay oriented through the transition? Where available, consider reviewing a screen recording to catch what individual states miss. Video tools may upload local files. Use only project recordings safe to share and limit conclusions to what the evidence shows.
 - **Riskiest first.** Show early the premise that would sink the work, by the cheapest means that shows it. Decide beforehand what result there sends the work back to its design. Uncertainty is no reason to pass over an option or to put off a choice: choose, and show early the premise the choice rests on.
 - **Learn from the gap.** A plan is a forecast. Inspect each result against the purpose and against the plan; the gap between them is what you learn from. A finished plan is not a reached purpose.
 - **Make it visible.** As soon as a result shows the purpose at risk or a premise failed, write it where the next reader acts: your result.
