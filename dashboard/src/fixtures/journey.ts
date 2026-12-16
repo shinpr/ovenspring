@@ -32,7 +32,7 @@ const GH208_ROW: IssueRow = row(
     pullRequest: PULL_57,
     phaseStartedAt: '2026-12-12T10:00:00Z',
     runningSince: '2026-12-12T12:00:00Z',
-    repetition: [{ step: 'code-review', task: null, round: 3, corrections: 2 }],
+    repetition: [{ step: 'code-review', task: null, earlierPlan: false, round: 3, corrections: 2 }],
     spend: spend(7, 1.85, 1, 1),
   }
 )
@@ -71,6 +71,10 @@ const issues: IssueRow[] = [
     {
       phaseStartedAt: '2026-12-12T08:30:00Z',
       runningSince: '2026-12-12T11:50:00Z',
+      repetition: [
+        { step: 'test-review', task: null, earlierPlan: true, round: 2, corrections: 1 },
+        { step: 'test-review', task: 2, earlierPlan: false, round: 2, corrections: 1 },
+      ],
       spend: spend(3, 1.2, 1),
     }
   ),

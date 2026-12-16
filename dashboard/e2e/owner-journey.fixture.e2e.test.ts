@@ -256,7 +256,13 @@ test("Now lets the owner compare each issue's repetition, phase time and reporte
   await expect(gh208).toContainText('In phase 2 h 6 min')
   await expect(gh208).toContainText('Run · 6 min')
   await expect(gh208).toContainText('Issue cost $1.85 + pending + unreported')
-  await expect(workRow(page, 'GH-205')).toContainText('Issue cost $1.20 + pending')
+  const gh205 = workRow(page, 'GH-205')
+  await expect(gh205).toContainText(
+    'Test review from an earlier plan: round 2 after one correction'
+  )
+  await expect(gh205).toContainText('Test review of task 2: round 2 after one correction')
+  await expect(gh205).not.toContainText('task unknown')
+  await expect(gh205).toContainText('Issue cost $1.20 + pending')
   await expect(workRow(page, 'GH-204')).toContainText('Issue cost Unreported')
   await expect(workRow(page, 'GH-206')).toContainText('Issue cost —')
   await expect(workRow(page, 'GH-202')).toContainText('Merged')

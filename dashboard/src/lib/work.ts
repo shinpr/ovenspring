@@ -55,16 +55,19 @@ function seriesWords(r: Repetition): string {
 
 /**
  * The check a series repeats, as the owner tells it from the work under way: a test review names
- * the task it checks, or says that task is unknown, so a repeated review of another task never
- * reads as the current task's.
+ * the task of the current plan it checks, says it checked work of an earlier plan, or says that
+ * task is unknown, so a repeated review of other work never reads as the current task's.
  */
 function checkWords(r: Repetition): string {
   if (r.step !== 'test-review') {
     return STEP_NAME[r.step]
   }
-  return r.task === null
-    ? `${STEP_NAME[r.step]}, task unknown`
-    : `${STEP_NAME[r.step]} of task ${r.task}`
+  if (r.task !== null) {
+    return `${STEP_NAME[r.step]} of task ${r.task}`
+  }
+  return r.earlierPlan
+    ? `${STEP_NAME[r.step]} from an earlier plan`
+    : `${STEP_NAME[r.step]}, task unknown`
 }
 
 /**

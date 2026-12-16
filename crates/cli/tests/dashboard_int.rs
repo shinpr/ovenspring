@@ -3030,6 +3030,16 @@ fn write_journey_sprint(store: &Store, issues: &[(&str, &[&str])]) {
 /// Files a finished item `name` of GH-208 for `step` in `round`, its output `output`; returns
 /// where the output is.
 fn finished_item(store: &Store, name: &str, (step, round): (Step, u32), output: &Value) -> String {
+    requested_item(store, name, (step, round, ""), output)
+}
+
+/// `finished_item` with `body` as its request.
+fn requested_item(
+    store: &Store,
+    name: &str,
+    (step, round, body): (Step, u32, &str),
+    output: &Value,
+) -> String {
     use ovenspring_core::item::{Front, Item, Status};
     let out = store.output_path(name);
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
@@ -3052,7 +3062,7 @@ fn finished_item(store: &Store, name: &str, (step, round): (Step, u32), output: 
             name,
             &Item {
                 front,
-                body: String::new(),
+                body: body.to_owned(),
             },
         )
         .unwrap();
@@ -3305,7 +3315,8 @@ fn the_overview_serves_a_waits_ask_its_direct_and_indirect_dependents_and_the_wo
             json!("https://github.test/acme/invoices/pull/57"),
             json!("2026-12-12T10:00:00Z"),
             json!("2026-12-12T12:00:00Z"),
-            json!([{"step": "code-review", "task": null, "round": 3, "corrections": 2}]),
+            json!([{"step": "code-review", "task": null, "round": 3, "corrections": 2,
+                     "earlierPlan": false}]),
             json!({"launches": 7, "costUsd": 1.85, "pending": 1, "uncosted": 1}),
             Value::Null
         ]
@@ -4295,4 +4306,89 @@ fn free_text_newly_served_with_sprints_is_masked() {
 
     assert_eq!(unreadable.status, 500);
     assert!(!unreadable.body.contains(secret));
+}
+
+/// GH-208 in Build after a replan at 11:00: under the plan installed at 09:00 its third task's
+/// file was implemented and its test review ran twice around an applied correction; the new plan
+/// reuses that file for its task 3, implemented at 12:00 and reviewed once.
+fn write_replanned_build(store: &Store) {
+    write_journey_sprint(store, &[("GH-208", &[])]);
+    let mut r = IssueRecord::new("GH-208", "Tax rates", vec![], JOURNEY_SPRINT);
+    r.begun_at = "2026-12-12T08:30:00Z".into();
+    r.flow.stage = Stage::running(Step::TestReview);
+    r.flow.tasks = [1, 2, 3]
+        .map(|n| ovenspring_core::flow::PlannedTask {
+            path: format!("plans/tasks/GH-208-task-0{n}.md"),
+        })
+        .to_vec();
+    r.flow.task = 3;
+    let request = "Carry out the task in plans/tasks/GH-208-task-03.md.";
+    let fail = json!({"result": "fail"});
+    requested_item(
+        store,
+        "GH-208-implement-old",
+        (Step::Implement, 1, request),
+        &json!({}),
+    );
+    let test_1 = finished_item(store, "GH-208-test-1", (Step::TestReview, 1), &fail);
+    let response = finished_item(
+        store,
+        "GH-208-response-1",
+        (Step::ReviewResponse, 1),
+        &json!({"dispositions": [{"id": "F1", "disposition": "apply"}]}),
+    );
+    finished_item(store, "GH-208-test-2", (Step::TestReview, 2), &fail);
+    requested_item(
+        store,
+        "GH-208-implement-new",
+        (Step::Implement, 1, request),
+        &json!({}),
+    );
+    finished_item(store, "GH-208-test-new", (Step::TestReview, 1), &fail);
+    r.answered.insert(response, vec![Some(test_1)]);
+    store.write_record("issues/GH-208.json", &r).unwrap();
+    for (item, step, at) in [
+        ("GH-208-implement-old", Step::Implement, "10:00"),
+        ("GH-208-test-1", Step::TestReview, "10:10"),
+        ("GH-208-response-1", Step::ReviewResponse, "10:20"),
+        ("GH-208-test-2", Step::TestReview, "10:30"),
+        ("GH-208-implement-new", Step::Implement, "12:00"),
+        ("GH-208-test-new", Step::TestReview, "12:10"),
+    ] {
+        journey_launch(store, (item, step, "build", at, Some((at, json!(0.0)))));
+    }
+    for at in ["09:00", "11:00"] {
+        store
+            .append_event(
+                &json!({"event": "fact", "issue": "GH-208", "fact": "Planned",
+                "from": {"stage": "running", "step": "decompose"},
+                "to": {"stage": "running", "step": "implement"},
+                "sprint": JOURNEY_SPRINT, "at": format!("2026-12-12T{at}:00Z")}),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_replanned_issue_in_build_serves_its_earlier_plans_test_reviews_apart_from_the_current_tasks() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    write_replanned_build(&dash.store);
+
+    let o = dash.get("/api/v1/overview").json();
+
+    let row = o["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["key"] == "GH-208")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        row["repetition"],
+        json!([
+            {"step": "test-review", "task": null, "round": 2, "corrections": 1, "earlierPlan": true},
+            {"step": "test-review", "task": 3, "round": 1, "corrections": 0, "earlierPlan": false}
+        ])
+    );
 }

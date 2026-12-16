@@ -65,6 +65,7 @@ describe('spendWords', () => {
 const series = (r: Partial<Repetition>): Repetition => ({
   step: 'code-review',
   task: null,
+  earlierPlan: false,
   round: 1,
   corrections: 0,
   ...r,
@@ -108,6 +109,38 @@ describe('repetitionWords of a test review', () => {
     expect(
       repetitionWords([series({ step: 'test-review', task: null, round: 3, corrections: 2 })])
     ).toBe('Test review, task unknown: round 3 after two corrections')
+  })
+
+  it('says a review checked an earlier plan, even when it is the only repeated check', () => {
+    expect(
+      repetitionWords([
+        series({ step: 'test-review', earlierPlan: true, round: 2, corrections: null }),
+      ])
+    ).toBe('Test review from an earlier plan: round 2')
+  })
+
+  it("tells an earlier plan's reviews from the current tasks and keeps a fresh first round hidden", () => {
+    expect(
+      repetitionWords([
+        series({ step: 'test-review', earlierPlan: true, round: 2, corrections: 1 }),
+        series({ step: 'test-review', earlierPlan: true, round: 3, corrections: 2 }),
+        series({ step: 'test-review', task: 3, round: 1, corrections: 0 }),
+      ])
+    ).toBe(
+      'Test review from an earlier plan: round 2 after one correction · Test review from an earlier plan: round 3 after two corrections'
+    )
+  })
+
+  it('keeps earlier, numbered and unknown reviews apart', () => {
+    expect(
+      repetitionWords([
+        series({ step: 'test-review', earlierPlan: true, round: 2, corrections: 1 }),
+        series({ step: 'test-review', task: 2, round: 2, corrections: 1 }),
+        series({ step: 'test-review', round: 2, corrections: 1 }),
+      ])
+    ).toBe(
+      'Test review from an earlier plan: round 2 after one correction · Test review of task 2: round 2 after one correction · Test review, task unknown: round 2 after one correction'
+    )
   })
 })
 
