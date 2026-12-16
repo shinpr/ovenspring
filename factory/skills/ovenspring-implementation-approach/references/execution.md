@@ -31,7 +31,7 @@ Deliver the outcome with contracts satisfied at their boundaries, errors propaga
 
 ## Design Surface Check (Before Mandatory Judgment)
 
-Apply ovenspring-implementation-approach Design Convergence to the assigned responsibility. Do not build or keep an additional guarantee unless its distinct benefit clearly outweighs its ongoing operating, maintenance, and testing cost. Challenge added design surface against current evidence, lower-surface alternatives, total complexity, and subtraction; include adjacent targets when the outcome's correctness or maintainability requires them. When the case does not fit the structure it extends, reshape that structure within the assigned responsibility.
+Apply ovenspring-implementation-approach Design Convergence to the assigned responsibility. Do not build or keep an additional guarantee unless its distinct benefit clearly outweighs its ongoing operating, maintenance, and testing cost. Include adjacent targets when the outcome's correctness or maintainability requires them. When the case does not fit the structure it extends, reshape that structure within the assigned responsibility.
 
 ## Mandatory Judgment Criteria (Pre-implementation Check)
 
@@ -134,7 +134,7 @@ When adopting a pattern or dependency from existing code, apply ovenspring-codin
 
 **When the outcome is already satisfied**: Preserve the implementation and proceed to Operation Verification before writing the output.
 
-Implement the behaviors the task delivers and prove them under ovenspring-testing-principles and the task's Operation Verification Methods. Implement and run required integration/E2E tests in the earliest task where their declared proof boundary and dependencies are executable. Preserve generated skeleton paths and repository-required final checks. Replace planning comments with executable tests. Retain only comments that explain a proof constraint the finished test leaves unclear.
+Implement the behaviors the task delivers and prove them under ovenspring-testing-principles and the task's Operation Verification Methods. Implement and run required integration/E2E tests in the earliest task where their declared proof boundary and dependencies are executable. Preserve generated skeleton paths and repository-required final checks. Replace the planning comments for this task's cases with executable tests. Retain only comments that explain a proof constraint the finished test leaves unclear.
 
 #### Operation Verification
 - Execute the Operation Verification Methods in the execution instructions

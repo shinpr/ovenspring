@@ -54,7 +54,7 @@ Create an issue only when the artifact otherwise:
 - leaves the implementation it governs non-executable;
 - leaves a required result non-verifiable;
 - leaves a point for a later step, whatever it is called, that the owner's words do not defer, or fills the owner's part (Factory Rules, When the owner decides) with the author's reading; this issue is never omitted and never passes; or
-- commits downstream implementation to added design surface whose total complexity lacks current evidence and whose removal still satisfies the outcome, boundaries, and required proof.
+- commits implementation to a mechanism when evidence shows a simpler design preserves the outcome, boundaries and required proof.
 
 Every issue includes its governing `basis` and its observable `effect`. Group observations that share one violated basis and one cause into one issue with related locations. Omit scope additions you would propose, optional hardening, extra Product Context, duplicate proof, stylistic completeness, and template-only omissions from the output.
 

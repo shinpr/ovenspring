@@ -49,7 +49,7 @@ For each task:
 
 The task file points to authoritative governing content instead of reproducing it. The executor reads every Investigation Target before implementation.
 
-Preserve the path of an existing generated test skeleton named by the Work Plan, and its completion, in the task outcome and completion criteria.
+Carry the task's assigned test cases and original skeleton paths into its outcome and completion criteria.
 
 ### 4. Preserve verification intent
 

@@ -55,9 +55,9 @@ Record each obligation only as its governing path and section or AC identifier.
 ### 2. Form outcome-oriented tasks
 
 1. Treat the Selected Design as the complete implementation scope.
-2. Group source, tests, repository configuration, wiring, and documentation that become complete at the same observable verification point, where the repository's commit-time checks pass.
+2. Shape the work around the earliest representative behavior a test can exercise through the production path, using the design's early verification point and the supplied test cases. Group the changes needed to run that check and pass repository gates. Schedule that check before work that depends on the behavior.
 3. Put a shared dependency before its consumer only when it must exist for that consumer to execute in a green repository state.
-4. Assign each skeleton to the earliest task where its declared proof boundary and dependencies become executable: `integration` with its in-process components, `fixture-e2e` with the owning UI feature, and `service-integration-e2e` when its required services are executable. That task preserves the skeleton path unchanged and completes the file as a runnable test. In a replacement plan, a skeleton already completed whose test an applicable earlier result shows passing is listed under `Already Satisfied` instead.
+4. Schedule each skeleton case for implementation and execution at its original path in the earliest task with the required dependencies. Cases in one file may belong to different tasks. In a replacement plan, list completed cases with applicable passing evidence under `Already Satisfied`.
 5. Repeat until every obligation that is repository work is covered by a task, or in a replacement plan by an `Already Satisfied` entry.
 
 Separate tasks only when a repository dependency or an independently completable governing outcome requires it. Do not add work beyond those outcomes unless its distinct benefit clearly outweighs the ongoing cost it leaves.
@@ -87,8 +87,6 @@ Plan each task as the repository work defined by the Work Plan entry in ovenspri
 
 ### 5. Compose and write the plan
 
-Put the Design Doc's early verification in the earliest applicable phase.
-
 Use `references/plan-template.md` in the ovenspring-documentation-criteria skill. Write the plan immediately; its review is tracked outside the plan file.
 
 ## Replacement Plan
@@ -110,7 +108,7 @@ Complete every item before writing the output. When an item is unsatisfied, go b
 - [ ] The tasks, and in a replacement plan the `Already Satisfied` entries, together cover the complete implementation scope; a replacement plan has no task whose outcome an applicable earlier result already proves.
 - [ ] Task boundaries come only from dependencies or independently completable outcomes.
 - [ ] Dependencies permit the listed order and the early verification runs at the earliest applicable point.
-- [ ] Every supplied test skeleton was read and its path is preserved unchanged in the task where its proof boundary first becomes executable, or, in a replacement plan, it is listed under `Already Satisfied` with its passing result.
+- [ ] Each supplied case is accounted for at its original path in the earliest applicable task or under `Already Satisfied` with passing evidence.
 - [ ] Verification is executable from repository artifacts or the task's own changes.
 - [ ] Verification Focus is present only when it detects a material false green.
 - [ ] The plan contains the minimum context required for task decomposition; design detail remains in governing documents.
