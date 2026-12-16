@@ -1386,7 +1386,7 @@ impl Daemon {
             None => "Open it from this issue's page in the dashboard.".to_owned(),
         };
         format!(
-            "A prototype of the new screen is ready to open.\nThe implementation follows how it looks, except where the UI Spec says otherwise.\nApprove it, or reply with what to change.\n\n{place}"
+            "The prototype shows the layout and wording we plan to implement.\nApprove it, or reply with what to change.\n\n{place}"
         )
     }
 

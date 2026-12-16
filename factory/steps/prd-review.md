@@ -43,7 +43,7 @@ Verify current external facts from authoritative sources only when an ADR select
 
 - A future-state PRD contains one outcome, buildable current requirements, representative acceptance criteria, and any exclusions the user stated.
 - Product Context retains provenance and does not fabricate unknown business, UX, success, or feasibility claims.
-- Trace each new or changed product obligation to the issue or the owner's answers. Existing contracts continue to govern where those sources leave them unchanged.
+- Compare each changed requirement with passages that define or depend on it, within and across applicable PRDs. Account for explicit replacements. Where instructions still appear current but imply incompatible behavior or verification results under the same conditions, cite both and explain the consequence.
 
 ## Findings and Rechecks
 

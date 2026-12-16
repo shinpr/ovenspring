@@ -395,6 +395,9 @@ test("an earlier prototype notice opens that occurrence's material and the ways 
     'href',
     `/issues/GH-208?sprint=${JOURNEY_SPRINT}`
   )
+  await expect(main).toContainText(
+    'The prototype shows the layout and wording we plan to implement.'
+  )
   await expect(main).toContainText('Prototype waits.')
   const answer = main.getByRole('link', { name: /Answer in Slack/ })
   await expect(answer).toHaveAttribute('href', PROTOTYPE_MESSAGE)

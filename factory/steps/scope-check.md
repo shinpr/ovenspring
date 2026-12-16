@@ -18,13 +18,9 @@ When the requirements output left the Structural Scale `unresolved`, the codebas
 
 ## Requirement reopening
 
-When codebase analysis shows which part of a requirement existing behavior already delivers to users and which additional part needs machinery of its own to maintain, present what users can do today, what the additional part would let them do, and what it costs to keep. Before design, ask the owner once whether to keep or omit that additional part, and wait for the answer. Clear requirement wording settles what was requested; it does not settle whether that extra capability is worth keeping in light of the evidence. Substituting a different experience for the one requested just to reuse existing code is not such a reduction.
+Trace what the analysis calls into question to the owner's words and applicable commitments. Revise the factory's own assumptions or proposals within those boundaries, even when a PRD has expressed them as acceptance criteria.
 
-## Requirement Change Detection
-
-After an analysis writes its output, compare each user-facing or operational responsibility it exposes against the scope in the convergence record. When either leaving that responsibility as it is or changing it would alter the outcome or an exclusion, send it through the requirements gate before dependent design work; a technical choice about how to satisfy that scope continues through the design owners instead.
-
-Treat a proposed change to the outcome, desired-future requirements, or non-goals as a requirement change. When evidence shows those value boundaries cannot all remain true, stop at the requirements gate and ask the user which boundary changes. A technical design or implementation correction that preserves them is not a requirement change, including removal of a technical choice that works but is no longer necessary; passage through an earlier phase does not establish that its means remain necessary.
+When existing behavior already delivers part of a capability the owner requested and new evidence shows a distinct ongoing cost for the rest, ask the owner once whether to keep that additional scope. Show what works today, what users would lose and what upkeep they would avoid. Replacing the requested experience with a different one for ease of reuse is not a scope reduction.
 
 ## UI Spec and ADR qualification
 

@@ -53,7 +53,7 @@ Your evidence becomes the `scopeEvidence` and `costEvidence` fields of the outpu
     "affectedLayers": ["backend"],
     "executionRoute": {"status": "evident|unresolved", "responsibility": "single owner or null", "representativePattern": "path:symbol or null", "evidence": "why this is one supported route, or what prevents that conclusion"},
     "responsibilityBoundaries": [
-      {"boundary": "responsibility or integration", "evidence": "path:line", "currentTreatment": "what the repository does with this responsibility today", "effect": "the consequence a user would observe, and how it can change scope, scale, or analysis target"}
+      {"boundary": "responsibility or integration", "evidence": "path:line", "currentTreatment": "what the repository does with this responsibility today", "effect": "the consequence for users and its bearing on scope, scale or analysis, including any working assumption shared with the owner that still guides the change"}
     ],
     "reuse": [
       {"element": "path:symbol", "effect": "work potentially avoided"}
@@ -80,7 +80,7 @@ Your evidence becomes the `scopeEvidence` and `costEvidence` fields of the outpu
 
 ## The orchestrator's judgment
 
-Use the issue and the existing contract for the affected feature to determine the smallest scope that delivers the requested outcome. Do not propose a further guarantee unless the evidence already at hand shows its distinct benefit clearly outweighs its ongoing cost. Ask the owner only when two supported needs actually conflict or the requested outcome depends on a choice only the owner can make.
+Use the issue and the existing contract for the affected feature to determine the smallest scope that delivers the requested outcome. Do not propose a further guarantee unless the evidence already at hand shows its distinct benefit clearly outweighs its ongoing cost.
 
 Build and judge the `convergence` record with the ovenspring-requirement-convergence skill. Run its hearing protocol at the requirements stop point. Collect evidence again only when an answer changes the repository analysis target or scope evidence; otherwise update the convergence and Structural Scale judgment directly.
 

@@ -30,28 +30,19 @@ Judgment rules per field: [references/criteria.md](references/criteria.md).
 
 ## Hearing Protocol
 
-Run the hearing after scope analysis has produced the facts needed to judge the convergence fields. The workflow using this skill owns the interaction method and routing; this skill defines the hearing content and pass conditions.
+Use the request, existing commitments and repository evidence to settle each field before asking. Bring only the owner's part under Factory Rules to the owner. A remaining unknown belongs in the evidence unless it blocks a required decision.
 
-Register these steps before starting and record each step's evidence as it completes:
-
-| Step | Action | Completion evidence |
-|------|--------|---------------------|
-| 1 | Render the Scope Confirmation below, asking about the fields below `ready` and the owner's part (Factory Rules, When the owner decides) | Each fact cites the analysis output it came from, and **User decisions** holds one question per field below `ready` and per decision of the owner's part |
-| 2 | Record each answer as that field's value | The value uses wording the user supplied, not wording the hearing offered |
-| 3 | Re-ask once when a recorded value still fails its pass condition, then mark the field `weak-but-explicit` when the user agrees to leave the second answer as it stands | Two recorded answers, or the user's agreement to stop |
-| 4 | Hand the record to the step that judges the fields | An updated record returned from that step |
-
-Step 2's evidence is what keeps the hearing reviewable: a value restating the hearing's own candidates fails it, so the user's judgment survives however the question was put.
+Record the owner's own answer rather than the proposed options. If it leaves a required decision open, clarify that point once.
 
 ## Scope Confirmation
 
-Render this shape at every requirements confirmation stop, whether or not the hearing ran, using only what can change the user's requirement decision or the workflow route.
+Lead with the scope. Include only what can change the owner's decision or the workflow route.
 
 | Section | Contents |
 |---------|----------|
-| **Scope** | Use the requester's and owner's words for the outcome, requirements and stated exclusions. |
+| **Scope** | Give the outcome, requirements and stated exclusions in the requester's and owner's words. When the extent of change affects what users get, say what stays the same and what is open to redesign. Label working assumptions as yours. They need no reply. |
 | **Decision evidence** | Each material observed fact with its source, followed by what that fact can change about scope, outcome, or cost |
-| **User decisions** | One question per convergence field below `ready` and per decision of the owner's part (Hearing Protocol Step 1), followed by the scope, outcome, or cost effects of its materially different answers |
+| **User decisions** | Ask about each open owner decision and show how the answers affect scope, outcome or cost. |
 | **Workflow** | Rough cost band with the unknowns that remain, Structural Scale, and the selected document and workflow route |
 
 Only an explicit answer settles an open user decision. The orchestrator selects the workflow.

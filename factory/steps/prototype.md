@@ -10,7 +10,7 @@ Load and read each skill completely before acting on your item: `ovenspring-codi
 
 ## Inputs
 
-- the PRD when the issue has one, otherwise the requirements output with its convergence record and exclusions; the codebase analysis; and the scope check
+- the requirements output, including the proposed scope in `scopeEvidence.responsibilityBoundaries`, the owner's answers, any PRD, the codebase analysis and the scope check
 - the application's existing screens, behavior, components, and design tokens, where the repository has them
 
 Keep the issue's non-goals outside the experience.
@@ -21,7 +21,9 @@ Establish who uses the affected experience, what brings them to it, and what the
 
 Ground product behavior, displayed information and constraints in the sources `ovenspring-documentation-criteria` names for the UI Spec. Before adding interactions, states or outputs, establish what required result the simpler experience cannot deliver and whether the addition warrants its total cost.
 
-Preserve the product's identity, design tokens, established conventions and applicable behavior. Reuse layouts and interactions where they serve the required tasks. Reconsider them where they impede those tasks or impose unnecessary work on the user.
+Use the owner's words and current evidence to check the scope presented to the owner. Revisit the factory's assumptions as evidence changes.
+
+Within that scope, keep or rethink layouts and interactions according to how well they serve the intended tasks. Preserve the product's identity, design tokens, established conventions and applicable behavior.
 
 Choose the information hierarchy, navigation, controls and visual composition that make the intended tasks clear and efficient. Let the relationships between elements communicate their purpose and scope. Keep copy that helps users act or understand a relevant condition, consequence or risk.
 
