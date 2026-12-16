@@ -2256,7 +2256,7 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
         "the address stands alone after the text: {text}"
     );
     assert!(
-        text.contains("The implementation follows how it looks"),
+        text.contains("layout and wording we plan to implement"),
         "{text}"
     );
     let item = ui_spec(&env).unwrap();

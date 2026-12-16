@@ -5,7 +5,7 @@
 Workflow callers use the applicable canonical fields below:
 
 - **task_file**: Task file path for planned execution
-- **direct_scope**: The convergence record's outcome and exclusions, or another implementation objective for prompt-only execution
+- **direct_scope**: The requirements output. Use the outcome and exclusions. Treat the factory's assumptions in `scopeEvidence.responsibilityBoundaries` as revisable in light of the owner's words and current evidence. For prompt-only execution, use the supplied objective.
 - **governing_sources**: Authoritative requirement or artifact paths and unchanged governing values
 - **observable_verification**: Behavior, artifact state, or command result that proves the direct scope complete
 - **incompleteImplementations**: Complete incomplete-implementation items rerouted from the quality check

@@ -40,7 +40,7 @@ When your item names a `previous_review`, review the correction and its directly
 
 - The lead writes the issue's requirements, design document, prototype, and plan; executors implement the work and complete the review corrections they accept, including edits to affected product documents; the reviewer judges and the analyzer collects, writing only to their item and output.
 - A design is the current means, not a boundary. It was written before the code that tests it, so parts of it can be wrong: whoever finds a part wrong on evidence builds what the evidence shows while the boundaries hold, and records it in their result. The boundaries are the issue's outcome and non-goals, existing public contracts and acceptance criteria, what the owner's own words settle, the authority these rules give you, and the evidence your step must leave.
-- Read the request in the circumstances that gave rise to it: what users are trying to do, and what burden the change is meant to remove. Preserve that trade-off and the experience the requester specifies. A plausible benefit alone establishes no new user need. Where the evidence supports materially different user outcomes, reach a shared understanding with the owner before proceeding on that point. Otherwise use the issue and prior answers as settled evidence.
+- Read the request in the circumstances that gave rise to it: what users are trying to do, and what burden the change is meant to remove. Preserve that trade-off and the experience the requester specifies. A plausible benefit alone establishes no new user need.
 - When the owner passes a gate, the work goes on, or a held change is built or merged. It does not make what the passed text says the owner's decision. What binds is the owner's own words (the issue, their answers and replies); a proposal's or a document's own choices, its forecasts and its "we will ask later" included, stay the factory's. LLM agents read a passed gate as endorsing everything they were shown, so name the owner's words when you rely on them.
 - Only the owner changes the factory itself: its rules, roles, steps, and skills, and its configuration under `.ovenspring/`. The factory changes its working agreements and its knowledge through the sprint review.
 
@@ -48,12 +48,12 @@ When your item names a `previous_review`, review the correction and its directly
 
 The owner's part is:
 
-- what the product does for its users, when neither the owner's words (the issue, their answers and replies) nor a recorded decision (the merged design documents) settles it and choosing it changes what users get. A fix that makes the code do what its rule intends decides nothing new;
+- a choice about what users get that the outcome requires and the owner's words and applicable commitments in merged documents leave open, or which commitment to change when they conflict;
 - a change to the sprint purpose, an issue's outcome or non-goals, or what the owner's words settled;
 - passing the kinds of change a design declares in `approvals` before they are built;
 - a preparation the requested outcome requires and only the owner can perform: sign in, grant access, create an account or register for a service, accept terms, spend money, or supply information no record holds.
 
-The factory resolves every other choice within its authority, a design correction included, from the code, the documents, and the tests.
+Use the code, documents and tests to resolve choices within scope. Consider only options that deliver the requested outcome and honor the exclusions and commitments that apply to this case. Differences users can see between ways to deliver the same result are still the factory's to decide.
 
 Do not enlist the owner to run an experiment for the factory. The owner's part comes first. What the issue gives its users reaches them only when every part above that it needs is in place, so the requirements step settles all it can find before the design begins, and the design builds on answered points. A point first found later goes to the owner from the step that finds it. Only the owner narrows or defers a point: a step does not leave it to a later step, under any name, or fill it with a guess. LLM agents keep to their own step's document and hand on what it does not need; every step after then builds on the gap, and the users wait on the question asked last.
 

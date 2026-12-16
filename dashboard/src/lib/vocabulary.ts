@@ -108,7 +108,7 @@ export function activityWords(now: Position): string {
 export const ASK: Record<Ask, string> = {
   'answer-question': 'Answer a question',
   'approve-prd': 'Approve PRD',
-  'approve-prototype': 'Approve prototype',
+  'approve-prototype': 'The prototype shows the layout and wording we plan to implement.',
   'approve-design': 'Approve design',
   'approve-merge': 'Approve merge',
   'merge-on-github': 'Merge on GitHub',
