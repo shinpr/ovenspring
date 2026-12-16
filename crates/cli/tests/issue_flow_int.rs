@@ -3804,7 +3804,7 @@ fn the_owner_sees_the_check_of_a_change_request_correction_in_the_merge_phase() 
         Some(json!([
             "merge",
             "reviews-running",
-            {"follows": "quality-then-push", "ifApplied": null}
+            {"follows": "correction-then-replies", "ifApplied": null}
         ]))
     );
 }
@@ -4002,6 +4002,370 @@ fn applied_comments_outside_a_persons_change_request_are_pushed_without_a_check(
             .all(|r| r.contains(&format!("Applied in {commit}."))),
         "{replies:?}"
     );
+}
+
+/// ACME-160 from its start, so the factory's own quality run passes before the first push, with
+/// `script`'s runs over `straight`'s and its pull request on `gh`; `observe` sees each tick. The
+/// daemon is returned once the first push is made, before any comment is accepted.
+fn acme_160_to_its_first_push(
+    env: &Env,
+    script: serde_json::Map<String, Value>,
+    gh: &Arc<FakeGitHub>,
+    observe: &mut impl FnMut(&ovenspring_daemon::Daemon, &FakeGitHub),
+) -> ovenspring_daemon::Daemon {
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let mut full = straight("ACME-160");
+    full.extend(script);
+    env.script_agents(&Value::Object(full));
+    let mut d = acme_160_daemon(env, gh);
+    d.begin_issue(&support::new_issue("ACME-160", "Order totals", vec![]))
+        .unwrap();
+    run_until(
+        &mut d,
+        |d| observe(d, gh),
+        |_| env.events().iter().any(|e| e["event"] == "pushed"),
+    );
+    assert!(
+        !env.events()
+            .iter()
+            .any(|e| e["event"] == "comments-accepted"),
+        "the first push comes before the comments are judged"
+    );
+    d
+}
+
+/// Rebuilds ACME-160's daemon on the state `d` leaves, then runs it until it merges.
+fn restart_until_merged(env: &Env, gh: &Arc<FakeGitHub>, d: ovenspring_daemon::Daemon) {
+    drop(d);
+    let mut d = acme_160_daemon(env, gh);
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-160") == Stage::Merged);
+}
+
+/// The first quality run fixes the refunds before it passes; later ones pass as they find it.
+fn quality_fixing_the_refunds(status: &str) -> Value {
+    json!([
+        {"change": {"path": "src/ACME-160.ts", "content": "refunds\n"},
+         "output": {"status": status, "summary": "Refunds are subtracted.", "checksPerformed": {},
+                    "fixesApplied": ["subtract refunds"]}},
+        quality_pass()
+    ])
+}
+
+/// The judgment of the writer's two comments, the refund one already addressed: nothing edited.
+fn already_addressed_refund_judgment() -> Value {
+    let mut judgment = refund_comment_judgment();
+    judgment.as_object_mut().unwrap().remove("change");
+    judgment
+}
+
+/// The events from the first comment batch's acceptance on.
+fn since_acceptance(env: &Env) -> Vec<Value> {
+    let events = env.events();
+    let accepted = events
+        .iter()
+        .position(|e| e["event"] == "comments-accepted")
+        .unwrap();
+    events[accepted..].to_vec()
+}
+
+/// The steps filed for ACME-160 from the first batch's acceptance up to the push that follows.
+fn filed_from_acceptance_to_push(env: &Env) -> Vec<String> {
+    since_acceptance(env)
+        .iter()
+        .take_while(|e| e["event"] != "pushed")
+        .filter(|e| e["event"] == "filed" && e["issue"] == "ACME-160" && e["turn"] != "prepare")
+        .map(|e| e["step"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The head of the last push before the first comment batch was accepted.
+fn head_pushed_before_acceptance(env: &Env) -> String {
+    let events = env.events();
+    let accepted = events
+        .iter()
+        .position(|e| e["event"] == "comments-accepted")
+        .unwrap();
+    events[..accepted]
+        .iter()
+        .rev()
+        .find(|e| e["event"] == "pushed")
+        .unwrap()["sha"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The head of the first push after the first comment batch was accepted.
+fn head_pushed_after_acceptance(env: &Env) -> String {
+    since_acceptance(env)
+        .iter()
+        .find(|e| e["event"] == "pushed")
+        .unwrap()["sha"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The worktree's whole content as a tree: its index's, which holds every change once the
+/// worktree has nothing uncommitted.
+fn worktree_tree(env: &Env) -> String {
+    let worktree = env.state().join("worktrees/ACME-160");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
+    git(&worktree, &["write-tree"])
+}
+
+#[test]
+fn an_already_addressed_comment_is_pushed_and_answered_without_another_quality_run() {
+    let env = Env::new();
+    let mut script = serde_json::Map::new();
+    script.insert(
+        "quality@ACME-160".into(),
+        quality_fixing_the_refunds("pass"),
+    );
+    script.insert(
+        "review-response@ACME-160".into(),
+        json!([already_addressed_refund_judgment()]),
+    );
+    let gh = Arc::new(github_commenting_on_acme_160(&env));
+    let d = acme_160_to_its_first_push(&env, script, &gh, &mut |_, _| {});
+    let record = d.issue("ACME-160").unwrap().unwrap();
+    assert_eq!(record.passing_tree, Some(worktree_tree(&env)));
+    restart_until_merged(&env, &gh, d);
+
+    assert_eq!(filed_from_acceptance_to_push(&env), ["review-response"]);
+    let head = head_pushed_before_acceptance(&env);
+    assert!(
+        !since_acceptance(&env)
+            .iter()
+            .any(|e| e["event"] == "committed"),
+        "nothing new to commit"
+    );
+    assert_eq!(head_pushed_after_acceptance(&env), head);
+    assert_answered_after_the_push_of(&env, &gh, &head);
+    let ended = support::scripts::history_entry(&acme_160_daemon(&env, &gh), "ACME-160").unwrap();
+    assert_eq!(ended.flow.stage, Stage::Merged);
+    assert!(ended.replies.is_empty(), "{:?}", ended.replies);
+}
+
+#[test]
+fn an_incomplete_quality_result_gives_no_coverage_and_the_applied_comment_is_checked() {
+    let env = Env::new();
+    let mut script = serde_json::Map::new();
+    script.insert(
+        "quality@ACME-160".into(),
+        quality_fixing_the_refunds("verification_incomplete"),
+    );
+    script.insert(
+        "review-response@ACME-160".into(),
+        json!([already_addressed_refund_judgment()]),
+    );
+    let gh = Arc::new(github_commenting_on_acme_160(&env));
+    let d = acme_160_to_its_first_push(&env, script, &gh, &mut |_, _| {});
+    assert_eq!(d.issue("ACME-160").unwrap().unwrap().passing_tree, None);
+    restart_until_merged(&env, &gh, d);
+
+    assert_eq!(
+        filed_from_acceptance_to_push(&env),
+        ["review-response", "quality"]
+    );
+    assert_answered_after_the_push_of(&env, &gh, &head_pushed_after_acceptance(&env));
+}
+
+/// ACME-160's pull request, on which `FIRST_REQUESTER` asks for changes once it is open.
+fn github_for_a_change_request(env: &Env) -> FakeGitHub {
+    let mut gh = always_passing(env, requiring_test());
+    gh.permissions
+        .insert(FIRST_REQUESTER.into(), Permission::Write);
+    gh
+}
+
+/// Asks for changes on ACME-160's pull request once it is open, the first time it is called
+/// with the pull request there; the review's id is kept in `review`.
+fn request_changes_once(d: &ovenspring_daemon::Daemon, gh: &FakeGitHub, review: &mut Option<u64>) {
+    let pr = d.issue("ACME-160").unwrap().and_then(|r| r.flow.pr);
+    if let (Some(pr), None) = (pr, *review) {
+        *review = Some(gh.request_changes(
+            pr,
+            &ChangeRequest {
+                author: FIRST_REQUESTER,
+                body: "The total must subtract refunds.",
+                lines: &[],
+            },
+        ));
+    }
+}
+
+/// Whether the correction of the first comment batch was pushed and answered, the issue waiting
+/// for its reviewer again.
+fn change_request_answered(env: &Env, d: &ovenspring_daemon::Daemon) -> bool {
+    let events = env.events();
+    let Some(accepted) = events
+        .iter()
+        .position(|e| e["event"] == "comments-accepted")
+    else {
+        return false;
+    };
+    stage(d, "ACME-160") == Stage::WaitingReview
+        && events[accepted..].iter().any(|e| e["event"] == "pushed")
+        && events[accepted..].iter().any(|e| e["event"] == "replied")
+}
+
+/// Asserts that the change request alone is answered, naming `commit`, after the push that
+/// followed its acceptance.
+fn assert_change_request_answered_after_its_push(
+    env: &Env,
+    gh: &FakeGitHub,
+    review: u64,
+    commit: &str,
+) {
+    let events = since_acceptance(env);
+    let pushed = events.iter().position(|e| e["event"] == "pushed").unwrap();
+    let answered: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["event"] == "replied")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(answered.len(), 1, "{events:?}");
+    assert!(answered[0] > pushed, "{events:?}");
+    let replies = gh.replies();
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert!(
+        replies[0].contains(&format!(" review-{review} "))
+            && replies[0].contains(&format!("Applied in {commit}.")),
+        "{replies:?} answer no review-{review} naming {commit}"
+    );
+}
+
+#[test]
+fn an_already_addressed_change_request_is_checked_then_pushed_without_another_quality_run() {
+    let env = Env::new();
+    let mut script = serde_json::Map::new();
+    script.insert(
+        "quality@ACME-160".into(),
+        quality_fixing_the_refunds("pass"),
+    );
+    script.insert(
+        "review-response@ACME-160".into(),
+        json!([{"output": {"status": "completed", "taskName": "comments", "changeSummary": "Already subtracted",
+                           "requiresTestReview": false, "dispositions": [
+                               {"id": "$COMMENT_1", "disposition": "apply", "reason": "the total subtracts refunds"}]}}]),
+    );
+    script.insert(
+        "code-review@ACME-160".into(),
+        json!([
+            support::scripts::code_pass(),
+            check_run(&[("$COMMENT_1", "resolved")])
+        ]),
+    );
+    let mut review = None;
+    let mut ask = |d: &ovenspring_daemon::Daemon, gh: &FakeGitHub| {
+        request_changes_once(d, gh, &mut review);
+    };
+    let gh = Arc::new(github_for_a_change_request(&env));
+    let mut d = acme_160_to_its_first_push(&env, script, &gh, &mut ask);
+    run_until(
+        &mut d,
+        |d| ask(d, &gh),
+        |d| change_request_answered(&env, d),
+    );
+
+    assert_eq!(
+        filed_from_acceptance_to_push(&env),
+        ["review-response", "code-review"]
+    );
+    let head = head_pushed_before_acceptance(&env);
+    assert_eq!(head_pushed_after_acceptance(&env), head);
+    assert_change_request_answered_after_its_push(&env, &gh, review.unwrap(), &head);
+    let pr = gh.pull_from("ovenspring/ACME-160");
+    // The push that carries the correction asks the requester again.
+    let asked_again = since_acceptance(&env)
+        .iter()
+        .any(|e| e["event"] == "review-requested" && e["reviewers"] == json!([FIRST_REQUESTER]));
+    assert!(asked_again, "{:?}", since_acceptance(&env));
+    assert!(
+        gh.calls()
+            .contains(&format!("request_reviewers {pr} {FIRST_REQUESTER}")),
+        "{:?}",
+        gh.calls()
+    );
+}
+
+#[test]
+fn an_edit_earlier_in_the_batch_still_gets_quality_after_an_edit_free_gap_correction() {
+    let env = Env::new();
+    let mut script = serde_json::Map::new();
+    script.insert(
+        "quality@ACME-160".into(),
+        quality_fixing_the_refunds("pass"),
+    );
+    script.insert(
+        "review-response@ACME-160".into(),
+        json!([
+            {"change": {"path": "src/ACME-160.ts", "content": "rounds the refunded total\n"},
+             "output": {"status": "completed", "taskName": "comments", "changeSummary": "Round the total",
+                        "requiresTestReview": false, "dispositions": [
+                            {"id": "$COMMENT_1", "disposition": "apply", "reason": "the total must be rounded"}]}},
+            {"output": {"status": "completed", "taskName": "comments", "changeSummary": "Already rounded",
+                        "requiresTestReview": false, "dispositions": [
+                            {"id": "$COMMENT_1", "disposition": "apply", "reason": "the rounding is in place"}]}}
+        ]),
+    );
+    script.insert(
+        "code-review@ACME-160".into(),
+        json!([
+            support::scripts::code_pass(),
+            check_run(&[("$COMMENT_1", "maintained")])
+        ]),
+    );
+    let mut review = None;
+    let mut ask = |d: &ovenspring_daemon::Daemon, gh: &FakeGitHub| {
+        request_changes_once(d, gh, &mut review);
+    };
+    let gh = Arc::new(github_for_a_change_request(&env));
+    let mut d = acme_160_to_its_first_push(&env, script, &gh, &mut ask);
+    run_until(
+        &mut d,
+        |d| ask(d, &gh),
+        |d| change_request_answered(&env, d),
+    );
+
+    // The earlier edit is committed only once quality has passed on it.
+    let filed_and_committed: Vec<String> = since_acceptance(&env)
+        .iter()
+        .take_while(|e| e["event"] != "pushed")
+        .filter(|e| e["issue"] == "ACME-160")
+        .filter_map(|e| match e["event"].as_str() {
+            Some("filed") if e["turn"] != "prepare" => Some(e["step"].as_str()?.to_owned()),
+            Some("committed") => Some(format!("commit at {}", e["after"].as_str()?)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        filed_and_committed,
+        [
+            "review-response",
+            "code-review",
+            "review-response",
+            "quality",
+            "commit at quality"
+        ]
+    );
+    // The second pass replaced the first one's tree: a later comment about this work is covered.
+    assert_eq!(
+        d.issue("ACME-160").unwrap().unwrap().passing_tree,
+        Some(worktree_tree(&env))
+    );
+    let applied = applying_commit(&env);
+    assert_eq!(
+        git(
+            &env.origin,
+            &["show", &format!("{applied}:src/ACME-160.ts")]
+        ),
+        "export\nrefunds\nrounds the refunded total"
+    );
+    assert_change_request_answered_after_its_push(&env, &gh, review.unwrap(), &applied);
 }
 
 /// A medium issue whose first plan has `first` tasks: the first task passes its test review, the

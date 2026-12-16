@@ -848,6 +848,14 @@ pub struct Limits {
     pub escalation: Option<u32>,
 }
 
+/// What an item's end is judged with besides the state: the owner's limits, and whether the worktree
+/// is the tree the last passing quality run of this issue run passed (`covered`).
+#[derive(Debug, Clone, Copy)]
+struct Given {
+    limits: Limits,
+    covered: bool,
+}
+
 /// Code reviews of one issue that run at once (Post-Implementation Review Units).
 const PARALLEL_CODE_REVIEWS: usize = 3;
 
@@ -1101,9 +1109,22 @@ fn check(s: &mut IssueState, check: Check) -> Vec<Action> {
     run(s, check.step())
 }
 
-/// The next state and actions for one fact. Facts that do not apply to the current stage change
-/// nothing; the daemon logs them.
+/// The next state and actions for one fact, with nothing known of the worktree: see
+/// [`next_with_comment_coverage`].
 pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec<Action>) {
+    next_with_comment_coverage(state, fact, limits, false)
+}
+
+/// The next state and actions for one fact. Facts that do not apply to the current stage change
+/// nothing; the daemon logs them. `covered` says the whole worktree is the tree the last passing
+/// quality run of this issue run passed (false when that is unknown): a pull request comment
+/// correction that ends there commits its work instead of running quality again.
+pub fn next_with_comment_coverage(
+    state: &IssueState,
+    fact: &Fact,
+    limits: Limits,
+    covered: bool,
+) -> (IssueState, Vec<Action>) {
     let mut s = state.clone();
     let actions = match fact {
         Fact::Canceled => canceled(&mut s),
@@ -1116,7 +1137,7 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
             exception(&mut s, Cause::DependencyLost)
         }
         Fact::Done { .. } | Fact::Planned { .. } | Fact::Stubs { .. } | Fact::Stuck { .. } => {
-            item_ended(&mut s, fact, limits)
+            item_ended(&mut s, fact, Given { limits, covered })
         }
         Fact::Committed { .. } | Fact::CommitFailed { .. } | Fact::DesignUnscoped => {
             commit_ended(&mut s, fact, limits)
@@ -1205,19 +1226,19 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
 
 /// An item of the issue ended: its output, the task files `decompose` wrote, the stubs the quality
 /// run found, or a step that could not finish.
-fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
+fn item_ended(s: &mut IssueState, fact: &Fact, given: Given) -> Vec<Action> {
     let reviewing = s.stage == Stage::Reviewing;
     let in_exception = matches!(s.stage, Stage::Exception { .. });
     match fact {
         Fact::Done { step, unit, output } if reviewing => match (step, Review::of(*step, *unit)) {
-            (Step::RerunCheck, _) => rerun_checked(s, output, limits),
-            (_, Some(review)) => reviewed(s, review, output, limits),
+            (Step::RerunCheck, _) => rerun_checked(s, output, given.limits),
+            (_, Some(review)) => reviewed(s, review, output, given.limits),
             _ => vec![],
         },
         Fact::Done { step, output, .. }
             if s.stage == Stage::running(*step) || (in_exception && *step == Step::Exception) =>
         {
-            done(s, *step, output, limits)
+            done(s, *step, output, given)
         }
         Fact::Planned { tasks, units } if s.stage == Stage::running(Step::Decompose) => {
             // A new list starts at its first task; nothing of the previous list is redone. An
@@ -1251,7 +1272,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
                 s.round.stuck = Some(*step);
             }
             s.round.stuck.get_or_insert(*step);
-            round_progress(s, limits)
+            round_progress(s, given.limits)
         }
         // The lead could not find a way forward either: the way out is the owner's.
         Fact::Stuck { .. } if in_exception => lead_asks(s),
@@ -1289,13 +1310,13 @@ fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
     }
 }
 
-fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> Vec<Action> {
+fn done(s: &mut IssueState, step: Step, output: &StepOutput, given: Given) -> Vec<Action> {
     if let Some(result) = output.check_result() {
         return match step.check() {
-            Some(check) => checked(s, check, result, limits),
+            Some(check) => checked(s, check, result, given.limits),
             None if step == Step::CodeReview && s.change_request_check_filed() => {
                 join_approvals(s, output);
-                correction_reviewed(s, result, limits)
+                correction_reviewed(s, result, given)
             }
             None => vec![],
         };
@@ -1303,13 +1324,13 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> 
     match output {
         StepOutput::Requirements(r) => requirements_done(s, r),
         StepOutput::ScopeCheck(c) => scope_checked(s, c),
-        StepOutput::Document(d) => document_done(s, step, d, limits),
+        StepOutput::Document(d) => document_done(s, step, d, given),
         StepOutput::Analysis(_) if step == Step::CodebaseAnalysis => run(s, Step::ScopeCheck),
         StepOutput::Analysis(_) => run(s, Step::UiSpec),
         StepOutput::Prototype(_) => await_approval(s, Approve::Prototype),
         StepOutput::TestDesign(t) if t.status == DocumentStatus::Blocked => step_failed(s, step),
         StepOutput::TestDesign(_) => run(s, Step::WorkPlan),
-        StepOutput::Executor(e) => executed(s, step, e, limits),
+        StepOutput::Executor(e) => executed(s, step, e, given),
         StepOutput::RetryCiJob(_) => {
             s.stage = Stage::Ci;
             vec![]
@@ -1330,7 +1351,7 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, limits: Limits) -> 
                 }
             }
         },
-        StepOutput::Exception(e) => after_exception(s, e.action, limits),
+        StepOutput::Exception(e) => after_exception(s, e.action, given.limits),
         StepOutput::DocumentReview(_)
         | StepOutput::Verifier(_)
         | StepOutput::DesignSync(_)
@@ -1392,7 +1413,7 @@ fn document_done(
     s: &mut IssueState,
     step: Step,
     d: &crate::output::DocumentOutput,
-    limits: Limits,
+    given: Given,
 ) -> Vec<Action> {
     if d.status == DocumentStatus::Blocked {
         return step_failed(s, step);
@@ -1405,7 +1426,7 @@ fn document_done(
     }
     // An author run again for applied findings: the check that raised them rechecks.
     if s.correcting() {
-        return judged(s, &d.dispositions, limits);
+        return judged(s, &d.dispositions, given);
     }
     // `decompose` writes no document: it ends through `Fact::Planned`, built from its task files.
     match step.document() {
@@ -1418,13 +1439,13 @@ fn executed(
     s: &mut IssueState,
     step: Step,
     e: &crate::output::ExecutorOutput,
-    limits: Limits,
+    given: Given,
 ) -> Vec<Action> {
     if e.status != ExecutorStatus::Completed {
         return step_failed(s, step);
     }
     if step == Step::ReviewResponse {
-        return corrected_by_executor(s, e, limits);
+        return corrected_by_executor(s, e, given);
     }
     if test_review_follows(s, e) {
         return check(s, Check::TestReview);
@@ -1637,12 +1658,12 @@ fn checked(s: &mut IssueState, check: Check, result: CheckResult, limits: Limits
 }
 
 /// The result of the comment correction's change-request check: a clear check goes on to the
-/// quality run, and a maintained applied finding to the executor, whose judgment of it goes to the
-/// quality run whatever it applies.
-fn correction_reviewed(s: &mut IssueState, result: CheckResult, limits: Limits) -> Vec<Action> {
+/// correction's quality run, and a maintained applied finding to the executor, whose judgment of it
+/// goes to that quality run whatever it applies.
+fn correction_reviewed(s: &mut IssueState, result: CheckResult, given: Given) -> Vec<Action> {
     match result {
-        CheckResult::Clear => run(s, Step::Quality),
-        CheckResult::MaintainedApply => send_back(s, Step::ReviewResponse, limits),
+        CheckResult::Clear => comment_correction_quality(s, given.covered),
+        CheckResult::MaintainedApply => send_back(s, Step::ReviewResponse, given.limits),
         // A check given prior feedback that reports new findings is unreadable before it gets here.
         CheckResult::Blocked | CheckResult::Findings => step_failed(s, Step::CodeReview),
     }
@@ -1733,8 +1754,19 @@ pub(crate) fn judgment_route(s: &IssueState, applied: bool) -> Option<JudgmentRo
     })
 }
 
+/// The quality run of a pull request comment correction; when the worktree is still the tree the
+/// last passing quality run passed (`covered`), the work is committed as it stands instead. A
+/// refusal under correction still gets its own quality run.
+fn comment_correction_quality(s: &mut IssueState, covered: bool) -> Vec<Action> {
+    if covered && s.refused.is_none() {
+        commit_then(s, CommitPoint::Quality)
+    } else {
+        run(s, Step::Quality)
+    }
+}
+
 /// Applies the route of the receiver's judgment.
-fn judged(s: &mut IssueState, dispositions: &[FindingDisposition], limits: Limits) -> Vec<Action> {
+fn judged(s: &mut IssueState, dispositions: &[FindingDisposition], given: Given) -> Vec<Action> {
     // A receiver that judged none of the open check's findings was handed none: the check's run
     // could not report (a blocked first review the lead sent back), so its review is still owed.
     let unreported = matches!(s.corrected(), Some(Corrected::Check(_))) && dispositions.is_empty();
@@ -1742,12 +1774,15 @@ fn judged(s: &mut IssueState, dispositions: &[FindingDisposition], limits: Limit
         return vec![];
     };
     match route {
-        JudgmentRoute::Recheck(_) => recheck(s, limits),
+        JudgmentRoute::Recheck(_) => recheck(s, given.limits),
         JudgmentRoute::Cleared(check) => check_cleared(s, check),
+        JudgmentRoute::Quality if s.correction == Some(Correction::PrComments) => {
+            comment_correction_quality(s, given.covered)
+        }
         // Whoever raised the findings reviews the correction again, its tests included.
         JudgmentRoute::Quality => run(s, Step::Quality),
         JudgmentRoute::DesignChecks => check(s, Check::DesignReview),
-        JudgmentRoute::Rechecks => recheck_round(s, limits),
+        JudgmentRoute::Rechecks => recheck_round(s, given.limits),
         JudgmentRoute::Converged => round_converged(s),
         JudgmentRoute::ReviewCorrection => {
             if applies_change_request(s, dispositions) {
@@ -1755,7 +1790,7 @@ fn judged(s: &mut IssueState, dispositions: &[FindingDisposition], limits: Limit
                 run(s, Step::CodeReview)
             } else {
                 s.change_request_check = None;
-                run(s, Step::Quality)
+                comment_correction_quality(s, given.covered)
             }
         }
         JudgmentRoute::Answer => {
@@ -1780,7 +1815,7 @@ fn applies_change_request(s: &IssueState, dispositions: &[FindingDisposition]) -
 fn corrected_by_executor(
     s: &mut IssueState,
     e: &crate::output::ExecutorOutput,
-    limits: Limits,
+    given: Given,
 ) -> Vec<Action> {
     if s.check.is_none() && s.correction.is_some() {
         // An executor launched before the upgrade could leave edits for the document author.
@@ -1799,7 +1834,7 @@ fn corrected_by_executor(
             s.round.maintained.clear();
         }
     }
-    judged(s, &e.dispositions, limits)
+    judged(s, &e.dispositions, given)
 }
 
 /// The round's reviews that raised a finding the executor applied: they recheck after it. A
@@ -5299,6 +5334,90 @@ mod tests {
         );
     }
 
+    /// [`step`] through [`next_with_comment_coverage`].
+    fn step_with_coverage(s: &IssueState, fact: &Fact, covered: bool) -> (IssueState, Vec<Action>) {
+        let limits = Limits::default();
+        let (n, mut actions) = next_with_comment_coverage(s, fact, limits, covered);
+        if let Some(Action::Commit { after }) = actions.last().cloned() {
+            let (n, more) = next(&n, &Fact::Committed { after }, limits);
+            actions.extend(more);
+            return (n, actions);
+        }
+        (n, actions)
+    }
+
+    #[test]
+    fn a_comment_correction_runs_quality_only_when_the_work_differs_from_what_last_passed_it() {
+        let limits = Limits::default();
+        let judging = step(&at(Stage::Gate), &comments_arrived(&["review-301"]), limits).0;
+        let checking = step(
+            &judging,
+            &judged_comments(&json!([apply("review-301", None)]), false),
+            limits,
+        )
+        .0;
+        let gap = step(
+            &checking,
+            &correction_checked("review-301", "maintained"),
+            limits,
+        )
+        .0;
+        let completions = [
+            (
+                "an applied conversation comment",
+                judging,
+                judged_comments(&json!([apply("issue-comment-7", None)]), false),
+            ),
+            (
+                "a clear change-request check",
+                checking,
+                correction_checked("review-301", "resolved"),
+            ),
+            (
+                "a gap judgment that applies",
+                gap.clone(),
+                judged_comments(&json!([apply("review-301", None)]), false),
+            ),
+            (
+                "a gap judgment that declines",
+                gap,
+                judged_comments(&json!([decline_comment("review-301")]), false),
+            ),
+        ];
+        for (completion, s, fact) in completions {
+            let (unchecked, actions) = step_with_coverage(&s, &fact, false);
+            assert_eq!(names(&actions), ["quality"], "{completion}");
+            let mut refusing = s.clone();
+            refusing.refused = Some((CommitPoint::Quality, 1));
+            let (_, actions) = step_with_coverage(&refusing, &fact, true);
+            assert_eq!(names(&actions), ["quality"], "{completion} under a refusal");
+            assert_eq!(unchecked, next(&s, &fact, limits).0, "{completion}");
+            let (pushed, actions) = step_with_coverage(&s, &fact, true);
+            assert_eq!(
+                names(&actions),
+                ["commit after quality", "Push"],
+                "{completion}"
+            );
+            assert_eq!(
+                (pushed.stage, pushed.correction, pushed.change_request_check),
+                (Stage::Pushing, None, None),
+                "{completion}"
+            );
+        }
+    }
+
+    #[test]
+    fn coverage_leaves_the_change_request_check_and_its_correction_in_place() {
+        let limits = Limits::default();
+        let judging = step(&at(Stage::Gate), &comments_arrived(&["review-301"]), limits).0;
+        let applied = judged_comments(&json!([apply("review-301", None)]), false);
+        let (checking, actions) = step_with_coverage(&judging, &applied, true);
+        assert_eq!(names(&actions), ["code-review"]);
+        let maintained = correction_checked("review-301", "maintained");
+        let (_, actions) = step_with_coverage(&checking, &maintained, true);
+        assert_eq!(names(&actions), ["review-response"]);
+    }
+
     #[test]
     fn a_kind_a_person_reviews_the_change_request_check_names_joins_what_the_design_declared() {
         let mut start = at(Stage::WaitingReview);
@@ -5451,7 +5570,7 @@ mod tests {
             (checking.following(), checking.phase()),
             (
                 Some(Following {
-                    follows: Upcoming::QualityThenPush,
+                    follows: Upcoming::CorrectionThenReplies,
                     if_applied: None,
                 }),
                 Some(Phase::Merge)

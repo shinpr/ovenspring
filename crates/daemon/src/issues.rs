@@ -133,6 +133,11 @@ pub struct IssueRecord {
     pub summaries: Vec<String>,
     /// The factory's latest commit on the issue branch.
     pub last_commit: Option<String>,
+    /// The worktree's tree when this run's last quality run passed, fixes included: a comment
+    /// correction leaving the worktree at this tree needs no quality run of its own. `None` until
+    /// a run passes, or when the tree could not be recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passing_tree: Option<String>,
     /// What the repository said when it last refused the factory's commit or push.
     #[serde(default)]
     pub refusal: Option<String>,
@@ -265,6 +270,7 @@ impl IssueRecord {
             trees: Vec::new(),
             summaries: Vec::new(),
             last_commit: None,
+            passing_tree: None,
             refusal: None,
             pending_commit: None,
             findings: BTreeMap::new(),
@@ -550,8 +556,11 @@ impl Daemon {
             let Some(mut record) = self.issue(key)? else {
                 return Ok(());
             };
-            let (state, actions) = flow::next(&record.flow, &fact, self.flow_limits());
+            let covered = self.covered_by_passing_quality(&record, &fact);
+            let (state, actions) =
+                flow::next_with_comment_coverage(&record.flow, &fact, self.flow_limits(), covered);
             let from = record.flow.stage.clone();
+            self.record_passing_tree(&mut record, &fact, &state.stage);
             if let Fact::Done {
                 step: Step::FixCi,
                 output: StepOutput::RetryCiJob(job),
@@ -1490,6 +1499,36 @@ impl Daemon {
         Ok(Fact::Stubs {
             tasks: tasks.into_iter().collect(),
         })
+    }
+
+    /// Whether `fact` completes a step of a pull request comment correction while the worktree is
+    /// exactly the tree this run's last quality run passed. Unknown evidence is no coverage.
+    fn covered_by_passing_quality(&self, record: &IssueRecord, fact: &Fact) -> bool {
+        let Fact::Done { step, .. } = fact else {
+            return false;
+        };
+        let Some(passing) = &record.passing_tree else {
+            return false;
+        };
+        comment_correction_purpose(&record.flow, *step).is_some()
+            && self.tree_of(record.key()).as_ref() == Some(passing)
+    }
+
+    /// Records the worktree's tree as the one quality last passed when `fact` is a full pass of the
+    /// running quality or `merge-base` that moves the issue to `to`, its commit: the work as it
+    /// stands before that commit, fixes included. A tree that cannot be read leaves none.
+    fn record_passing_tree(&self, record: &mut IssueRecord, fact: &Fact, to: &Stage) {
+        if let Fact::Done {
+            step: step @ (Step::Quality | Step::MergeBase),
+            output: StepOutput::Quality(quality),
+            ..
+        } = fact
+            && quality.status == QualityStatus::Pass
+            && record.flow.stage == Stage::running(*step)
+            && matches!(to, Stage::Committing { .. })
+        {
+            record.passing_tree = self.tree_of(record.key());
+        }
     }
 
     /// The worktree's tree as it stands, without committing: every file `git add -A` would take.
