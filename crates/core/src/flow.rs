@@ -1203,6 +1203,34 @@ pub fn next(state: &IssueState, fact: &Fact, limits: Limits) -> (IssueState, Vec
     (s, actions)
 }
 
+/// [`next`] for the completion of a pull request comment correction's judgment or of its
+/// change-request check, given whether the whole worktree is the tree the last passing quality run
+/// of this issue run passed (`covered`; false when that is unknown). A covered completion that
+/// would run quality commits the work instead: the quality run would check what already passed.
+/// A refusal under correction still gets its own quality run.
+pub fn next_with_comment_coverage(
+    state: &IssueState,
+    fact: &Fact,
+    limits: Limits,
+    covered: bool,
+) -> (IssueState, Vec<Action>) {
+    let (mut s, actions) = next(state, fact, limits);
+    let comment_completion = matches!(
+        (&state.stage, fact),
+        (Stage::Running { step: running }, Fact::Done { step, .. })
+            if running == step && matches!(step, Step::ReviewResponse | Step::CodeReview)
+    ) && state.corrected() == Some(Corrected::PrComments);
+    if covered
+        && comment_completion
+        && s.stage == Stage::running(Step::Quality)
+        && s.refused.is_none()
+    {
+        let actions = commit_then(&mut s, CommitPoint::Quality);
+        return (s, actions);
+    }
+    (s, actions)
+}
+
 /// An item of the issue ended: its output, the task files `decompose` wrote, the stubs the quality
 /// run found, or a step that could not finish.
 fn item_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
@@ -5299,6 +5327,86 @@ mod tests {
         );
     }
 
+    /// [`step`] through [`next_with_comment_coverage`].
+    fn step_with_coverage(s: &IssueState, fact: &Fact, covered: bool) -> (IssueState, Vec<Action>) {
+        let limits = Limits::default();
+        let (n, mut actions) = next_with_comment_coverage(s, fact, limits, covered);
+        if let Some(Action::Commit { after }) = actions.last().cloned() {
+            let (n, more) = next(&n, &Fact::Committed { after }, limits);
+            actions.extend(more);
+            return (n, actions);
+        }
+        (n, actions)
+    }
+
+    #[test]
+    fn a_comment_correction_runs_quality_only_when_the_work_differs_from_what_last_passed_it() {
+        let limits = Limits::default();
+        let judging = step(&at(Stage::Gate), &comments_arrived(&["review-301"]), limits).0;
+        let checking = step(
+            &judging,
+            &judged_comments(&json!([apply("review-301", None)]), false),
+            limits,
+        )
+        .0;
+        let gap = step(
+            &checking,
+            &correction_checked("review-301", "maintained"),
+            limits,
+        )
+        .0;
+        let completions = [
+            (
+                "an applied conversation comment",
+                judging,
+                judged_comments(&json!([apply("issue-comment-7", None)]), false),
+            ),
+            (
+                "a clear change-request check",
+                checking,
+                correction_checked("review-301", "resolved"),
+            ),
+            (
+                "a gap judgment that applies",
+                gap.clone(),
+                judged_comments(&json!([apply("review-301", None)]), false),
+            ),
+            (
+                "a gap judgment that declines",
+                gap,
+                judged_comments(&json!([decline_comment("review-301")]), false),
+            ),
+        ];
+        for (completion, s, fact) in completions {
+            let (unchecked, actions) = step_with_coverage(&s, &fact, false);
+            assert_eq!(names(&actions), ["quality"], "{completion}");
+            assert_eq!(unchecked, next(&s, &fact, limits).0, "{completion}");
+            let (pushed, actions) = step_with_coverage(&s, &fact, true);
+            assert_eq!(
+                names(&actions),
+                ["commit after quality", "Push"],
+                "{completion}"
+            );
+            assert_eq!(
+                (pushed.stage, pushed.correction, pushed.change_request_check),
+                (Stage::Pushing, None, None),
+                "{completion}"
+            );
+        }
+    }
+
+    #[test]
+    fn coverage_leaves_the_change_request_check_and_its_correction_in_place() {
+        let limits = Limits::default();
+        let judging = step(&at(Stage::Gate), &comments_arrived(&["review-301"]), limits).0;
+        let applied = judged_comments(&json!([apply("review-301", None)]), false);
+        let (checking, actions) = step_with_coverage(&judging, &applied, true);
+        assert_eq!(names(&actions), ["code-review"]);
+        let maintained = correction_checked("review-301", "maintained");
+        let (_, actions) = step_with_coverage(&checking, &maintained, true);
+        assert_eq!(names(&actions), ["review-response"]);
+    }
+
     #[test]
     fn a_kind_a_person_reviews_the_change_request_check_names_joins_what_the_design_declared() {
         let mut start = at(Stage::WaitingReview);
@@ -5451,7 +5559,7 @@ mod tests {
             (checking.following(), checking.phase()),
             (
                 Some(Following {
-                    follows: Upcoming::QualityThenPush,
+                    follows: Upcoming::CorrectionThenReplies,
                     if_applied: None,
                 }),
                 Some(Phase::Merge)

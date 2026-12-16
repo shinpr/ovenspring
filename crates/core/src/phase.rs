@@ -329,9 +329,10 @@ impl IssueState {
                 if_applied: (applied != follows).then_some(applied),
             });
         }
-        // The comment correction's check: once it passes, the quality checks and the push.
+        // The comment correction's check: what follows it is the rest of the correction, whose
+        // quality checks run only when the work differs from what last passed them.
         if step == Step::CodeReview && self.change_request_check_filed() {
-            return Some(Following::to(Upcoming::QualityThenPush));
+            return Some(Following::to(Upcoming::CorrectionThenReplies));
         }
         step.check()
             .and_then(|check| self.after_check(check, false))
