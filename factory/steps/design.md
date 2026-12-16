@@ -42,15 +42,13 @@ Use unchanged `codebase_analysis` as the primary repository evidence:
 
 - `codebase_analysis.decisionMaterials.reuse` and applicable `codebase_analysis.simplifications` reduce new implementation surface;
 - `codebase_analysis.decisionMaterials.invalidations` eliminates approaches;
-- `codebase_analysis.decisionMaterials.verification` constrains proof;
+- `codebase_analysis.decisionMaterials.verification` identifies existing proof and constraints on how to verify the change;
 - `focusAreas` preserve existing behavior through explicit disposition;
 - applicable `dataModel`, `dataTransformationPipelines`, and `qualityAssurance` entries supply data, equivalence, and check details.
 
 Inspect only gaps that can change reuse, option validity, a selected decision, an implementation contract, or verification. Cite repository paths, commands, merged documents, or supplied authoritative sources for material claims.
 
 ## Design Doc — Create Mode
-
-Remove a design choice when the required outcome, applicable contracts and their proof still hold without it. Do not investigate how to preserve a choice that fails this test.
 
 Create the complete end-to-end technical design for the scope of the requirements. Apply ovenspring-implementation-approach Design Convergence in active analysis, then record only the Selected Design and the evidence that justifies any added design surface. Create mode limits evidence collection to supplied artifacts, read-only repository inspection, and authoritative read-only sources. When a specific decision-changing premise remains unresolved, record it for verification; capability probes are reserved for the fresh review-triggered update gate below.
 
@@ -114,5 +112,5 @@ Write to the path in your item's `out` field one of:
 - Every change, including revisions to existing code, keeps the outcome, requirements, and non-goals unchanged.
 - The Design Doc remains the complete implementation design even when ADRs exist.
 - Existing-behavior, contract, assumption, equivalence, and verification safeguards applicable to the change remain available to downstream consumers.
-- The Selected Design delivers the outcome, and removing any added design surface leaves the origin named in its Subtraction result unmet.
+- The Selected Design delivers the outcome and justifies each added mechanism against a simpler way to meet the same requirement.
 - The output is one valid JSON object.

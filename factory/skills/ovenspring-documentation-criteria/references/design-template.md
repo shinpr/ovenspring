@@ -77,8 +77,7 @@ How quality is enforced in the change area. Each item is either adopted (will be
 
 ## Acceptance Criteria (AC) - EARS Format
 
-Each AC is written in EARS (Easy Approach to Requirements Syntax) format.
-Keywords determine test type and reduce ambiguity.
+Write each AC in EARS (Easy Approach to Requirements Syntax) format. The keyword determines the test type.
 
 **EARS Keywords**:
 | Keyword | Usage | Test Type |
@@ -184,9 +183,7 @@ Describe the complete selected end-to-end path. Candidate paths and rejected add
 For each added design surface—user decision, setting, mode, concept, output, persistent state, implementation path, public contract, abstraction, service, or component split—record:
 
 - **Addition**: [selected design surface]
-- **Current evidence**: [requirement, accepted decision, verified constraint, observed problem, or evidence-backed material risk]
-- **Lower-surface insufficiency**: [why reuse, derivation, on-demand computation, current-boundary ownership, or reshaping the existing owner does not satisfy the same condition]
-- **Subtraction result**: [outcome, required boundary, or proof that becomes unmet when removed, traced to its originating requirement, accepted decision, or repository rule or contract]
+- **Why this mechanism is needed**: [the originating requirement or guarantee a simpler design cannot satisfy and the evidence that distinguishes the two designs]
 
 Use `None — existing design surface is sufficient` when the selected design adds none of these surfaces.
 

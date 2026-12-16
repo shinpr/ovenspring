@@ -45,7 +45,7 @@ Verify current external facts from authoritative sources only when an ADR select
 - Every Design Doc obligation that is repository work is covered by a task, or in a replacement plan by an `Already Satisfied` entry whose evidence holds in the worktree, and every task produces a repository outcome required by a cited governing section or acceptance criterion.
 - When `priorExecution` is present, read the worktree (`git status`, `git diff origin/<base>`) and the cited evidence, consulting other runs when they could change whether a task is still needed, and raise an issue for an `Already Satisfied` entry whose evidence does not hold in the worktree, for a task whose outcome the worktree and an applicable earlier result already prove, and for a task that redoes a completed task's unaffected work. An earlier result applies when the files it verified are unchanged since it ran and the revised Design Doc states the obligation and its check as before.
 - Task count and order follow real dependency and independently completable-outcome boundaries.
-- The first representative vertical proof occurs at the earliest point permitted by those dependencies; generated test skeletons are consumed at the first task where their boundary becomes executable, or in a replacement plan listed under `Already Satisfied` with an applicable passing result.
+- The first representative vertical proof occurs at the earliest point permitted by those dependencies; each planned test runs in the first task that can exercise its boundary, or in a replacement plan is listed under `Already Satisfied` with an applicable passing result.
 - Verification is executable from repository artifacts or the task's own changes, and design detail is referenced rather than re-selected or copied.
 - Every task is repository work as defined by the Work Plan entry in ovenspring-documentation-criteria, and review-only final QA remains outside the task set.
 
@@ -58,7 +58,7 @@ Create an issue only when the artifact otherwise:
 - leaves the implementation it governs non-executable;
 - leaves a required result non-verifiable;
 - leaves a point for a later step, whatever it is called, that the owner's words do not defer, or fills the owner's part (Factory Rules, When the owner decides) with the author's reading; this issue is never omitted and never passes; or
-- commits downstream implementation to added design surface whose total complexity lacks current evidence and whose removal still satisfies the outcome, boundaries, and required proof.
+- commits implementation to a mechanism when evidence shows a simpler design preserves the outcome, boundaries and required proof.
 
 Every issue includes its governing `basis` and its observable `effect`. Group observations that share one violated basis and one cause into one issue with related locations. Omit scope additions you would propose, optional hardening, extra Product Context, duplicate proof, stylistic completeness, and template-only omissions from the output.
 
