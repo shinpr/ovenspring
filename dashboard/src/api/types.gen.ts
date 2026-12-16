@@ -742,9 +742,13 @@ export type Repetition = {
  */
 step: Step, 
 /**
- * The task a test review checks, when it is the task under way.
+ * The task of the run's current list a test review checks, when it is known.
  */
 task: number | null, 
+/**
+ * A test review of work done under a plan a later one replaced.
+ */
+earlierPlan: boolean, 
 /**
  * The round of the latest check in the series, as the check was filed.
  */

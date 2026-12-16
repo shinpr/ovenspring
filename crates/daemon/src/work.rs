@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::history::{Installed, Launch, raw_of};
+use crate::history::{Installed, Launch, Placement, raw_of};
 use crate::issues::IssueRecord;
 use crate::overview::{Ending, Position, Section, ending};
 
@@ -62,9 +62,11 @@ pub struct Repetition {
     /// The check: `code-review` for a review round after the build, whichever reviews ran in it
     /// (`security-review` when only that one did).
     pub step: Step,
-    /// The task a test review checks, when it is the task under way.
+    /// The task of the run's current list a test review checks, when it is known.
     #[ts(type = "number | null")]
     pub task: Option<usize>,
+    /// A test review of work done under a plan a later one replaced.
+    pub earlier_plan: bool,
     /// The round of the latest check in the series, as the check was filed.
     pub round: Option<u32>,
     /// Completed corrections that applied findings of this series, one per correction however
@@ -86,21 +88,44 @@ struct Series {
     corrections: usize,
 }
 
-/// The implementation a test review checks: a task of the run's current list, or an earlier
-/// implementation known only by its request, which names the task file it carried out. A replan
-/// can reuse that file, so an earlier implementation names no task, yet its reviews stay apart
-/// from those of other earlier implementations.
+/// The implementation a test review checks, told apart by its request, which names the task
+/// file it carried out. A replan can reuse that file, so only work launched under the current
+/// list takes the number of a task; earlier work is kept per replaced plan, so two plans' uses of
+/// one file stay two series.
 #[derive(Clone, PartialEq, Eq)]
 enum Unit {
+    /// A task of the run's current list.
     Task(usize),
-    Earlier(String),
+    /// Work under the plan replaced at this time.
+    Earlier(jiff::Timestamp, String),
+    /// Work whose plan or task cannot be established.
+    Unmatched(String),
 }
 
 impl Unit {
+    /// The implementation `item`, launched where `placement` says.
+    fn of(record: &IssueRecord, item: &Item, placement: Placement) -> Unit {
+        let request = || item.body.clone();
+        match placement {
+            Placement::Earlier(replaced) => Unit::Earlier(replaced, request()),
+            Placement::Current => {
+                task_of(record, item).map_or_else(|| Unit::Unmatched(request()), Unit::Task)
+            }
+            Placement::Indeterminate => Unit::Unmatched(request()),
+        }
+    }
+
     fn task(&self) -> Option<usize> {
         match self {
             Unit::Task(n) => Some(*n),
-            Unit::Earlier(_) => None,
+            Unit::Earlier(..) | Unit::Unmatched(_) => None,
+        }
+    }
+
+    fn earlier_plan(&self) -> bool {
+        match self {
+            Unit::Earlier(..) => true,
+            Unit::Task(_) | Unit::Unmatched(_) => false,
         }
     }
 }
@@ -120,7 +145,7 @@ fn group_of(step: Step) -> Step {
 /// retries, preparation turns and the reviews running beside it in a round count once; a series
 /// begins again when a check starts over at a lower round. A test review names its task only when
 /// its implementation launched after the run's current task list was `installed`, as Run history
-/// reads it: a replan can reuse a task's file path.
+/// reads it, and is marked earlier when it launched under a plan a later one replaced.
 pub(crate) fn repetition(
     record: &IssueRecord,
     launches: &[&Launch],
@@ -142,16 +167,11 @@ pub(crate) fn repetition(
         }
         let step = item.front.step;
         if step == Step::Implement {
-            let of_current_list = launches
+            let placement = launches
                 .iter()
                 .find(|l| l.item == *name)
-                .is_some_and(|l| installed.after(l));
-            implemented = Some(
-                of_current_list
-                    .then(|| task_of(record, item))
-                    .flatten()
-                    .map_or_else(|| Unit::Earlier(item.body.clone()), Unit::Task),
-            );
+                .map_or(Placement::Indeterminate, |l| installed.place(l));
+            implemented = Some(Unit::of(record, item, placement));
         }
         if step.is_check() {
             let group = group_of(step);
@@ -204,6 +224,7 @@ pub(crate) fn repetition(
         .map(|s| Repetition {
             step: s.step,
             task: s.unit.as_ref().and_then(Unit::task),
+            earlier_plan: s.unit.as_ref().is_some_and(Unit::earlier_plan),
             round: s.round,
             corrections: (!untraced).then_some(s.corrections),
         })
@@ -421,6 +442,7 @@ mod tests {
             [Repetition {
                 step: Step::CodeReview,
                 task: None,
+                earlier_plan: false,
                 round: Some(3),
                 corrections: Some(2)
             }]
@@ -468,6 +490,7 @@ mod tests {
             [Repetition {
                 step: Step::CodeReview,
                 task: None,
+                earlier_plan: false,
                 round: Some(1),
                 corrections: Some(0)
             }]
@@ -510,12 +533,14 @@ mod tests {
                 Repetition {
                     step: Step::TestReview,
                     task: Some(1),
+                    earlier_plan: false,
                     round: Some(2),
                     corrections: Some(1)
                 },
                 Repetition {
                     step: Step::TestReview,
                     task: Some(2),
+                    earlier_plan: false,
                     round: Some(1),
                     corrections: Some(0)
                 }
@@ -543,101 +568,214 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_task_file_reused_by_a_replan_keeps_the_earlier_reviews_off_the_new_task() {
+    /// A test review series as `(task, round, corrections, earlier plan)`.
+    fn seen(r: &Repetition) -> (Option<usize>, Option<u32>, Option<usize>, bool) {
+        (r.task, r.round, r.corrections, r.earlier_plan)
+    }
+
+    const TASK_1: &str = "plans/tasks/GH-208-task-01.md";
+    const TASK_3: &str = "plans/tasks/GH-208-task-03.md";
+    /// A task file no plan of the run lists.
+    const UNLISTED: &str = "plans/tasks/GH-208-task-09.md";
+
+    /// GH-208 in Build with a current list of three tasks: `entries` launched at their times
+    /// (HH:MM on one day), the named implementations requesting the given task files, and a plan
+    /// installed at each of `plans`.
+    fn replanned(
+        entries: &[(&str, Entry<'_>)],
+        requests: &[(&str, &str)],
+        plans: &[&str],
+    ) -> Vec<Repetition> {
         use crate::records::FactEvent;
         use ovenspring_core::flow::{Fact, Stage};
-        let (mut record, mut launches, mut items) = repeated(&[
-            ("implement-first", Step::Implement, 1, None),
-            ("first-1", Step::TestReview, 1, None),
-            (
-                "response-first",
-                Step::ReviewResponse,
-                1,
-                Some((true, &["first-1"])),
-            ),
-            ("first-2", Step::TestReview, 2, None),
-            ("implement-old", Step::Implement, 1, None),
-            ("test-1", Step::TestReview, 1, None),
-            (
-                "response-1",
-                Step::ReviewResponse,
-                1,
-                Some((true, &["test-1"])),
-            ),
-            ("test-2", Step::TestReview, 2, None),
-            (
-                "response-2",
-                Step::ReviewResponse,
-                2,
-                Some((true, &["test-2"])),
-            ),
-            ("test-3", Step::TestReview, 3, None),
-            ("implement-new", Step::Implement, 1, None),
-            ("test-new", Step::TestReview, 1, None),
-        ]);
+        let (times, entries): (Vec<&str>, Vec<Entry<'_>>) = entries.iter().copied().unzip();
+        let (mut record, mut launches, mut items) = repeated(&entries);
         record.begun_at = "2026-12-12T08:00:00Z".to_owned();
         record.flow.tasks = [1, 2, 3]
             .map(|n| ovenspring_core::flow::PlannedTask {
                 path: format!("plans/tasks/GH-208-task-0{n}.md"),
             })
             .to_vec();
-        // Both plans name the third task's file the same; the first plan began with its first.
-        for (name, task) in [
-            ("implement-first", 0),
-            ("implement-old", 2),
-            ("implement-new", 2),
-        ] {
-            let (_, it) = items.iter_mut().find(|(n, _)| n == name).unwrap();
-            it.body = crate::issues::task_request(&record.flow.tasks[task].path);
+        for (name, it) in &mut items {
+            if let Some((_, path)) = requests.iter().find(|(n, _)| n == name) {
+                it.body = crate::issues::task_request(path);
+            }
         }
-        // The first plan's work ran before 11:00, when the second plan was installed.
-        for (minute, l) in launches.iter_mut().enumerate() {
-            let hour = if l.item.ends_with("-new") { 12 } else { 10 };
-            l.started_at = format!("2026-12-12T{hour}:{minute:02}:00Z");
+        for (l, time) in launches.iter_mut().zip(times) {
+            l.started_at = format!("2026-12-12T{time}:00Z");
             l.phase = Some(Phase::Build);
         }
-        let planned = |at: &str| FactEvent {
-            issue: "GH-208".to_owned(),
-            fact: Fact::PLANNED_NAME.to_owned(),
-            from: Stage::Running {
-                step: Step::Decompose,
-            },
-            to: Stage::Running {
-                step: Step::Implement,
-            },
-            sprint: Some("s".to_owned()),
-            at: at.to_owned(),
-        };
-        let facts = [
-            planned("2026-12-12T09:00:00Z"),
-            planned("2026-12-12T11:00:00Z"),
-        ];
+        let facts: Vec<FactEvent> = plans
+            .iter()
+            .map(|time| FactEvent {
+                issue: "GH-208".to_owned(),
+                fact: Fact::PLANNED_NAME.to_owned(),
+                from: Stage::Running {
+                    step: Step::Decompose,
+                },
+                to: Stage::Running {
+                    step: Step::Implement,
+                },
+                sprint: Some("s".to_owned()),
+                at: format!("2026-12-12T{time}:00Z"),
+            })
+            .collect();
         let installed = Installed::of(&record, &launches, Some(&facts)).unwrap();
         let scoped: Vec<&Launch> = launches.iter().collect();
+        repetition(&record, &scoped, &items, &installed)
+    }
+
+    /// Under the plan installed at 09:00, task 1 was reviewed twice and the third task's file
+    /// three times; the plan installed at 11:00 reuses that file for its task 3, done at 12:xx.
+    const REUSED_PATH: &[(&str, Entry<'static>)] = &[
+        ("10:00", ("implement-first", Step::Implement, 1, None)),
+        ("10:01", ("first-1", Step::TestReview, 1, None)),
+        (
+            "10:02",
+            (
+                "response-first",
+                Step::ReviewResponse,
+                1,
+                Some((true, &["first-1"])),
+            ),
+        ),
+        ("10:03", ("first-2", Step::TestReview, 2, None)),
+        ("10:04", ("implement-old", Step::Implement, 1, None)),
+        ("10:05", ("test-1", Step::TestReview, 1, None)),
+        (
+            "10:06",
+            (
+                "response-1",
+                Step::ReviewResponse,
+                1,
+                Some((true, &["test-1"])),
+            ),
+        ),
+        ("10:07", ("test-2", Step::TestReview, 2, None)),
+        (
+            "10:08",
+            (
+                "response-2",
+                Step::ReviewResponse,
+                2,
+                Some((true, &["test-2"])),
+            ),
+        ),
+        ("10:09", ("test-3", Step::TestReview, 3, None)),
+        ("12:10", ("implement-new", Step::Implement, 1, None)),
+        ("12:11", ("test-new", Step::TestReview, 1, None)),
+    ];
+    const REUSED_REQUESTS: &[(&str, &str)] = &[
+        ("implement-first", TASK_1),
+        ("implement-old", TASK_3),
+        ("implement-new", TASK_3),
+        ("implement-latest", TASK_3),
+    ];
+
+    #[test]
+    fn a_task_file_reused_by_a_replan_keeps_the_earlier_reviews_off_the_new_task() {
+        let repeated = replanned(REUSED_PATH, REUSED_REQUESTS, &["09:00", "11:00"]);
 
         assert_eq!(
-            repetition(&record, &scoped, &items, &installed),
+            repeated.iter().map(seen).collect::<Vec<_>>(),
             [
-                Repetition {
-                    step: Step::TestReview,
-                    task: None,
-                    round: Some(2),
-                    corrections: Some(1)
-                },
-                Repetition {
-                    step: Step::TestReview,
-                    task: None,
-                    round: Some(3),
-                    corrections: Some(2)
-                },
-                Repetition {
-                    step: Step::TestReview,
-                    task: Some(3),
-                    round: Some(1),
-                    corrections: Some(0)
-                }
+                (None, Some(2), Some(1), true),
+                (None, Some(3), Some(2), true),
+                (Some(3), Some(1), Some(0), false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_second_replan_keeps_both_earlier_uses_of_a_reused_task_file_apart() {
+        let entries = [
+            REUSED_PATH,
+            &[
+                ("14:12", ("implement-latest", Step::Implement, 1, None)),
+                ("14:13", ("test-latest", Step::TestReview, 1, None)),
+            ],
+        ]
+        .concat();
+
+        let repeated = replanned(&entries, REUSED_REQUESTS, &["09:00", "11:00", "13:00"]);
+
+        assert_eq!(
+            repeated.iter().map(seen).collect::<Vec<_>>(),
+            [
+                (None, Some(2), Some(1), true),
+                (None, Some(3), Some(2), true),
+                (None, Some(1), Some(0), true),
+                (Some(3), Some(1), Some(0), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_request_of_no_current_task_stays_apart_from_the_same_earlier_request() {
+        let entries: &[(&str, Entry<'_>)] = &[
+            ("10:00", ("implement-old", Step::Implement, 1, None)),
+            ("10:01", ("old-1", Step::TestReview, 1, None)),
+            (
+                "10:02",
+                (
+                    "response-old",
+                    Step::ReviewResponse,
+                    1,
+                    Some((true, &["old-1"])),
+                ),
+            ),
+            ("10:03", ("old-2", Step::TestReview, 2, None)),
+            ("12:00", ("implement-again", Step::Implement, 1, None)),
+            ("12:01", ("again-1", Step::TestReview, 1, None)),
+            (
+                "12:02",
+                (
+                    "response-again",
+                    Step::ReviewResponse,
+                    1,
+                    Some((true, &["again-1"])),
+                ),
+            ),
+            ("12:03", ("again-2", Step::TestReview, 2, None)),
+        ];
+
+        let repeated = replanned(
+            entries,
+            &[("implement-old", UNLISTED), ("implement-again", UNLISTED)],
+            &["09:00", "11:00"],
+        );
+
+        assert_eq!(
+            repeated.iter().map(seen).collect::<Vec<_>>(),
+            [
+                (None, Some(2), Some(1), true),
+                (None, Some(2), Some(1), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_implementation_started_at_the_installation_itself_names_no_task_nor_an_earlier_plan() {
+        let entries: &[(&str, Entry<'_>)] = &[
+            ("11:00", ("implement", Step::Implement, 1, None)),
+            ("11:01", ("test-1", Step::TestReview, 1, None)),
+            (
+                "11:02",
+                (
+                    "response-1",
+                    Step::ReviewResponse,
+                    1,
+                    Some((true, &["test-1"])),
+                ),
+            ),
+            ("11:03", ("test-2", Step::TestReview, 2, None)),
+        ];
+
+        let repeated = replanned(entries, &[("implement", TASK_3)], &["09:00", "11:00"]);
+
+        assert_eq!(
+            repeated.iter().map(seen).collect::<Vec<_>>(),
+            [(None, Some(2), Some(1), false)]
         );
     }
 }

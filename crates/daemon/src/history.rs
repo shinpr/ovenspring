@@ -1297,6 +1297,8 @@ fn left_open(raised: usize, recheck: &[Reconciliation]) -> usize {
 /// The decompose that installed an issue's current task list, read from its latest `Planned` fact.
 pub(crate) struct Installation {
     at: jiff::Timestamp,
+    /// The run's installations before `at`, oldest first: where each earlier plan ended.
+    earlier: Vec<jiff::Timestamp>,
     /// The start of the launch of the issue's last decompose before `at`, when one is recorded.
     decompose: Option<(String, jiff::Timestamp)>,
 }
@@ -1353,10 +1355,13 @@ impl Installed {
         })
     }
 
-    /// Whether `l` launched after the run's current task list was installed, so the task its
-    /// request names is one of that list.
-    pub(crate) fn after(&self, l: &Launch) -> bool {
-        self.view(l, &[]).after
+    /// Where `l` launched relative to the run's current task list.
+    pub(crate) fn place(&self, l: &Launch) -> Placement {
+        match self {
+            Installed::Unknown => Placement::Indeterminate,
+            Installed::Unrecorded => Placement::Current,
+            Installed::At(installation) => installation.place(l),
+        }
     }
 
     fn view(&self, l: &Launch, all: &[Launch]) -> TaskView {
@@ -1366,6 +1371,19 @@ impl Installed {
             Installed::At(installation) => installation.view(l, all),
         }
     }
+}
+
+/// Where a launch stands to its run's current task list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// It launched before the current list was installed, under a plan replaced at this time.
+    Earlier(jiff::Timestamp),
+    /// It launched after the current list was installed, or none was recorded: the task its
+    /// request names is one of the current list.
+    Current,
+    /// Its start cannot be placed: unreadable, at the installation itself, or the fact log
+    /// could not be read.
+    Indeterminate,
 }
 
 fn started(l: &Launch) -> Option<jiff::Timestamp> {
@@ -1388,19 +1406,25 @@ fn installation(
         (Some(fact), Some(run)) => fact <= run,
         _ => true,
     };
-    let at = facts
+    let mut planned: Vec<jiff::Timestamp> = facts
         .iter()
         .filter(|e| e.issue == key && e.fact == Fact::PLANNED_NAME && in_run_sprint(e))
         .filter_map(|e| e.at.parse::<jiff::Timestamp>().ok())
         .filter(since_begun)
-        .max()?;
+        .collect();
+    planned.sort();
+    let at = planned.pop()?;
     let decompose = all
         .iter()
         .rev()
         .filter(|l| l.step == Step::Decompose && l.issue.as_deref() == Some(key))
         .filter_map(|l| Some((l.item.clone(), started(l)?)))
         .find(|(_, start)| *start < at && since_begun(start));
-    Some(Installation { at, decompose })
+    Some(Installation {
+        at,
+        earlier: planned,
+        decompose,
+    })
 }
 
 /// What a launch reads of its issue: the run it belongs to, `run(key, launch.sprint)`, and that
@@ -1451,7 +1475,7 @@ impl Installation {
     /// installing one may have rewritten, whether or not it installed anything; from then on the
     /// name is omitted rather than shown wrong.
     fn view(&self, l: &Launch, all: &[Launch]) -> TaskView {
-        let after = started(l).is_some_and(|start| start > self.at);
+        let after = self.place(l) == Placement::Current;
         let since = self.decompose.as_ref().map_or(self.at, |(_, start)| *start);
         let rewritten = all.iter().any(|o| {
             o.step == Step::Decompose
@@ -1465,6 +1489,25 @@ impl Installation {
                 .is_some_and(|(item, _)| *item == l.item),
             after,
             named: after && !rewritten,
+        }
+    }
+
+    /// A launch before the installation ran under the plan the next installation after its
+    /// start replaced.
+    fn place(&self, l: &Launch) -> Placement {
+        let Some(start) = started(l) else {
+            return Placement::Indeterminate;
+        };
+        match start.cmp(&self.at) {
+            std::cmp::Ordering::Greater => Placement::Current,
+            std::cmp::Ordering::Equal => Placement::Indeterminate,
+            std::cmp::Ordering::Less => Placement::Earlier(
+                self.earlier
+                    .iter()
+                    .copied()
+                    .find(|end| *end > start)
+                    .unwrap_or(self.at),
+            ),
         }
     }
 }
