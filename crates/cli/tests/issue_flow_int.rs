@@ -4352,6 +4352,11 @@ fn an_edit_earlier_in_the_batch_still_gets_quality_after_an_edit_free_gap_correc
             "commit at quality"
         ]
     );
+    // The second pass replaced the first one's tree: a later comment about this work is covered.
+    assert_eq!(
+        d.issue("ACME-160").unwrap().unwrap().passing_tree,
+        Some(worktree_tree(&env))
+    );
     let applied = applying_commit(&env);
     assert_eq!(
         git(

@@ -109,7 +109,7 @@ Use exact Git tree equality for the content the daemon would commit, scoped to o
 | Existing | New | Conversion Required | Compatibility Method |
 |---|---|---|---|
 | IssueRecord | Optional passing_tree | No | Absent means unknown |
-| flow::next | Additional core entry next_with_comment_coverage | No | Keep next as the ordinary transition used internally and by existing callers |
+| flow::next | Core entry next_with_comment_coverage carries `covered` to the comment routes; next is that entry with `covered` false | No | Existing callers of next keep its signature and behavior |
 
 ### Architecture Overview
 
@@ -141,7 +141,7 @@ The transition consumes the existing state, fact and limits plus transient evide
 
 1. In apply_with, when a matching running Quality or MergeBase step completes with QualityStatus::Pass and advances to Committing, replace passing_tree with tree_of(key) in the same save. Both run `factory/steps/quality.md`. Capture after any fixes and before commit or remote merges. A failed capture replaces old evidence with None. FixCi verifies a targeted repair or job retry. It cannot establish coverage. Other outcomes leave the last successful tree unchanged and follow their existing paths.
 2. For Fact::Done use comment_correction_purpose on the pre-transition state and completed step. Only BatchJudgment, ChangeRequestCheck and ChangeRequestResponse qualify. Compare the saved tree with a fresh tree_of(key) when evidence exists. Use two present equal IDs, never equality of absent options. Recompute at check completion even if the prior executor saw matching content.
-3. In core, next_with_comment_coverage(state, fact, limits, covered) obtains the ordinary next result. Only for a covered completion of a running PR comment response or its filed code review leading to Running(Quality), with no refusal pending, use commit_then on the resulting state with CommitPoint::Quality in place of the quality filing. Preserve every other state update including joined approvals and clearing an owed check when only ordinary findings applied. Return the final state and actions together. No intermediate stage, synthetic pass or quality output is saved.
+3. In core, next_with_comment_coverage(state, fact, limits, covered) passes `covered` to the routes where a PR comment correction selects its continuation: the judgment that goes to quality, the owed-check judgment that applies only ordinary findings, and the clear change-request check. Each of these selects the quality run once; when covered with no refusal pending, it selects commit_then with CommitPoint::Quality in its place. Every other state update of the route stays, including joined approvals and clearing an owed check when only ordinary findings applied. No intermediate stage, synthetic pass or quality output is saved.
 4. Thus an applied human request still enters the check first. Maintained findings still go through send_back. The final judgment, including decline of a gap, uses the whole current tree. Initial all-declined still answers and runs the gate immediately. See Which runs repeat and Independent reasons for quality.
 5. Continue through after_commit and push as in Replies and review requests. Keep HEAD on an empty commit, re-request reviews as applicable and return through Pushed to CI. For Issue page Next line use Upcoming::CorrectionThenReplies during the filed check.
 
