@@ -304,7 +304,7 @@ fn assert_served_sandboxed(served: &Response, body: &str) {
         (
             200,
             Some("text/html; charset=utf-8"),
-            Some("sandbox allow-scripts"),
+            Some("sandbox allow-scripts allow-forms; form-action 'none'"),
             Some("nosniff"),
         ),
         "{}",

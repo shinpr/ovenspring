@@ -283,13 +283,20 @@ async function delayed(delay: Fixtures['delay'], path: string, search: string): 
   }
 }
 
-/** A kept prototype page, as the server selects the copy: the working run's, or only the one the
- * sprint names. */
+/** A kept prototype page, as the server selects and serves the copy: the working run's, or only
+ * the one the sprint names. */
 function prototypeOf(f: Fixtures, sprint: string | null): Fulfilled {
   const html = f.prototypes[sprint ?? f.issue.sprint ?? '']
   return html === undefined
     ? { status: 404, contentType: 'text/plain', body: 'No prototype.' }
-    : { contentType: 'text/html', body: html }
+    : {
+        headers: {
+          'content-security-policy': "sandbox allow-scripts allow-forms; form-action 'none'",
+          'x-content-type-options': 'nosniff',
+        },
+        contentType: 'text/html; charset=utf-8',
+        body: html,
+      }
 }
 
 /** The masked records of `scope` as the server names their file: one line, enough to save. */

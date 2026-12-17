@@ -243,7 +243,8 @@ struct RunQuery {
 
 /// The prototype of one run of the issue (`?sprint=`; the working record, else the latest run,
 /// when none is named) as the page it is. An agent wrote it, so it runs sandboxed: in an opaque
-/// origin, it cannot read the dashboard's API or send it JSON.
+/// origin, it cannot read the dashboard's API or send it JSON. Its forms submit so it can simulate
+/// a save in place, but never to a URL.
 async fn get_prototype(
     State(shared): State<Arc<Shared>>,
     Path(key): Path<String>,
@@ -253,7 +254,10 @@ async fn get_prototype(
         Ok(Some(html)) => (
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CONTENT_SECURITY_POLICY, "sandbox allow-scripts"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "sandbox allow-scripts allow-forms; form-action 'none'",
+                ),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
             html,

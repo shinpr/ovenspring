@@ -69,7 +69,7 @@ export function PrototypePage() {
         <iframe
           className={styles['frame']}
           title={`Prototype of ${data.key}`}
-          sandbox="allow-scripts"
+          sandbox="allow-scripts allow-forms"
           src={`/api/v1/issues/${encodeURIComponent(data.key)}/prototype${run}`}
         />
       ) : (

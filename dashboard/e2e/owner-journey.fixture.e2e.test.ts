@@ -98,10 +98,35 @@ const GH204: IssueDetail = {
 }
 
 const PROTOTYPE_MESSAGE = 'https://acme.slack.test/archives/C0F4/p1765500200'
+/** Where a prototype's uncancelled form would take its frame. */
+const PROTOTYPE_DESTINATION = '/prototype-destination'
 
-/** A prototype copy that names which run kept it, with a control to enter by keyboard. */
-const copy = (run: string): string =>
-  `<!doctype html><html lang="en"><title>Reminders</title><body><h1>Copy ${run}</h1><button>Try it</button></body></html>`
+/**
+ * A prototype copy that names which run kept it, with `Try it` first to enter by keyboard. As a
+ * prototype simulates its actions, `Try it` opens a settings dialog
+ * whose Save only takes effect through the form's submit handler, and a second form posts to a URL
+ * uncancelled, so form navigation stays observable.
+ */
+const copy = (run: string): string => `<!doctype html><html lang="en"><title>Reminders</title><body>
+<h1>Copy ${run}</h1>
+<button type="button" id="try">Try it</button>
+<p>Reminders: <output id="saved">Off</output></p>
+<dialog aria-label="Reminder settings"><form id="settings">
+<label><input type="checkbox" name="send"> Send reminders</label>
+<button>Save</button>
+</form></dialog>
+<form action="${PROTOTYPE_DESTINATION}"><button>Leave</button></form>
+<script>
+const dialog = document.querySelector('dialog')
+const settings = document.getElementById('settings')
+document.getElementById('try').addEventListener('click', () => dialog.showModal())
+settings.addEventListener('submit', (event) => {
+  event.preventDefault()
+  document.getElementById('saved').textContent = settings.elements.send.checked ? 'On' : 'Off'
+  dialog.close()
+})
+</script>
+</body></html>`
 
 /** A finished launch of GH-208 at `startedAt`, costing `costUsd`. */
 function launchOf(id: string, startedAt: string, costUsd: number): LaunchRow {
@@ -429,66 +454,68 @@ test("an earlier prototype notice opens that occurrence's material and the ways 
   await expect(main).not.toContainText('Prototype waits.')
 })
 
-// ---------------------------------------------------------------------------------------------
-// GH-217 Save in a dashboard prototype: fixture-e2e skeletons (comments only until implemented).
-//
-// Governing sources: docs/design/prototype-save-design.md (§ Acceptance Criteria, § Selected
-// Design, § State Transitions and Invariants, § Test Boundaries, § Verification Strategy > Early
-// Verification Point and Output Comparison); docs/prd/dashboard-owner-journey-prd.md AC-113,
-// AC-119; docs/prd/dashboard-progress-prd.md AC-048, AC-055.
-//
-// Boundary for both tests: the production bundle in Chromium (playwright.config.ts), the real
-// router and PrototypePage with its real iframe `sandbox` attribute, and Chromium's own
-// enforcement of both the frame sandbox and the response CSP. Only `/api/v1` is answered, through
-// `serve()`. Required fixture change in ./support.ts `prototypeOf`: a successful HTML response
-// carries the header `Content-Security-Policy: sandbox allow-scripts allow-forms; form-action
-// 'none'` exactly (the design's Selected Design literal, also asserted on the real server by
-// crates/cli/tests/{dashboard_int,issue_cleanup_int,issue_record_lifetime_int}.rs) and
-// `X-Content-Type-Options: nosniff`. Without that header the fixture omits one of the two
-// restrictions and the tests below cannot fail on it. Keep the 404 branch unchanged.
-//
-// Shared fixture: a Copy B page (JOURNEY_SPRINT) whose `Try it` button opens a dialog holding a
-// labeled checkbox (e.g. "Send reminders") and a `<form>` with a Save submit button, plus a
-// visible output outside the dialog showing the saved value ("Off" initially). Only the form's
-// `submit` handler calls `preventDefault()`, copies the checkbox state to the output ("On") and
-// closes the dialog; no click handler on Save. Keep `Try it` as the first focusable element so
-// the AC-119 keyboard test above keeps passing, and keep its Copy A page. Inline the script in
-// the HTML (no external resource).
-//
-// TEST (design AC "When the owner enables a setting and clicks Save in the dashboard preview";
-// owner's report in GH-217 § Problem):
-//   name: 'turning on a setting and clicking Save in the prototype preview closes its dialog and
-//          shows the setting on'
-//   Arrange: serve GH208_LIVE with prototype: true and prototypes { [JOURNEY_SPRINT]: the Copy B
-//            page above }; goto /issues/GH-208/prototype; frame = iframe[title="Prototype of
-//            GH-208"]; assert the output reads "Off"; click `Try it`; check the checkbox by its
-//            label inside the dialog role.
-//   Act: click the Save button by role and name.
-//   Assert: the dialog is hidden and the output reads "On". The checkbox's draft state alone
-//           does not count: the output is set only by the submit handler.
-//   Distinguishes failure: with `sandbox="allow-scripts"` on the frame or `sandbox allow-scripts`
-//           in the response CSP, submit is never dispatched and the dialog stays open with "Off"
-//           (design § Assumed Behaviors). Before completing, run once with each old restriction to
-//           confirm the test fails, then with both changes to confirm it passes.
-//
-// TEST (design AC "While the prototype runs, it shall remain isolated ... with native form
-// navigation blocked"; AC-113, AC-119; design § Security Considerations):
-//   name: 'a prototype in the preview runs in an opaque origin and its forms cannot navigate to
-//          a URL'
-//   Arrange: serve as above, with the Copy B page also holding a second form whose `action` is a
-//            local URL under the preview origin (e.g. `/prototype-destination`) and whose submit
-//            is not cancelled; record every request the page makes (page.on('request') or the
-//            `Sent` list from serve() plus a page.route on the destination that records hits);
-//            inside the frame register a `securitypolicyviolation` listener before submitting.
-//   Act: submit that form from inside the frame.
-//   Assert: `self.origin` evaluated in the frame equals the string "null"; one
-//           `securitypolicyviolation` event with effectiveDirective "form-action" and disposition
-//           "enforce" was observed; no request reached the destination URL; the frame still shows
-//           the Copy B heading, and the top page URL is still /issues/GH-208/prototype.
-//   Distinguishes failure: losing the opaque origin (e.g. adding allow-same-origin) yields the
-//           dashboard origin; omitting form-action 'none' sends the destination request and
-//           replaces the frame document.
-// ---------------------------------------------------------------------------------------------
+// GH-217; design § Acceptance Criteria (Save in the selected prototype), § State Transitions and
+// Invariants. The output changes only through the submit handler, so the checkbox's draft state
+// alone cannot pass, and either the frame's or the response's sandbox without `allow-forms` keeps
+// submit from being dispatched.
+test('turning on a setting and clicking Save in the prototype preview closes its dialog and shows the setting on', async ({
+  page,
+}) => {
+  await serve(page, {
+    overview: catchUp,
+    issue: { ...GH208_LIVE, prototype: true },
+    prototypes: { [JOURNEY_SPRINT]: copy('B') },
+    now: JOURNEY_NOW,
+  })
+  await page.goto('/issues/GH-208/prototype')
+  const frame = page.frameLocator('iframe[title="Prototype of GH-208"]')
+  await expect(frame.getByRole('status')).toHaveText('Off')
+  await frame.getByRole('button', { name: 'Try it' }).click()
+  const dialog = frame.getByRole('dialog', { name: 'Reminder settings' })
+  await dialog.getByLabel('Send reminders').check()
+
+  await dialog.getByRole('button', { name: 'Save' }).click()
+
+  await expect(dialog).toBeHidden()
+  await expect(frame.getByRole('status')).toHaveText('On')
+})
+
+// GH-217; design § Acceptance Criteria (isolation), § Security Considerations; AC-113, AC-119.
+// The frame's own sandbox is checked as well, since the response's sandbox alone would keep the
+// origin opaque even if the frame lost its restrictions.
+test('a prototype in the preview runs in an opaque origin and its forms cannot navigate to a URL', async ({
+  page,
+}) => {
+  await serve(page, {
+    overview: catchUp,
+    issue: { ...GH208_LIVE, prototype: true },
+    prototypes: { [JOURNEY_SPRINT]: copy('B') },
+    now: JOURNEY_NOW,
+  })
+  const requested: string[] = []
+  page.on('request', (sent) => requested.push(new URL(sent.url()).pathname))
+  await page.goto('/issues/GH-208/prototype')
+  const iframe = page.locator('iframe[title="Prototype of GH-208"]')
+  await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-forms')
+  const frame = page.frameLocator('iframe[title="Prototype of GH-208"]')
+  const body = frame.locator('body')
+  await expect(frame.getByRole('heading', { name: 'Copy B' })).toBeVisible()
+  await body.evaluate((element) => {
+    const seen: string[] = []
+    document.addEventListener('securitypolicyviolation', (event) => {
+      seen.push(`${event.effectiveDirective} ${event.disposition}`)
+      element.dataset['violations'] = seen.join(', ')
+    })
+  })
+
+  await frame.getByRole('button', { name: 'Leave' }).click()
+
+  await expect(body).toHaveAttribute('data-violations', 'form-action enforce')
+  expect(await body.evaluate(() => self.origin)).toBe('null')
+  await expect(frame.getByRole('heading', { name: 'Copy B' })).toBeVisible()
+  expect(new URL(page.url()).pathname).toBe('/issues/GH-208/prototype')
+  expect(requested).not.toContain(PROTOTYPE_DESTINATION)
+})
 
 // AC-117; design § State Transitions and Invariants (obsolete messages).
 test('an answered prototype approval is not asked again while the overview cannot be read', async ({
