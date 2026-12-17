@@ -242,7 +242,7 @@ fn a_released_issue_leaves_no_run_files_and_its_prototype_is_served_from_its_spr
         (
             200,
             Some("text/html; charset=utf-8"),
-            Some("sandbox allow-scripts"),
+            Some("sandbox allow-scripts allow-forms; form-action 'none'"),
             Some("nosniff"),
         ),
         "{}",

@@ -1956,7 +1956,7 @@ fn a_prototype_is_served_sandboxed_from_its_issue_worktree_only() {
         (
             200,
             Some("text/html; charset=utf-8"),
-            Some("sandbox allow-scripts"),
+            Some("sandbox allow-scripts allow-forms; form-action 'none'"),
             page
         ),
         "the page runs in an opaque origin, away from the dashboard's API"

@@ -98,10 +98,35 @@ const GH204: IssueDetail = {
 }
 
 const PROTOTYPE_MESSAGE = 'https://acme.slack.test/archives/C0F4/p1765500200'
+/** Where a prototype's uncancelled form would take its frame. */
+const PROTOTYPE_DESTINATION = '/prototype-destination'
 
-/** A prototype copy that names which run kept it, with a control to enter by keyboard. */
-const copy = (run: string): string =>
-  `<!doctype html><html lang="en"><title>Reminders</title><body><h1>Copy ${run}</h1><button>Try it</button></body></html>`
+/**
+ * A prototype copy that names which run kept it, with `Try it` first to enter by keyboard. As a
+ * prototype simulates its actions, `Try it` opens a settings dialog
+ * whose Save only takes effect through the form's submit handler, and a second form posts to a URL
+ * uncancelled, so form navigation stays observable.
+ */
+const copy = (run: string): string => `<!doctype html><html lang="en"><title>Reminders</title><body>
+<h1>Copy ${run}</h1>
+<button type="button" id="try">Try it</button>
+<p>Reminders: <output id="saved">Off</output></p>
+<dialog aria-label="Reminder settings"><form id="settings">
+<label><input type="checkbox" name="send"> Send reminders</label>
+<button>Save</button>
+</form></dialog>
+<form action="${PROTOTYPE_DESTINATION}"><button>Leave</button></form>
+<script>
+const dialog = document.querySelector('dialog')
+const settings = document.getElementById('settings')
+document.getElementById('try').addEventListener('click', () => dialog.showModal())
+settings.addEventListener('submit', (event) => {
+  event.preventDefault()
+  document.getElementById('saved').textContent = settings.elements.send.checked ? 'On' : 'Off'
+  dialog.close()
+})
+</script>
+</body></html>`
 
 /** A finished launch of GH-208 at `startedAt`, costing `costUsd`. */
 function launchOf(id: string, startedAt: string, costUsd: number): LaunchRow {
@@ -427,6 +452,69 @@ test("an earlier prototype notice opens that occurrence's material and the ways 
   )
   await expect(main.getByRole('link', { name: /Answer in Slack/ })).toHaveCount(0)
   await expect(main).not.toContainText('Prototype waits.')
+})
+
+// GH-217; design § Acceptance Criteria (Save in the selected prototype), § State Transitions and
+// Invariants. The output changes only through the submit handler, so the checkbox's draft state
+// alone cannot pass, and either the frame's or the response's sandbox without `allow-forms` keeps
+// submit from being dispatched.
+test('turning on a setting and clicking Save in the prototype preview closes its dialog and shows the setting on', async ({
+  page,
+}) => {
+  await serve(page, {
+    overview: catchUp,
+    issue: { ...GH208_LIVE, prototype: true },
+    prototypes: { [JOURNEY_SPRINT]: copy('B') },
+    now: JOURNEY_NOW,
+  })
+  await page.goto('/issues/GH-208/prototype')
+  const frame = page.frameLocator('iframe[title="Prototype of GH-208"]')
+  await expect(frame.getByRole('status')).toHaveText('Off')
+  await frame.getByRole('button', { name: 'Try it' }).click()
+  const dialog = frame.getByRole('dialog', { name: 'Reminder settings' })
+  await dialog.getByLabel('Send reminders').check()
+
+  await dialog.getByRole('button', { name: 'Save' }).click()
+
+  await expect(dialog).toBeHidden()
+  await expect(frame.getByRole('status')).toHaveText('On')
+})
+
+// GH-217; design § Acceptance Criteria (isolation), § Security Considerations; AC-113, AC-119.
+// The frame's own sandbox is checked as well, since the response's sandbox alone would keep the
+// origin opaque even if the frame lost its restrictions.
+test('a prototype in the preview runs in an opaque origin and its forms cannot navigate to a URL', async ({
+  page,
+}) => {
+  await serve(page, {
+    overview: catchUp,
+    issue: { ...GH208_LIVE, prototype: true },
+    prototypes: { [JOURNEY_SPRINT]: copy('B') },
+    now: JOURNEY_NOW,
+  })
+  const requested: string[] = []
+  page.on('request', (sent) => requested.push(new URL(sent.url()).pathname))
+  await page.goto('/issues/GH-208/prototype')
+  const iframe = page.locator('iframe[title="Prototype of GH-208"]')
+  await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-forms')
+  const frame = page.frameLocator('iframe[title="Prototype of GH-208"]')
+  const body = frame.locator('body')
+  await expect(frame.getByRole('heading', { name: 'Copy B' })).toBeVisible()
+  await body.evaluate((element) => {
+    const seen: string[] = []
+    document.addEventListener('securitypolicyviolation', (event) => {
+      seen.push(`${event.effectiveDirective} ${event.disposition}`)
+      element.dataset['violations'] = seen.join(', ')
+    })
+  })
+
+  await frame.getByRole('button', { name: 'Leave' }).click()
+
+  await expect(body).toHaveAttribute('data-violations', 'form-action enforce')
+  expect(await body.evaluate(() => self.origin)).toBe('null')
+  await expect(frame.getByRole('heading', { name: 'Copy B' })).toBeVisible()
+  expect(new URL(page.url()).pathname).toBe('/issues/GH-208/prototype')
+  expect(requested).not.toContain(PROTOTYPE_DESTINATION)
 })
 
 // AC-117; design § State Transitions and Invariants (obsolete messages).
