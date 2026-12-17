@@ -52,18 +52,17 @@ Include only when a fresh review-triggered design update executed a capability p
 | [finding ID] | [exact premise] | [bounded method and consumer-visible postcondition] | [observed result] | [remaining limitation that constrains the design effect, or None] | [Selected Design change or confirmation] |
 
 #### Quality Assurance Mechanisms
-How quality is enforced in the change area. Each item is either adopted (will be enforced during implementation) or noted (observed but not adopted, with reason).
+Record how applicable checks constrain the design or its proof. Cite shared checks together by configuration when the same decision applies.
 
-- [ ] [Tool/check name] — Enforces: [what] — Config: [path] — Covers: [file paths/patterns, or "project-wide"] — Status: `adopted` / `noted (reason)`
-- [ ] [Domain-specific constraint] — Enforces: [what] — Source: [path] — Covers: [file paths/patterns, or "project-wide"] — Status: `adopted` / `noted (reason)`
+- [ ] [Check or constraint] — Enforces: [what] — Source: [path] — Covers: [scope] — Status: `adopted` / `noted (reason)`
 
 ### Problem to Solve
 
 [Specific problems or challenges this feature aims to address]
 
-### Current Challenges
+### Current Challenges (when the cause or constraints need separate explanation)
 
-[Current system issues or limitations]
+[Existing behavior or limitations that constrain the solution]
 
 ### Requirements
 
@@ -107,10 +106,6 @@ Keep the smallest representative set of observable behaviors that has a stable r
 |------|------|-------------|
 | Existing | src/[actual-path] | [Current implementation] |
 | New | src/[planned-path] | [Planned new creation] |
-
-### Integration Points (Include even for new implementations)
-- **Integration Target**: [What to connect with]
-- **Invocation Method**: [How it will be invoked]
 
 ### Code Inspection Evidence
 
@@ -162,9 +157,11 @@ Add an architecture or data-flow Mermaid diagram only when the changed relations
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+Identify each target and how it is invoked, including for new implementations. A single connection can be described in prose.
+
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| [Integration Point] | [Class/Function] | [Existing Process or N/A] | [New Process] | [DI/Factory/config/etc.] | [How to verify this switching works] |
+| [Integration Point] | [Where and how the target is invoked] | [Existing Process or N/A] | [New Process] | [DI/Factory/config/etc.] | [How to verify this switching works] |
 
 ### Main Components
 
@@ -231,13 +228,13 @@ System Invariants:
   - [Conditions that hold in any state]
 ```
 
-### UI Error State Design (when feature includes frontend)
+### UI Error State Design (when loading, empty, error or partial results affect the change)
 
 | Component / Screen | Loading | Empty | Error | Partial |
 |-------------------|---------|-------|-------|---------|
 | [Component name] | [Skeleton / spinner] | [Empty state + CTA] | [Error message + Retry] | [Cached display + Banner] |
 
-### Client State Design (when feature includes frontend)
+### Client State Design (when the change depends on state ownership, synchronization or reset behavior)
 
 | State Category | State | Management Method | Sync Strategy | Reset/Clear Behavior |
 |---------------|-------|-------------------|---------------|----------------------|
@@ -247,7 +244,7 @@ System Invariants:
 
 Fill the Reset/Clear Behavior column when the feature has a reset or clear-all operation. A state that must return to its unused/default value on reset is a state-lifecycle negative (an observable contract: the state stays unused after reset) — record it so it is verified rather than assumed.
 
-### UI Action - API Contract Mapping (when feature includes frontend)
+### UI Action - API Contract Mapping (when a UI action changes, newly relies on or must preserve a request, response or error contract)
 
 | UI Action | API Endpoint | Request | Response | Error Contract |
 |-----------|-------------|---------|----------|----------------|
@@ -304,7 +301,9 @@ Mark as N/A with brief rationale when the feature has no data layer dependencies
 
 ## Verification Strategy
 
-Verification Strategy defines what correctness means and how to prove it at design time. L1/L2/L3 levels (L1: functional operation works as end-user feature; L2: tests that prove the changed behavior pass; L3: build succeeds without errors) define completion verification granularity at task execution time.
+Define what correctness means and how to prove it. Include a command in the design only when its exact invocation is evidence for a design decision or part of the contract being tested. The Work Plan specifies executable task checks. Quality discovers project-wide checks from repository configuration.
+
+L1/L2/L3 levels (L1: functional operation works as end-user feature; L2: tests that prove the changed behavior pass; L3: build succeeds without errors) define completion verification granularity at task execution time.
 
 ### Correctness Proof Method
 
