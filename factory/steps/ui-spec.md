@@ -58,7 +58,7 @@ Before decomposing screens into components, read `references/frontend.md` in the
 
 ### Step 3: Existing UI Evidence
 
-Use `ui_analysis` and applicable `codebase_analysis` as the primary evidence. Inspect repository gaps only when they can change reuse, an in-scope component/state contract, or verification.
+Use `ui_analysis` and applicable `codebase_analysis` as the primary evidence of the existing product. Reconcile the proposed experience with the requirements, the owner's latest answers and that evidence. Resolve gaps where they can change the intended behavior, reuse, an in-scope component or state contract, or verification.
 
 Apply evidenced `simplifications` when their recorded condition holds; otherwise leave them as candidates. Do not specify an additional interaction or state unless its distinct benefit clearly outweighs the ongoing cost of supporting and testing it.
 

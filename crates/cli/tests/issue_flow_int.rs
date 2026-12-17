@@ -2226,18 +2226,21 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
     };
     run_until(&mut d, |_| {}, |d| prototype(d).is_some());
     let decision = prototype(&d).unwrap();
+    let analysis = filed_items(&env, "ACME-140", "ui-analysis");
+    let evidence = entry_of(&analysis[0], "out");
+    let prototypes = filed_items(&env, "ACME-140", "prototype");
+    let refs = entry_of(&prototypes[0], "refs");
+    assert!(refs.split(", ").any(|path| path == evidence), "{refs}");
     channel.push_event(ChannelEvent::Action {
         decision: decision.id.clone(),
         button: Button::Approve,
         user: OWNER.into(),
     });
-    let ui_spec = |env: &Env| {
-        std::fs::read_dir(env.state().join("board/archive"))
-            .unwrap()
-            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
-            .find(|t| t.contains("step: ui-spec\n"))
-    };
-    run_until(&mut d, |_| {}, |_| ui_spec(&env).is_some());
+    run_until(
+        &mut d,
+        |_| {},
+        |_| !filed_items(&env, "ACME-140", "ui-spec").is_empty(),
+    );
 
     let text = channel
         .sent()
@@ -2259,8 +2262,9 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
         text.contains("layout and wording we plan to implement"),
         "{text}"
     );
-    let item = ui_spec(&env).unwrap();
-    assert!(item.contains(page), "{item}");
+    let specs = filed_items(&env, "ACME-140", "ui-spec");
+    assert_eq!(entry_of(&specs[0], "prototype_path"), page);
+    assert_eq!(entry_of(&specs[0], "ui_analysis"), evidence);
 }
 
 #[test]

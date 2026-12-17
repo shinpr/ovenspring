@@ -429,11 +429,22 @@ pub struct Round {
     pub kept: u32,
 }
 
+/// Keep the route an issue entered across upgrades, retries and owner replies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum UiOrder {
+    #[default]
+    PrototypeFirst,
+    AnalysisFirst,
+}
+
 /// The documents an issue's scope calls for, beyond the Design Doc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Documents {
     /// The scope check found a UI Spec applies.
     pub ui_spec: bool,
+    #[serde(default)]
+    ui_order: UiOrder,
     /// The scope check found decision points the owner answered, for an ADR batch.
     pub adr: bool,
     /// The owner approved this issue's PRD.
@@ -1326,6 +1337,9 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, given: Given) -> Ve
         StepOutput::ScopeCheck(c) => scope_checked(s, c),
         StepOutput::Document(d) => document_done(s, step, d, given),
         StepOutput::Analysis(_) if step == Step::CodebaseAnalysis => run(s, Step::ScopeCheck),
+        StepOutput::Analysis(_) if s.documents.ui_order == UiOrder::AnalysisFirst => {
+            run(s, Step::Prototype)
+        }
         StepOutput::Analysis(_) => run(s, Step::UiSpec),
         StepOutput::Prototype(_) => await_approval(s, Approve::Prototype),
         StepOutput::TestDesign(t) if t.status == DocumentStatus::Blocked => step_failed(s, step),
@@ -1463,7 +1477,8 @@ fn test_review_follows(s: &IssueState, e: &crate::output::ExecutorOutput) -> boo
 /// After the scope check, or after the PRD's analysis: the UI Spec, ADR and design documents.
 fn before_design(s: &mut IssueState) -> Vec<Action> {
     if s.documents.ui_spec {
-        run(s, Step::Prototype)
+        s.documents.ui_order = UiOrder::AnalysisFirst;
+        run(s, Step::UiAnalysis)
     } else if s.documents.adr {
         run(s, Step::Adr)
     } else {
@@ -2042,6 +2057,9 @@ fn answered(s: &mut IssueState) -> Vec<Action> {
                 } else {
                     run(s, Step::CodebaseAnalysis)
                 }
+            }
+            Approve::Prototype if s.documents.ui_order == UiOrder::AnalysisFirst => {
+                run(s, Step::UiSpec)
             }
             Approve::Prototype => run(s, Step::UiAnalysis),
             // The categories the design declared stay held: the gate asks the owner again for the
@@ -2933,11 +2951,33 @@ mod tests {
     }
 
     #[test]
+    fn an_older_prototype_approval_still_gets_ui_evidence_without_a_second_approval() {
+        let mut state = at(Stage::AwaitingApproval {
+            of: Approve::Prototype,
+        });
+        state.documents.ui_spec = true;
+        let mut saved = serde_json::to_value(state).unwrap();
+        saved["documents"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ui_order");
+        drive(
+            serde_json::from_value(saved).unwrap(),
+            vec![
+                (Fact::OwnerAnswered, vec!["ui-analysis"]),
+                (done("ui-analysis", json!({})), vec!["ui-spec"]),
+            ],
+            Limits::default(),
+        );
+    }
+
+    #[test]
     fn a_new_screen_and_an_owner_answered_decision_add_the_ui_spec_and_adr_before_design() {
         drive(
             at(running("scope-check")),
             vec![
-                (scope_check("medium", true, true), vec!["prototype"]),
+                (scope_check("medium", true, true), vec!["ui-analysis"]),
+                (done("ui-analysis", json!({})), vec!["prototype"]),
                 (
                     done(
                         "prototype",
@@ -2945,8 +2985,7 @@ mod tests {
                     ),
                     vec!["RequestApproval"],
                 ),
-                (Fact::OwnerAnswered, vec!["ui-analysis"]),
-                (done("ui-analysis", json!({})), vec!["ui-spec"]),
+                (Fact::OwnerAnswered, vec!["ui-spec"]),
                 (document("ui-spec"), vec!["ui-spec-review"]),
                 (
                     doc_pass("ui-spec-review"),
