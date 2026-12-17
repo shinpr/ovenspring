@@ -24,7 +24,6 @@ The owner's binding words on the shape: "Do the cleanup you proposed when the fa
 ### Standards and Assumptions
 
 #### Applicable Standards
-- [x] Rust workspace checks: `cargo fmt`, `cargo clippy`, `cargo test` `[explicit]`. Source: `Cargo.toml`, CI workflow.
 - [x] Daemon side effects are best effort and their failures go to the event log as `<kind>-error` lines with an owner field (`issue` or `sprint`) `[implicit]`. Evidence: `crates/daemon/src/issues.rs:1409-1421` (`app-stop-error`), `issues.rs:547-562` (`github-error` with `(field, name)`). Confirmed: Yes.
 - [x] Work the daemon owes on an issue is kept on its record until done, and `reconcile_issue` repairs what a restart or a failed step left undone `[implicit]`. Evidence: `IssueRecord.replies` ("kept until it is posted or its failure is recorded", `issues.rs:75-78`); `reconcile_issue` retries `Pushing` and `Committing` (`issues.rs:1383-1406`), called every pass (`lib.rs:552`). Confirmed: Yes.
 - [x] Each event kind the daemon writes has a sentence in `dashboard/src/lib/vocabulary.ts`, and an unknown kind falls back to a generic sentence `[implicit]`. Evidence: `vocabulary.ts:989-992`, `docs/design/events-and-error-notices-design.md` row for event kinds. Confirmed: Yes.
@@ -49,9 +48,8 @@ The owner's binding words on the shape: "Do the cleanup you proposed when the fa
 - [ ] How long deleting a multi-GB checkout takes on the owner's machine. Not measured. Design effect: none. The deletion runs off the loop, so its duration only changes when the space is back, not how fast the daemon acts.
 
 #### Quality Assurance Mechanisms
-- [x] `cargo test --workspace`. Enforces: unit tests and `crates/cli/tests/*_int.rs` integration tests that use real git worktrees and FakeGitHub. Covers: `crates/**`. Status: `adopted`.
-- [x] `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check`. Covers: `crates/**`. Status: `adopted`.
-- [x] flow.rs action-list unit tests. Enforces: the exact actions of each ending. Config: `crates/core/src/flow.rs` tests. Status: `adopted` (they change, see Interface Change Matrix).
+- [x] Rust checks in `.github/workflows/ci.yml` cover lint, formatting, unit tests and `crates/cli/tests/*_int.rs` integration tests with real Git worktrees and FakeGitHub. Status: `adopted`.
+- [x] flow.rs action-list unit tests. Enforces: the exact actions of each ending. Source: `crates/core/src/flow.rs` tests. Status: `adopted` (they change, see Interface Change Matrix).
 - [x] Dashboard lint, type check and unit tests (`dashboard/package.json`). Covers: `dashboard/src/lib/vocabulary.ts`. Status: `adopted`.
 
 ### Problem to Solve
@@ -133,11 +131,6 @@ Every finished issue keeps its checkout, with all the build output, dependencies
 | Existing | `dashboard/src/lib/vocabulary.ts` | event sentences |
 | Existing | `docs/design/factory-core-design.md` | § Worktrees and apps |
 | New | none | no new file; functions are added beside their owners |
-
-### Integration Points
-- **Integration Target**: `Daemon::apply` (every issue transition). **Invocation Method**: the save that enters Merged or Dropped sets `release_due`. Before that save, `apply` removes the run's snapshot `sources/issues/<key>.md`; when the removal fails it returns `Err` with nothing saved, and the ending fact comes again on a later pass (`docs/design/issue-record-lifetime-design.md` § Selected Design 1).
-- **Integration Target**: `Daemon::reconcile` (every pass, every record, after the pull requests and cancels are taken in). **Invocation Method**: a record with `release_due` gets `end_work` then `release_issue`. Only GitHub out of reach and a failure to write the history entry come back as `Err`; `reconcile` gives it to `settle` under its own operation ("releasing what it used on disk"), which retries it.
-- **Integration Target**: `Daemon::end_sprint` (the only sprint ending, `crates/core/src/sprint.rs:226-237`). **Invocation Method**: called directly after the ended sprint record is written.
 
 ### Code Inspection Evidence
 
@@ -273,12 +266,12 @@ GET /api/v1/issues/<key>/prototype[?sprint=<id>] → prototype_html → the work
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Issue ending | `Daemon::apply` | none for resources; app stopped per ending | `release_due` set in the ending save | field in the save | merge, held-merge and cancel integration tests assert disk state after one `tick` |
-| Owed release | `Daemon::reconcile` | none | `end_work` + `release_issue` for a due record; GitHub out of reach under its own `settle` | direct call | interrupted-release, GitHub-out-of-reach and refused-read integration tests |
+| Issue ending | `Daemon::apply` removes the snapshot before saving Merged or Dropped. Failure leaves the transition unsaved for retry (issue-record-lifetime ` Selected Design 1). | none for resources; app stopped per ending | `release_due` set in the ending save | field in the save | merge, held-merge and cancel integration tests assert disk state after one `tick` |
+| Owed release | `Daemon::reconcile` visits each record after pull requests and cancels on every pass | none | `end_work` + `release_issue` for a due record; `settle` retries GitHub reachability and history-write failures | direct call | interrupted-release, GitHub-out-of-reach and refused-read integration tests |
 | File deletion | `Daemon::discard`, `tick` | none | rename into `removing/`, delete on a thread, result taken in at the next pass | direct call | a release returns with the paths gone while a held-open deletion still runs; a failed deletion logs `cleanup-error` |
-| Sprint ending | `Daemon::end_sprint` | none | `remove_checkout` for `agreements-<id>` | direct call | sprint integration tests with and without agreements |
+| Sprint ending | `Daemon::end_sprint` immediately after writing the ended sprint record | none | `remove_checkout` for `agreements-<id>` | direct call | sprint integration tests with and without agreements |
 | Prototype read | `history::prototype_html` | worktree file | worktree file, then kept copy | read order | prototype integration tests after a merge and a cancel |
 | Preview | `owner::preview` | starts from worktree | refuses an ended issue; worker checks the record's stage under the lock | early return | preview tests on an ended issue and on a press accepted before the end |
 | Recovery marker | `recovery::run_recovery`, `take_unfinished_recoveries`, `take_recoveries` | marker holds only the issue; every marker taken as failed after a restart | a procedure without `#!` is refused before any spawn; the marker also holds the procedure's pid and start time, saved before the gate lets the script run; after a restart every marker is still taken as failed on the first pass, and one whose process still runs stays, marked reported, until it ends | `#!` check, stdin gate, then pid and start time | restart tests: the daemon stops before the gate opens, and while a script that redirected its streams still runs; a procedure without an interpreter line runs nothing |

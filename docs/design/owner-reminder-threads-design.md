@@ -35,9 +35,8 @@ While something waits on the owner, the factory currently posts "Still waiting f
 - [x] `remind_owner` runs before the halt check, and `deliver_decisions` runs after it (`lib.rs` `tick`). Design effect: reminders keep going while the factory is paused. Delivery and its retry stay after the halt check, as decision delivery does today. Confirmed: Yes.
 
 #### Quality Assurance Mechanisms
-- [x] `cargo clippy -D warnings`. Enforces: lints, no wildcard arms. Config: `lefthook.yml`, `clippy.toml`. Covers: all Rust crates. Status: `adopted`.
-- [x] `cargo test --workspace`. Enforces: integration tests with `RecordingChannel`, `SlackStub` and `Timing` overrides. Config: `lefthook.yml`. Covers: `crates/cli/tests/*`, unit tests. Status: `adopted`.
-- [x] `cargo fmt --check`, `cargo machete`, `cargo deny`. Config: `lefthook.yml`. Covers: project-wide. Status: `adopted`.
+- [x] Rust lint, formatting and dependency checks in `lefthook.yml` and `clippy.toml` cover the workspace, including the restriction on wildcard arms. Status: `adopted`.
+- [x] Workspace tests. Enforces: integration tests with `RecordingChannel`, `SlackStub` and `Timing` overrides. Source: `lefthook.yml`. Covers: `crates/cli/tests/*`, unit tests. Status: `adopted`.
 - [x] ts-rs generated `dashboard/src/api/types.gen.ts` and biome. Status: `noted` (the public `Waiting` type and its values do not change, so nothing regenerates).
 
 ### Problem to Solve
@@ -103,10 +102,6 @@ Each wait's reminder belongs under the message the owner has not answered. Today
 | Existing | `crates/cli/tests/issue_flow_int.rs`, `merge_gate_int.rs`, `dashboard_int.rs` | Tests transformed or extended |
 | Existing | `docs/design/owner-interface-design.md`, `docs/ui-spec/oven-spring-ui-spec.md`, `docs/design/events-and-error-notices-design.md` | Product documents that described the bundled reminder; the two design documents are updated with this design, the UI Spec in implementation |
 | New | `<isolated>/ready.json` | Each issue's latest ready-to-merge message, keyed by issue key |
-
-### Integration Points
-- **Integration Target**: the Slack channel through `Channel::reply` (reminders) and `Channel::post_notice` with a `NoticeMarker` (ready-to-merge message).
-- **Invocation Method**: `Daemon::tick` calls `remind_owner` before the halt check, as today, and `deliver_waits` after it, where `deliver_decisions` runs today. `Issues::apply` records a new ready-to-merge wait in the save that moves the stage.
 
 ### Code Inspection Evidence
 
@@ -197,11 +192,11 @@ The reply's destination always comes from a record in the isolated directory, re
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Reminder post | `remind_owner` | `post_notice(Notice{kind: Reminder})`, one top-level message | `Channel::reply(message, REMINDER)` per due wait | Direct replacement | `issue_flow_int.rs` transformed test: `Sent::Reply{thread}` equals the question's ts |
-| Ready-to-merge record | `post_ready_notice` | Result of `post_notice` discarded | Saved as the issue's entry in `<isolated>/ready.json` | Direct replacement | `merge_gate_int.rs`: the record's `message.ts` equals the posted M-06's ts, and the reminder replies there |
-| Ready-to-merge retry, recovery, upgrade | `deliver_waits` | None | While Slack is chosen, posts M-06 (marked) for a `ReadyForOwner` issue whose recorded message is absent or for another `since`; while it is not, makes no Slack call (`docs/design/talk-with-the-factory-design.md`) | Tick step | SlackStub tests (Integration Verification Points 3–4) |
+| Reminder post | `Daemon::tick` calls `remind_owner` before the halt check | `post_notice(Notice{kind: Reminder})`, one top-level message | `Channel::reply(message, REMINDER)` per due wait | Direct replacement | `issue_flow_int.rs` transformed test: `Sent::Reply{thread}` equals the question's ts |
+| Ready-to-merge record | `post_ready_notice` uses `Channel::post_notice` with a `NoticeMarker` for the wait saved by `Issues::apply` | Result of `post_notice` discarded | Saved as the issue's entry in `<isolated>/ready.json` | Direct replacement | `merge_gate_int.rs`: the record's `message.ts` equals the posted M-06's ts, and the reminder replies there |
+| Ready-to-merge retry, recovery, upgrade | `Daemon::tick` calls `deliver_waits` after the halt check | None | While Slack is chosen, posts M-06 (marked) for a `ReadyForOwner` issue whose recorded message is absent or for another `since`; while it is not, makes no Slack call (`docs/design/talk-with-the-factory-design.md`) | Tick step | SlackStub tests (Integration Verification Points 3–4) |
 | Dashboard list | `overview()`, `history::issue` | `waiting(...)` | `waits(..., ready_notices, ...)` `.shown` | Direct replacement | `dashboard_int.rs` overview and issue detail tests (Integration Verification Point 5) |
 
 ### Main Components

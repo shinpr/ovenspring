@@ -41,8 +41,6 @@ The owner chooses, at setup and in Settings, whether they talk with the factory 
 ### Standards and Assumptions
 
 #### Applicable Standards
-- [x] Rust: `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, `cargo deny`, `cargo machete` `[explicit]` - Source: `lefthook.yml`
-- [x] Dashboard: `pnpm run check:all` (biome, knip, tsc, vitest, Storybook play tests, Playwright e2e) `[explicit]` - Source: `dashboard/package.json`, `lefthook.yml`
 - [x] API types are generated from Rust (`OVENSPRING_WRITE_TYPES=1`), and a test fails while `dashboard/src/api/types.gen.ts` differs `[explicit]` - Source: `crates/server/src/types.rs`
 - [x] Configuration rejects unknown keys (`deny_unknown_fields`), and every load and save runs `Config::check_shape` `[implicit]` - Evidence: `crates/core/src/config.rs:16-50,485-525,559-590` - Confirmed: Yes
 - [x] Settings saves one section at a time; a connection section is checked before saving and is held pending until both files are written (`save_pair`) `[implicit]` - Evidence: `crates/server/src/settings.rs:340-450` - Confirmed: Yes
@@ -57,9 +55,9 @@ The owner chooses, at setup and in Settings, whether they talk with the factory 
 - [x] An array value in `config_changes` is recorded as `{"setting": "<path>"}` and worded "<label> was changed.", which is the sentence the UI Spec asks for. - Evidence: `crates/daemon/src/lib.rs:1288-1293`; `dashboard/src/lib/vocabulary.ts:885-895` - Confirmed: Yes
 
 #### Quality Assurance Mechanisms
-- [x] cargo fmt / clippy / test / deny / machete — Enforces: Rust style, lints, behavior — Config: `lefthook.yml` — Covers: `crates/**` — Status: `adopted`
-- [x] TS type generation check — Enforces: the wire types match Rust — Config: `crates/server/src/types.rs` — Covers: `dashboard/src/api/types.gen.ts` — Status: `adopted`
-- [x] `pnpm run check:all` — Enforces: dashboard lint, unused code, types, unit, Storybook play and Playwright tests — Config: `dashboard/package.json` — Covers: `dashboard/**` — Status: `adopted`
+- [x] Rust workspace checks — Enforces: Rust style, lints, behavior — Source: `lefthook.yml` — Covers: `crates/**` — Status: `adopted`
+- [x] TS type generation check — Enforces: the wire types match Rust — Source: `crates/server/src/types.rs` — Covers: `dashboard/src/api/types.gen.ts` — Status: `adopted`
+- [x] Dashboard checks — Enforces: dashboard lint, unused code, types, unit, Storybook play and Playwright tests — Source: `dashboard/package.json` — Covers: `dashboard/**` — Status: `adopted`
 - [x] The daemon alone writes to Slack — Enforces: the Slack gate lives in the daemon — Source: `docs/adr/ADR-0007-daemon-owns-external-writes.md` — Covers: `crates/daemon/src/**` — Status: `adopted`
 
 ### Problem to Solve
@@ -156,10 +154,6 @@ An owner must connect Slack even when they want to talk with the factory only th
 | New | `dashboard/src/lib/ways.ts` | The one owner of the `<reach>` and `<answer>` phrases and of the decision status (where a decision is answered, and its Slack link) |
 | Existing | `docs/GUIDE.md` | Updated to state the choice |
 | Existing | `docs/design/owner-session-mcp-design.md`, `distribution-design.md`, `owner-interface-design.md`, `events-and-error-notices-design.md`, `error-clear-in-thread-design.md`, `owner-reminder-threads-design.md` | Updated with this design (Prerequisite Documents) |
-
-### Integration Points
-- **Integration Target**: `.ovenspring/config.toml`, which the server writes and the daemon, the MCP process and the status line read.
-- **Invocation Method**: `Config::load` / `Config::read` in each process. The daemon picks up changes through `reload_config` and `refresh`.
 
 ### Code Inspection Evidence
 
@@ -273,10 +267,10 @@ Dashboard: overview.ways / setup.ways / config.owner.ways ─► lib/ways.ts ─
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Config load | `Config::parse`, `Config::read` | `toml::from_str` into `Config` | `Config::from_text`: parse the TOML table, derive `[owner]` from `[owner_session]` when `[owner]` is absent, remove `[owner_session]` in that case, then deserialize | Single function used by both | config.rs unit tests on legacy and new files |
-| Daemon Slack channel | `connection_inputs`, `services_for` | Slack client when tokens held, else `Unconnected` | `None` while `chosen_slack()` is `None`; otherwise as today | `refresh` sees changed inputs and rebuilds the services in the same pass as the reload | daemon_cmd unit test: a configuration with Slack not chosen and tokens held yields `Services.channel == None`, both with no pending marker and with `pending.slack()` set and previous services holding a channel |
+| Config load | Daemon, MCP and status line load `.ovenspring/config.toml` via `Config::load` / `Config::read` | `toml::from_str` into `Config` | `Config::from_text`: parse the TOML table, derive `[owner]` from `[owner_session]` when `[owner]` is absent, remove `[owner_session]` in that case, then deserialize | Single function used by both | config.rs unit tests on legacy and new files |
+| Daemon Slack channel | `reload_config` and `refresh` update the channel via `connection_inputs` and `services_for` | Slack client when tokens held, else `Unconnected` | `None` while `chosen_slack()` is `None`; otherwise as today | `refresh` sees changed inputs and rebuilds the services in the same pass as the reload | daemon_cmd unit test: a configuration with Slack not chosen and tokens held yields `Services.channel == None`, both with no pending marker and with `pending.slack()` set and previous services holding a channel |
 | Every Slack call | owner.rs, sprint.rs, conversation.rs, errors.rs, prerequisites.rs, session.rs (preview `tell`) | `services.channel.<call>`; on failure `channel-error` | The call is made only on `Some(channel)`; `None` takes the outcome Main Components lists | `replace_services` | In-process daemon tests reading `events.jsonl`, `decisions`, `conversations` and `prerequisites.json` |
 | Session gate | `session_cmd::open`, `session::apply_session_request` | `owner_session.mcp` | `chooses(Way::Session)` | Config read per call | `owner_session_int.rs` |
 | Settings ways section | `settings::save` | `owner-session` section | `ways` section | Section name | settings.rs unit tests |

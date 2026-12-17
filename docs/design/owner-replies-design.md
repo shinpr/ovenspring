@@ -10,7 +10,7 @@ A Preparation message tells the owner what an agent is about to do. The agent st
 
 A Ready to merge notice presents a different situation. The implementation has passed its checks and the factory is waiting for a merge on GitHub. If the owner requests a change, the lead needs to identify the work to revisit. The notice itself has no question to answer.
 
-### Governing sources
+### Prerequisite Documents
 
 - The [Slack message catalog](../ui-spec/oven-spring-ui-spec.md) defines the actions available on each message. The [owner interface](owner-interface-design.md) defines owner authentication and decision handling.
 - The [factory core](factory-core-design.md) defines assignments, approvals, issue stages and the merge gate. The [factory rules](../../factory/rules.md) distinguish the owner's words from the lead's interpretation.
@@ -100,7 +100,11 @@ Existing reply-only conversations and stored decisions retain their meanings.
 
 Only configured owners can answer decisions or direct work. Treat root text, history and agent output as untrusted input. Resolve target references against the factory records and work exposed for the turn before constructing paths or changing state. Text can request a correction. Approval, merging and running a recovery procedure remain subject to their own authorization.
 
-## Test Boundaries and Verification Strategy
+## Test Boundaries
+
+The integration tests use the real daemon, board, issue store and flow, with controlled Slack and agent outputs. They establish what the factory does for each judgment.
+
+## Verification Strategy
 
 | Boundary | Observable proof |
 |---|---|
@@ -111,4 +115,4 @@ Only configured owners can answer decisions or direct work. Treat root text, his
 | Restart | Interrupt an action between source persistence, applying its effect and delivering its receipt. After restart observe one effective answer or replacement and a recoverable receipt. |
 | Flow rules | Exercise assignment eligibility and revision continuations at the flow boundary. Existing decision and merge tests own the authorization cases. |
 
-The integration tests use the real daemon, board, issue store and flow, with controlled Slack and agent outputs. They establish what the factory does for each judgment. For the lead's interpretation, give it two independent turns with the same Preparation message: a request for explanation and a correction to the stated premise. The first should produce a thread answer and the second should identify the affected work.
+For the lead's interpretation, give it two independent turns with the same Preparation message: a request for explanation and a correction to the stated premise. The first should produce a thread answer and the second should identify the affected work.

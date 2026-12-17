@@ -38,7 +38,7 @@ Keep the Repeated work row and issue navigation in `docs/ui-spec/dashboard-owner
 #### Quality Assurance Mechanisms
 
 - [x] Adopted — `.github/workflows/ci.yml` offline gate for Rust formatting, Clippy, tests, build and dependency checks. The server type test checks the committed client contract.
-- [x] Adopted — `dashboard/package.json` check:all for Biome, formatting, unused code, token and type checks, production build, Vitest and Playwright. Use the focused checks below for attribution.
+- [x] Adopted — `dashboard/package.json` for Biome, formatting, unused code, token and type checks, production build, Vitest and Playwright. Use the focused checks below for attribution.
 - [x] Adopted — AC-126 governs retained phase evidence in the daemon and sprint row.
 
 ### Problem to Solve
@@ -76,10 +76,6 @@ Keep the existing one-poll update bound from `dashboard-progress-prd.md` (Perfor
 | Existing | `crates/daemon/src/overview.rs`, `crates/server/src/api.rs`, `crates/server/src/types.rs` | Supply scope, serve JSON and generate types |
 | Existing | `dashboard/src/api/types.gen.ts`, `dashboard/src/lib/work.ts` | Consume attribution in the check label |
 | Existing | `dashboard/src/fixtures/journey.ts`, `dashboard/src/lib/work.test.ts`, `dashboard/e2e/owner-journey.fixture.e2e.test.ts` | Typed examples and visible results |
-
-### Integration Points
-
-`issue_row` calls `repetition` with items in first-launch order for the issue, sprint and current phase. The overview poll supplies the result to `SprintWork.Row` through `standing`.
 
 ### Code Inspection Evidence
 
@@ -124,10 +120,10 @@ Scoped launches + installation times → implementation unit → test review ser
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |---|---|---|---|---|---|
-| Implementation attribution | work.rs | Eligibility Boolean | Classified unit | Replace branch | Reused-path regression |
-| Overview to row | work.ts | Nullable number | Number and earlierPlan | Regenerate and consume together | Type parity and Now fixture |
+| Implementation attribution | `work.rs`, `issue_row` calls `repetition` in first-launch order for this issue, sprint and phase | Eligibility Boolean | Classified unit | Replace branch | Reused-path regression |
+| Overview to row | `work.ts`, overview poll → `standing` → `SprintWork.Row` | Nullable number | Number and earlierPlan | Regenerate and consume together | Type parity and Now fixture |
 
 ### Main Components
 
@@ -183,25 +179,9 @@ All fields travel in `issues[].repetition[]` via `get_overview` and `dashboard/s
 
 Recompute on every read. A new Planned fact closes the previous plan interval when Build is read again. Already closed intervals keep their original end. A fresh task starts its own series without erasing earlier work. Within a unit retain the maximum round until a lower round restarts it. Count a done response with any apply once per series intersecting its answered outputs. Retries, parallel reviews and multiple findings add no extra correction.
 
-### UI Error State Design
-
-| Component / Screen | Loading | Empty | Error | Partial |
-|---|---|---|---|---|
-| Now / live sprint | Existing Contact | No repeated detail | Preserve last read with lost-contact indication or Contact before first success | Show supported rounds without unknown counts |
-
-### Client State Design
-
-| State Category | State | Management Method | Sync Strategy | Reset/Clear Behavior |
-|---|---|---|---|---|
-| Server | Overview | Shell.tsx usePoll | Replace with successful poll | Derive labels anew per row |
-
-### UI Action - API Contract Mapping
-
-| UI Action | API Endpoint | Request | Response | Error Contract |
-|---|---|---|---|---|
-| Open or refresh Now / running sprint | GET /api/v1/overview | No body | Overview with series above | HTTP 500 on record read failure |
-
 ### Error Handling
+
+On each successful `GET /api/v1/overview` poll, derive labels from the returned rows. Show only supported rounds and omit unknown counts. On a record read failure (HTTP 500), `Shell.tsx` keeps the last result with the lost-contact indication or shows Contact before the first success.
 
 | Error Category | Example | Detection | Recovery Strategy | User Impact |
 |---|---|---|---|---|
@@ -238,10 +218,10 @@ Check daemon output, generated type parity and the rendered Now row. Reuse the e
 
 ### Correctness Proof Method
 
-- L2 — Run `cargo test -p ovenspring-daemon work::tests`. Extend the reused-path and unknown cases. Cover an indeterminate start and an unmatched later request identical to an earlier one. Verify the latter remains separate. Retain the Unrecorded numbering and correction tests.
-- L3 — Regenerate with `OVENSPRING_WRITE_TYPES=1 cargo test -p ovenspring-server the_dashboard_s_api_types_are_generated_from_the_rust_types`, then rerun without the variable. Set earlierPlan false on ordinary fixture and test defaults.
-- L2 — From dashboard run `pnpm run test src/lib/work.test.ts`. Check lone earlier wording with null corrections and mixed earlier, numbered and unknown labels. Keep fresh uncorrected first rounds hidden.
-- L1 — From dashboard run `pnpm run build` (includes type-check), then `pnpm run e2e owner-journey.fixture.e2e.test.ts -g "Now lets the owner compare"`. Assert both earlier and numbered labels in the same Build row via workRow.
+- L2 — In daemon `work::tests`, cover reused paths, unknown tasks, an indeterminate start and an unmatched later request identical to an earlier one. The latter stays separate. Retain Unrecorded numbering and correction coverage.
+- L3 — The generated dashboard types must match the Rust types on a clean comparison. Ordinary fixtures default `earlierPlan` to false.
+- L2 — `dashboard/src/lib/work.test.ts` checks lone earlier wording with null corrections and mixed earlier, numbered and unknown labels. Fresh uncorrected first rounds stay hidden.
+- L1 — In the built dashboard, `owner-journey.fixture.e2e.test.ts` checks both earlier and numbered labels in the same Build row via `workRow`.
 
 ### Early Verification Point
 

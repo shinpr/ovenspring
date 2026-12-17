@@ -65,7 +65,7 @@ None. The prototype, tokens, schemas and service substitutes are local. Live ser
 
 #### Quality Assurance Mechanisms
 
-- [x] Adopted for dashboard sources and stories — `dashboard/package.json` check:all, Biome, Knip, generated token check, tsc, Vite, Vitest and Playwright. Use `dashboard/playwright.config.ts` and `dashboard/e2e/support.ts` for fixture journeys.
+- [x] Adopted for dashboard sources and stories — `dashboard/package.json`, Biome, Knip, generated token check, tsc, Vite, Vitest and Playwright. Use `dashboard/playwright.config.ts` and `dashboard/e2e/support.ts` for fixture journeys.
 - [x] Adopted for Rust — formatting, strict Clippy, workspace tests including type equality and HTTP integration, release build and dependency checks per `lefthook.yml` and `.github/workflows/ci.yml`. Retain staged secret scanning. No pipeline change.
 
 ### Problem to Solve
@@ -108,10 +108,6 @@ Use the dashboard PRD's one-poll freshness and local access, the product-wide cr
 | Existing | `dashboard/src/{api,app,components,lib}` | Follow UI Spec § Existing Component Reuse Map, replace modal and single-open-row state, adapt styles, fixtures and stories together |
 | Existing | `docs/GUIDE.md`, `crates/server/src/setup.rs`, `crates/daemon/src/session.rs` | Correct affected owner-facing directions to Settings and Records, retaining command and session semantics |
 | Existing | `dashboard/e2e/`, `crates/cli/tests/` and adjacent Rust tests | Move preserved proofs with their features |
-
-### Integration Points
-
-The embedded app calls `/api/v1` through `client.ts`. Axum reads daemon projections or invokes the locked settings writer. The daemon continues to read its own files. No dashboard process talks directly to a provider.
 
 ### Code Inspection Evidence
 
@@ -187,13 +183,15 @@ Keep domain joins in the daemon alongside the existing readers. The server contr
 
 ### Integration Points List
 
-| Point | Location | Old | New | Switch | Proof |
+Axum serves daemon projections. The daemon retains file access and the dashboard never calls providers directly.
+
+| Point | Location and Invocation | Old | New | Switch | Proof |
 |---|---|---|---|---|---|
-| Shell | App, Shell, AppHeader | Five areas | Three destinations and origin return | Route table | Browser entry and Back |
+| Shell | App, Shell and AppHeader use `client.ts` for `/api/v1` reads | Five areas | Three destinations and origin return | Route table | Browser entry and Back |
 | Work | overview, history, Glance | Grouped positions | Shared work rows and requests | Replace Now and active record render | Scoped record tests and P1/P6 |
 | History | IssuePage, RunPanel, SprintsView | Partial history and dialog | Linked occurrences and sessions | Route identities | Reopened issue and retry |
 | Timeline | events, EventsPage | Separate lists | One filtered chronology | Both old entry paths | Older rows across polls |
-| Tasks | settings, SettingsPage | Individual row saves | One checked task | SettingsBodies mapping | Persisted files and routed forms |
+| Tasks | SettingsPage calls the locked settings writer through the Axum API | Individual row saves | One checked task | SettingsBodies mapping | Persisted files and routed forms |
 
 ### Main Components
 
@@ -390,7 +388,7 @@ Use the real file readers and writers with isolated fixtures. Schemas are Config
 
 ### Correctness Proof Method
 
-At each journey, run focused Rust tests in `ovenspring-daemon` or `ovenspring-server`, the applicable `cargo test -p ovenspring --test dashboard_int` cases and the affected fixture tests from dashboard after `pnpm run build` with `pnpm exec playwright test` and the relevant file (L2). Regenerate with `OVENSPRING_WRITE_TYPES=1 cargo test -p ovenspring-server`, then run the equality test without the variable. For integration run `pnpm run check:all` in dashboard and the existing CI offline gate in order, including `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, `cargo build --release`, `python3 .github/scripts/check-dependencies.py` and `cargo machete`. Build alone is L3.
+For each journey, daemon or server tests and `dashboard_int` check the projection and HTTP response. Playwright fixtures check the built dashboard against that response (L2). The generated TypeScript must match the Rust API on a clean comparison. A successful build alone establishes L3.
 
 For L1, exercise the rendered Golden States against the local attachment with the same representative data, aligning by task and applying the specification's exceptions. Verify stable order and emphasis, a full long goal, real run backlink and conditional editing at wide, intermediate, narrow and compact sizes including 320 CSS px. Check repeated entries with wrapped descriptions, removal and refusal focus above sticky actions. Exercise keyboard and screen reader journeys per the UI Spec § Accessibility Requirements, including announcements, frame exit and no repeated clock announcements. Render P1–P8 in both themes for the configured Storybook axe checks, verify contrast, target spacing, reflow and visible focus manually, and check System theme switching. Record any unexercised environment explicitly. Use the worktree app runner for application checks.
 

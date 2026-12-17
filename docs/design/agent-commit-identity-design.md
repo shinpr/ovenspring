@@ -47,7 +47,6 @@ The attribution rule and the three constraints below are the factory's means. C1
 
 #### Applicable Standards
 
-- [x] Rust workspace checks `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` `[explicit]`. Source: `.github/workflows` CI and `Cargo.toml` workspace lints.
 - [x] Integration tests that drive a `Daemon` with `FakeGitHub` and the scripted fake agent, and dashboard tests that drive Settings with fake checks `[implicit]`. Evidence: `crates/cli/tests/github_account_int.rs`, `crates/cli/tests/support/fake_github.rs`, `crates/cli/tests/support/fake-agent`, `crates/cli/tests/dashboard_int.rs` (`recorded_connection`). Confirmed: Yes.
 
 #### Assumed Behaviors
@@ -71,8 +70,8 @@ The attribution rule and the three constraints below are the factory's means. C1
 
 #### Quality Assurance Mechanisms
 
-- [x] `cargo clippy` with workspace lints. Enforces: lint cleanliness of the changed crates. Config: `Cargo.toml`. Covers: project-wide. Status: `adopted`.
-- [x] `cargo test -p ovenspring-cli --test github_account_int`. Enforces: attribution of agent commits. Covers: `crates/cli/tests/github_account_int.rs`. Status: `adopted`.
+- [x] Clippy with workspace lints. Enforces: lint cleanliness of the changed crates. Source: `Cargo.toml`. Covers: project-wide. Status: `adopted`.
+- [x] GitHub account integration tests. Enforces: attribution of agent commits. Covers: `crates/cli/tests/github_account_int.rs`. Status: `adopted`.
 
 ### Problem to Solve
 
@@ -121,12 +120,6 @@ An account read at each launch, or read at the daemon's poll and kept only in me
 | Existing | `crates/cli/src/setup_checks.rs:Checks::github` | Builds the `TokenAccount` from `api.git_remote()` and the `viewer()` account it already reads. |
 | Existing | `crates/cli/tests/github_account_int.rs`, `support/fake-agent`, `support/fake_github.rs`, `crates/cli/tests/dashboard_int.rs`, the server's fake checks | Tests of the ACs. |
 
-### Integration Points
-
-- **Integration Target**: `backend::command(&launch, &codex_user)` → `CommandSpec.env` → the agent's process.
-- **Invocation Method**: `launch_open` resolves `Option<Account>` from `token_account::recorded`, `Daemon::launch` passes it to `command_for`, which extends `spec.env` with `worktree::identity_env`.
-- **Record writers**: `setup::save_connection` (server, on a saved credential) and `Daemon::read_account` (on a successful poll read). Both call `TokenAccount::record`.
-
 ### Code Inspection Evidence
 
 | File/Function | Relevance |
@@ -174,6 +167,12 @@ Indirect Impact:
 No Ripple Effect:
   - The daemon's own commits and pushes, the guard, prompts and agent instructions, outage notices, pause, stop settlement, exception and recovery flows, the sprint lifecycle, github-account.json and Settings' account display
 ```
+
+### Integration Points List
+
+- **Integration Target**: `backend::command(&launch, &codex_user)` → `CommandSpec.env` → the agent's process.
+- **Invocation Method**: `launch_open` resolves `Option<Account>` from `token_account::recorded`, `Daemon::launch` passes it to `command_for`, which extends `spec.env` with `worktree::identity_env`.
+- **Record writers**: `setup::save_connection` (server, on a saved credential) and `Daemon::read_account` (on a successful poll read). Both call `TokenAccount::record`.
 
 ### Selected Design
 
@@ -317,7 +316,7 @@ The record is a JSON file through the real `Store`; the tests read it back as st
 ### Correctness Proof Method
 
 - **Correctness definition**: while GitHub is connected, every step launches with the account recorded for the token in force, and none launches before such a record exists. The account read does not change the poll, outage handling, pause or recovery.
-- **Verification method**: `cargo test -p ovenspring-cli --test github_account_int`, `cargo test -p ovenspring-cli --test dashboard_int`, then `cargo test --workspace`, `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+- **Verification method**: `github_account_int` checks both Git identities on the published merge. `dashboard_int` checks the account recorded when the credential is saved.
 - **Verification timing**: AC-1 with the record and the launch environment, AC-2, AC-3 and AC-5 with their tests, AC-6 with the saved credential, then all of them together.
 
 ### Early Verification Point

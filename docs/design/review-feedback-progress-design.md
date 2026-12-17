@@ -42,9 +42,9 @@ N/A: the change does not depend on any resource outside the repository.
 - [x] Owner-input states already map to the "Waiting for you" section. Evidence: `crates/daemon/src/overview.rs:593-620`. Confirmed: Yes.
 
 #### Quality Assurance Mechanisms
-- [ ] `cargo test` (core, daemon; server type generation). Enforces: flow classification, Position serialization, TS contract drift. Config: `Cargo.toml`, `crates/server/src/types.rs`. Covers: `crates/**`. Status: `adopted`.
-- [ ] clippy / rustfmt. Enforces: Rust lint and format. Config: `clippy.toml`, `rustfmt.toml`, `lefthook.yml`. Covers: `crates/**`. Status: `adopted`.
-- [ ] `npm run check:all` in `dashboard/` (biome, knip, tsc, vitest including Storybook stories, playwright fixture-e2e). Enforces: exhaustive `switch` on `Cause`, unused exports, vocabulary tests, browser behavior on the production bundle. Config: `dashboard/package.json`. Covers: `dashboard/**`. Status: `adopted`.
+- [ ] Workspace tests (core, daemon; server type generation). Enforces: flow classification, Position serialization, TS contract drift. Source: `Cargo.toml`, `crates/server/src/types.rs`. Covers: `crates/**`. Status: `adopted`.
+- [ ] clippy / rustfmt. Enforces: Rust lint and format. Source: `clippy.toml`, `rustfmt.toml`, `lefthook.yml`. Covers: `crates/**`. Status: `adopted`.
+- [ ] Dashboard checks in `dashboard/` (biome, knip, tsc, vitest including Storybook stories, playwright fixture-e2e). Enforces: exhaustive `switch` on `Cause`, unused exports, vocabulary tests, browser behavior on the production bundle. Source: `dashboard/package.json`. Covers: `dashboard/**`. Status: `adopted`.
 - [ ] PRD AC-036. Enforces: a failed, blocked or round-limited step reaches the lead as an exception, and the owner hears only when the way out is theirs. Source: `docs/prd/factory-recovery-prd.md:27`. Covers: flow routing. Status: `adopted` (routing is unchanged).
 
 ### Problem to Solve
@@ -109,10 +109,6 @@ In GH-9 the design review ended with an applied finding maintained twice (`flow.
 | Existing | `dashboard/src/fixtures/issue.ts`, `dashboard/src/fixtures/overview.ts` | Gain issue states for addressing feedback, running review, failed review and owner wait |
 | Existing | `dashboard/e2e/now.fixture.e2e.test.ts`, `dashboard/src/lib/vocabulary.test.ts` | Proof of the renderings and wording |
 | Existing | `docs/ui-spec/oven-spring-ui-spec.md` | The three display rows |
-
-### Integration Points
-- **Integration Target**: the flow's exception recording → the daemon's Position (unchanged) → the dashboard's failure rule → normal in-progress rendering.
-- **Invocation Method**: `step_failed` callers in `flow.rs` choose the cause. `overview.rs:position()` serves it as `problem`. `failure(p)` decides the renderers' problem branch; `activityWords(p)` words an unsettled cause; `agentAtWork(p)` enables the overview's follow.
 
 ### Code Inspection Evidence
 
@@ -197,6 +193,10 @@ dashboard: failure(p) !== null → existing failure branch (problemWords)
                                  IssuePage (issue + launches) → IssueView: role and follow from statusRun(p, runs) when it is running
            statusRun: unsettled → the running exception launch, else none; any other status → the running launch, else the newest
 ```
+
+### Integration Points List
+
+`step_failed` callers in `flow.rs` choose the cause. `overview.rs:position()` serves it as `problem`. `failure(p)` decides the renderers' problem branch; `activityWords(p)` words an unsettled cause; `agentAtWork(p)` enables the overview's follow.
 
 ### Main Components
 
@@ -286,17 +286,11 @@ System Invariants:
   - Routing to the lead (AC-036) and every transition target are identical to today's for the same events
 ```
 
-### UI Error State Design
-
-| Component / Screen | Loading | Empty | Error | Partial |
-|-------------------|---------|-------|-------|---------|
-| IssueNow / GlanceRow | unchanged | unchanged | failure exception: unchanged `color-fail` / "▲ Problem" | N/A |
-
 ### Error Handling
 
 | Error Category | Example | Detection | Recovery Strategy | User Impact |
 |---------------|---------|-----------|-------------------|-------------|
-| Business logic | Review blocked or stuck | `CheckResult::Blocked`, `Fact::Stuck`, `round.stuck` | Unchanged: lead exception | Shown as a problem (FR3) |
+| Business logic | Review blocked or stuck | `CheckResult::Blocked`, `Fact::Stuck`, `round.stuck` | Unchanged: lead exception | `IssueNow` and `GlanceRow` keep `color-fail` and “▲ Problem” (FR3) |
 | Infrastructure | State written by a newer binary read by an older one | serde rejects unknown tag `unsettled` | None added (see Risks) | Older binary cannot load that issue until upgraded again |
 
 ### Existing Data and Work at Upgrade

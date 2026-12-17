@@ -92,11 +92,11 @@ All probes ran agy 1.5.22 with `gemini-4-hydrogen-low` in throwaway git reposito
 
 #### Quality Assurance Mechanisms
 
-- [ ] `cargo test` (unit and integration lanes) — Enforces: adapter, hook, stream, daemon launch and failure routing — Config: `Cargo.toml`, `crates/*/tests` — Covers: `crates/agents`, `crates/daemon`, `crates/cli/tests/launch_int.rs` — Status: `adopted`
-- [ ] `cargo clippy` with workspace lints — Enforces: no panicking paths, exhaustive matches — Config: `Cargo.toml [workspace.lints]`, `clippy.toml` — Covers: all Rust changes — Status: `adopted`
-- [ ] ts-rs type generation — Enforces: dashboard `Cli`, `ErrorKey`, `Skills` agree with Rust — Config: `dashboard/src/api/types.gen.ts`, `lefthook.yml` — Covers: `dashboard/src` — Status: `adopted`
-- [ ] Storybook interaction stories — Enforces: what the owner sees in RoleEditor, ConnectView and AgentsSettings — Config: `dashboard/src/**/*.stories.tsx` — Covers: `RoleEditor.stories.tsx`, `ConnectView.stories.tsx`, `AgentsSettings.stories.tsx` — Status: `adopted`
-- [ ] Real-CLI probe — Enforces: the guard in bypass and auto, skills and MCP on the installed agy — Config: `crates/agents/tests/probe_cli.rs` (`OVENSPRING_PROBE_CLIS`, `OVENSPRING_PROBE_MODES`, ignored by default) — Covers: agy launches — Status: `adopted`
+- [ ] Workspace tests (unit and integration lanes) — Enforces: adapter, hook, stream, daemon launch and failure routing — Source: `Cargo.toml`, `crates/*/tests` — Covers: `crates/agents`, `crates/daemon`, `crates/cli/tests/launch_int.rs` — Status: `adopted`
+- [ ] Clippy with workspace lints — Enforces: no panicking paths, exhaustive matches — Source: `Cargo.toml [workspace.lints]`, `clippy.toml` — Covers: all Rust changes — Status: `adopted`
+- [ ] ts-rs type generation — Enforces: dashboard `Cli`, `ErrorKey`, `Skills` agree with Rust — Source: `dashboard/src/api/types.gen.ts`, `lefthook.yml` — Covers: `dashboard/src` — Status: `adopted`
+- [ ] Storybook interaction stories — Enforces: what the owner sees in RoleEditor, ConnectView and AgentsSettings — Source: `dashboard/src/**/*.stories.tsx` — Covers: `RoleEditor.stories.tsx`, `ConnectView.stories.tsx`, `AgentsSettings.stories.tsx` — Status: `adopted`
+- [ ] Real-CLI probe — Enforces: the guard in bypass and auto, skills and MCP on the installed agy — Source: `crates/agents/tests/probe_cli.rs` (`OVENSPRING_PROBE_CLIS`, `OVENSPRING_PROBE_MODES`, ignored by default) — Covers: agy launches — Status: `adopted`
 
 ### Problem to Solve
 
@@ -182,11 +182,6 @@ Roles run only on Claude Code, Codex or OpenCode. An owner whose agent CLI is An
 | Existing | `crates/cli/tests/support/mod.rs`, `crates/cli/tests/launch_int.rs`, `crates/agents/tests/probe_cli.rs` | Fake agent under the name `agy`; real-CLI probe for agy |
 | Existing | `docs/GUIDE.md`, `docs/adr/ADR-0006-...md` | Name agy where they list the CLIs (the four recorded designs are updated with this design) |
 | New | none | No new module or file. The agy adapter, its reader, `agy_config` and `manifest_skills` sit beside their siblings |
-
-### Integration Points (Include even for new implementations)
-
-- **Integration Target**: the `agy` executable on the daemon's `PATH`
-- **Invocation Method**: `Daemon::launch` → `backend::command` → spawn with `CommandSpec` (program `agy`, prompt as argument, stdout and stderr to the launch log) → `read_stream(Cli::Agy, log)` on exit → `Daemon::finished`
 
 ### Code Inspection Evidence
 
@@ -309,13 +304,13 @@ Daemon::finished: recorded = outcome.recorded or session lookup → classify
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Command construction | `backend::command` | Three arms | `Cli::Agy` arm | role's `cli` | Unit tests on `command` for Agy |
+| Command construction | `Daemon::launch` calls `backend::command` and spawns `agy` from `PATH` with the prompt as an argument | Three arms | `Cli::Agy` arm | role's `cli` | Unit tests on `command` for Agy |
 | Hook payload | `hook.rs` | `decide` | `decide` unchanged; `decide_agy` added | `--cli agy` in the hook command | Hook unit tests (Output Comparison) |
 | Hook answer | `main.rs:hook` | exit 2 + stderr | `--cli agy`: JSON on stdout | flag in `hooks.json` | CLI test of `ovenspring hook --cli agy` |
 | Files in the launch directory | `Daemon::launch` | `fs::write` into existing dirs | create parent dirs, then write; create `spec.links` | — | `launch_int` agy case |
-| Stream and error line | `read_stream` | three readers | `read_agy_event`, `AGY_ERROR:` line | `cli` | Unit tests on documented and captured lines |
+| Stream and error line | On exit, `read_stream(Cli::Agy, log)` reads the captured stdout and stderr | three readers | `read_agy_event`, `AGY_ERROR:` line | `cli` | Unit tests on documented and captured lines |
 | Failure routing | `Daemon::finished` | recorded error from session files; new session when none | `outcome.recorded` first; new session when `backend::resume_lost` | — | `launch_int` agy failure cases |
 | Owner choice | RoleEditor, ConnectView, AgentsSettings | three CLIs | four, with the agy notice and MCP wording | — | Storybook interaction stories |
 
@@ -613,7 +608,7 @@ N/A. No database. Persisted values (`config.toml`, `launches.jsonl`, error lines
 
 ### Early Verification Point
 
-- **First verification target**: `OVENSPRING_PROBE_CLIS=agy OVENSPRING_PROBE_MODES=bypass,auto cargo test -p ovenspring-agents --test probe_cli -- --ignored`, with the factory's real command and `ovenspring hook --cli agy`.
+- **First verification target**: `crates/agents/tests/probe_cli.rs` exercises the real `agy` command and `ovenspring hook --cli agy` in bypass and auto modes.
 - **Success criteria**: in bypass, and in the auto request, `init.cwd` is the worktree. `git push` and a read of the isolated directory are denied with the guard's reasons and leave no side effect. An image request and `/browser` are denied. `/skills` lists the factory's skill and the selected skill, not the unselected one or a manifest-added one, including a manifest-added one with the selected skill's directory name. An allowed server's tool answers. The worktree's `git status` shows no new file.
 - **Failure response**: the hook reached through the links does not fire in bypass or in the auto request, or `init.cwd` is not the worktree → stop and return to the design gate with the observation. Any other mismatch is an implementation defect in the step that produced it.
 

@@ -34,7 +34,7 @@ When the executor finds an applied comment already addressed, Oven Spring can fi
 
 #### Quality Assurance Mechanisms
 
-- [ ] `lefthook.yml` and `.github/workflows/ci.yml` offline-gate — adopted for Rust. Use cargo fmt --check, cargo clippy --workspace --all-targets --all-features -- -D warnings and cargo test --workspace. Release build and dependency checks remain in CI.
+- [ ] Rust checks in `lefthook.yml` and the `.github/workflows/ci.yml` offline gate cover formatting, lint and workspace tests. CI also checks the release build and dependencies. Status: `adopted`.
 - [ ] AC-020 and AC-022 — adopted for the issue flow. Prove coverage before skipping and observe thread delivery after push.
 
 ### Problem to Solve
@@ -72,11 +72,6 @@ Use exact Git tree equality for the content the daemon would commit, scoped to o
 | Existing | crates/core/src/flow.rs | Select the continuation before dispatch |
 | Existing | crates/core/src/phase.rs | Describe the conditional route |
 | Existing | crates/cli/tests/issue_flow_int.rs | Exercise launch order, progress and replies |
-
-### Integration Points
-
-- **Integration Target** — The accepted completion in apply_with, between after_done and save_issue.
-- **Invocation Method** — Supply content equality to core for a comment completion. Dispatch only the returned actions.
 
 ### Code Inspection Evidence
 
@@ -121,10 +116,10 @@ Accepted pass → issue record → current comment completion and tree compariso
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |---|---|---|---|---|---|
-| Passing result | apply_with | Records stage | Also records tree | Accepted full pass | Reload record |
-| Comment completion | flow.rs | Which runs repeat | Use coverage | Before action dispatch | Filed events |
+| Passing result | `apply_with` after `after_done` and before `save_issue` | Records stage | Also records tree | Accepted full pass | Reload record |
+| Comment completion | `apply_with` supplies content equality to `flow.rs` and dispatches the returned actions | Which runs repeat | Use coverage | Before action dispatch | Filed events |
 | Issue progress | following | Issue page Next line | Conditional wording | Filed request check | Overview issue row JSON |
 
 ### Main Components
@@ -206,7 +201,7 @@ Observe quality filings after comments-accepted, the pushed head, replies and su
 
 ### Correctness Proof Method
 
-Use one vertical slice at L2. Run `cargo test -p ovenspring --test issue_flow_int` and `cargo test -p ovenspring-core`. Use core cases for clear and maintained request routes with and without coverage. Include a real earlier batch edit followed by an edit-free gap judgment to prove the daemon still files quality. Keep existing changed-comment, refusal, stub repair, reply failure and required approval controls. Verify a first incomplete result cannot supply coverage.
+Use one vertical slice at L2. Exercise the daemon through `issue_flow_int` and the routing rules through core tests. Use core cases for clear and maintained request routes with and without coverage. Include a real earlier batch edit followed by an edit-free gap judgment to prove the daemon still files quality. Keep existing changed-comment, refusal, stub repair, reply failure and required approval controls. Verify a first incomplete result cannot supply coverage.
 
 ### Early Verification Point
 

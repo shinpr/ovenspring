@@ -29,7 +29,7 @@ The owner names a command in `[tracker] filter`; the daemon runs it on each new 
 
 #### Applicable Standards
 
-- [x] Rust 2024, `cargo fmt`, `cargo clippy --all-targets -D warnings` `[explicit]` - Source: `rustfmt.toml`, `Cargo.toml` `[lints]`, `lefthook.yml`
+- [x] Rust 2024 and workspace lint rules `[explicit]` - Source: `rustfmt.toml`, `Cargo.toml` `[lints]`, `lefthook.yml`
 - [x] Background work runs on a thread whose `JoinHandle` the daemon polls each tick; the daemon's own state changes only on its thread `[implicit]` - Evidence: `crates/daemon/src/product_run.rs:100-110` (`product_check` handle checked with `is_finished`), `crates/daemon/src/recovery.rs` (procedure thread drained in `tick`) - Confirmed: Yes
 - [x] A process the daemon starts runs in its own process group and is stopped as a group `[implicit]` - Evidence: `crates/daemon/src/lib.rs` `spawn` (`process_group(0)`), `crates/daemon/src/app.rs` `stop_group`, `crates/daemon/src/lib.rs` `stop_launch` (`stop_group(run.pid)`) - Confirmed: Yes
 - [x] Test durations go through `Timing`; owners cannot set them `[implicit]` - Evidence: `crates/daemon/src/lib.rs:82-108`, `crates/cli/tests/support/mod.rs` `QUICK` - Confirmed: Yes
@@ -43,10 +43,10 @@ The owner names a command in `[tracker] filter`; the daemon runs it on each new 
 
 #### Quality Assurance Mechanisms
 
-- [x] `cargo fmt --check`, `cargo clippy --all-targets -D warnings` — Enforces: format, lints — Config: `rustfmt.toml`, `Cargo.toml` — Covers: `crates/**` — Status: `adopted`
-- [x] `cargo test` — Enforces: unit, contract and integration tests — Covers: `crates/**` — Status: `adopted`
-- [x] Generated dashboard types — Enforces: `dashboard/src/api/types.gen.ts` matches `Config` — Config: `crates/server/src/types.rs` (rewrite with `OVENSPRING_WRITE_TYPES=1 cargo test -p ovenspring-server`) — Covers: `TrackerConfig` — Status: `adopted`
-- [x] `cargo deny check` — Enforces: dependency licenses and advisories — Config: `deny.toml` — Covers: the daemon gaining `sha2`, already used by `crates/store` and `crates/agents` — Status: `adopted`
+- [x] Rust workspace checks — Enforces: format, lints — Source: `rustfmt.toml`, `Cargo.toml` — Covers: `crates/**` — Status: `adopted`
+- [x] Workspace tests in `.github/workflows/ci.yml` — Enforces: unit, contract and integration tests — Covers: `crates/**` — Status: `adopted`
+- [x] Generated dashboard types — Enforces: `dashboard/src/api/types.gen.ts` matches `Config` — Source: `crates/server/src/types.rs` — Covers: `TrackerConfig` — Status: `adopted`
+- [x] Dependency policy — Enforces: dependency licenses and advisories — Source: `deny.toml` — Covers: the daemon gaining `sha2`, already used by `crates/store` and `crates/agents` — Status: `adopted`
 
 ### Problem to Solve
 
@@ -133,11 +133,6 @@ PRD AC-072, AC-073, AC-074, AC-075; AC-015 as it names the filter.
 | Existing | `crates/daemon/Cargo.toml` | Adds `sha2 = "0.11.1"` (the version `store` and `agents` use) |
 | Existing | `docs/GUIDE.md` | Configuration example gains `filter`; new section under Safeguards |
 | New | `crates/cli/tests/intake_int.rs` | Daemon-level intake tests |
-
-### Integration Points
-
-- **Integration Target**: `Daemon::tick` (`crates/daemon/src/lib.rs:430-470`), `Daemon::reload_config`, `Daemon::sprint_fact`, `Daemon::stop_launches`, `Daemon::replace_services`
-- **Invocation Method**: after the halt-file check, each tick takes a finished filter run; on the existing `tracker_poll` interval, reads the tracker, at once after a filter change in `reload_config` (which clears `last_tracker_poll`); each of these, the read whether or not it succeeds, and the sprint leaving `Proposing` in `sprint_fact` run the publication pass, which also starts the next filter run when none is running
 
 ### Code Inspection Evidence
 
@@ -240,14 +235,17 @@ sources/issues/<key>.md (selected) → TrackerIssue::heading → IssueRecord.tit
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+A finished filter run, a tracker read (including failure) or leaving `Proposing` triggers publication and starts the next filter run if idle.
+
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Tracker poll | `Daemon::tick` → `poll_tracker` | write every snapshot | read, then pass | Code replacement | `intake_int.rs`; existing `sprint_int.rs` |
-| Filter run result | `Daemon::tick` | N/A | `take_filter_run` after halt check | New call | `intake_int.rs` |
+| Tracker poll | `Daemon::tick` → `poll_tracker` on the tracker interval or immediately after a filter change | write every snapshot | read, then pass | Code replacement | `intake_int.rs`; existing `sprint_int.rs` |
+| Filter run result | `Daemon::tick` after the halt check | N/A | `take_filter_run` | New call | `intake_int.rs` |
 | Filter change | `Daemon::reload_config` | replaces config | also clears verdicts, voids the run, sets provisional keys and clears `last_tracker_poll` when `tracker.filter` differs; the pass runs from the poll past the halt check | Code addition | `intake_int.rs` (transition) |
 | Leaving `Proposing` | `Daemon::sprint_fact` | saves and acts | also runs the pass when `from` is `Proposing` and `next.stage` is not | Code addition | `intake_int.rs` (empty proposal) |
 | Sprint start | `start_sprint_issues` | title from `open_issues`, URL in `begin_issue` | title and URL from the snapshot | Code replacement | `intake_int.rs` (selected content) |
-| Daemon stop | `Daemon::stop_launches` | launches and apps | also the running filter group | Code addition | `intake_int.rs` (stop) |
+| Credentials changed | `Daemon::replace_services` during a filter run | Replace services | Add new secrets to the running filter’s mask set | Extend `FilterRun` before replacement | Gated credential rotation test under Integration Verification Points |
+| Daemon stop | `Daemon::stop_launches` on shutdown | launches and apps | also the running filter group | Code addition | `intake_int.rs` (stop) |
 | Config | `TrackerConfig` | kind, team | + filter | Serde field | `core` config test; server settings test |
 
 ### Main Components

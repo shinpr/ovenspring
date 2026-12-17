@@ -43,11 +43,9 @@ This adds one Settings choice for where the working agreements and the knowledge
 - [x] `end_sprint` tolerates a sprint that has no agreements worktree or branch. Evidence: `crates/daemon/src/sprint.rs:852-871`, test `a_sprint_ending_without_an_agreements_pull_request_reports_no_cleanup_error` (`crates/cli/tests/sprint_int.rs:939`). Design effect: the local apply ends the sprint through the existing `EndSprint`. Confirmed: Yes.
 
 #### Quality Assurance Mechanisms
-- [ ] `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -D warnings`. Enforces: Rust formatting and lint. Config: `lefthook.yml`, `clippy.toml`. Covers: the Rust crates changed. Status: `adopted`.
-- [ ] `cargo test --workspace`. Enforces: unit and integration behavior. Config: `lefthook.yml:21-24`. Covers: core, agents, daemon, server and cli tests. Status: `adopted`.
-- [ ] `pnpm run check:all` in `dashboard/`. Enforces: biome, types and component tests. Config: `lefthook.yml:28-31`. Covers: `dashboard/src/**` and the regenerated `types.gen.ts`. Status: `adopted`.
+- [ ] Rust checks in `lefthook.yml`, `clippy.toml` and `deny.toml` cover formatting, lint, dependency policy and workspace behavior across core, agents, daemon, server and CLI. Status: `adopted`.
+- [ ] Dashboard checks in `dashboard/`. Enforces: biome, types and component tests. Source: `lefthook.yml`. Covers: `dashboard/src/**` and the regenerated `types.gen.ts`. Status: `adopted`.
 - [ ] The dashboard's fixture E2E tests (`dashboard/e2e/*.fixture.e2e.test.ts`, Playwright). Enforces: real page actions and the requests they send. Covers: `dashboard/e2e/settings.fixture.e2e.test.ts`. Status: `adopted`.
-- [ ] `cargo deny check`, `cargo machete`. Enforces: dependency policy. Config: `deny.toml`. Covers: project-wide. Status: `noted (no dependency is added)`.
 
 ### Problem to Solve
 
@@ -116,10 +114,6 @@ An owner who does not want the factory's working agreements and knowledge in the
 | Existing | `dashboard/src/components/FactoryStatus/FactoryStatus.tsx`, `dashboard/src/lib/vocabulary.ts` | Wording that holds in both modes; sentences for `AgreementsDropped` and `agreements-error` |
 | Existing | `factory/steps/sprint-review.md`, `factory/steps/facts.md` | Wording that holds in both modes |
 | Existing | `docs/design/factory-core-design.md`, `talk-with-the-factory-design.md`, `owner-interface-design.md`, `distribution-design.md` | The edits in Updates to Other Designs |
-
-### Integration Points
-- **Integration Target**: the daemon's sprint action `ApplyAgreements` (today `OpenAgreementsPr`), its retry in `poll_agreements_pr`, and `Daemon::launch`.
-- **Invocation Method**: `sprint_actions` on `SprintFact::Approved`. When `agreements_pr` is unset, `poll_agreements_pr` calls the same function again on each pass, through `settle_sprint`. `launch` runs for every item, fresh or resumed.
 
 ### Code Inspection Evidence
 
@@ -230,13 +224,13 @@ merge_agreements / overview agreements link (every read, paused or not):
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
 | Reading agreements | `prompt::read_agreements` | git show `origin/<base>` | Same, or a file read from `<isolated>/agreements` | `config.agreements.in_repository` | Prompt unit tests for both variants |
 | Naming folders in Context | `prompt::push_context` | "`<path>` in the worktree" | Same, or "`<launch dir copy>`" | Same | Prompt unit test |
 | Resumed work turn | `launch` resume branch, `prompt::continuation` | Item line only | Item line, agreements section and Knowledge line for the place in force | Same | Prompt unit test; `launch_int` resumed launch |
-| Launch copy | `Daemon::launch` | None | Copy before the process starts | Same | Whole-sprint test reads the prompt's path |
-| Applying the review | `Daemon::apply_agreements`, `poll_agreements_pr` | Branch, commit, push, PR, merge | Same, local write, or drop | `review_applies` | `sprint_int` tests |
+| Launch copy | `Daemon::launch` before each fresh or resumed turn | None | Copy before the process starts | Same | Whole-sprint test reads the prompt's path |
+| Applying the review | On `SprintFact::Approved`, `sprint_actions` handles `ApplyAgreements` via `Daemon::apply_agreements`. For an applicable review with no `agreements_pr`, `settle_sprint` retries through `poll_agreements_pr` unless stopped. | Branch, commit, push, PR, merge | Same, local write, or drop | `review_applies` | `sprint_int` tests |
 | The owner's wait on the pull request | `overview::merge_agreements`, overview `agreements` | Shown while `agreements_url` is set | Also requires `review_applies` | Same | `overview.rs` and `session.rs` unit tests |
 | Settings | `apply_general`, Agents section | Folder rows | Plus the where-kept row; folder rows only while in the repository | Saved setting | `dashboard_int` save test, Settings fixture E2E, dashboard checks |
 
@@ -486,13 +480,9 @@ System Invariants:
   - While in_repository is true and unchanged since the review, full prompts, pull requests and holds are today's.
 ```
 
-### UI Error State Design
-
-| Component / Screen | Loading | Empty | Error | Partial |
-|-------------------|---------|-------|-------|---------|
-| Settings, where-kept row | As other rows | N/A | The save error is shown by `SettingRow`, as for other rows | N/A |
-
 ### Error Handling
+
+`SettingRow` displays save errors for the where-kept setting as it does for other rows.
 
 | Error Category | Example | Detection | Recovery Strategy | User Impact |
 |---------------|---------|-----------|-------------------|-------------|
@@ -552,7 +542,7 @@ N/A. There is no database; the files are plain files under the isolated and stat
   - the existing repository-mode tests stay unchanged.
 - The sprint unit tests in `crates/core/src/sprint.rs`: `AgreementsDropped` from applying-agreements ends the sprint; `applies` for each `place` and setting; another sprint's record, or none, gives place `repository`.
 - The wait unit tests in `crates/daemon/src/overview.rs` and `crates/daemon/src/session.rs` (pattern at `session.rs:767`): with an open pull request under `merge.by = owner`, the wait and the link are present while `ReviewRecord.place` names the place in force. With the setting off, both are absent from the overview and from `session::requests`. These are pure reads with no halt check, so the result holds while paused.
-- Dashboard: Settings stories and fixtures cover both choices, with the folder rows hidden while "Only on this machine" is chosen. Run `pnpm run check:all`.
+- Dashboard: Settings stories and fixtures cover both choices, with the folder rows hidden while "Only on this machine" is chosen.
 
 ## Verification Strategy
 
@@ -565,7 +555,7 @@ N/A. There is no database; the files are plain files under the isolated and stat
 - **Verification method**:
   - The machine-only whole-sprint test, the switch tests, and the resumed-turn test.
   - The existing repository-mode tests, passing unchanged: `crates/agents/tests/agreements.rs:34`; `crates/cli/tests/sprint_int.rs:752, 837, 902, 939, 973`; `crates/core/src/sprint.rs` tests at 485-510 (action renamed only); `crates/cli/tests/base_bring_in_int.rs:625-790`; `crates/cli/tests/merge_gate_int.rs:284`.
-- **Verification timing**: after the local `apply_agreements` branch (Early Verification Point), again after the switch rule, then the full `cargo test --workspace`, `pnpm run check:all`, and the fixture E2E.
+- **Verification timing**: after the local `apply_agreements` branch (Early Verification Point), again after the switch rule, then the workspace tests and dashboard fixture E2E.
 
 ### Early Verification Point
 

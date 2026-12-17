@@ -37,7 +37,7 @@ The factory core takes a sprint from proposal to review and each issue from its 
 
 #### Applicable Standards
 
-- [x] Rust 2024 edition, `cargo fmt`, `cargo clippy -D warnings` `[explicit]` - Source: this design (new repository)
+- [x] Rust 2024 edition `[explicit]` - Source: `Cargo.toml`.
 - [x] Implementation and test rules of the factory's own development follow the dev-workflows-fullstack coding and testing skills `[explicit]` - Source: the owner
 - [x] Prompts follow "be strict about boundaries and evidence, flexible about the path", and BP-001 to BP-009 `[explicit]` - Source: the owner; References
 
@@ -54,18 +54,14 @@ The factory core takes a sprint from proposal to review and each issue from its 
 
 #### Quality Assurance Mechanisms
 
-- [x] `cargo fmt --check`, `cargo clippy --all-targets -D warnings` — Enforces: format, lints — Config: `rustfmt.toml`, `Cargo.toml` `[lints]` — Covers: `crates/**` — Status: `adopted`
-- [x] `cargo test` — Enforces: unit and integration tests — Covers: `crates/**` — Status: `adopted`
-- [x] `cargo deny check` — Enforces: dependency licenses and advisories — Config: `deny.toml` — Covers: project-wide — Status: `adopted`
-- [x] Prompt-set check — Enforces: every step file has an output type, with outputs it must accept and outputs it must refuse, and names skills that exist — Source: `cargo test -p ovenspring-agents` — Covers: `factory/**` — Status: `adopted`
+- [x] Rust workspace checks — Enforces: format, lints — Source: `rustfmt.toml`, `Cargo.toml` `[lints]` — Covers: `crates/**` — Status: `adopted`
+- [x] Workspace tests in `.github/workflows/ci.yml` — Enforces: unit and integration tests — Covers: `crates/**` — Status: `adopted`
+- [x] Dependency policy — Enforces: dependency licenses and advisories — Source: `deny.toml` — Covers: project-wide — Status: `adopted`
+- [x] Prompt-set check — Enforces: every step file has an output type, with outputs it must accept and outputs it must refuse, and names skills that exist — Source: `crates/agents/tests/outputs.rs` — Covers: `factory/**` — Status: `adopted`
 
 ### Problem to Solve
 
 Carry issues from the tracker to merged pull requests with no person in the loop except for the decisions that are theirs, toward the product goal the owner sets, safely enough that nobody reviews code before merge.
-
-### Current Challenges
-
-None open.
 
 ### Requirements
 
@@ -154,12 +150,6 @@ PRD R4 to R8, R10, R11, AC-002 (the factory's skills), AC-014 and AC-057.
 | Existing | `crates/cli/` | The `ovenspring` executable and subcommands |
 | Existing | `factory/` | Rules, role files, step files, skills (embedded) |
 
-### Integration Points
-
-- **Integration Target**: agent CLIs; **Invocation Method**: child processes with the prompt on stdin, JSON event streams on stdout.
-- **Integration Target**: GitHub and tracker; **Invocation Method**: HTTPS from the daemon.
-- **Integration Target**: the repository; **Invocation Method**: `git` child processes (worktrees, commits read, push, fetch).
-
 ### Code Inspection Evidence
 
 | File/Function | Relevance |
@@ -237,11 +227,13 @@ The agreements are read with `git show origin/<base>` while they are kept in the
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+Repository operations use `git` child processes for worktrees, commit reads, pushes and fetches.
+
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Agent launch | `crates/daemon/src/lib.rs` | — | per-CLI commands in `agents::backend` | `roles.<role>.cli` | Fake-agent integration test; probes P1, P2 |
-| Tracker | `integrations::tracker` | — | Linear, GitHub Issues | `tracker.kind` | Contract tests against recorded responses |
-| Code host | `integrations::github` | — | GitHub REST and GraphQL | — | Contract tests; sandbox repository run |
+| Agent launch | `crates/daemon/src/lib.rs` spawns the chosen CLI using the prompt transport in `agents::backend::command` and reads JSON events on stdout | — | per-CLI commands in `agents::backend` | `roles.<role>.cli` | Fake-agent integration test; probes P1, P2 |
+| Tracker | Daemon → `integrations::tracker` over HTTPS | — | Linear, GitHub Issues | `tracker.kind` | Contract tests against recorded responses |
+| Code host | Daemon → `integrations::github` over HTTPS | — | GitHub REST and GraphQL | — | Contract tests; sandbox repository run |
 | Owner channel | `integrations::channel` | — | Slack | — | Owner-interface design |
 
 ### Main Components

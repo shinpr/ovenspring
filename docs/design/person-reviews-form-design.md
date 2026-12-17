@@ -53,7 +53,7 @@ The owner's words are the two problems in GH-18 and "Binding" (`sources/answers/
 
 #### Quality Assurance Mechanisms
 
-- [ ] `pnpm run check:all` — Enforces: Biome, unused code (knip), tokens, types, build, Vitest with the stories (axe, light and dark), Playwright — Config: `dashboard/package.json`, `dashboard/vite.config.ts` — Covers: `dashboard/**` — Status: `adopted`
+- [ ] Dashboard checks — Enforces: Biome, unused code (knip), tokens, types, build, Vitest with the stories (axe, light and dark), Playwright — Source: `dashboard/package.json`, `dashboard/vite.config.ts` — Covers: `dashboard/**` — Status: `adopted`
 
 ### Problem to Solve
 
@@ -113,11 +113,6 @@ The owner has to know a one-line format to enter two values. If they leave out t
 | Existing | `dashboard/src/app/settings/SettingsView.stories.tsx`, `dashboard/e2e/settings.fixture.e2e.test.ts` | Tests |
 | Existing | `dashboard/e2e/support.ts`, `dashboard/e2e/events.fixture.e2e.test.ts` | The prototype comparison's helpers move from the events test to `support.ts`, and both tests use them |
 | Existing | `docs/GUIDE.md`, `docs/ui-spec/oven-spring-ui-spec.md` | Document updates |
-
-### Integration Points
-
-- **Integration Target**: the Merging section of Settings, and the `general` save
-- **Invocation Method**: `Merging` renders `PersonReviews`, which renders `PersonReviewsRow` and saves through `save('general', general(config, { personReviews }))`, as today
 
 ### Code Inspection Evidence
 
@@ -201,9 +196,9 @@ Save -> trim -> skip kinds with both blank -> refusals(kinds)
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| The row in Merging | `sections.tsx:PersonReviews` | LinesSetting and `namedLine` | `PersonReviewsRow` | Direct replacement | Stories that render `SettingsView` |
+| The row in Merging | `sections.tsx`, `Merging` renders `PersonReviews` which calls `save('general', general(config, { personReviews }))` | LinesSetting and `namedLine` | `PersonReviewsRow` | Direct replacement | Stories that render `SettingsView` |
 | Refusal focus | `SettingRow.tsx:save` | An effect on `[reasons, fields]` | Focus after the refusal renders, inside `save` | Direct replacement | Refused stories, existing and new |
 | Unsaved change from a button | `SettingRow.tsx`, form children | Form events only | Form events, and `changed` | A second argument | Settings e2e |
 
@@ -343,7 +338,7 @@ N/A: there is no database. The existing integration test reads `config.toml` aft
 ### Correctness Proof Method
 
 - **Correctness definition**: AC1 to AC8 hold, and kinds the owner did not edit keep their names and descriptions.
-- **Verification method**: the tests below and `pnpm run check:all` (which runs the visual comparison).
+- **Verification method**: the tests below, including the visual comparison.
 - **Verification timing**: the early verification point before the Add and Remove focus work, each test with the behavior it proves, and the comparison once that work is done.
 
 | Claim | Proof |

@@ -68,10 +68,10 @@ There is no `docs/project-context/external-resources.md` in this repository. The
 - [x] A Claude, Codex or OpenCode launch receives only the MCP servers `mcp::resolve` returns: Claude with `--strict-mcp-config`, Codex with every other user server `enabled=false`, OpenCode with defined servers off. An agy launch also loads the owner's own agy servers (ADR-0006 Decision). Evidence: `crates/agents/src/backend.rs` (`claude_args`, `codex_isolation`, `agy_files`), `crates/agents/src/mcp.rs`. Design effect: refusing Oven Spring's server in `resolve` keeps it out of the first three even where the CLI does not pass `OVENSPRING_LAUNCH` to an MCP server's environment. For agy, the `OVENSPRING_LAUNCH` refusal covers it (the agy row above). Confirmed: Yes.
 
 #### Quality Assurance Mechanisms
-- [x] `cargo clippy --workspace -D warnings`. Enforces: lints, no wildcard arms. Config: `Cargo.toml`, `lefthook.yml`. Covers: all Rust crates. Status: `adopted`.
-- [x] `cargo test --workspace`. Enforces: in-process daemon tests with `SlackStub`, and spawned-binary tests (`support::Env::ovenspring`). Config: `lefthook.yml`. Covers: `crates/cli/tests/*`, unit tests. Status: `adopted`.
-- [x] `cargo fmt --check`, `cargo machete`, `cargo deny`. Config: `lefthook.yml`, `deny.toml`. Covers: project-wide. `rmcp` is added to `crates/cli`, and `deny` passes with it (Assumed Behaviors). Status: `adopted`.
-- [x] ts-rs regenerated `dashboard/src/api/types.gen.ts`, biome, `pnpm check:all`, Storybook stories. Config: `dashboard/`. Covers: the Settings row and the new config type. Status: `adopted`.
+- [x] Clippy. Enforces: lints, no wildcard arms. Source: `Cargo.toml`, `lefthook.yml`. Covers: all Rust crates. Status: `adopted`.
+- [x] Workspace tests. Enforces: in-process daemon tests with `SlackStub`, and spawned-binary tests (`support::Env::ovenspring`). Source: `lefthook.yml`. Covers: `crates/cli/tests/*`, unit tests. Status: `adopted`.
+- [x] Formatting and dependency checks. Source: `lefthook.yml`, `deny.toml`. Covers: project-wide. `rmcp` is added to `crates/cli`, and `deny` passes with it (Assumed Behaviors). Status: `adopted`.
+- [x] Generated type parity, Biome and Storybook stories. Source: `crates/server/src/types.rs` and `dashboard/package.json`. Covers: the Settings row and the new config type. Status: `adopted`.
 - [x] Spawned `ovenspring mcp` children in tests are ended by closing their stdin and waited on, so the run leaves no process behind (sprint purpose). Covers: the new spawned-binary tests. Status: `adopted`.
 
 ### Problem to Solve
@@ -172,11 +172,6 @@ The session's on/off is its place in the owner's chosen ways, `[owner] ways` con
 | New | `crates/cli/src/session_cmd.rs` | `ovenspring mcp` (JSON-RPC over stdio) and `ovenspring status-line` |
 | New | `crates/cli/tests/owner_session_int.rs` | Spawned-binary protocol tests and in-process daemon effect tests |
 | Existing (docs) | `docs/GUIDE.md`, `docs/ui-spec/oven-spring-ui-spec.md` | Registration section; S-05 Connections row |
-
-### Integration Points (Include even for new implementations)
-- **Integration Target**: the daemon's owner handlers. **Invocation Method**: the daemon's tick takes `<isolated>/session/requests/*.json` and calls the handlers with `By::Mcp`.
-- **Integration Target**: the owner's Claude Code and Codex. **Invocation Method**: they spawn `ovenspring mcp` (stdio JSON-RPC) and `ovenspring status-line` (shell command) in the registered directory.
-- **Integration Target**: launch MCP resolution. **Invocation Method**: `mcp::available` / `mcp::resolve` recognize and drop Oven Spring's server.
 
 ### Code Inspection Evidence
 
@@ -297,13 +292,15 @@ respond:       poll session/results/<name>.json every 200 ms until it exists →
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+Claude Code and Codex launch `ovenspring mcp` over stdio JSON-RPC and `ovenspring status-line` as a shell command in the registered directory.
+
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Response entry | `lib.rs` tick, after `take_channel_events` | Slack events only | `take_session_responses` also | Tick order (before the halt check, so it works while paused) | In-process daemon test: request file → decision answered, `SlackStub` resolved note |
+| Response entry | After `take_channel_events`, tick reads `<isolated>/session/requests/*.json` and calls owner handlers with `By::Mcp` | Slack events only | `take_session_responses` also | Tick order (before the halt check, so it works while paused) | In-process daemon test: request file → decision answered, `SlackStub` resolved note |
 | Owner check | `owner.rs` Slack entries | `is_owner` in every handler | `is_owner` at Slack entries; config gate at session entry | Call structure | Existing `owner_channel_int.rs` non-owner tests still pass; session test with toggle off |
 | Preview reply | `owner.rs` `start_preview` | Slack thread reply | `PreviewTo` | Enum | Session preview test returns the address; existing Slack preview tests pass |
 | Buttons per kind | `channel::buttons` | Inline in `decision_blocks` | Shared function | Call | Existing Slack block tests unchanged |
-| Launch MCP | `mcp.rs` | Any named server | Oven Spring's server refused | Function | Unit tests in `mcp.rs`; `backend.rs` launch-args test |
+| Launch MCP | `mcp.rs`, `mcp::available` and `mcp::resolve` filter launch servers | Any named server | Oven Spring's server refused | Function | Unit tests in `mcp.rs`; `backend.rs` launch-args test |
 
 ### Main Components
 
@@ -327,6 +324,10 @@ respond:       poll session/results/<name>.json every 200 ms until it exists →
 #### Owner handlers (revised, `owner.rs`, `recovery.rs`)
 
 - **Responsibility**: unchanged effects. The responder is a `By` instead of a Slack user string.
+
+#### Settings (`OwnerSessionRow`)
+
+The row follows `ErrorNoticesRow`: name "Coding agent session"; applies "Applies at once."; what "Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours."; summary **On** / **Off**; RadioGroup on/off, Off selected until the owner turns it on. A Storybook story is added beside `ErrorNotices`. `SettingRow` shows save refusals as for the other rows.
 
 ### Selected Design
 
@@ -549,14 +550,6 @@ System Invariants:
   - Only the daemon writes decisions, approvals, issues and Slack.
   - A request file is applied at most once (deleted from `requests/` before it is applied).
 ```
-
-### UI Error State Design (when feature includes frontend)
-
-| Component / Screen | Loading | Empty | Error | Partial |
-|-------------------|---------|-------|-------|---------|
-| S-05 Connections, `OwnerSessionRow` | As other rows | n/a | The save refusal shown by `SettingRow`, as other rows | n/a |
-
-The row follows `ErrorNoticesRow`: name "Coding agent session"; applies "Applies at once."; what "Read, answer and approve the factory's requests in your own Claude Code or Codex session. An approval given there counts as yours."; summary **On** / **Off**; RadioGroup on/off, Off selected until the owner turns it on. A Storybook story is added beside `ErrorNotices`.
 
 ### Error Handling
 

@@ -42,10 +42,7 @@ Source: `outputs/20261203-100638-requirements-GH-80.json` (convergence record; n
 - [x] Once a test binary has ended and been reaped, `kill -0 <pid>` and Python's `os.kill(pid, 0)` fail with "no such process". Its reaper is `cargo`, a regression test's outer process (`wait()`), or init/launchd once the parent has also ended. - Evidence: POSIX `kill(2)`; the outer test in this design calls `wait()` before its assertion - Design effect: none. The Selected Design holds whichever process reaps it - Confirmed: Yes
 
 #### Quality Assurance Mechanisms
-- [ ] `cargo test --workspace` (Linux, macOS) — Enforces: all CLI integration tests, including the two new regression tests — Config: `.github/workflows/ci.yml` — Covers: `crates/cli/tests/**` — Status: `adopted`
-- [ ] `cargo clippy --workspace --all-targets --all-features -- -D warnings` — Enforces: lint on the new test code — Config: `Cargo.toml:11-18` — Covers: project-wide — Status: `adopted`
-- [ ] `cargo fmt --check` — Enforces: formatting — Config: `.github/workflows/ci.yml` — Covers: project-wide — Status: `adopted`
-- [ ] `cargo machete` / `cargo deny check` — Enforces: dependency hygiene — Config: `.github/workflows/ci.yml`, `deny.toml` — Covers: manifests — Status: `noted (this design adds no dependency)`
+- [ ] The `.github/workflows/ci.yml` offline gate covers formatting, workspace lint, dependency policy and the CLI regressions on Linux and macOS. Status: `adopted`.
 
 ### Problem to Solve
 
@@ -99,10 +96,6 @@ Both criteria are observed on the test process that started the app. SIGINT reac
 | New | `crates/cli/tests/support/mod.rs:Rerun` (name is the implementer's) | Re-runs one test of the current binary, waits until it is up, and interrupts it on the caller's call |
 | New | one test in `app_int.rs`, one in `issue_cleanup_int.rs` | Regression tests for AC1 and AC2 |
 | Existing (extended) | `crates/cli/tests/app_int.rs:an_agent_runs_its_check_against_its_own_issues_app` | Gains the AC3 check at its end |
-
-### Integration Points
-- **Integration Target**: the product's app launch (`App::start` → `App::launch` running `sh -c <start>`), reached through `ovenspring app run` and through the in-process Preview press.
-- **Invocation Method**: unchanged. The test's `[app] start` string carries the test binary's pid.
 
 ### Code Inspection Evidence
 
@@ -175,12 +168,12 @@ test binary: support::serve(dir) -> "exec python3 SERVE \"$PORT\" <dir> <std::pr
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Test app start command | `support::serve` | `exec python3 SERVE "$PORT" <dir>` | `... <dir> <test pid>` | direct edit | AC1, AC4 |
+| Test app start command | `support::serve` supplies `[app] start` to `App::start` → `App::launch` (`sh -c`) via `ovenspring app run` or Preview | `exec python3 SERVE "$PORT" <dir>` | `... <dir> <test pid>` | direct edit | AC1, AC4 |
 | Gated start command | `issue_cleanup_int.rs:gated_app` | unbounded `while [ ! -e ready ]` | loop also exits when `kill -0 <test pid>` fails | direct edit | AC2, AC4 |
 | Release host | `install_int.rs:Release::serve` | `python3 SERVE 0 <dir>` | `python3 SERVE 0 <dir> <test pid>` | direct edit | AC4 (`install_int`) |
-| Daemon test apps | `crates/daemon/tests/app.rs:server_config`, `crates/daemon/src/app.rs` test module | `exec python3 SERVE "$PORT" "$OVENSPRING_DATA_DIR"` | `... "$OVENSPRING_DATA_DIR" <test pid>` | direct edit | AC4 (`cargo test -p ovenspring-daemon`) |
+| Daemon test apps | `crates/daemon/tests/app.rs:server_config`, `crates/daemon/src/app.rs` test module | `exec python3 SERVE "$PORT" "$OVENSPRING_DATA_DIR"` | `... "$OVENSPRING_DATA_DIR" <test pid>` | direct edit | AC4 (daemon app tests) |
 
 ### Main Components
 
@@ -298,7 +291,7 @@ N/A. There is no data layer.
 ### Correctness Proof Method
 
 - **Correctness definition**: after SIGINT ends a test process, the app process recorded in `app.pid` (the `serve` server, or the `gated_app` loop), alive just before, is not alive within 10 s. After a test ends normally, its app is not alive within 10 s. While the test runs, every existing app-starting test passes.
-- **Verification method**: the two regression tests (AC1, AC2), the AC3 check, plus the full `cargo test --workspace` on Linux and macOS (CI) for AC4.
+- **Verification method**: the two regression tests (AC1, AC2), the AC3 check, plus the full workspace suite on Linux and macOS (CI) for AC4.
 - **Verification timing**: AC1 and AC3 after slice 1, AC2 after slice 2, the full suite at the end.
 
 ### Early Verification Point
