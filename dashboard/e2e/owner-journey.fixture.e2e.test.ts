@@ -429,6 +429,67 @@ test("an earlier prototype notice opens that occurrence's material and the ways 
   await expect(main).not.toContainText('Prototype waits.')
 })
 
+// ---------------------------------------------------------------------------------------------
+// GH-217 Save in a dashboard prototype: fixture-e2e skeletons (comments only until implemented).
+//
+// Governing sources: docs/design/prototype-save-design.md (§ Acceptance Criteria, § Selected
+// Design, § State Transitions and Invariants, § Test Boundaries, § Verification Strategy > Early
+// Verification Point and Output Comparison); docs/prd/dashboard-owner-journey-prd.md AC-113,
+// AC-119; docs/prd/dashboard-progress-prd.md AC-048, AC-055.
+//
+// Boundary for both tests: the production bundle in Chromium (playwright.config.ts), the real
+// router and PrototypePage with its real iframe `sandbox` attribute, and Chromium's own
+// enforcement of both the frame sandbox and the response CSP. Only `/api/v1` is answered, through
+// `serve()`. Required fixture change in ./support.ts `prototypeOf`: a successful HTML response
+// carries the header `Content-Security-Policy: sandbox allow-scripts allow-forms; form-action
+// 'none'` exactly (the design's Selected Design literal, also asserted on the real server by
+// crates/cli/tests/{dashboard_int,issue_cleanup_int,issue_record_lifetime_int}.rs) and
+// `X-Content-Type-Options: nosniff`. Without that header the fixture omits one of the two
+// restrictions and the tests below cannot fail on it. Keep the 404 branch unchanged.
+//
+// Shared fixture: a Copy B page (JOURNEY_SPRINT) whose `Try it` button opens a dialog holding a
+// labeled checkbox (e.g. "Send reminders") and a `<form>` with a Save submit button, plus a
+// visible output outside the dialog showing the saved value ("Off" initially). Only the form's
+// `submit` handler calls `preventDefault()`, copies the checkbox state to the output ("On") and
+// closes the dialog; no click handler on Save. Keep `Try it` as the first focusable element so
+// the AC-119 keyboard test above keeps passing, and keep its Copy A page. Inline the script in
+// the HTML (no external resource).
+//
+// TEST (design AC "When the owner enables a setting and clicks Save in the dashboard preview";
+// owner's report in GH-217 § Problem):
+//   name: 'turning on a setting and clicking Save in the prototype preview closes its dialog and
+//          shows the setting on'
+//   Arrange: serve GH208_LIVE with prototype: true and prototypes { [JOURNEY_SPRINT]: the Copy B
+//            page above }; goto /issues/GH-208/prototype; frame = iframe[title="Prototype of
+//            GH-208"]; assert the output reads "Off"; click `Try it`; check the checkbox by its
+//            label inside the dialog role.
+//   Act: click the Save button by role and name.
+//   Assert: the dialog is hidden and the output reads "On". The checkbox's draft state alone
+//           does not count: the output is set only by the submit handler.
+//   Distinguishes failure: with `sandbox="allow-scripts"` on the frame or `sandbox allow-scripts`
+//           in the response CSP, submit is never dispatched and the dialog stays open with "Off"
+//           (design § Assumed Behaviors). Before completing, run once with each old restriction to
+//           confirm the test fails, then with both changes to confirm it passes.
+//
+// TEST (design AC "While the prototype runs, it shall remain isolated ... with native form
+// navigation blocked"; AC-113, AC-119; design § Security Considerations):
+//   name: 'a prototype in the preview runs in an opaque origin and its forms cannot navigate to
+//          a URL'
+//   Arrange: serve as above, with the Copy B page also holding a second form whose `action` is a
+//            local URL under the preview origin (e.g. `/prototype-destination`) and whose submit
+//            is not cancelled; record every request the page makes (page.on('request') or the
+//            `Sent` list from serve() plus a page.route on the destination that records hits);
+//            inside the frame register a `securitypolicyviolation` listener before submitting.
+//   Act: submit that form from inside the frame.
+//   Assert: `self.origin` evaluated in the frame equals the string "null"; one
+//           `securitypolicyviolation` event with effectiveDirective "form-action" and disposition
+//           "enforce" was observed; no request reached the destination URL; the frame still shows
+//           the Copy B heading, and the top page URL is still /issues/GH-208/prototype.
+//   Distinguishes failure: losing the opaque origin (e.g. adding allow-same-origin) yields the
+//           dashboard origin; omitting form-action 'none' sends the destination request and
+//           replaces the frame document.
+// ---------------------------------------------------------------------------------------------
+
 // AC-117; design § State Transitions and Invariants (obsolete messages).
 test('an answered prototype approval is not asked again while the overview cannot be read', async ({
   page,
