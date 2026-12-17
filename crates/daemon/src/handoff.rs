@@ -874,12 +874,6 @@ impl Ctx<'_> {
                         .then(|| output(r, Step::Requirements))
                         .flatten(),
                 ),
-                (
-                    "prototype_path",
-                    (self.filing.step == Step::UiAnalysis)
-                        .then(|| prototype_path(r).map(text))
-                        .flatten(),
-                ),
             ],
             Step::DesignVerify => vec![
                 ("doc_type", Some(text("design-doc"))),

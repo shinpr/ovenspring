@@ -2226,6 +2226,14 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
     };
     run_until(&mut d, |_| {}, |d| prototype(d).is_some());
     let decision = prototype(&d).unwrap();
+    let archived =
+        |step| std::fs::read_to_string(&archived_paths(&env, "ACME-140", step)[0]).unwrap();
+    let evidence = field_of(&archived("ui-analysis"), "out").unwrap();
+    assert!(
+        field_of(&archived("prototype"), "refs")
+            .unwrap()
+            .contains(&evidence)
+    );
     channel.push_event(ChannelEvent::Action {
         decision: decision.id.clone(),
         button: Button::Approve,
@@ -2261,6 +2269,7 @@ fn a_prototype_reaches_the_owner_as_a_dashboard_link_and_the_ui_spec_as_its_page
     );
     let item = ui_spec(&env).unwrap();
     assert!(item.contains(page), "{item}");
+    assert!(item.contains(&evidence), "{item}");
 }
 
 #[test]
