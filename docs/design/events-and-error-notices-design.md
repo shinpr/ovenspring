@@ -34,8 +34,7 @@ The dashboard gets an Events page (S-08) that reads the factory's `events.jsonl`
 ### Standards and Assumptions
 
 #### Applicable Standards
-- [x] Rust 2024, `cargo fmt`, `cargo clippy --all-targets -D warnings` `[explicit]` - Source: `rustfmt.toml`, `Cargo.toml` `[lints]`, `.github/workflows/ci.yml`
-- [x] Dashboard `npm run check:all` (biome, knip, tokens, tsc, vite build, vitest, Playwright fixture e2e) `[explicit]` - Source: `dashboard/package.json`, `.github/workflows/ci.yml`
+- [x] Rust 2024 and workspace lint rules `[explicit]` - Source: `rustfmt.toml`, `Cargo.toml` `[lints]`, `.github/workflows/ci.yml`
 - [x] Every config struct is `deny_unknown_fields`; an optional section has `#[serde(default)]` `[explicit]` - Source: `crates/core/src/config.rs:17-46`
 - [x] The factory's own Slack messages are fixed English templates built in the daemon; the dashboard words codes in `dashboard/src/lib/vocabulary.ts` `[implicit]` - Evidence: `crates/daemon/src/owner.rs` `announce_pause`; `docs/design/owner-interface-design.md` (Slack message builders); `dashboard/src/lib/vocabulary.ts` - Confirmed: Yes
 - [x] A dashboard list page polls with `usePoll` every 5 s, keeps filters in the URL query, and shows `Contact` for freshness `[implicit]` - Evidence: `dashboard/src/app/activity/ActivityPage.tsx`, `dashboard/src/api/usePoll.ts` - Confirmed: Yes
@@ -55,11 +54,11 @@ The dashboard gets an Events page (S-08) that reads the factory's `events.jsonl`
 - [x] A restart sets `pause_announced` from the halt file's existence - Evidence: `crates/daemon/src/lib.rs:254-255`; `owner.rs:1012-1035` - Design effect: the M-08 of a CLI error is not left to `announce_pause`; it is that error's start notice, derived from `events.jsonl` and attempted once by delivery (Selected Design, Delivery) - Confirmed: Yes
 
 #### Quality Assurance Mechanisms
-- [x] `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`, `cargo deny`, `cargo machete` — Enforces: format, lints, tests, dependencies — Config: `.github/workflows/ci.yml:34-40` — Covers: `crates/**` — Status: `adopted`
-- [x] Generated types — Enforces: `types.gen.ts` matches the server types — Config: `crates/server/src/types.rs` (rewrite with `OVENSPRING_WRITE_TYPES=1 cargo test -p ovenspring-server`) — Covers: the events response, `NoticesConfig` — Status: `adopted`
-- [x] `npm run check:all` — Enforces: biome, knip, tokens, tsc, build, vitest, Playwright fixture e2e — Config: `dashboard/package.json:24`, `dashboard/playwright.config.ts` (1280×800, UTC, `*.fixture.e2e.test.ts`) — Covers: `dashboard/**` — Status: `adopted`
+- [x] Rust workspace checks — Enforces: format, lints, tests, dependencies — Source: `.github/workflows/ci.yml` — Covers: `crates/**` — Status: `adopted`
+- [x] Generated types — Enforces: `types.gen.ts` matches the server types — Source: `crates/server/src/types.rs` — Covers: the events response, `NoticesConfig` — Status: `adopted`
+- [x] Dashboard checks — Enforces: biome, knip, tokens, tsc, build, vitest, Playwright fixture e2e — Source: `dashboard/package.json`, `dashboard/playwright.config.ts` (1280×800, UTC, `*.fixture.e2e.test.ts`) — Covers: `dashboard/**` — Status: `adopted`
 - [x] Stories with axe in both themes — Enforces: WCAG 2.2 AA (AC-048) — Source: `docs/design/owner-interface-design.md` (Stories), `dashboard/.storybook/preview.tsx` — Covers: the new views — Status: `adopted`
-- [x] Lint-suppression hook — Enforces: no new suppressions — Config: `.agents/hooks/lint-suppression.sh` — Covers: project-wide — Status: `adopted`
+- [x] Lint-suppression hook — Enforces: no new suppressions — Source: `.agents/hooks/lint-suppression.sh` — Covers: project-wide — Status: `adopted`
 
 ### Problem to Solve
 
@@ -142,12 +141,6 @@ The owner reads `events.jsonl` by hand to learn what the factory did. They hear 
 | Existing | `dashboard/src/app/App.tsx`, `app/Shell.tsx` (`area()`), `components/AppHeader` (`Area`, `LINKS`), `components/Contact`, `app/settings/sections.tsx`, `app/sprints/SprintsView.tsx` and `SprintsPage.tsx`, `lib/vocabulary.ts`, `lib/time.ts` | Route, current page, nav link, two-sentence lost-contact line, ErrorNoticesRow, sprint anchors and scroll, event wording, day headings |
 | Existing | `crates/cli/tests/support/slack_stub.rs` | History that returns posted messages with their metadata, honoring `oldest` and paging by `cursor`; a mode that accepts a post and loses its answer |
 | Existing | `dashboard/e2e/events.fixture.e2e.test.ts`, `dashboard/src/fixtures/events.ts` | Complete visual comparison in block 7 using the existing fixture transcription. |
-
-### Integration Points
-- **Integration Target**: the daemon's failure paths (`settle_for`, `poll_pull_requests`, `poll_tracker`, `finished`, `take_filter_run`, `log_verdict`) → `errors.rs`
-- **Invocation Method**: direct calls on `Daemon` (`self.failed(...)`, `self.succeeded(...)`), in place of `records::reached` and the bare `self.event` for those kinds
-- **Integration Target**: `tick` → `clear_removed_filter` and `deliver_error_notices` before the halt check; `recover` → `errors::Errors` built from `events.jsonl`, then `import_unanswered`; each pass, after taking in finished launches, the pause of each CLI start left without its `paused` line (`Errors.unpaused`)
-- **Integration Target**: server router → `events::page(store, query, secrets)`; Settings save → `SettingsSection::Notices`
 
 ### Code Inspection Evidence
 
@@ -279,17 +272,19 @@ GET /overview ─► fact_events lines → Errors fold → status.unreachable
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+The daemon reports failures and recoveries directly to `errors.rs` through `self.failed` and `self.succeeded`.
+
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
 | GitHub unreachable | `stops.rs settle_for`, `pulls.rs poll_pull_requests` | `records::reached` + `service-unreachable` event; `viewer` clears | `failed(GithubUnreachable)` with `via`; `poll_pull_requests` probes each `via` of the occurrence (`viewer` for `api`, `stops::probe_git` for `git`, [GitHub identity design](github-git-identity-design.md#selected-design) item 6); all answer → clear pending; the end of the pass → `succeeded` unless a GitHub unreachable failure came after the probes | Direct call | resilience_int: repeated failures → one M-13; origin still failing while `viewer` answers → no clear; a pull read keeps answering 502 while `viewer` answers → no clear and no second start; all answer → one M-14 |
 | Tracker unreachable / refused | `intake.rs poll_tracker` | `reached`; `tracker_error`; `service-unreachable`/`tracker-error` | `failed(TrackerUnreachable\|TrackerRefused)`; Ok → `succeeded` both | Direct call | resilience_int with tracker stub |
 | CLI fails a run | `lib.rs finished` | `launch-error` + `pause` | `failed(Cli(cli))` with the pause reason, then `pause`; each pass pauses each CLI start with no `paused` line after it; a CLI start and that pause set `pause_announced`, so `announce_pause` does not post for it; a launch of that CLI begun after the error's latest failure (the `(since, count)` it saw going on at launch is still the occurrence's) ending without Transient/Fatal → `succeeded`; a launch begun before that failure clears nothing | Direct call | resilience_int: one M-08 naming the cause, then M-14; interrupted before the pause → restart pauses, one M-08; the `paused` append fails after the halt file is written → one M-08 and nothing launched; a launch of that CLI begun before the failure ends well → the error stays open, then a launch after `!resume` → M-14 |
 | Filter | `intake.rs take_filter_run`, `log_verdict`, `tick` | `filter-failed` via `log_verdict` | `failed(Filter)` inside `log_verdict`; fresh `Admitted`/`Dropped` in `take_filter_run` → `succeeded(issue)`; `clear_removed_filter` each pass → `succeeded(removed)` | Direct call | intake_int |
-| Notice delivery | `lib.rs tick` | — | `deliver_error_notices` after `reload_config`, before `take_channel_events` | Direct call | errors_int with Slack stub (refuse; accept and lose the answer; restart): each recorded `failed`, not posted again |
-| Old reachability record | `lib.rs recover` | read by `records::unreachable` | `import_unanswered` | Direct call | resilience_int and dashboard_int upgrade case |
+| Notice delivery | `lib.rs tick` before the halt check | — | `deliver_error_notices` after `reload_config`, before `take_channel_events` | Direct call | errors_int with Slack stub (refuse; accept and lose the answer; restart): each recorded `failed`, not posted again |
+| Old reachability record | `lib.rs recover` rebuilds `errors::Errors` from `events.jsonl` before import | read by `records::unreachable` | `import_unanswered` | Direct call | resilience_int and dashboard_int upgrade case |
 | Event details | `pulls.rs merge`, `flow.rs round_progress` → `issues.rs`, `sprint.rs post_sprint_decision` → `owner.rs send_decision` | Merge SHAs, issue facts, decision request | Merge details on success, round summary on completed checks, decision details on confirmed post | Existing daemon writes | Drive normal writers into the real Events API before block 7 |
-| Events read | `api.rs routes` | — | `GET /events` → `events::page` | Route | dashboard_int |
-| Notices switch | `settings.rs save`, `reload_config` | — | `Notices` section; `config-reloaded.changes` | Section enum | settings unit test, daemon reload test |
+| Events read | `api.rs routes` → `events::page(store, query, secrets)` | — | `GET /events` → `events::page` | Route | dashboard_int |
+| Notices switch | `settings.rs save` dispatches `SettingsSection::Notices` → `reload_config` | — | `Notices` section; `config-reloaded.changes` | Section enum | settings unit test, daemon reload test |
 | Events in the header | `App.tsx`, `Shell.tsx area()`, `AppHeader` | — | route `events`, area `events`, link | Route | header fixture e2e |
 | Sprint anchor | `SprintsView.tsx`, `SprintsPage.tsx` | — | `id="sprint-<id>"`; scroll once, on the first render that holds the target | Fragment | events fixture e2e: an ended sprint with a delayed sprints answer; the current sprint with the overview answer delayed after the sprints answer |
 

@@ -25,7 +25,6 @@ The issue's own words bind the shape: "What the factory keeps locally about an i
 ### Standards and Assumptions
 
 #### Applicable Standards
-- [x] Rust workspace checks: `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -D warnings`, `cargo test --workspace` `[explicit]`. Source: `lefthook.yml`.
 - [x] Dashboard checks (Biome, TypeScript, Vitest) and regenerated ts-rs types `[explicit]`. Source: `lefthook.yml`; `dashboard/src/api/types.gen.ts`.
 - [x] The daemon is the only writer of state records, and a record whose key does not match its file name is corrupt `[implicit]`. Evidence: `crates/daemon/src/records.rs:281-294`. Confirmed: Yes.
 - [x] A release that cannot finish returns early and stays due on the record for a later pass `[implicit]`. Evidence: `crates/daemon/src/issues.rs:1439-1516`. Confirmed: Yes.
@@ -40,9 +39,9 @@ The issue's own words bind the shape: "What the factory keeps locally about an i
 - [x] Sprint ids sort in time order (`%Y%m%d-%H%M%S`, `crates/daemon/src/sprint.rs:780`), and a sprint that put an issue on the board has started, so it is either the current sprint (`sprint.json`) or an ended one (`sprints/<id>.json`). Design effect: every history entry's sprint is found by listing those two sources, so no directory listing API is added. Confirmed: Yes.
 
 #### Quality Assurance Mechanisms
-- [x] cargo fmt / clippy `-D warnings` / cargo test — Enforces: format, lint, behavior — Config: `lefthook.yml` — Covers: project-wide — Status: `adopted`
-- [x] ts-rs generated types checked against `dashboard/src/api/types.gen.ts` — Enforces: API types match the dashboard — Config: `crates/server/src/types.rs` — Covers: `EndedSprint`, `IssueDetail`, `SprintIssue` — Status: `adopted`
-- [x] Dashboard Biome, `tsc`, Vitest and stories — Enforces: dashboard correctness — Config: `lefthook.yml`, `dashboard/package.json` — Covers: `dashboard/src/app/sprints`, `dashboard/src/app/issue`, `dashboard/src/api/client.ts` — Status: `adopted`
+- [x] Rust workspace checks — Enforces: format, lint, behavior — Source: `lefthook.yml` — Covers: project-wide — Status: `adopted`
+- [x] ts-rs generated types checked against `dashboard/src/api/types.gen.ts` — Enforces: API types match the dashboard — Source: `crates/server/src/types.rs` — Covers: `EndedSprint`, `IssueDetail`, `SprintIssue` — Status: `adopted`
+- [x] Dashboard Biome, `tsc`, Vitest and stories — Enforces: dashboard correctness — Source: `lefthook.yml`, `dashboard/package.json` — Covers: `dashboard/src/app/sprints`, `dashboard/src/app/issue`, `dashboard/src/api/client.ts` — Status: `adopted`
 
 ### Problem to Solve
 
@@ -131,11 +130,6 @@ The issue record does two jobs at once: it is the working state of an issue the 
 | Existing | factory/steps/facts.md | Where ended issues' records are (`factory/steps/sprint-plan.md` stays unchanged) |
 | Existing | docs/design/issue-filter-design.md, issue-cleanup-design.md, factory-core-design.md, owner-interface-design.md, replacement-work-plan-design.md, owner-replies-design.md | Statements that the record is permanent, that any record makes an issue selected, and that an issue's work is found by key alone; updated with this design (Selected Design §12) |
 | New | `<state>/history/<sprint>/<key>.json`, `<state>/history/<sprint>/<key>.html` | An issue's record and kept prototype as they stood when the issue left that sprint |
-
-### Integration Points
-- **Integration Target**: `release_issue` (runs once per ending, after the ending's actions, retried until it finishes). **Invocation Method**: its last step, which today clears `release_due`, moves the record into history.
-- **Integration Target**: `start_sprint_issues`, at a held issue's carry-over (`Fact::TakenUp`). **Invocation Method**: a copy of the held record, and of its prototype, goes into the earlier sprint's history before the record is relabeled. An ended record of another sprint is skipped there until its release has filed it.
-- **Integration Target**: dashboard API and agent item refs. **Invocation Method**: readers call the history functions in `records.rs`.
 
 ### Code Inspection Evidence
 
@@ -274,14 +268,16 @@ cancel: page shows run R (begunAt) → POST {words, begunAt} → request_cancel:
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+Dashboard and agent item readers use the history functions in `records.rs`.
+
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| End of release | `issues.rs:release_issue` | `update_issue(release_due = false)` | `keep_in_history(record with release_due = false)` then `remove_record(issues/<key>.json)` | Direct replacement | issue_cleanup_int: record absent, history present, including after a release that waited |
+| End of release | `issues.rs:release_issue` after ending actions, retried until complete | `update_issue(release_due = false)` | `keep_in_history(record with release_due = false)` then `remove_record(issues/<key>.json)` | Direct replacement | issue_cleanup_int: record absent, history present, including after a release that waited |
 | Candidacy | `intake.rs:selected`, `forget_closed_sources` | plan ∨ any record; keep a closed snapshot for a planned key without a record | working record ∨ `proposed_unbegun`; `forget_closed_sources` uses `proposed_unbegun` for its plan condition | Direct replacement | intake_int: merged and closed, reported open again → fresh filter run → admitted → snapshot and `tracker-issues`; a proposal begun with the verdict pending finds no snapshot of the key |
 | Run's snapshot | `issues.rs:apply_with` (ending save) | kept until the tracker stops reporting the issue open | removed before the ending save; a failed removal returns `Err` and leaves the record unsaved | Added call | issue_cleanup_int / intake_int: snapshot absent once the record says Merged or Dropped, also while the release is held; with removal failing, a merged held issue stays Held, and is merged on the first pass after the file is removable |
 | Owner's cancel retried | `issues.rs:take_cancels` | a cancel whose apply failed is lost; one key's failure ends the loop | `take_cancels`, which runs while the factory is paused too, first applies `Fact::Canceled` again to each working record whose `canceled` is set and whose stage has not ended, then takes the new requests; it settles each key | Added call | issue_cleanup_int: with removal failing, a cancel leaves the issue in its stage with `canceled` set, and drops it on the first pass after the file is removable |
 | Sprint membership | `sprint.rs:start_sprint_issues`, `plan_settled`, `unmerged_dependencies`; `overview.rs` | working records with `sprint == id` | `records::sprint_issues(store, id)`; an ended record of another sprint is skipped until released; a key with no working record and no snapshot but a history entry is filed under the sprint as it ended | Direct replacement | sprint_int: settle and dependent start after release; no re-begin; a key approved in B while A's release is held is filed under A, then filed under B as it ended; a carried held run merged before approval begins nothing and B settles |
-| Held carry-over | `sprint.rs:start_sprint_issues` | relabel only | `keep_in_history` for the old sprint, then relabel | Added call | sprint_int / dashboard_int: earlier sprint still lists it as held |
+| Held carry-over | `sprint.rs:start_sprint_issues` on `Fact::TakenUp` | relabel only | `keep_in_history` for the old sprint including its prototype, then relabel | Added call | sprint_int / dashboard_int: earlier sprint still lists it as held |
 | Launch sprint | `lib.rs` launch start | `item.front.sprint` | `item.front.sprint`, or the issue record's `sprint` for an issue item | Direct replacement | dashboard_int: `/launches?sprint=` and ended sprint cost include issue launches |
 | Event and decision sprint | `records::append_event`, `owner::new_decision`, `issues::begin_issue`, `lib::delete_off_the_loop` | issue lines and issue decisions without sprint | the working record's sprint; `issue-begun` after the record has its sprint; an off-the-loop `cleanup-error` with the released record's sprint | Direct replacement | dashboard_int / export test: two sprints' exports of one key hold only their own `issue-begun`, decisions, approvals, fact events and release `cleanup-error`s |
 | Sprint decisions | `sprint.rs:resume_sprint`, `file_sprint_step` | `d.sprint == id` | `d.issue.is_none() && d.sprint == id` | Direct replacement | sprint_int: a resumed sprint leaves an issue's pending decision of that sprint open |

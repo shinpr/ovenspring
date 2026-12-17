@@ -34,9 +34,7 @@ Readings recorded with the requirements (convergence.readings) that this design 
 ### Standards and Assumptions
 
 #### Applicable Standards
-- [x] Rust format, clippy `-D warnings`, `cargo test --workspace`, `cargo deny`, `cargo machete` `[explicit]`. Source: `.github/workflows/ci.yml` (rust job).
-- [x] Dashboard `pnpm run check:all` (biome, knip, tsc, vitest, Playwright fixture-e2e) `[explicit]`. Source: `.github/workflows/ci.yml` (dashboard job), `dashboard/package.json`.
-- [x] Rust types the API serves are exported to TS through ts-rs; `OVENSPRING_WRITE_TYPES=1 cargo test -p ovenspring-server` rewrites `dashboard/src/api/types.gen.ts`, and a test fails on drift `[explicit]`. Source: `crates/server/src/types.rs:1-30`.
+- [x] Rust types the API serves are exported to TS through ts-rs; the server type generator writes `dashboard/src/api/types.gen.ts`, and a test fails on drift `[explicit]`. Source: `crates/server/src/types.rs:1-30`.
 - [x] Closed enums are matched exhaustively, without wildcard arms, so a new variant is handled at every branch `[implicit]`. Evidence: `crates/core/src/phase.rs:361-375` (`after_judgment`), `crates/core/src/flow.rs:1370-1390` (`judged`). Confirmed: Yes.
 - [x] What follows a judgment is decided once, in `judgment_route`. The flow and the dashboard's Next line both read it `[implicit]`. Evidence: `crates/core/src/flow.rs:1353-1366`, `crates/core/src/phase.rs:310-331`; `docs/design/correction-under-way-design.md` § Overview. Confirmed: Yes.
 - [x] Issue states saved by earlier versions are read through `SavedIssueState` and keep their in-flight continuation `[implicit]`. Evidence: `crates/core/src/flow.rs:330-420`. Confirmed: Yes.
@@ -55,10 +53,10 @@ Readings recorded with the requirements (convergence.readings) that this design 
 - [x] `findings_of` stores nothing for an output that carries a reconciliation (`handoff.rs:45-59`). A check output kept under its own key leaves the batch's `findings["comments"]` untouched. Confirmed: Yes.
 
 #### Quality Assurance Mechanisms
-- [ ] `cargo test --workspace` (core flow and phase, daemon handoff, integrations contract, CLI integration). Enforces: the routes, the handoffs, the GitHub mapping, end-to-end items and replies. Config: `Cargo.toml`. Covers: `crates/**`. Status: `adopted`.
-- [ ] clippy / rustfmt / cargo deny / cargo machete. Enforces: Rust lint, format, dependencies. Config: `clippy.toml`, `rustfmt.toml`, `deny.toml`, `lefthook.yml`. Covers: `crates/**`. Status: `adopted`.
-- [ ] ts-rs type drift test. Enforces: `Upcoming` in `types.gen.ts` matches Rust. Config: `crates/server/src/types.rs`. Covers: `dashboard/src/api/types.gen.ts`. Status: `adopted`.
-- [ ] `pnpm run check:all` in `dashboard/`. Enforces: the `Record<Upcoming, string>` map is exhaustive (tsc), vocabulary tests. Config: `dashboard/package.json`. Covers: `dashboard/src/lib/vocabulary.ts`. Status: `adopted`.
+- [ ] Workspace tests (core flow and phase, daemon handoff, integrations contract, CLI integration). Enforces: the routes, the handoffs, the GitHub mapping, end-to-end items and replies. Source: `Cargo.toml`. Covers: `crates/**`. Status: `adopted`.
+- [ ] Rust lint, formatting and dependency checks. Source: `clippy.toml`, `rustfmt.toml`, `deny.toml`, `lefthook.yml`. Covers: `crates/**`. Status: `adopted`.
+- [ ] ts-rs type drift test. Enforces: `Upcoming` in `types.gen.ts` matches Rust. Source: `crates/server/src/types.rs`. Covers: `dashboard/src/api/types.gen.ts`. Status: `adopted`.
+- [ ] Dashboard checks in `dashboard/`. Enforces: the `Record<Upcoming, string>` map is exhaustive (tsc), vocabulary tests. Source: `dashboard/package.json`. Covers: `dashboard/src/lib/vocabulary.ts`. Status: `adopted`.
 - [ ] PRD AC-022 / AC-024. Enforces: every judged comment is answered in its thread with the commit that applied it or its reason, and reviewers who requested changes are asked again after the push. Source: `docs/prd/code-and-pull-request-review-prd.md:35-37`. Covers: replies and re-requests. Status: `adopted` (preserved).
 - [ ] No test review on comment corrections (#44, commit d5fc1ea). Enforces: `review-response` returns through `corrected_by_executor` before `test_review_follows`. Source: `crates/core/src/flow.rs:1114-1137`. Covers: both corrections of a checked batch. Status: `adopted` (preserved).
 
@@ -140,10 +138,6 @@ Line references are to `origin/main` at e201c3d (GH-52 merged), which the issue 
 | Existing | dashboard/src/lib/vocabulary.ts, dashboard/src/api/types.gen.ts | words for `correction-then-replies` |
 | Existing | crates/cli/tests/support/fake_github.rs | the fake models change-request membership |
 | Existing | docs/design/factory-core-design.md, docs/design/correction-under-way-design.md, docs/design/owner-interface-design.md | the comments route, `code-review` continuation and `Upcoming` code statements |
-
-### Integration Points
-- **Integration Target**: the comment correction route in `crates/core/src/flow.rs` (`judgment_route`, `judged`).
-- **Invocation Method**: `Fact::Done { step: ReviewResponse }` → `corrected_by_executor` → `judged` → new route `ReviewCorrection` → `run(Step::CodeReview)`. `Fact::Done { step: CodeReview }` → `done` → `checked` → new `correction_reviewed`.
 
 ### Code Inspection Evidence
 
@@ -262,10 +256,10 @@ GitHub /pulls/{n}/comments, then /issues/{n}/comments, then /pulls/{n}/reviews (
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Applied comment route | flow.rs `judgment_route`/`judged` | `(PrComments, true) → Quality` | `→ ReviewCorrection` while `Owed`; `judged` files `code-review` or `quality` | State field `change_request_check` | flow `drive()` tests (AC1, AC5, AC10) |
-| Check result | flow.rs `checked` | no route for `code-review` outside the round | `correction_reviewed` | `change_request_check == Filed` under `PrComments` | flow tests (AC2, AC3) |
+| Applied comment route | `flow.rs`, `Fact::Done { step: ReviewResponse }` → `corrected_by_executor` → `judged` → `judgment_route` | `(PrComments, true) → Quality` | `→ ReviewCorrection` while `Owed`; `judged` files `code-review` or `quality` | State field `change_request_check` | flow `drive()` tests (AC1, AC5, AC10) |
+| Check result | `flow.rs`, `Fact::Done { step: CodeReview }` → `done` → `checked` | no route for `code-review` outside the round | `correction_reviewed` | `change_request_check == Filed` under `PrComments` | flow tests (AC2, AC3) |
 | Check retry | flow.rs `retry` | round rechecks | `run(code-review)` | same guard | flow test (AC4) |
 | Check inputs | handoff.rs `code_review`, `review_scope` | whole branch, own-key `prior_feedback` | diff, change-request `prior_feedback` | `corrected() == PrComments` | handoff unit test (AC1) |
 | Replies and quality scope | handoff.rs `kept_under`; issues.rs `take_finished` | every comment judgment kept under `review-response`, `owe_replies` after each | gap judgment kept under `comments-check-judgment`; `owe_replies` only when an output is kept under `review-response` | `change_request_check` | CLI integration (AC3, AC7) |

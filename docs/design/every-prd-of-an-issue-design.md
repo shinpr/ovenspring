@@ -25,7 +25,6 @@ No project-tier record exists (`docs/project-context/external-resources.md` is a
 
 #### Applicable Standards
 
-- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo machete` `[explicit]` - Source: `.github/workflows/ci.yml:35-40`
 - [x] State written by earlier versions needs no migration and no compatibility `[explicit]` - Source: `docs/prd/oven-spring-product-wide-prd.md` § Future / Out of Scope (the owner's words on GH-81). So `prdUpdate` (a string) is replaced by `prdUpdates` (an array) with no reader for the old field.
 - [x] Each step output is its source agent's result; the factory adds a field only where it consumes it, and says which `[explicit]` - Source: `docs/design/factory-core-design.md` § Steps (line 384). `prdUpdates` is such a factory field, consumed by the flow and the PRD request.
 - [x] Every step file's output examples are checked by accept/refuse samples `[implicit]` - Evidence: `crates/agents/tests/outputs.rs` (`spec_samples`, `document`), `crates/agents/build.rs` compiles `factory/` in - Confirmed: Yes
@@ -42,8 +41,8 @@ No project-tier record exists (`docs/project-context/external-resources.md` is a
 
 #### Quality Assurance Mechanisms
 
-- [x] cargo fmt / clippy `-D warnings` / test / deny / machete — Enforces: format, lint, tests, dependency policy — Config: `.github/workflows/ci.yml` — Covers: project-wide — Status: `adopted`
-- [x] Step output accept/refuse samples — Enforces: the shapes `ovenspring item set` accepts for each step — Config: `crates/agents/tests/outputs.rs` — Covers: `factory/steps/requirements.md`, `factory/steps/prd.md` — Status: `adopted` (samples updated for `prdUpdates` and a PRD output with several `paths`; the PRD sample's `path` becomes `paths`)
+- [x] Rust workspace checks — Enforces: format, lint, tests, dependency policy — Source: `.github/workflows/ci.yml` — Covers: project-wide — Status: `adopted`
+- [x] Step output accept/refuse samples — Enforces: the shapes `ovenspring item set` accepts for each step — Source: `crates/agents/tests/outputs.rs` — Covers: `factory/steps/requirements.md`, `factory/steps/prd.md` — Status: `adopted` (samples updated for `prdUpdates` and a PRD output with several `paths`; the PRD sample's `path` becomes `paths`)
 
 ### Problem to Solve
 
@@ -117,11 +116,6 @@ None beyond the repository checks; the requirements set no quality level, and th
 | Existing | `docs/prd/issue-design-and-implementation-prd.md` (AC-061), `docs/ui-spec/oven-spring-ui-spec.md` (line 491, M-11), `docs/design/factory-core-design.md` (line 98, step table), `docs/GUIDE.md:143` | Product documents stating one PRD |
 | New | none | |
 
-### Integration Points
-
-- **Integration Target**: the flow's PRD route and the PRD approval in Slack.
-- **Invocation Method**: unchanged; the flow reads the requirements output, the daemon files items, builds handoffs and posts decisions as today.
-
 ### Code Inspection Evidence
 
 | File/Function | Relevance |
@@ -187,6 +181,10 @@ No Ripple Effect:
 | `Channel::attach(&self, thread, name, content)` | `attach(&self, thread, files: &[(String, String)])` (name, content per file; every file shared in one call) | Yes (three implementations) | Slack: one upload per file, then one `files.completeUploadExternal` with every file; `Unconnected` errors as today; `RecordingChannel` records one `Sent::Attached` per call, with every file |
 | Step-file Inputs `requirement_context`: "Exact PRD path, ..." | text in § 10 | No | — |
 | PRD step output `path` | `paths` (every PRD, every run) | No | `path` still parsed; a PRD output's `path` and `paths` both count |
+
+### Integration Points List
+
+The flow reads the requirements output. The daemon files the PRD items, builds handoffs and posts the Slack approval. The large and small issue cases under Integration Verification Points check which paths reach each consumer.
 
 ### Selected Design
 

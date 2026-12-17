@@ -49,8 +49,6 @@ While Slack is chosen, the owner chooses where in Slack the factory talks with t
 ### Standards and Assumptions
 
 #### Applicable Standards
-- [x] Rust: `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, `cargo deny`, `cargo machete` `[explicit]` - Source: `lefthook.yml`
-- [x] Dashboard: `pnpm run check:all` (biome, knip, tsc, vitest, Storybook play tests, Playwright e2e) `[explicit]` - Source: `dashboard/package.json`, `lefthook.yml`
 - [x] API types are generated from Rust (`OVENSPRING_WRITE_TYPES=1`), and a test fails while `dashboard/src/api/types.gen.ts` differs `[explicit]` - Source: `crates/server/src/types.rs`
 - [x] Configuration rejects unknown keys (`deny_unknown_fields`), and every load and save runs `Config::check_shape` `[implicit]` - Evidence: `crates/core/src/config.rs:366-372, 625-645, 740-766` - Confirmed: Yes
 - [x] A settings change is recorded as `config-reloaded` with each changed path. A path with no label of its own is worded by its table's label (`slack` → "Slack was changed."), as the UI Spec asks for the place's key `[implicit]` - Evidence: `crates/daemon/src/lib.rs:1285-1325`; `dashboard/src/lib/vocabulary.ts` (`SETTING`, `settingLabel`) - Confirmed: Yes
@@ -68,11 +66,11 @@ While Slack is chosen, the owner chooses where in Slack the factory talks with t
 - [x] During an unfinished Slack settings save (the pending marker is set), `services_for` keeps the previous adapter and its target while the configuration is already the new one. It does so in production only in this state, because `refresh` reloads the configuration and rebuilds the services together before every pass, and the daemon loop runs `refresh` and the pass under one hold of the dashboard's writer lock, so no pass runs while a save is writing. - Evidence: `crates/cli/src/daemon_cmd.rs:405-470` (the `pending.slack()` arms), `crates/cli/src/daemon_cmd.rs:356-377` (`refresh`), `crates/cli/src/daemon_cmd.rs:263-273` (the loop); `crates/server/src/settings.rs:504-520` - Design effect: the previous adapter is kept only when it is for the place the configuration names (Daemon services) - Confirmed: Yes
 
 #### Quality Assurance Mechanisms
-- [x] cargo fmt / clippy / test / deny / machete — Enforces: Rust style, lints, behavior — Config: `lefthook.yml` — Covers: `crates/**` — Status: `adopted`
-- [x] Adapter contract tests with Socket Mode envelopes and a recorded transport — Enforces: what Slack's events become, and which calls the adapter makes — Config: `crates/integrations/tests/slack_contract.rs` — Covers: `crates/integrations/src/channel/slack.rs` — Status: `adopted`
-- [x] Daemon integration tests through `SlackStub` — Enforces: posting, presses, replies, reminders per conversation — Config: `crates/cli/tests/support/slack_stub.rs`, `crates/cli/tests/owner_channel_int.rs` — Covers: `crates/daemon/src/owner.rs`, `crates/daemon/src/conversation.rs`, `crates/daemon/src/errors.rs` — Status: `adopted`
-- [x] ts-rs generated types — Enforces: dashboard types match the Rust API — Config: `crates/server/src/types.rs` — Covers: `SlackConfig`, `SetupState`, `SetupRequest`, Settings sections, `Overview` — Status: `adopted`
-- [x] Dashboard Storybook play tests and fixture e2e — Enforces: UI Spec states and wording — Config: `dashboard/.storybook/vitest.setup.ts`, `dashboard/e2e` — Covers: `dashboard/src/app/setup/**`, `dashboard/src/app/settings/**`, `dashboard/src/components/FactoryStatus/**` — Status: `adopted`
+- [x] Rust workspace checks — Enforces: Rust style, lints, behavior — Source: `lefthook.yml` — Covers: `crates/**` — Status: `adopted`
+- [x] Adapter contract tests with Socket Mode envelopes and a recorded transport — Enforces: what Slack's events become, and which calls the adapter makes — Source: `crates/integrations/tests/slack_contract.rs` — Covers: `crates/integrations/src/channel/slack.rs` — Status: `adopted`
+- [x] Daemon integration tests through `SlackStub` — Enforces: posting, presses, replies, reminders per conversation — Source: `crates/cli/tests/support/slack_stub.rs`, `crates/cli/tests/owner_channel_int.rs` — Covers: `crates/daemon/src/owner.rs`, `crates/daemon/src/conversation.rs`, `crates/daemon/src/errors.rs` — Status: `adopted`
+- [x] ts-rs generated types — Enforces: dashboard types match the Rust API — Source: `crates/server/src/types.rs` — Covers: `SlackConfig`, `SetupState`, `SetupRequest`, Settings sections, `Overview` — Status: `adopted`
+- [x] Dashboard Storybook play tests and fixture e2e — Enforces: UI Spec states and wording — Source: `dashboard/.storybook/vitest.setup.ts`, `dashboard/e2e` — Covers: `dashboard/src/app/setup/**`, `dashboard/src/app/settings/**`, `dashboard/src/components/FactoryStatus/**` — Status: `adopted`
 
 ### Problem to Solve
 
@@ -168,10 +166,6 @@ An owner who wants to talk with the factory in Slack without a channel others sh
 | Existing | `dashboard/src/components/FactoryStatus/FactoryStatus.tsx` | Paused resume line |
 | Existing | `docs/GUIDE.md` | Slack setup topics the UI Spec lists (Guide topics) |
 | New | `docs/design/slack-direct-message-design.md` | This document |
-
-### Integration Points
-- **Integration Target**: the Slack adapter, built by the daemon (`channel_for`) and by the setup checks (`Checks::slack`).
-- **Invocation Method**: `Slack::new(transport, bot_token, Place)`. The daemon calls `Channel` methods as today. Every `MessageRef` carries its `place`.
 
 ### Code Inspection Evidence
 
@@ -295,10 +289,10 @@ server: overview / issue detail → waits(…, saved = slack_place(config)) → 
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Adapter construction | `daemon_cmd.rs:channel_for`, `services_for` | `Slack::new(…, channel)`; previous adapter kept during any pending Slack save | `Slack::new(…, place)`; previous adapter kept only for the same place | `connection_inputs` or the pending marker changes → services rebuilt | `daemon_cmd.rs` unit tests on `services_for` |
-| Setup/Settings check | `setup_checks.rs:Checks::slack`; `setup.rs:check`/`save`; `settings.rs:filed_under` | channel check; refusals under `"slack"` | check by `Place`; Refusal keys | `SlackSetup.place` | `slack_contract.rs` check tests by place; server tests with `RecordedSlackChecks` refusing each part |
+| Adapter construction | `daemon_cmd.rs:services_for` builds the adapter through `channel_for` | `Slack::new(…, channel)`; previous adapter kept during any pending Slack save | `Slack::new(…, place)`; previous adapter kept only for the same place | `connection_inputs` or the pending marker changes → services rebuilt | `daemon_cmd.rs` unit tests on `services_for` |
+| Setup/Settings check | `setup.rs:check`/`save` → `Checks::slack` constructs the adapter with the chosen `Place`. `settings.rs:filed_under` maps refusals. | channel check; refusals under `"slack"` | check by `Place`; Refusal keys | `SlackSetup.place` | `slack_contract.rs` check tests by place; server tests with `RecordedSlackChecks` refusing each part |
 | Event intake | `slack.rs:run_socket`, `catch_up` | filter on channel, `app_mention` | filter on the opened ID; direct parse rule | `Place` kind | `slack_contract.rs` envelope tests with `message.im` |
 | Messages in force | `owner.rs` move pass, `remind_owner`, `post_ready_notice`; `errors.rs`; `conversation.rs`; `overview.rs:waits` | none | `MessageRef.place` compared with the place in force (daemon) or saved (dashboard) | the saved place changes | `owner_channel_int.rs` with `SlackStub` on two conversations; overview and issue-detail tests |
 

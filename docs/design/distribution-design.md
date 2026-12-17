@@ -45,10 +45,6 @@ None.
 
 Bring the factory into any repository and keep it current, with the terminal used only to install, start and stop it.
 
-### Current Challenges
-
-None open. The owner's only commands are `start` and `stop`; every other owner action is in the dashboard or Slack.
-
 ### Requirements
 
 #### Functional Requirements
@@ -89,11 +85,6 @@ PRD R1, R2, R3 (AC-001, AC-002, AC-004, AC-007 to AC-014, AC-059, AC-060, AC-071
 | Existing | `.github/workflows/ci.yml`, `release.yml`, `install.sh` | Checks, release and install |
 | New | `crates/server/src/version.rs` | The running, installed and latest versions, answered at `GET /api/v1/version` |
 | Existing | `dashboard/src/components/AppHeader` | Shows the version and the way to a newer one (UI Spec, AppHeader) |
-
-### Integration Points
-
-- **Integration Target**: GitHub Releases; **Invocation Method**: HTTPS download of archives and checksums by the install script.
-- **Integration Target**: GitHub's REST API (latest release); **Invocation Method**: an unauthenticated HTTPS `GET` from the daemon, at start and once a day.
 
 ### Code Inspection Evidence
 
@@ -144,11 +135,11 @@ dashboard setup ─▶ .ovenspring/config.toml (repository)
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
 | Credentials | `crates/store/src/credentials.rs` | — | 0600 file in a 0700 directory | — | Tests with a temporary configuration directory |
-| Install and update | `install.sh` | — | HTTPS download and checksum | — | Test against a local release fixture server |
-| Version and updates | `crates/server/src/version.rs` | — | Latest release read by the daemon; installed version read from the executable | — | Dashboard API test with a stand-in release host and a real executable file |
+| Install and update | `install.sh` fetches archives and checksums from GitHub Releases over HTTPS | — | HTTPS download and checksum | — | Test against a local release fixture server |
+| Version and updates | `crates/server/src/version.rs`, daemon sends an unauthenticated HTTPS GET for the latest release at startup and daily | — | Latest release read by the daemon; installed version read from the executable | — | Dashboard API test with a stand-in release host and a real executable file |
 
 ### Main Components
 
@@ -285,7 +276,7 @@ The dashboard tells the owner which version the repository runs and when there i
 
 #### Release pipeline
 
-- `ci.yml` on every push and pull request: Rust format, clippy, tests, release build, `cargo deny` and `cargo machete` on Linux and macOS; the dashboard's lint, format, unused-code check, build, unit and Storybook accessibility tests, and end-to-end tests.
+- `ci.yml` on every push and pull request: Rust format, clippy, tests, release build, dependency policy and unused dependency checks on Linux and macOS; the dashboard's lint, format, unused-code check, build, unit and Storybook accessibility tests, and end-to-end tests.
 - `release.yml` on a release a person publishes, its tag and notes together: builds `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (statically linked on Linux; on macOS linking only system libraries); runs the tests on each; once every platform has passed and the tag names the crate's version, attaches the archives, `SHA256SUMS` and `install.sh` to the release.
 - `install.sh`: detects the platform, downloads the archive and `SHA256SUMS`, verifies, installs to `~/.local/bin`, and prints how to add it to PATH when needed.
 

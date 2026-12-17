@@ -38,7 +38,6 @@ Every commit the factory creates takes the configured GitHub token's account as 
 
 #### Applicable Standards
 
-- [x] Rust workspace lints (Clippy, warnings denied), `cargo fmt`, workspace tests on Ubuntu and macOS `[explicit]`. Source: `.github/workflows/ci.yml`.
 - [x] Git runs as a child process through `worktree::git`, with arguments in `GitError` and no shell `[implicit]`. Evidence: `crates/daemon/src/worktree.rs:15`. Confirmed: Yes.
 
 #### Assumed Behaviors
@@ -54,7 +53,7 @@ Every commit the factory creates takes the configured GitHub token's account as 
 
 #### Quality Assurance Mechanisms
 
-- [x] CI lane: workspace tests, Clippy with `-D warnings`, fmt, release build and dependency checks. Config: `.github/workflows/ci.yml`. Covers: project-wide. Status: `adopted`.
+- [x] CI lane: workspace tests, Clippy with `-D warnings`, fmt, release build and dependency checks. Source: `.github/workflows/ci.yml`. Covers: project-wide. Status: `adopted`.
 
 ### Problem to Solve
 
@@ -167,7 +166,7 @@ All failures go through existing paths. The design adds no new kind of failure a
 - **Destination**: a remote command runs only while every fetch and push URL of `origin`, with rewrites expanded under the same environment the command uses, equals the URL the API connection's `RepoId` was parsed from. A mismatched `pushurl`, an extra URL, a rewrite, or an `origin` changed while the daemon runs or since the dashboard's GitHub check therefore receives neither the token nor a read or write request. Fetch and push never recurse into submodules. The helper releases the token only to the connected host, so a proxy never receives it. Redirects are not followed, so the token never reaches another repository on the same host: a renamed or transferred repository fails the command, and the work stops with `exception` until `origin` is the new URL and the daemon restarts. The guard and the command are two Git processes. A change to `origin` made in the milliseconds between them is not caught (Risks).
 - **Input validation**: `id` and `login` come from the authenticated GitHub response. They are passed to Git as environment values, never through a shell.
 
-## Test Boundaries and Verification
+## Test Boundaries
 
 ### Mock Boundary Decisions
 
@@ -177,7 +176,7 @@ All failures go through existing paths. The design adds no new kind of failure a
 | Git | No | The identity, credential and config effects are Git's behavior and must be observed in real Git |
 | GitHub's Git endpoint | Yes: a plain-HTTP localhost fixture in `crates/cli/tests/support` running `git http-backend` as CGI over the test's bare `origin`. It answers 401 with a Basic challenge unless `Authorization` is `Basic base64(x-access-token:test-token)`, records every `Authorization` value it receives, and records each accepted request. | AC2 needs a server that demands the token. Without TLS, which the owner asked to drop, this is the smallest boundary that can show a push used it. |
 
-### Tests
+## Verification Strategy
 
 | AC | Test | Assertion |
 |---|---|---|

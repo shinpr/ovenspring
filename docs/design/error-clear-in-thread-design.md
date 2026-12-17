@@ -46,7 +46,6 @@ Source: the requirements output `20261129-114836-requirements-GH-55.json` (no PR
 
 #### Applicable Standards
 
-- [x] Rust offline quality gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -D warnings`, `cargo test --workspace`, `cargo deny check`, `cargo machete` `[explicit]`. Source: `.github/workflows/ci.yml:33-40`
 - [x] Dashboard checks (type check, lint, unit and story tests) for the changed `EventLine` wording `[explicit]`. Source: `.github/workflows/ci.yml` (dashboard job), `dashboard/package.json`
 - [x] Error state comes from `events.jsonl` lines alone, and old lines are not rewritten `[explicit]`. Source: `crates/daemon/src/errors.rs:1-5`; `docs/design/events-and-error-notices-design.md` (Design Boundaries)
 - [x] Notice text and every failure text logged from Slack are masked with the held credentials `[explicit]`. Source: `crates/daemon/src/errors.rs:582-590,641-647`
@@ -61,11 +60,11 @@ Source: the requirements output `20261129-114836-requirements-GH-55.json` (no PR
 
 #### Quality Assurance Mechanisms
 
-- [x] Rust offline quality gate. Enforces: format, lint (`-D warnings`), all workspace tests, deny, machete. Config: `.github/workflows/ci.yml:33-40`. Covers: project-wide. Status: `adopted`
-- [x] Slack adapter contract tests over the `Recorded` fake transport. Enforces: the exact Web API requests. Config: `crates/integrations/tests/slack_contract.rs`. Covers: `crates/integrations/src/channel/slack.rs`. Status: `adopted`
-- [x] Error integration tests: the daemon over the real Slack adapter on `SlackStub`. Enforces: delivery order, the switch, M-08, `events.jsonl` lines. Config: `crates/cli/tests/errors_int.rs`, `crates/cli/tests/support/slack_stub.rs`. Covers: `crates/daemon/src/errors.rs` with the adapter. Status: `adopted`
-- [x] Events endpoint contract test. Enforces: told states in `GET /api/v1/events`. Config: `crates/cli/tests/errors_int.rs` (`the_events_endpoint_lists_…`), `crates/cli/tests/dashboard_int.rs`. Status: `adopted`
-- [x] Events stories. Enforces: told-line wording. Config: `dashboard/src/app/events/EventsView.stories.tsx`. Status: `adopted`
+- [x] Rust offline quality gate. Enforces: format, lint (`-D warnings`), all workspace tests, deny, machete. Source: `.github/workflows/ci.yml`. Covers: project-wide. Status: `adopted`
+- [x] Slack adapter contract tests over the `Recorded` fake transport. Enforces: the exact Web API requests. Source: `crates/integrations/tests/slack_contract.rs`. Covers: `crates/integrations/src/channel/slack.rs`. Status: `adopted`
+- [x] Error integration tests: the daemon over the real Slack adapter on `SlackStub`. Enforces: delivery order, the switch, M-08, `events.jsonl` lines. Source: `crates/cli/tests/errors_int.rs`, `crates/cli/tests/support/slack_stub.rs`. Covers: `crates/daemon/src/errors.rs` with the adapter. Status: `adopted`
+- [x] Events endpoint contract test. Enforces: told states in `GET /api/v1/events`. Source: `crates/cli/tests/errors_int.rs` (`the_events_endpoint_lists_…`), `crates/cli/tests/dashboard_int.rs`. Status: `adopted`
+- [x] Events stories. Enforces: told-line wording. Source: `dashboard/src/app/events/EventsView.stories.tsx`. Status: `adopted`
 
 ### Problem to Solve
 
@@ -130,11 +129,6 @@ An error's start (M-13, or M-08 for a CLI error) and its clear (M-14) are two un
 | Existing | `crates/integrations/tests/slack_contract.rs`, `crates/cli/tests/support/slack_stub.rs`, `crates/cli/tests/support/recording.rs`, `crates/cli/tests/errors_int.rs` | Contract and integration cases; stub `reactions.add`; recording channel `mark_ended` |
 | Existing | `docs/ui-spec/oven-spring-ui-spec.md` | Placement, delivery and told-line wording |
 | Existing | `docs/design/events-and-error-notices-design.md` | Revised in this design step: single attempt, no marker on error notices (GH-55-spec-39.md) |
-
-### Integration Points
-
-- **Integration Target**: `Channel::post_notice` and `Channel::mark_ended` on Slack, called by `Daemon::deliver_error_notices`.
-- **Invocation Method**: `post_notice` is called as today. A cleared notice's `Notice.thread` carries its start's `MessageRef`. `mark_ended(<start's MessageRef>)` is called after the clear's attempt.
 
 ### Code Inspection Evidence
 
@@ -231,12 +225,12 @@ deliver_error_notices (each waiting notice, in order):
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
 | Single attempt | `errors.rs::deliver_error_notices` | Retry each pass, stop on refusal, marker lookup | One attempt, `failed` outcome, pass continues | Code path | errors_int: refused and lost-answer notices recorded `failed`, not reposted after a restart; a later notice still posted |
 | Start's message | `errors.rs::Errors::apply` | Told line keeps `at` only | Told line's `message` kept to the clear | Line field | errors_int: M-14 lands in the start's thread, including start and clear in one pass |
-| Threaded post | `slack.rs::post_notice` | Marker lookup, top-level post with metadata | `thread_ts` when `thread` is in the channel in force; no metadata | `Notice.thread` | slack_contract request bodies |
-| ✅ | `errors.rs::deliver_error_notices` → `slack.rs::mark_ended` | — | `reactions.add` once after the clear's attempt | an `error-starts.json` entry | slack_contract request; errors_int (ok, missing_scope) |
+| Threaded post | `deliver_error_notices` calls `Channel::post_notice` with the start’s `MessageRef` in `Notice.thread` on clear (`slack.rs`) | Marker lookup, top-level post with metadata | `thread_ts` when `thread` is in the channel in force; no metadata | `Notice.thread` | slack_contract request bodies |
+| ✅ | `deliver_error_notices` calls `Channel::mark_ended` with the start’s `MessageRef` (`slack.rs`) | — | `reactions.add` once after the clear's attempt | an `error-starts.json` entry | slack_contract request; errors_int (ok, missing_scope) |
 | Told state | `events.rs::told` → `EventLine.tsx` | told / waiting / off | Plus failed; waiting reworded | `outcome` value | errors_int Events endpoint; EventsView stories |
 | Manifest | `slack.rs::app_manifest` | 6 scopes | Plus `reactions:write` | — | slack_contract manifest test |
 
@@ -484,7 +478,7 @@ Daemon plus the real Slack adapter on `SlackStub`:
   - no reaction while off;
   - no `chat.update` on a start;
   - the Events told states as worded.
-- **Verification method**: `slack_contract.rs` request cases, `errors_int.rs` cases for each AC, and the EventsView stories. Then the full gate: `cargo fmt --check`, `cargo clippy … -D warnings`, `cargo test --workspace`, and the dashboard checks.
+- **Verification method**: `slack_contract.rs` request cases, `errors_int.rs` cases for each AC, and the EventsView stories.
 - **Verification timing**: contract tests with the channel layer, integration with the daemon, stories with the dashboard, the gate before review.
 
 ### Early Verification Point

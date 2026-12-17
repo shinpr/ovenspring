@@ -55,9 +55,9 @@ Scope reading settled by the factory: "an image attached to the owner's reply" m
 - [x] An existing `Turn.text` and `Answer.text` can hold longer text without any record change - Evidence: `crates/daemon/src/conversation.rs:Turn` (`text: String`), `crates/daemon/src/owner.rs:Answer` (`text: Option<String>`) - Confirmed: Yes
 
 #### Quality Assurance Mechanisms
-- [ ] Rust quality gate — Enforces: `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -D warnings`, `cargo test --workspace` — Config: `.github/workflows/ci.yml`, `lefthook.yml` — Covers: project-wide — Status: `adopted`. No new dependency: `sha2` is already in the daemon.
-- [ ] Slack adapter contract tests — Enforces: manifests, envelope parsing, catch-up, `events()`, `check_setup` against recorded responses — Config: `crates/integrations/tests/slack_contract.rs` — Covers: `crates/integrations/src/channel/slack.rs` — Status: `adopted`
-- [ ] CLI integration tests with `SlackStub` and the recording channel — Enforces: daemon answers and conversations end to end — Config: `crates/cli/tests/owner_channel_int.rs`, `owner_direct_message_int.rs`, `support/slack_stub.rs`, `support/recording.rs` — Covers: `crates/daemon/src/owner.rs`, `conversation.rs` — Status: `adopted`
+- [ ] Rust quality gate — Enforces: formatting, lint and workspace tests — Source: `.github/workflows/ci.yml`, `lefthook.yml` — Covers: project-wide — Status: `adopted`. No new dependency: `sha2` is already in the daemon.
+- [ ] Slack adapter contract tests — Enforces: manifests, envelope parsing, catch-up, `events()`, `check_setup` against recorded responses — Source: `crates/integrations/tests/slack_contract.rs` — Covers: `crates/integrations/src/channel/slack.rs` — Status: `adopted`
+- [ ] CLI integration tests with `SlackStub` and the recording channel — Enforces: daemon answers and conversations end to end — Source: `crates/cli/tests/owner_channel_int.rs`, `owner_direct_message_int.rs`, `support/slack_stub.rs`, `support/recording.rs` — Covers: `crates/daemon/src/owner.rs`, `conversation.rs` — Status: `adopted`
 
 ### Problem to Solve
 
@@ -125,10 +125,6 @@ When the owner shows the factory something in an image in a Slack reply, the age
 | Existing | `docs/GUIDE.md` (Slack permission lists) | Name `files:read` |
 | Existing (updated with this design) | `docs/design/owner-interface-design.md` (Slack row), `docs/design/slack-direct-message-design.md` (channel manifest obligations; direct-message scopes) | Name `files:read` and the file download; the channel manifest's scopes are FR-3's list |
 | Existing (updated with this design) | `docs/design/factory-core-design.md`, `docs/design/issue-cleanup-design.md`, `docs/design/issue-filter-design.md` | The 5-second responsiveness target and its citations are removed, as the owner asked (`GH-163-design-145`); their mechanisms are unchanged |
-
-### Integration Points
-- **Integration Target**: `Slack::image` (adapter) and `Daemon::on_reply` / `on_said` (daemon).
-- **Invocation Method**: `Channel::events()` and the taking of events as today. When `on_reply` or `on_said` takes an owner's message with `files`, it calls `Channel::image(file)` for each listed file in Slack's order.
 
 ### Code Inspection Evidence
 
@@ -243,6 +239,10 @@ Slack::image(file):
                            anything else                    → ChannelError("not a viewable image")
           → Ok(Image { content_type from the signature, bytes }); the content-type header is not read
 ```
+
+### Integration Points List
+
+`Channel::events()` supplies messages to `Daemon::on_reply` and `on_said`. For owner messages, each handler calls `Channel::image` (`Slack::image`) in Slack file order. The reply and conversation tests verify stored bytes and references.
 
 ### Main Components
 

@@ -45,7 +45,7 @@ The requirements output `state/outputs/20261128-203930-requirements-GH-41.json` 
 
 #### Quality Assurance Mechanisms
 
-- [x] `cargo test` — Enforces: flow unit tests, daemon unit tests, CLI integration tests — Config: workspace `Cargo.toml` — Covers: `crates/**` — Status: `adopted`
+- [x] Workspace tests — Enforces: flow unit tests, daemon unit tests, CLI integration tests — Source: workspace `Cargo.toml` — Covers: `crates/**` — Status: `adopted`
 - [x] Repository's configured lint/format checks on Rust code — Enforces: static checks — Covers: `crates/**` — Status: `adopted`
 - [x] Factory step text — Enforces: nothing automated — Covers: `factory/steps/*.md`, `factory/skills/**` — Status: `noted (verified by the person who reviews instruction changes, with the walkthrough in Verification Strategy, and by flow tests of the outputs those steps produce)`
 
@@ -111,12 +111,6 @@ Line references are to `origin/main` at e201c3d (GH-52 merged), to which the iss
 | Existing | `docs/design/factory-core-design.md` | AC-020, step table, § The review round |
 | New | `docs/design/replacement-work-plan-design.md` | This document |
 
-### Integration Points
-
-- **Integration Target**: the flow's `Fact::Planned` transition. **Invocation Method**: the daemon's `planned()` returns `Fact::Planned` or `Fact::Stuck { step: Decompose }`.
-- **Integration Target**: the agents of `work-plan`, `plan-review` and `decompose`. **Invocation Method**: item inputs written by `handoff.rs`, plus the step definitions under `factory/steps/`.
-- **Integration Target**: the `DesignSync` commit. **Invocation Method**: `Action::Commit { after: DesignSync }` → `Daemon::commit`.
-
 ### Code Inspection Evidence
 
 | File/Function | Relevance |
@@ -179,6 +173,12 @@ No Ripple Effect:
 | `Fact::Planned { tasks: [] }` → exception | → `quality` | No | Daemon turns a first-plan empty decompose into `Fact::Stuck`, keeping today's outcome |
 | DesignSync commit: `git add -A`, `git commit` | `git add -A -- :(literal)<dir>`, `git commit -- :(literal)<dir>` (Design Doc directory); unscoped when retrying after a refusal's `quality` passed | No | Other commit points unchanged; entries staged outside `<dir>` stay staged for them |
 | design output names the Design Doc by `path` or `paths` | a completed design names it by `path`, relative to the repository root with no `.`, `..` or root component | No | The step file and every existing sample already give a relative `path`; a refused output is rewritten by its author |
+
+### Integration Points List
+
+- **Integration Target**: the flow's `Fact::Planned` transition. **Invocation Method**: the daemon's `planned()` returns `Fact::Planned` or `Fact::Stuck { step: Decompose }`.
+- **Integration Target**: the agents of `work-plan`, `plan-review` and `decompose`. **Invocation Method**: item inputs written by `handoff.rs`, plus the step definitions under `factory/steps/`.
+- **Integration Target**: the `DesignSync` commit. **Invocation Method**: `Action::Commit { after: DesignSync }` → `Daemon::commit`.
 
 ### Selected Design
 

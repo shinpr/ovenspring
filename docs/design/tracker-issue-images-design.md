@@ -32,7 +32,7 @@ Today the issue snapshot agents read (`sources/issues/<key>.md`) copies the desc
 ### Standards and Assumptions
 
 #### Applicable Standards
-- [x] `cargo fmt`, `cargo clippy` (workspace lints, no `unwrap`/indexing in production code), `cargo test` `[explicit]` - Source: `Cargo.toml` `[workspace.lints]`, `.github/workflows/`
+- [x] Workspace lints prohibit `unwrap` and indexing in production code `[explicit]` - Source: `Cargo.toml` `[workspace.lints]`.
 - [x] Integration tests drive the daemon through `crates/cli/tests/support/recording.rs` (`RecordingTracker`); adapter contracts through `crates/integrations/tests/tracker_contract.rs` with a recorded transport `[implicit]` - Evidence: those files on main - Confirmed: Yes
 
 #### Assumed Behaviors
@@ -44,7 +44,7 @@ Today the issue snapshot agents read (`sources/issues/<key>.md`) copies the desc
 - [ ] Images pasted in Linear's editor appear as `![…](https://uploads.linear.app/…)` like the verified API uploads - Evidence: inference; same upload host. The owner declined further examples (`GH-162-spec-143`) - Design effect: Selected Design remains valid; an image in another form stays a link as today (Risks) - Confirmed: No
 
 #### Quality Assurance Mechanisms
-- [x] clippy/fmt/test as above — Covers: project-wide — Status: `adopted`
+- [x] Workspace lint, formatting and tests in `.github/workflows/ci.yml` — Covers: project-wide — Status: `adopted`
 
 ### Problem to Solve
 

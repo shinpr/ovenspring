@@ -41,9 +41,9 @@ The factory reads AC-084 as follows; these are not the owner's words:
 
 #### Quality Assurance Mechanisms
 
-- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace`, `cargo build --release`, `cargo deny check`, `cargo machete` — Enforces: formatting, lints, behavior, build and dependencies — Config: `.github/workflows/ci.yml` — Covers: Rust — Status: `adopted`
-- [x] `check:all` and the story interaction tests — Enforces: static checks, build, unit tests, fixture E2E and stories — Config: `dashboard/package.json` — Covers: `dashboard/` — Status: `adopted`
-- [x] Generated types match — Enforces: `dashboard/src/api/types.gen.ts` agrees with the Rust types — Source: `crates/server/src/types.rs` (regenerate with `OVENSPRING_WRITE_TYPES=1 cargo test -p ovenspring-server`) — Covers: `Limits`, `Cause` — Status: `adopted`
+- [x] Rust workspace checks — Enforces: formatting, lints, behavior, build and dependencies — Source: `.github/workflows/ci.yml` — Covers: Rust — Status: `adopted`
+- [x] Dashboard checks and the story interaction tests — Enforces: static checks, build, unit tests, fixture E2E and stories — Source: `dashboard/package.json` — Covers: `dashboard/` — Status: `adopted`
+- [x] Generated types match — Enforces: `dashboard/src/api/types.gen.ts` agrees with the Rust types — Source: `crates/server/src/types.rs` — Covers: `Limits`, `Cause` — Status: `adopted`
 
 ### Problem to Solve
 

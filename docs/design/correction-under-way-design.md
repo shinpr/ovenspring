@@ -23,9 +23,7 @@ None. The change is confined to the repository: core flow, daemon, dashboard and
 ### Standards and Assumptions
 
 #### Applicable Standards
-- [x] Rust format, clippy `-D warnings`, `cargo test --workspace`, `cargo deny`, `cargo machete` `[explicit]` - Source: `.github/workflows/ci.yml` (rust job)
-- [x] Dashboard `pnpm run check:all` (biome, knip, tokens, type-check, vitest including Storybook story tests) `[explicit]` - Source: `.github/workflows/ci.yml` (dashboard job), `dashboard/package.json`
-- [x] Generated TS types are checked against the Rust types; `OVENSPRING_WRITE_TYPES=1 cargo test -p ovenspring-server` rewrites `dashboard/src/api/types.gen.ts` `[explicit]` - Source: `crates/server/src/types.rs:1-30`
+- [x] Generated TS types are checked against the Rust types; the server type generator writes `dashboard/src/api/types.gen.ts` `[explicit]` - Source: `crates/server/src/types.rs:1-30`
 - [x] Earlier saved issue states stay readable and their in-flight continuations finish `[implicit]` - Evidence: `crates/core/src/flow.rs:253-263` (`After::Correction` retained), `:284-285` (`Round.author_follows`), `:1173` (`DesignVerify`) - Confirmed: Yes
 - [x] Integration tests carry `// AC:`, `// Behavior:`, `// @lane:`, `// @dependency:` headers `[implicit]` - Evidence: `crates/cli/tests/issue_flow_int.rs:2252-2259` - Confirmed: Yes
 - [x] Dashboard text is written in words the owner understands `[explicit]` - Source: `dashboard/CLAUDE.md`
@@ -39,9 +37,9 @@ None. The change is confined to the repository: core flow, daemon, dashboard and
 - [x] Unknown JSON fields are ignored when a saved `IssueRecord` is read. Evidence: no `deny_unknown_fields` in `crates/core/src/flow.rs` or `crates/daemon/src/issues.rs`. Design effect: written records may omit the legacy fields. Confirmed: Yes
 
 #### Quality Assurance Mechanisms
-- [ ] Rust quality gate — Enforces: format, lint, tests, build, licenses, unused deps — Config: `.github/workflows/ci.yml` — Covers: `crates/**` — Status: `adopted`
-- [ ] Dashboard `check:all` — Enforces: lint, format, unused code, tokens, types, unit and story tests — Config: `dashboard/package.json` — Covers: `dashboard/**` — Status: `adopted`
-- [ ] Generated types check — Enforces: `types.gen.ts` equals the Rust `TS` types — Config: `crates/server/src/types.rs` — Covers: `Position`, the new `Following` and `Upcoming` types — Status: `adopted`
+- [ ] Rust quality gate — Enforces: format, lint, tests, build, licenses, unused deps — Source: `.github/workflows/ci.yml` — Covers: `crates/**` — Status: `adopted`
+- [ ] Dashboard checks — Enforces: lint, format, unused code, tokens, types, unit and story tests — Source: `dashboard/package.json` — Covers: `dashboard/**` — Status: `adopted`
+- [ ] Generated types check — Enforces: `types.gen.ts` equals the Rust `TS` types — Source: `crates/server/src/types.rs` — Covers: `Position`, the new `Following` and `Upcoming` types — Status: `adopted`
 
 ### Problem to Solve
 
@@ -120,10 +118,6 @@ From the requirements record (`desired-future`):
 | Existing | `docs/design/owner-interface-design.md` | `Position` contract in `GET /overview` row, reused by `GET /issues/{key}` `now` |
 | Existing | `docs/design/events-and-error-notices-design.md` | § Event details, Review round: the count names `Origin::Round` |
 | Existing | `crates/cli/tests/issue_flow_int.rs` | AC1, AC2, AC5, AC6, AC7 tests |
-
-### Integration Points
-- **Integration Target**: the daemon's issue records (`IssueRecord.flow`, `IssueRecord.change`), read by `records::issue`.
-- **Invocation Method**: serde deserialization of saved JSON; every reader then uses the `IssueState` accessors and route functions below.
 
 ### Code Inspection Evidence
 
@@ -230,9 +224,9 @@ test_review handoff ─► Ended { trees: Some((before, after)) } ─► diffBas
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Saved state read | `IssueState` deserialization | derived serde of `origin`, `after` | serde reads legacy fields and maps them to `correction` | in-place replacement | unit test on saved JSON (AC9, AC4, AC5) |
+| Saved state read | `records::issue` deserializes `IssueRecord.flow` and `IssueRecord.change` before readers use `IssueState` accessors and routes | derived serde of `origin`, `after` | serde reads legacy fields and maps them to `correction` | in-place replacement | unit test on saved JSON (AC9, AC4, AC5) |
 | Executor launch | `lib.rs:launch` | no tree at start | `change.before` recorded after `place_for` | additive | `issue_flow_int.rs` (AC6) |
 | Merge into an issue worktree | `lib.rs:bring_in_pushed`, `pulls.rs:push` | `merge_from_origin` alone | `merged_into(key, …)` around it | in-place | `issue_flow_int.rs` (AC6, merge before a retry) |
 | Test-review handoff | `handoff.rs:test_review` | `last_commit` + last-two-trees diff | the recorded change | in-place | `issue_flow_int.rs` (AC5, AC6) |
@@ -529,7 +523,7 @@ System Invariants:
 ### Correctness Proof Method
 
 - **Correctness definition**: AC1–AC10 hold. Every existing flow, phase, handoff and integration test that does not pin an observed defect passes unchanged. The one test that pins observation 1 is rewritten to the expected behavior (AC1).
-- **Verification method**: unit tests in `flow.rs`/`phase.rs`, integration tests in `issue_flow_int.rs`, a story test, and the generated-types check. Then `cargo test --workspace` and `pnpm run check:all`.
+- **Verification method**: unit tests in `flow.rs`/`phase.rs`, integration tests in `issue_flow_int.rs`, a story test, and the generated-types check.
 - **Verification timing**: core tests with the core state, routes and transitions, before any daemon change; integration tests after the daemon readers and the test-review inputs.
 
 ### Early Verification Point

@@ -47,7 +47,7 @@ The owner reaches the factory through Slack, where the owner acts (every decisio
 
 #### Quality Assurance Mechanisms
 
-- [x] `tsc` (application and Node configurations), `biome check --error-on-warnings`, `knip` — Enforces: types, lint, format, unused files, exports and dependencies — Config: `dashboard/tsconfig*.json`, `biome.json`, `knip.json` — Covers: `dashboard/**` — Status: `adopted`
+- [x] `tsc` (application and Node configurations), Biome (warnings fail), `knip` — Enforces: types, lint, format, unused files, exports and dependencies — Source: `dashboard/tsconfig*.json`, `biome.json`, `knip.json` — Covers: `dashboard/**` — Status: `adopted`
 - [x] Vitest — Enforces: unit tests of logic (token build) and the story projects below — Covers: `dashboard/**` — Status: `adopted`
 - [x] Storybook stories run by Vitest (`@storybook/addon-vitest`) in Chromium with axe (`@storybook/addon-a11y`, `test: 'error'`), one project per theme — Enforces: every story renders, its play function passes, no WCAG 2.2 AA violation in light and in dark — Covers: `dashboard/src/**/*.stories.tsx` — Status: `adopted`
 - [x] Token build check — Enforces: generated CSS variables match `tokens/tokens.json`; contrast pairs in the UI Spec meet their targets — Covers: `dashboard/tokens/**` — Status: `adopted`
@@ -55,10 +55,6 @@ The owner reaches the factory through Slack, where the owner acts (every decisio
 ### Problem to Solve
 
 Give the owner one place to act (Slack) and one place to look (the dashboard), with the goal always in view, and make every approval attributable.
-
-### Current Challenges
-
-None open. The split between Slack and the dashboard follows the owner's journey: Slack is where the owner acts, the dashboard where the owner looks and configures.
 
 ### Requirements
 
@@ -117,11 +113,6 @@ PRD R6, R9, AC-002, AC-007 to AC-012, AC-053, AC-055 to AC-060.
 | Existing | `crates/server/` | HTTP server, API handlers, request check, download |
 | Existing | `dashboard/` | React app, tokens, Storybook |
 
-### Integration Points
-
-- **Integration Target**: factory core; **Invocation Method**: `Channel` trait calls from the daemon's outward-action handlers; the daemon reads channel events and applies the matching core facts.
-- **Integration Target**: browser; **Invocation Method**: HTTP on 127.0.0.1.
-
 ### Code Inspection Evidence
 
 | File/Function | Relevance |
@@ -178,10 +169,10 @@ browser ─▶ /api/v1/* (Host check) ─▶ state directory ─▶ JSON ─▶ 
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Owner channel | `channel::Channel` | — | `SlackChannel` | constructed from configuration | Fake channel in core tests; the end-to-end check with real services |
-| Dashboard API | `server::api` | — | axum handlers | — | API tests against a temporary store |
+| Owner channel | Daemon action handlers call `channel::Channel` and map incoming events to core facts | — | `SlackChannel` | constructed from configuration | Fake channel in core tests; the end-to-end check with real services |
+| Dashboard API | Browser → `server::api` over HTTP on 127.0.0.1 | — | axum handlers | — | API tests against a temporary store |
 
 ### Main Components
 

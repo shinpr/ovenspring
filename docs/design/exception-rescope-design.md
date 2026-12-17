@@ -14,6 +14,12 @@ The lead can send an issue back to `requirements` from its exception. A step tha
 
 This fixes a defect against AC-018 and AC-036. No PRD changes.
 
+### Standards and Assumptions
+
+#### Quality Assurance Mechanisms
+
+- [x] The workspace tests in `.github/workflows/ci.yml` cover the flow and scripted integration scenarios below. Status: `adopted`.
+
 ### Problem to Solve
 
 A reply to an open question goes directly to the step that asked it, because that step can usually go on with the answer. In GH-88, the answer changed what the approved PRD said, so `scope-check` could not go on.
@@ -27,14 +33,14 @@ A reply to an open question goes directly to the step that asked it, because tha
 
 ## Design
 
+### Selected Design
+
 1. **Action**: `ExceptionAction` gains `Rescope` (`"rescope"`). In `flow.rs:carry_out`, it clears `refused` with `Replan` and `Redesign`, then calls `start_over` and `run(s, Step::Requirements)`. `file_step` already gives `requirements` the owner's answers and the issue's outputs, including the lead's note.
 2. **Escalation**: `flow.rs:after_exception` does not count `Rescope`. It takes up requirements the owner changed, and AC-084 excludes corrections the owner asks for. Counting it could hold the owner's own correction, which is not counted when they ask for it in a mention. The flow does not tell these apart from a `rescope` the lead chooses without new words from the owner. While an escalation's answer is awaited, `rescope` becomes the question, like every other action.
 3. **Sprint**: `sprint.rs:after_exception` handles `Rescope` like the other issue-only actions. The sprint exception's request names it with them.
 4. **`exception.md`**: the output shape lists `rescope`, and the actions add: "`rescope`: the requirements are settled again."
 
 Reply routes, conversations and `factory/rules.md` do not change.
-
-### Added design surface
 
 - **Addition**: `rescope`
   - **Current evidence**: `scope-check` in GH-88 had no way to hand the issue back
@@ -47,4 +53,3 @@ Reply routes, conversations and `factory/rules.md` do not change.
 - **Escalation**, flow: at 1, `rescope` runs `requirements` with nothing counted. The existing test of every action while the answer is awaited includes `rescope`.
 - **Integration**: one test follows GH-88. With an approved PRD, `scope-check` asks, the owner replies in the question's thread, and the step ends `blocked`. The lead chooses `rescope`. `requirements` receives the reply and names the PRD to update, and the owner is asked to approve the updated PRD.
 - **Real launches**: with a GH-88-shaped answer, `scope-check` ends `blocked`, and the lead then chooses `rescope`. Scripted agents cannot show these choices.
-- The checks in `.github/workflows/ci.yml` pass.

@@ -48,10 +48,10 @@ N/A. The only external contracts are the Claude Code `statusLine` command and th
 - [x] Pause reasons are masked before they reach the halt file - Evidence: `Daemon::pause` (`download::mask`) - Design effect: the session shows the halt file's text as it is - Confirmed: Yes
 
 #### Quality Assurance Mechanisms
-- [ ] cargo fmt, gitleaks, biome — Enforces: formatting, no secrets — Config: `lefthook.yml` (pre-commit) — Covers: changed Rust and dashboard files — Status: `adopted`
-- [ ] cargo clippy `-D warnings`, cargo test --workspace — Enforces: lints, unit and integration tests (including the spawned `ovenspring mcp`) — Config: `lefthook.yml` (pre-push), `.github/workflows/ci.yml` — Covers: `crates/daemon`, `crates/cli` — Status: `adopted`
-- [ ] dashboard `pnpm run check:all` — Enforces: lint, types, knip, Storybook play tests, vocabulary unit tests — Config: `dashboard/package.json` — Covers: `FactoryStatus`, `RunView`, `lib/vocabulary.ts` — Status: `adopted`
-- [ ] Lint-suppression hook — Enforces: flags suppressions — Config: `.agents/hooks/lint-suppression.sh` — Covers: project-wide — Status: `adopted`
+- [ ] Rustfmt, Gitleaks and Biome — Enforces: formatting, no secrets — Source: `lefthook.yml` (pre-commit) — Covers: changed Rust and dashboard files — Status: `adopted`
+- [ ] Clippy and workspace tests — Enforces: lints, unit and integration tests (including the spawned `ovenspring mcp`) — Source: `lefthook.yml` (pre-push), `.github/workflows/ci.yml` — Covers: `crates/daemon`, `crates/cli` — Status: `adopted`
+- [ ] Dashboard checks — Enforces: lint, types, knip, Storybook play tests, vocabulary unit tests — Source: `dashboard/package.json` — Covers: `FactoryStatus`, `RunView`, `lib/vocabulary.ts` — Status: `adopted`
+- [ ] Lint-suppression hook — Enforces: flags suppressions — Source: `.agents/hooks/lint-suppression.sh` — Covers: project-wide — Status: `adopted`
 - [ ] ts-rs type generation — Status: `noted (no Rust type the dashboard reads changes)`
 
 ### Problem to Solve
@@ -138,10 +138,6 @@ An owner who works only in their coding agent session cannot tell there that an 
 | Existing | dashboard/src/components/FactoryStatus/FactoryStatus.tsx, dashboard/src/app/setup/RunView.tsx, dashboard/src/lib/ways.ts, dashboard/src/lib/vocabulary.ts | Words for the pause, resuming, and pause/resume lines |
 | Existing | docs/GUIDE.md | Lines 96, 145, 158, 185-186, 279 |
 | Existing | crates/cli/tests/owner_session_int.rs | Spawned-binary tests |
-
-### Integration Points (Include even for new implementations)
-- **Integration Target**: the daemon's tick (`take_session_responses`). **Invocation Method**: a request file under the isolated `session/requests`, as `respond` uses today.
-- **Integration Target**: Claude Code `statusLine` / Codex status resource. **Invocation Method**: unchanged: `ovenspring status-line` and `resources/read ui://ovenspring/status`.
 
 ### Code Inspection Evidence
 
@@ -236,11 +232,11 @@ pause / resume tool
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |-------------------|----------|-------------------|-------------------|------------------|-------------------|
-| Status content | `session_cmd::status_text` | `status_line(requests.len())`, blank on any read error | `session::status(store, config)`, a failed source leaving only its part out | Direct call | Spawned `status-line` / `resources/read` tests |
+| Status content | `ovenspring status-line` and `resources/read ui://ovenspring/status` → `session_cmd::status_text` | `status_line(requests.len())`, blank on any read error | `session::status(store, config)`, a failed source leaving only its part out | Direct call | Spawned `status-line` / `resources/read` tests |
 | Owner pause/resume | `owner.rs:on_command` | Inline `pause`/`resume` + `pause_announced` | `pause_for_owner` / `resume_for_owner` | Direct call | Existing Slack command tests keep passing |
-| Session request apply | `session.rs:apply_session_request` | Decision responses only | `match` on `SessionRequest` | Enum | Spawned `pause`/`resume` → tick tests |
+| Session request apply | Tick reads `session/requests` files through `take_session_responses` → `session.rs:apply_session_request` | Decision responses only | `match` on `SessionRequest` | Enum | Spawned `pause`/`resume` → tick tests |
 
 ### Main Components
 
@@ -400,10 +396,6 @@ System Invariants:
   - errors-now.json lists the daemon's errors going on as of its latest tick
   - Only the daemon writes or removes the halt file
 ```
-
-### UI Error State Design (when feature includes frontend)
-
-N/A. Only the wording of existing paused states changes. Their loading and error handling are unchanged.
 
 ### Error Handling
 

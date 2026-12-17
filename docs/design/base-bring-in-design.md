@@ -31,7 +31,7 @@ No project-tier record exists (`docs/project-context/external-resources.md` is a
 
 #### Applicable Standards
 
-- [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` (pedantic warn, unsafe forbidden), `cargo test --workspace`, `cargo deny check`, `cargo machete` `[explicit]` - Source: `.github/workflows/ci.yml`, `Cargo.toml`, `clippy.toml`
+- [x] Workspace lints forbid unsafe code and warn on pedantic Clippy findings `[explicit]` - Source: `Cargo.toml` and `clippy.toml`.
 - [x] State written by earlier versions needs no migration and no compatibility `[explicit]` - Source: `docs/prd/oven-spring-product-wide-prd.md` § Future / Out of Scope (the owner's words on GH-81)
 - [x] A field this version omits from a saved record when it holds its default needs that default when the record is read back `[implicit]` - Evidence: `crates/core/src/flow.rs` `IssueState.base_due` is skipped when `false` (`skip_serializing_if`), and `SavedIssueState.base_due` carries `#[serde(default)]` - Confirmed: Yes
 - [x] Integration tests drive the daemon against `FakeGitHub` and fake agents, and a comment above each test quotes the behavior and the AC `[implicit]` - Evidence: `crates/cli/tests/merge_gate_int.rs`, `crates/cli/tests/outside_change_int.rs`, `crates/cli/tests/sprint_int.rs` - Confirmed: Yes
@@ -46,7 +46,7 @@ No project-tier record exists (`docs/project-context/external-resources.md` is a
 
 #### Quality Assurance Mechanisms
 
-- [x] cargo fmt / clippy `-D warnings` / test / deny / machete — Enforces: format, lint, tests, dependency policy, unused dependencies — Config: `.github/workflows/ci.yml` — Covers: project-wide — Status: `adopted`. Clippy and the exhaustive matches flag any match on `MergeState` or `Fact::PushConflict` that lacks the new shape.
+- [x] Rust workspace checks — Enforces: format, lint, tests, dependency policy, unused dependencies — Source: `.github/workflows/ci.yml` — Covers: project-wide — Status: `adopted`. Clippy and the exhaustive matches flag any match on `MergeState` or `Fact::PushConflict` that lacks the new shape.
 - [x] Exact-commit merge (AC-026) — Enforces: only the head the gate judged is merged (head re-read and the `sha` parameter) — Source: `crates/daemon/src/pulls.rs` `Daemon::merge` — Covers: `crates/daemon/src/pulls.rs` — Status: `adopted` (kept unchanged)
 - [x] The merge call is made only when GitHub reports the merge allowed (`MergeState::Allowed`) — Enforces: the factory never relies on an admin token bypassing a rule GitHub reports — Source: `crates/core/src/gate.rs` `decide` (`github_blocks` is checked before `Merge`) — Covers: `crates/core/src/gate.rs` — Status: `adopted` (kept unchanged; `BEHIND` and `BLOCKED` never reach the merge call)
 
@@ -104,11 +104,6 @@ Each time another issue merges, every pull request waiting to merge is pushed ag
 | Existing | `crates/cli/tests/support/fake_github.rs` | Gains an up-to-date mode and a way to change a pull request's target |
 | Existing | `crates/cli/tests/merge_gate_int.rs`, `crates/cli/tests/outside_change_int.rs`, `crates/cli/tests/sprint_int.rs`, `crates/integrations/tests/github_contract.rs` | Tests rewritten or added as listed in Test Boundaries |
 | Existing | `docs/design/factory-core-design.md` | Synchronized with this design at design time (Fact Disposition Table) |
-
-### Integration Points
-
-- **Integration Target**: the merge gate's decision (`gate::decide`) → `Fact::Gate(Wait::Return(Return::Push))` → flow `gate`, which sets `Stage::Pushing` and `base_due` in one state → `Action::Push` → `Daemon::push`.
-- **Invocation Method**: `Daemon::push` reads `record.flow.base_due` and the open pull request's `base`. Restart reconciliation in `Stage::Pushing` (`crates/daemon/src/issues.rs`) calls the same `push`, so it reads the same saved state and the same GitHub answer.
 
 ### Code Inspection Evidence
 
@@ -178,6 +173,11 @@ No Ripple Effect:
 | `IssueState` | `IssueState.base_due: bool` | No | Omitted from the saved record when `false`; `SavedIssueState` reads a missing field as `false` (`#[serde(default)]`) |
 | `Daemon::bring_in(worktree, branch)` | `Daemon::bring_in(worktree, branch, target: Option<&str>)` | Yes | Two callers: `push`, `push_agreements` |
 | `push_agreements(worktree, branch)` | `push_agreements(worktree, branch, target: Option<&str>)` | Yes | Two callers: `open_agreements_pr`, and the agreements gate |
+
+### Integration Points List
+
+- **Integration Target**: the merge gate's decision (`gate::decide`) → `Fact::Gate(Wait::Return(Return::Push))` → flow `gate`, which sets `Stage::Pushing` and `base_due` in one state → `Action::Push` → `Daemon::push`.
+- **Invocation Method**: `Daemon::push` reads `record.flow.base_due` and the open pull request's `base`. Restart reconciliation in `Stage::Pushing` (`crates/daemon/src/issues.rs`) calls the same `push`, so it reads the same saved state and the same GitHub answer.
 
 ### Selected Design
 

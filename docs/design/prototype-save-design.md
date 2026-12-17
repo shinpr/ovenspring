@@ -42,7 +42,7 @@ Paths are relative to `docs/`.
 
 #### Quality Assurance Mechanisms
 
-- [x] Adopted for dashboard TSX and fixtures — Biome, unused code, tokens, types, build, Vitest and Chromium via `dashboard/package.json` check:all and `dashboard/playwright.config.ts`.
+- [x] Adopted for dashboard TSX and fixtures — Biome, unused code, tokens, types, build, Vitest and Chromium via `dashboard/package.json` and `dashboard/playwright.config.ts`.
 - [x] Adopted for Rust handler and integration tests — rustfmt, Clippy and Cargo tests from `.github/workflows/ci.yml` offline gate. Existing release and dependency checks remain in CI.
 - [x] Adopted for served HTML — AC-113 and AC-119 isolation and interaction checks below.
 
@@ -80,10 +80,6 @@ Preserve sandbox isolation, local access, keyboard access and approval separatio
 | Existing | `dashboard/src/app/issue/PrototypePage.tsx`, `crates/server/src/api.rs` | Frame and HTML response |
 | Existing | `dashboard/e2e/support.ts`, `dashboard/e2e/owner-journey.fixture.e2e.test.ts` | Fixture response and interaction |
 | Existing | `crates/cli/tests/{dashboard_int,issue_cleanup_int,issue_record_lifetime_int}.rs` | Real response assertions |
-
-### Integration Points
-
-The browser loads the selected run through the frame’s GET and applies both policies to that document.
 
 ### Code Inspection Evidence
 
@@ -124,10 +120,10 @@ Issue detail → resolved run URL → run lookup → validated live path or reta
 
 ### Integration Points List
 
-| Integration Point | Location | Old Implementation | New Implementation | Switching Method | Verification Method |
+| Integration Point | Location and Invocation | Old Implementation | New Implementation | Switching Method | Verification Method |
 |---|---|---|---|---|---|
-| Embed | PrototypePage | Scripts only | Local forms and scripts | iframe attribute | Chromium |
-| Serve | get_prototype | Scripts only | Local forms and scripts with no form destinations | Response CSP | Rust HTTP assertions and browser fixture |
+| Embed | `PrototypePage` loads the selected run via the frame’s GET | Scripts only | Local forms and scripts | iframe attribute | Chromium |
+| Serve | `get_prototype` responds to that GET. The browser applies both policies to the same document. | Scripts only | Local forms and scripts with no form destinations | Response CSP | Rust HTTP assertions and browser fixture |
 
 ### Main Components
 
@@ -162,27 +158,9 @@ Input is a key and optional sprint. Resolve a named known sprint only, otherwise
 
 ### State Transitions and Invariants
 
+The prototype initializes its own draft and saved value on load. Save validates and updates them inside the document without an API request. The dashboard keeps its existing detail polling and missing-copy behavior.
+
 Dialog open, saved value Off → toggle draft On → Save dispatches submit → dialog closed, saved value On. The draft alone cannot establish success. The approval and dashboard configuration never change through this interaction.
-
-### UI Error State Design
-
-| Component / Screen | Loading | Empty | Error | Partial |
-|---|---|---|---|---|
-| P2 | Existing Contact | Missing-copy message | Contact for failed detail poll | Keep available detail and existing approval resolution |
-
-### Client State Design
-
-| State Category | State | Management Method | Sync Strategy | Reset/Clear Behavior |
-|---|---|---|---|---|
-| Server | Issue detail | usePoll | Key and sprint | Existing run lifecycle |
-| Local | Draft and saved value | Prototype script | In document | Prototype controls initialization on load |
-
-### UI Action - API Contract Mapping
-
-| UI Action | API Endpoint | Request | Response | Error Contract |
-|---|---|---|---|---|
-| Open preview | Prototype GET above | Selected run | HTML | Existing HTTP failures |
-| Save | None | Local submit | Prototype updates | Existing form validation |
 
 ### Error Handling
 
@@ -221,7 +199,7 @@ Check the browser interaction once under both policies and the real response acr
 
 ### Correctness Proof Method
 
-One vertical change covers frame and response. In `dashboard/` build with `pnpm run build` then run `pnpm run e2e owner-journey.fixture.e2e.test.ts` (L1 browser interaction). At the root run `cargo test -p ovenspring --test dashboard_int --test issue_cleanup_int --test issue_record_lifetime_int` (L2 HTTP). Update the three policy expectations to the literal in Selected Design.
+The built dashboard’s `owner-journey.fixture.e2e.test.ts` exercises Save inside the frame (L1). At the HTTP boundary, `dashboard_int`, `issue_cleanup_int` and `issue_record_lifetime_int` compare the returned policy to the exact value in Selected Design (L2).
 
 ### Early Verification Point
 
