@@ -111,7 +111,7 @@ Every finished issue keeps its checkout, with all the build output, dependencies
 
 ### Prototype after the end
 
-- [ ] **When** the prototype of a merged issue is requested (`GET /api/v1/issues/<key>/prototype`), the system shall serve the file byte for byte as it is in the commit the merge produced on the base (`merge_commit_sha`), including an edit the base had and the head did not and the file's final newline, even when the checkout held different bytes at the end, with the existing sandbox headers.
+- [ ] **When** the prototype of a merged issue is requested (`GET /api/v1/issues/<key>/prototype`), the system shall serve the file byte for byte as it is in the commit the merge produced on the base (`merge_commit_sha`), including an edit the base had and the head did not and the file's final newline, even when the checkout held different bytes at the end, with the [same sandbox policy as live prototypes](prototype-save-design.md#selected-design).
 - [ ] **When** the prototype of a dropped issue is requested, the system shall serve the file as committed on the kept branch. **If** the prototype was never committed, **then** the system shall answer 404 "This issue has no prototype.".
 - [ ] **While** an issue's checkout exists, the system shall serve the prototype from the checkout as today, and a prototype path leading out of it shall still not be served.
 
@@ -418,7 +418,7 @@ Output:
 ```yaml
 Contract: GET /api/v1/issues/<key>/prototype?sprint=<id> (sprint optional: without it, the working record, else the latest run)
 Output:
-  200 text/html with the existing sandbox headers: for the working record, the contained checkout file while worktrees/<key> exists, else history/<sprint>/<key>.html of the run shown
+  200 text/html with the same headers for live and retained copies: for the working record, the contained checkout file while worktrees/<key> exists, else history/<sprint>/<key>.html of the run shown
   404 "This issue has no prototype.": no prototype output, or neither file exists, or the path escapes the checkout
 ```
 
@@ -482,7 +482,7 @@ None. A `running-recoveries/` marker written before this change has no pid and i
 ## Security Considerations
 
 - **Authentication & Authorization**: no new entry point. Preview keeps its owner check and gains a stage check.
-- **Input Validation**: the prototype path comes from a step output. It is used only as a relative path with no `..` component, as `<commit>:<path>` for the copy, and canonicalized inside the checkout for the live read (today's rule). The copy is served with the existing `sandbox allow-scripts` CSP. Removal targets come from `Store::worktree(name)` with names the daemon itself builds (issue keys, `agreements-<id>`), never `BASE`. The merged head and the merge commit are shas from GitHub, passed to git as an argument, never through a shell.
+- **Input Validation**: the prototype path comes from a step output. It is used only as a relative path with no `..` component, as `<commit>:<path>` for the copy, and canonicalized inside the checkout for the live read (today's rule). Serve both copies with the [prototype CSP](prototype-save-design.md#selected-design) and `nosniff`. Removal targets come from `Store::worktree(name)` with names the daemon itself builds (issue keys, `agreements-<id>`), never `BASE`. The merged head and the merge commit are shas from GitHub, passed to git as an argument, never through a shell.
 - **Sensitive Data Handling**: `cleanup-error` carries git or io messages about state-directory paths. The fetch uses the existing `git_remote` credentials, which are not logged. Event masking applies as for other events.
 
 ## Test Boundaries
