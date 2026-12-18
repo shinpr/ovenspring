@@ -305,3 +305,103 @@ test('dragging a command field by its bottom corner leaves the whole command sho
 
   expect(await showsAll(prepare)).toBe(true)
 })
+
+async function boxOf(locator: Locator, name: string) {
+  const box = await locator.boundingBox()
+  if (!box) {
+    throw new Error(`${name} is not laid out`)
+  }
+  return box
+}
+
+async function hintLayout(hint: Locator, name: string) {
+  const box = await boxOf(hint, name)
+  const metrics = await hint.evaluate((element) => {
+    const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight)
+    const fits =
+      element.scrollWidth <= element.clientWidth + 1 &&
+      element.scrollHeight <= element.clientHeight + 1
+    return { fits, lines: Math.round(element.getBoundingClientRect().height / lineHeight) }
+  })
+  return { box, ...metrics }
+}
+
+interface PairedControls {
+  label: string
+  modelHint: Locator
+  model: Locator
+  effortHint: Locator
+  effort: Locator
+}
+
+async function expectAlignedPair(pair: PairedControls) {
+  const [modelHint, effortHint, modelBox, effortBox] = await Promise.all([
+    hintLayout(pair.modelHint, `${pair.label} Model hint`),
+    hintLayout(pair.effortHint, `${pair.label} Effort hint`),
+    boxOf(pair.model, `${pair.label} Model`),
+    boxOf(pair.effort, `${pair.label} Effort`),
+  ])
+  expect(modelHint.fits).toBe(true)
+  expect(effortHint.fits).toBe(true)
+  expect(modelHint.box.y + modelHint.box.height).toBeLessThanOrEqual(modelBox.y)
+  expect(effortHint.box.y + effortHint.box.height).toBeLessThanOrEqual(effortBox.y)
+  expect(effortBox.x).toBeGreaterThan(modelBox.x)
+  expect(effortBox.y).toBe(modelBox.y)
+  return { modelHint, effortHint }
+}
+
+test('Model and Effort controls align despite unequal descriptions', async ({ page }) => {
+  await serve(page)
+  await page.goto('/settings')
+  const lead = page.getByRole('form', { name: 'Lead role' })
+  const model = lead.getByRole('textbox', { name: 'Model' })
+  const effortSelect = lead.getByRole('combobox', { name: 'Effort' })
+  await expect(model).toBeVisible()
+  await expect(effortSelect).toBeVisible()
+  await page.evaluate(async () => {
+    await document.fonts.ready
+  })
+
+  const claude = await expectAlignedPair({
+    label: 'Claude',
+    modelHint: lead.getByText(/As Claude Code names it/),
+    model,
+    effortHint: lead.getByText(/The levels Claude Code's/),
+    effort: effortSelect,
+  })
+  expect(claude.modelHint.box.height).toBeGreaterThan(claude.effortHint.box.height)
+
+  // Narrowest side-by-side width: the sidebar stays beside the form, forcing both hints to wrap.
+  await page.setViewportSize({ width: 960, height: 800 })
+  await lead.getByRole('radio', { name: 'Codex' }).check()
+  const codexEffortHint = lead.getByText(/The levels every Codex model offers/)
+  await expect(codexEffortHint).toBeVisible()
+  const codex = await expectAlignedPair({
+    label: 'Codex',
+    modelHint: lead.getByText(/As Codex names it/),
+    model,
+    effortHint: codexEffortHint,
+    effort: effortSelect,
+  })
+  expect(codex.modelHint.lines).toBeGreaterThan(1)
+  expect(codex.effortHint.lines).toBeGreaterThan(1)
+
+  await lead.getByRole('radio', { name: 'OpenCode' }).check()
+  const effortInput = lead.getByRole('textbox', { name: 'Effort' })
+  await expect(effortInput).toBeVisible()
+  const openCode = await expectAlignedPair({
+    label: 'OpenCode',
+    modelHint: lead.getByText(/the way OpenCode names it/),
+    model,
+    effortHint: lead.getByText(/The provider's variant/),
+    effort: effortInput,
+  })
+  expect(openCode.modelHint.lines).toBeGreaterThan(1)
+  expect(openCode.effortHint.lines).toBeGreaterThan(1)
+
+  await page.setViewportSize({ width: 759, height: 800 })
+  const stackedModelBox = await boxOf(model, 'Stacked Model')
+  const stackedEffortBox = await boxOf(effortInput, 'Stacked Effort')
+  expect(stackedEffortBox.x).toBe(stackedModelBox.x)
+  expect(stackedEffortBox.y).toBeGreaterThan(stackedModelBox.y)
+})

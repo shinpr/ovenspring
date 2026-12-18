@@ -3,7 +3,7 @@ import type { Cli, Role, RoleConfig, RoleSection, Skills } from '../../api/types
 import { AGY_LOADS, CLI, ROLE } from '../../lib/vocabulary.ts'
 import { CheckGroup, RadioGroup } from '../Choices/Choices.tsx'
 import { controlClass, Field, growClass } from '../Field/Field.tsx'
-import { Pair, Part } from '../Part/Part.tsx'
+import { Part } from '../Part/Part.tsx'
 import { Warning } from '../Warning/Warning.tsx'
 import styles from './RoleEditor.module.css'
 
@@ -252,7 +252,7 @@ export function RoleEditor({
             }
           />
         </div>
-        <Pair>
+        <div className={styles['pair']}>
           <Field label="Model" hint={MODEL_HINT[draft.cli]}>
             {(control) => (
               <input
@@ -264,7 +264,7 @@ export function RoleEditor({
             )}
           </Field>
           <EffortField draft={draft} set={set} />
-        </Pair>
+        </div>
       </Part>
       <Part title="Repository skills">
         <div ref={skillsRef}>
