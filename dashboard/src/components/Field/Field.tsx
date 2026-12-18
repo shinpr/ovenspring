@@ -37,16 +37,18 @@ export function Field({ label, optional = false, hint, error, children, classNam
           {hint}
         </span>
       )}
-      {children({
-        id,
-        ...(described === '' ? {} : { 'aria-describedby': described }),
-        ...(error === undefined ? {} : { 'aria-invalid': true }),
-      })}
-      {error !== undefined && (
-        <span className={styles['error']} id={`${id}-error`}>
-          {error}
-        </span>
-      )}
+      <div className={styles['body']}>
+        {children({
+          id,
+          ...(described === '' ? {} : { 'aria-describedby': described }),
+          ...(error === undefined ? {} : { 'aria-invalid': true }),
+        })}
+        {error !== undefined && (
+          <span className={styles['error']} id={`${id}-error`}>
+            {error}
+          </span>
+        )}
+      </div>
     </div>
   )
 }

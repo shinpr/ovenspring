@@ -4,6 +4,7 @@
 }
 
 .label {
+  grid-row: 1;
   font-weight: 600;
   font-size: var(--text-small);
 }
@@ -14,9 +15,17 @@
 }
 
 .hint {
+  grid-row: 2;
   margin-top: 2px;
   color: var(--color-text-muted);
   font-size: var(--text-small);
+}
+
+.body {
+  grid-row: 3;
+  display: grid;
+  align-content: start;
+  min-width: 0;
 }
 
 .error {
