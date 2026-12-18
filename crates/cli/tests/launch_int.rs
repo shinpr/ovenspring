@@ -659,6 +659,17 @@ impl SetupChecks for Unchecked {
 // the daemon, launcher, `backend::command`, `read_stream`, `Daemon::finished`, store and the built
 // `ovenspring` executable stay real.
 
+fn check_agy_agent(argv: &[&str], launch_dir: &Path) {
+    let agent = argv.windows(2).find(|w| w[0] == "--agent").unwrap()[1];
+    let definition =
+        std::fs::read_to_string(launch_dir.join(format!(".agents/agents/{agent}.md"))).unwrap();
+    assert!(definition.contains(&format!("name: {agent}\n")));
+    assert!(definition.contains("mainAgent: true"));
+    assert!(definition.contains("excludeDefaultComponents: true"));
+    assert!(!definition.contains("call_mcp_tool"));
+    assert!(!definition.contains("invoke_subagent"));
+}
+
 fn check_agy_launch(env: &Env, name: &str) {
     let worktree = env.state().join("worktrees/ACME-123");
     let links = worktree.join(".agents/ovenspring");
@@ -692,6 +703,7 @@ fn check_agy_launch(env: &Env, name: &str) {
     );
 
     let launch_dir = env.state().join(format!("launches/{name}.1"));
+    check_agy_agent(&argv, &launch_dir);
     let hooks = std::fs::read_to_string(launch_dir.join(".agents/hooks.json")).unwrap();
     assert!(
         hooks.contains("hook --cli agy --rules")

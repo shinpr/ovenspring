@@ -246,8 +246,9 @@ fn agy_workspace(launch: &Launch) -> AgyWorkspace {
     }
 }
 
-/// What agy reads from the launch directory's `.agents/`: the guard hook naming this launch's
-/// rules, the repository skills the role did not select, and the allowed MCP servers as a plugin.
+const AGY_AGENT: &str = "ovenspring-agent";
+
+/// Keep the main agent, guard, skill exclusions and allowed MCP servers local to this launch.
 fn agy_files(
     launch: &Launch,
     rules_file: &Path,
@@ -269,7 +270,20 @@ fn agy_files(
         .filter_map(|s| s.file.parent())
         .map(|d| d.display().to_string())
         .collect();
+    let mcp_tools = if launch.mcp.is_empty() {
+        ""
+    } else {
+        "\n  - call_mcp_tool\n  - list_resources\n  - read_resource"
+    };
     let mut files = vec![
+        (
+            customizations.join(format!("agents/{AGY_AGENT}.md")),
+            format!(
+                include_str!("agy-agent.md"),
+                name = AGY_AGENT,
+                mcp_tools = mcp_tools
+            ),
+        ),
         (workspace.ignore.clone(), "*\n".to_owned()),
         (customizations.join("hooks.json"), hooks.to_string()),
         (
@@ -297,6 +311,8 @@ fn agy_args(launch: &Launch, workspace: &AgyWorkspace) -> Vec<String> {
         launch.prompt.clone(),
         "--output-format".into(),
         "stream-json".into(),
+        "--agent".into(),
+        AGY_AGENT.into(),
     ];
     push_opt(&mut args, "--model", launch.model.as_deref());
     push_opt(&mut args, "--effort", launch.effort.as_deref());
@@ -1491,6 +1507,7 @@ mod tests {
 
         assert!(!first.args.contains(&"--conversation".to_string()));
         assert!(has_pair(&resumed.args, "--conversation", "s-7"));
+        assert!(has_pair(&resumed.args, "--agent", "ovenspring-agent"));
         assert!(has_pair(&resumed.args, "--mode", "auto"));
         assert_eq!(resumed.stdin, None);
     }
@@ -1643,6 +1660,8 @@ mod tests {
             },
         }];
         let spec = command(&l, &CodexUserConfig::default());
+        let agent = file(&spec, "/s p/launches/x/.agents/agents/ovenspring-agent.md").unwrap();
+        assert!(agent.contains("  - call_mcp_tool\n"));
         let plugin = "/s p/launches/x/.agents/plugins/ovenspring-mcp";
         assert_eq!(
             file(&spec, &format!("{plugin}/plugin.json")),
