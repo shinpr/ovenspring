@@ -1651,8 +1651,6 @@ mod tests {
             },
         }];
         let spec = command(&l, &CodexUserConfig::default());
-        let agent = file(&spec, "/s p/launches/x/.agents/agents/ovenspring-agent.md").unwrap();
-        assert!(agent.contains("  - call_mcp_tool\n"));
         let plugin = "/s p/launches/x/.agents/plugins/ovenspring-mcp";
         assert_eq!(
             file(&spec, &format!("{plugin}/plugin.json")),

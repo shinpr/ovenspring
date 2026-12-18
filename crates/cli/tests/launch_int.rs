@@ -665,10 +665,10 @@ fn check_agy_agent(argv: &[&str], launch_dir: &Path) {
         std::fs::read_to_string(launch_dir.join(format!(".agents/agents/{agent}.md"))).unwrap();
     assert!(definition.contains(&format!("name: {agent}\n")));
     assert!(definition.contains("mainAgent: true"));
-    assert!(definition.contains("excludeDefaultComponents: true"));
-    // agy can supply its own servers even when the factory supplies none.
+    assert!(definition.contains("excludeDefaultComponents: false"));
+    // agy adds MCP tools at runtime and rejects them in the agent definition.
     for tool in ["call_mcp_tool", "list_resources", "read_resource"] {
-        assert!(definition.contains(&format!("  - {tool}\n")), "{tool}");
+        assert!(!definition.contains(&format!("  - {tool}\n")), "{tool}");
     }
     assert!(!definition.contains("invoke_subagent"));
 }

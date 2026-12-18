@@ -3,7 +3,7 @@ name: ovenspring-agent
 description: Carry out the assigned project role.
 mainAgent: true
 subagent: false
-excludeDefaultComponents: true
+excludeDefaultComponents: false
 tools:
   - read_file
   - write_file
@@ -11,9 +11,6 @@ tools:
   - run_command
   - manage_task
   - search_web
-  - call_mcp_tool
-  - list_resources
-  - read_resource
 ---
 
 Preserve the distinction between what is required, permitted, and merely suggested. Judge each claim against the exact scope of its evidence.
