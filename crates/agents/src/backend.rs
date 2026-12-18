@@ -204,7 +204,8 @@ const AGY_LINKS: &str = ".agents/ovenspring";
 /// The workspace roots passed to agy and the links needed to reach them.
 struct AgyWorkspace {
     links: Vec<(PathBuf, PathBuf)>,
-    /// The `--add-dir` paths: writable directories, then this launch's directory.
+    allow: Vec<String>,
+    /// Git and launch customizations remain workspace roots.
     added: Vec<PathBuf>,
     /// `.gitignore` of the links folder, which keeps it out of commits and change snapshots.
     ignore: PathBuf,
@@ -216,26 +217,25 @@ fn agy_workspace(launch: &Launch) -> AgyWorkspace {
     let state = launches.parent().unwrap_or(launches);
     let mut links = Vec::new();
     let mut added = Vec::new();
-    let outputs = state.join("outputs");
+    // Workspace links preserve cwd but do not grant edits at the real state paths.
+    // Store::open reads the state tree, and write_atomic replaces the item via a sibling.
+    let mut allow = vec![format!("read_file({})", state.display())];
+    let mut write = |path: &Path| allow.push(format!("write_file({})", path.display()));
     for dir in &launch.writable {
-        // Items give agy the real output path. A workspace link alone leaves
-        // creation of the result JSON subject to approval in headless runs.
-        if dir == &outputs {
-            added.push(dir.clone());
-            continue;
+        if dir == &state.join("board/active") {
+            let item = dir.join(format!("{}.md", launch.item_name));
+            write(&item);
+            write(&item.with_extension("tmp"));
+        } else if dir == &state.join("outputs") {
+            write(&dir.join(format!("{}.json", launch.item_name)));
+        } else if dir.starts_with(state) {
+            write(dir);
+        } else {
+            // Keep Git metadata under agy's workspace policy.
+            let link = folder.join("git");
+            links.push((link.clone(), dir.clone()));
+            added.push(link);
         }
-        // A state directory by its path in the state directory (`board/active` as
-        // `board-active`); another, such as the git directory, by its own name (`git`).
-        let name = match dir.strip_prefix(state) {
-            Ok(relative) => relative.display().to_string().replace('/', "-"),
-            Err(_) => dir
-                .file_name()
-                .map(|n| n.to_string_lossy().trim_start_matches('.').to_owned())
-                .unwrap_or_default(),
-        };
-        let link = folder.join(name);
-        links.push((link.clone(), dir.clone()));
-        added.push(link);
     }
     let launches_link = folder.join("launches");
     links.push((launches_link.clone(), launches.to_path_buf()));
@@ -244,6 +244,7 @@ fn agy_workspace(launch: &Launch) -> AgyWorkspace {
         None => launches_link,
     });
     AgyWorkspace {
+        allow,
         links,
         added,
         ignore: folder.join(".gitignore"),
@@ -315,6 +316,10 @@ fn agy_args(launch: &Launch, workspace: &AgyWorkspace) -> Vec<String> {
         Permissions::Auto => args.extend(["--mode".into(), "auto".into()]),
         Permissions::Bypass => args.push("--dangerously-skip-permissions".into()),
     }
+    args.extend([
+        "--settings".into(),
+        json!({"permissions": {"allow": workspace.allow}}).to_string(),
+    ]);
     for dir in &workspace.added {
         args.extend(["--add-dir".into(), dir.display().to_string()]);
     }
@@ -1568,43 +1573,25 @@ mod tests {
     }
 
     #[test]
-    fn agy_registers_the_output_directory_directly_and_links_other_roots() {
+    fn agy_grants_only_the_assigned_item_its_atomic_write_and_its_output() {
         let mut l = launch(Cli::Agy, Permissions::Auto);
-        l.writable = vec![
-            PathBuf::from("/s/board/active"),
-            PathBuf::from("/s/outputs"),
-            PathBuf::from("/repo/.git"),
-        ];
+        l.writable.push(PathBuf::from("/s/board/active"));
+        l.writable.push(PathBuf::from("/s/plans"));
         let spec = command(&l, &CodexUserConfig::default());
-
+        let settings = spec.args.windows(2).find(|w| w[0] == "--settings").unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings[1]).unwrap();
+        let name = l.item_name;
+        assert_eq!(
+            settings["permissions"]["allow"],
+            json!([
+                "read_file(/s)",
+                format!("write_file(/s/outputs/{name}.json)"),
+                format!("write_file(/s/board/active/{name}.md)"),
+                format!("write_file(/s/board/active/{name}.tmp)"),
+                "write_file(/s/plans)",
+            ])
+        );
         let links = "/w/ACME-142/.agents/ovenspring";
-        assert_eq!(
-            spec.links,
-            [
-                (format!("{links}/board-active"), "/s/board/active"),
-                (format!("{links}/git"), "/repo/.git"),
-                (format!("{links}/launches"), "/s/launches"),
-            ]
-            .map(|(l, t)| (PathBuf::from(l), PathBuf::from(t)))
-        );
-        let added: Vec<&String> = spec
-            .args
-            .windows(2)
-            .filter(|w| w[0] == "--add-dir")
-            .map(|w| &w[1])
-            .collect();
-        assert_eq!(
-            added,
-            [
-                format!("{links}/board-active"),
-                "/s/outputs".to_owned(),
-                format!("{links}/git"),
-                format!("{links}/launches/x"),
-            ]
-            .iter()
-            .collect::<Vec<_>>(),
-            "the writable directories, then the launch's own directory last"
-        );
         assert_eq!(spec.cwd, l.cwd);
         assert_eq!(file(&spec, &format!("{links}/.gitignore")), Some("*\n"));
     }

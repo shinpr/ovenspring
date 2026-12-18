@@ -694,18 +694,20 @@ fn check_agy_launch(env: &Env, name: &str) {
         .filter(|w| w[0] == "--add-dir")
         .map(|w| w[1])
         .collect();
-    let outputs = env.state().join("outputs");
-    assert!(added.iter().any(|a| Path::new(a) == outputs));
-    assert!(
-        added
-            .iter()
-            .all(|a| Path::new(a) == outputs || Path::new(a).starts_with(&links)),
-        "{added:?}"
-    );
-    assert_eq!(
-        added.last().copied(),
-        Some(format!("{}/launches/{name}.1", links.display()).as_str())
-    );
+    assert!(added.iter().all(|a| Path::new(a).starts_with(&links)));
+    let settings = argv.windows(2).find(|w| w[0] == "--settings").unwrap();
+    let settings: serde_json::Value = serde_json::from_str(settings[1]).unwrap();
+    let grants = settings["permissions"]["allow"].as_array().unwrap();
+    for path in [
+        format!("outputs/{name}.json"),
+        format!("board/active/{name}.md"),
+        format!("board/active/{name}.tmp"),
+    ] {
+        assert!(grants.contains(&json!(format!(
+            "write_file({})",
+            env.state().join(path).display()
+        ))));
+    }
 
     let launch_dir = env.state().join(format!("launches/{name}.1"));
     check_agy_agent(&argv, &launch_dir);
@@ -801,15 +803,7 @@ fn two_agy_launches_in_one_worktree_share_the_same_links_and_keep_their_own_file
             .collect();
         assert_eq!(
             added,
-            [
-                links.join("board-active"),
-                env.state().join("outputs"),
-                links.join("apps"),
-                links.join("sprints"),
-                links.join("plans"),
-                links.join("git"),
-                links.join(format!("launches/{name}.1")),
-            ],
+            [links.join("git"), links.join(format!("launches/{name}.1")),],
             "{name}"
         );
         // agy reports the model it runs; the role names none, so only `init.model` can give it.
@@ -842,12 +836,8 @@ fn two_agy_launches_in_one_worktree_share_the_same_links_and_keep_their_own_file
         entries,
         [
             (".gitignore".to_owned(), None),
-            ("apps".to_owned(), in_state("apps")),
-            ("board-active".to_owned(), in_state("board/active")),
             ("git".to_owned(), Some(git_dir)),
             ("launches".to_owned(), in_state("launches")),
-            ("plans".to_owned(), in_state("plans")),
-            ("sprints".to_owned(), in_state("sprints")),
         ]
     );
     let status = git(
