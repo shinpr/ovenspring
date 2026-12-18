@@ -18,22 +18,14 @@
 
 .pair {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px 24px;
+  align-items: start;
   min-width: 0;
 }
 
-/* Side by side, share the label, hint and control tracks so unequal hint wrapping keeps controls
-   aligned at their top edges. */
-@media (min-width: 760px) {
+@media (max-width: 759px) {
   .pair {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 0;
-  }
-
-  .pair > * {
-    grid-row: span 3;
-    grid-template-rows: subgrid;
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

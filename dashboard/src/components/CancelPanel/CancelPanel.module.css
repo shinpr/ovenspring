@@ -3,3 +3,7 @@
   flex-basis: 100%;
   max-width: 62ch;
 }
+
+.why > textarea {
+  width: 100%;
+}
