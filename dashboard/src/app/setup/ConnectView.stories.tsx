@@ -309,6 +309,46 @@ export const ContinueWaitsForChecks: Story = {
   },
 }
 
+/**
+ * Continue pressed while a check still answers waits for it; when the check fails, the list
+ * appears and takes keyboard focus.
+ */
+export const ContinueWaitsForFailedCheck: Story = {
+  args: { onCheck: fn(async (block: SetupCheck) => passing(block)) },
+  play: async ({ canvasElement, args }) => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mocked(args.onCheck).mockImplementation(async (block) => {
+      if (block.section === 'slack') {
+        await gate
+        throw new ApiError(400, { slack: 'Slack answered not_in_channel for C0123456789.' })
+      }
+      return passing(block)
+    })
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(/as kai/, {}, { timeout: 3000 })).toBeVisible()
+    await expect(await canvas.findByText(/9 open issues/, {}, { timeout: 3000 })).toBeVisible()
+    await userEvent.click(canvas.getByRole('radio', { name: 'OpenCode' }))
+    await fillSlack(canvas)
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await expect(canvas.getByRole('button', { name: 'Checking…' })).toBeDisabled()
+    await expect(canvas.queryByRole('alert')).toBeNull()
+    await expect(args.onSave).not.toHaveBeenCalled()
+    release()
+    const alert = await canvas.findByRole('alert')
+    await waitFor(() => expect(alert).toHaveFocus())
+    const slackLink = within(alert).getByRole('link', { name: 'Slack: the check failed.' })
+    await expect(slackLink).toBeVisible()
+    await expect(args.onSave).not.toHaveBeenCalled()
+    await userEvent.tab()
+    await expect(slackLink).toHaveFocus()
+    await userEvent.click(slackLink)
+    await expect(canvas.getByRole('checkbox', { name: 'Slack' })).toHaveFocus()
+  },
+}
+
 /** How long the first Slack check below takes to answer: past the second one's answer. */
 const SLOW_CHECK_MS = 2500
 /** Longer than Connect waits for typing to pause, so unchoosing Slack settles. */

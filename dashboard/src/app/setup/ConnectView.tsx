@@ -352,6 +352,8 @@ export function ConnectView({ manifests, origin, onCheck, onSave, version }: Pro
     setWaiting(false)
     if (missing.length === 0 && chosen !== undefined && typeof depth === 'number') {
       latestSubmit.current(chosen, depth).catch(() => undefined)
+    } else {
+      setFocusMissing((n) => n + 1)
     }
   }, [waiting, pending, missing.length, chosen, depth])
   let label = 'Continue'
