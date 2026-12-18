@@ -666,7 +666,10 @@ fn check_agy_agent(argv: &[&str], launch_dir: &Path) {
     assert!(definition.contains(&format!("name: {agent}\n")));
     assert!(definition.contains("mainAgent: true"));
     assert!(definition.contains("excludeDefaultComponents: true"));
-    assert!(!definition.contains("call_mcp_tool"));
+    // agy can supply its own servers even when the factory supplies none.
+    for tool in ["call_mcp_tool", "list_resources", "read_resource"] {
+        assert!(definition.contains(&format!("  - {tool}\n")), "{tool}");
+    }
     assert!(!definition.contains("invoke_subagent"));
 }
 

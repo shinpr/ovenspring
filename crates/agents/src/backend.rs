@@ -270,19 +270,10 @@ fn agy_files(
         .filter_map(|s| s.file.parent())
         .map(|d| d.display().to_string())
         .collect();
-    let mcp_tools = if launch.mcp.is_empty() {
-        ""
-    } else {
-        "\n  - call_mcp_tool\n  - list_resources\n  - read_resource"
-    };
     let mut files = vec![
         (
             customizations.join(format!("agents/{AGY_AGENT}.md")),
-            format!(
-                include_str!("agy-agent.md"),
-                name = AGY_AGENT,
-                mcp_tools = mcp_tools
-            ),
+            include_str!("agy-agent.md").to_owned(),
         ),
         (workspace.ignore.clone(), "*\n".to_owned()),
         (customizations.join("hooks.json"), hooks.to_string()),

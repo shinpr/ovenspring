@@ -1,5 +1,5 @@
 ---
-name: {name}
+name: ovenspring-agent
 description: Carry out the assigned project role.
 mainAgent: true
 subagent: false
@@ -10,7 +10,10 @@ tools:
   - edit_file
   - run_command
   - manage_task
-  - search_web{mcp_tools}
+  - search_web
+  - call_mcp_tool
+  - list_resources
+  - read_resource
 ---
 
 Preserve the distinction between what is required, permitted, and merely suggested. Judge each claim against the exact scope of its evidence.
