@@ -694,10 +694,12 @@ fn check_agy_launch(env: &Env, name: &str) {
         .filter(|w| w[0] == "--add-dir")
         .map(|w| w[1])
         .collect();
+    let outputs = env.state().join("outputs");
+    assert!(added.iter().any(|a| Path::new(a) == outputs));
     assert!(
         added
             .iter()
-            .all(|a| a.starts_with(&format!("{}/", links.display()))),
+            .all(|a| Path::new(a) == outputs || Path::new(a).starts_with(&links)),
         "{added:?}"
     );
     assert_eq!(
@@ -790,22 +792,24 @@ fn two_agy_launches_in_one_worktree_share_the_same_links_and_keep_their_own_file
             hooks.contains(&launch_dir.join("guard.json").display().to_string()),
             "{name}: {hooks}"
         );
-        let mut added: Vec<String> = record["argv"]
+        let added: Vec<PathBuf> = record["argv"]
             .as_array()
             .unwrap()
             .windows(2)
             .filter(|w| w[0] == "--add-dir")
-            .map(|w| w[1].as_str().unwrap().to_owned())
+            .map(|w| PathBuf::from(w[1].as_str().unwrap()))
             .collect();
         assert_eq!(
-            added.pop(),
-            Some(format!("{}/launches/{name}.1", links.display()))
-        );
-        // The writable directories, each through its shared link.
-        assert_eq!(
             added,
-            ["board-active", "outputs", "apps", "sprints", "plans", "git"]
-                .map(|link| format!("{}/{link}", links.display())),
+            [
+                links.join("board-active"),
+                env.state().join("outputs"),
+                links.join("apps"),
+                links.join("sprints"),
+                links.join("plans"),
+                links.join("git"),
+                links.join(format!("launches/{name}.1")),
+            ],
             "{name}"
         );
         // agy reports the model it runs; the role names none, so only `init.model` can give it.
@@ -842,7 +846,6 @@ fn two_agy_launches_in_one_worktree_share_the_same_links_and_keep_their_own_file
             ("board-active".to_owned(), in_state("board/active")),
             ("git".to_owned(), Some(git_dir)),
             ("launches".to_owned(), in_state("launches")),
-            ("outputs".to_owned(), in_state("outputs")),
             ("plans".to_owned(), in_state("plans")),
             ("sprints".to_owned(), in_state("sprints")),
         ]

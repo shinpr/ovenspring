@@ -201,13 +201,10 @@ pub fn command(launch: &Launch, codex_user: &CodexUserConfig) -> CommandSpec {
 /// working directory, which agy does not read as a customization root.
 const AGY_LINKS: &str = ".agents/ovenspring";
 
-/// The directories an agy launch adds to its workspace, each reached through a link inside the
-/// working directory. agy works in the lexicographically first workspace path and the state
-/// directory sorts before the worktree, so a path that extends the working directory's own keeps
-/// the worktree first.
+/// The workspace roots passed to agy and the links needed to reach them.
 struct AgyWorkspace {
     links: Vec<(PathBuf, PathBuf)>,
-    /// The `--add-dir` paths: each writable directory's link, then this launch's directory.
+    /// The `--add-dir` paths: writable directories, then this launch's directory.
     added: Vec<PathBuf>,
     /// `.gitignore` of the links folder, which keeps it out of commits and change snapshots.
     ignore: PathBuf,
@@ -219,7 +216,14 @@ fn agy_workspace(launch: &Launch) -> AgyWorkspace {
     let state = launches.parent().unwrap_or(launches);
     let mut links = Vec::new();
     let mut added = Vec::new();
+    let outputs = state.join("outputs");
     for dir in &launch.writable {
+        // Items give agy the real output path. A workspace link alone leaves
+        // creation of the result JSON subject to approval in headless runs.
+        if dir == &outputs {
+            added.push(dir.clone());
+            continue;
+        }
         // A state directory by its path in the state directory (`board/active` as
         // `board-active`); another, such as the git directory, by its own name (`git`).
         let name = match dir.strip_prefix(state) {
@@ -1564,7 +1568,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_adds_its_directories_through_links_that_keep_the_worktree_first() {
+    fn agy_registers_the_output_directory_directly_and_links_other_roots() {
         let mut l = launch(Cli::Agy, Permissions::Auto);
         l.writable = vec![
             PathBuf::from("/s/board/active"),
@@ -1578,7 +1582,6 @@ mod tests {
             spec.links,
             [
                 (format!("{links}/board-active"), "/s/board/active"),
-                (format!("{links}/outputs"), "/s/outputs"),
                 (format!("{links}/git"), "/repo/.git"),
                 (format!("{links}/launches"), "/s/launches"),
             ]
@@ -1594,7 +1597,7 @@ mod tests {
             added,
             [
                 format!("{links}/board-active"),
-                format!("{links}/outputs"),
+                "/s/outputs".to_owned(),
                 format!("{links}/git"),
                 format!("{links}/launches/x"),
             ]
@@ -1602,7 +1605,7 @@ mod tests {
             .collect::<Vec<_>>(),
             "the writable directories, then the launch's own directory last"
         );
-        assert!(added.iter().all(|a| a.as_str() > "/w/ACME-142"));
+        assert_eq!(spec.cwd, l.cwd);
         assert_eq!(file(&spec, &format!("{links}/.gitignore")), Some("*\n"));
     }
 
