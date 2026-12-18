@@ -559,8 +559,14 @@ impl AgyFactory {
             prompt: prompt.to_owned(),
             resume: None,
         };
-        let spec = backend::command(&launch, &backend::CodexUserConfig::default());
+        let mut spec = backend::command(&launch, &backend::CodexUserConfig::default());
         spec.write_files().unwrap();
+        // Only the stock agent offers invoke_subagent. Exercise the guard independently
+        // of the factory agent's tool restrictions for these two denial probes.
+        if matches!(name, "image" | "browser") {
+            let agent = spec.args.iter().position(|arg| arg == "--agent").unwrap();
+            spec.args.drain(agent..=agent + 1);
+        }
         let out = Command::new(&spec.program)
             .args(&spec.args)
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))

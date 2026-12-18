@@ -659,6 +659,20 @@ impl SetupChecks for Unchecked {
 // the daemon, launcher, `backend::command`, `read_stream`, `Daemon::finished`, store and the built
 // `ovenspring` executable stay real.
 
+fn check_agy_agent(argv: &[&str], launch_dir: &Path) {
+    let agent = argv.windows(2).find(|w| w[0] == "--agent").unwrap()[1];
+    let definition =
+        std::fs::read_to_string(launch_dir.join(format!(".agents/agents/{agent}.md"))).unwrap();
+    assert!(definition.contains(&format!("name: {agent}\n")));
+    assert!(definition.contains("mainAgent: true"));
+    assert!(!definition.contains("excludeDefaultComponents: true"));
+    // agy adds MCP tools at runtime and rejects them in the agent definition.
+    for tool in ["call_mcp_tool", "list_resources", "read_resource"] {
+        assert!(!definition.contains(&format!("  - {tool}\n")), "{tool}");
+    }
+    assert!(!definition.contains("invoke_subagent"));
+}
+
 fn check_agy_launch(env: &Env, name: &str) {
     let worktree = env.state().join("worktrees/ACME-123");
     let links = worktree.join(".agents/ovenspring");
@@ -680,18 +694,23 @@ fn check_agy_launch(env: &Env, name: &str) {
         .filter(|w| w[0] == "--add-dir")
         .map(|w| w[1])
         .collect();
-    assert!(
-        added
-            .iter()
-            .all(|a| a.starts_with(&format!("{}/", links.display()))),
-        "{added:?}"
-    );
-    assert_eq!(
-        added.last().copied(),
-        Some(format!("{}/launches/{name}.1", links.display()).as_str())
-    );
+    assert!(added.iter().all(|a| Path::new(a).starts_with(&links)));
+    let settings = argv.windows(2).find(|w| w[0] == "--settings").unwrap();
+    let settings: serde_json::Value = serde_json::from_str(settings[1]).unwrap();
+    let grants = settings["permissions"]["allow"].as_array().unwrap();
+    for path in [
+        format!("outputs/{name}.json"),
+        format!("board/active/{name}.md"),
+        format!("board/active/{name}.tmp"),
+    ] {
+        assert!(grants.contains(&json!(format!(
+            "write_file({})",
+            env.state().join(path).display()
+        ))));
+    }
 
     let launch_dir = env.state().join(format!("launches/{name}.1"));
+    check_agy_agent(&argv, &launch_dir);
     let hooks = std::fs::read_to_string(launch_dir.join(".agents/hooks.json")).unwrap();
     assert!(
         hooks.contains("hook --cli agy --rules")
@@ -775,22 +794,16 @@ fn two_agy_launches_in_one_worktree_share_the_same_links_and_keep_their_own_file
             hooks.contains(&launch_dir.join("guard.json").display().to_string()),
             "{name}: {hooks}"
         );
-        let mut added: Vec<String> = record["argv"]
+        let added: Vec<PathBuf> = record["argv"]
             .as_array()
             .unwrap()
             .windows(2)
             .filter(|w| w[0] == "--add-dir")
-            .map(|w| w[1].as_str().unwrap().to_owned())
+            .map(|w| PathBuf::from(w[1].as_str().unwrap()))
             .collect();
         assert_eq!(
-            added.pop(),
-            Some(format!("{}/launches/{name}.1", links.display()))
-        );
-        // The writable directories, each through its shared link.
-        assert_eq!(
             added,
-            ["board-active", "outputs", "apps", "sprints", "plans", "git"]
-                .map(|link| format!("{}/{link}", links.display())),
+            [links.join("git"), links.join(format!("launches/{name}.1")),],
             "{name}"
         );
         // agy reports the model it runs; the role names none, so only `init.model` can give it.
@@ -823,13 +836,8 @@ fn two_agy_launches_in_one_worktree_share_the_same_links_and_keep_their_own_file
         entries,
         [
             (".gitignore".to_owned(), None),
-            ("apps".to_owned(), in_state("apps")),
-            ("board-active".to_owned(), in_state("board/active")),
             ("git".to_owned(), Some(git_dir)),
             ("launches".to_owned(), in_state("launches")),
-            ("outputs".to_owned(), in_state("outputs")),
-            ("plans".to_owned(), in_state("plans")),
-            ("sprints".to_owned(), in_state("sprints")),
         ]
     );
     let status = git(

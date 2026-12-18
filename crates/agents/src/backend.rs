@@ -201,13 +201,11 @@ pub fn command(launch: &Launch, codex_user: &CodexUserConfig) -> CommandSpec {
 /// working directory, which agy does not read as a customization root.
 const AGY_LINKS: &str = ".agents/ovenspring";
 
-/// The directories an agy launch adds to its workspace, each reached through a link inside the
-/// working directory. agy works in the lexicographically first workspace path and the state
-/// directory sorts before the worktree, so a path that extends the working directory's own keeps
-/// the worktree first.
+/// The workspace roots passed to agy and the links needed to reach them.
 struct AgyWorkspace {
     links: Vec<(PathBuf, PathBuf)>,
-    /// The `--add-dir` paths: each writable directory's link, then this launch's directory.
+    allow: Vec<String>,
+    /// Git and launch customizations remain workspace roots.
     added: Vec<PathBuf>,
     /// `.gitignore` of the links folder, which keeps it out of commits and change snapshots.
     ignore: PathBuf,
@@ -219,19 +217,25 @@ fn agy_workspace(launch: &Launch) -> AgyWorkspace {
     let state = launches.parent().unwrap_or(launches);
     let mut links = Vec::new();
     let mut added = Vec::new();
+    // Workspace links preserve cwd but do not grant edits at the real state paths.
+    // Store::open reads the state tree, and write_atomic replaces the item via a sibling.
+    let mut allow = vec![format!("read_file({})", state.display())];
+    let mut write = |path: &Path| allow.push(format!("write_file({})", path.display()));
     for dir in &launch.writable {
-        // A state directory by its path in the state directory (`board/active` as
-        // `board-active`); another, such as the git directory, by its own name (`git`).
-        let name = match dir.strip_prefix(state) {
-            Ok(relative) => relative.display().to_string().replace('/', "-"),
-            Err(_) => dir
-                .file_name()
-                .map(|n| n.to_string_lossy().trim_start_matches('.').to_owned())
-                .unwrap_or_default(),
-        };
-        let link = folder.join(name);
-        links.push((link.clone(), dir.clone()));
-        added.push(link);
+        if dir == &state.join("board/active") {
+            let item = dir.join(format!("{}.md", launch.item_name));
+            write(&item);
+            write(&item.with_extension("tmp"));
+        } else if dir == &state.join("outputs") {
+            write(&dir.join(format!("{}.json", launch.item_name)));
+        } else if dir.starts_with(state) {
+            write(dir);
+        } else {
+            // Keep Git metadata under agy's workspace policy.
+            let link = folder.join("git");
+            links.push((link.clone(), dir.clone()));
+            added.push(link);
+        }
     }
     let launches_link = folder.join("launches");
     links.push((launches_link.clone(), launches.to_path_buf()));
@@ -240,20 +244,30 @@ fn agy_workspace(launch: &Launch) -> AgyWorkspace {
         None => launches_link,
     });
     AgyWorkspace {
+        allow,
         links,
         added,
         ignore: folder.join(".gitignore"),
     }
 }
 
-/// What agy reads from the launch directory's `.agents/`: the guard hook naming this launch's
-/// rules, the repository skills the role did not select, and the allowed MCP servers as a plugin.
+const AGY_AGENT: &str = "ovenspring-agent";
+
+/// Keep the main agent, guard, skill exclusions and allowed MCP servers local to this launch.
 fn agy_files(
     launch: &Launch,
     rules_file: &Path,
     workspace: &AgyWorkspace,
 ) -> Vec<(PathBuf, String)> {
     let customizations = launch.launch_dir.join(".agents");
+    let mut agent = include_str!("agy-agent.md").to_owned();
+    if launch.permissions == Permissions::Auto {
+        agent.push_str(
+            "If you expect an authorized command to need access beyond the sandbox, \
+             you can request Auto review with `BypassSandbox` on the first attempt. \
+             Preserve the project's safeguards.\n",
+        );
+    }
     let hook = format!(
         "{} hook --cli agy --rules {}",
         shell_quote(&launch.ovenspring.display().to_string()),
@@ -270,6 +284,7 @@ fn agy_files(
         .map(|d| d.display().to_string())
         .collect();
     let mut files = vec![
+        (customizations.join(format!("agents/{AGY_AGENT}.md")), agent),
         (workspace.ignore.clone(), "*\n".to_owned()),
         (customizations.join("hooks.json"), hooks.to_string()),
         (
@@ -297,6 +312,8 @@ fn agy_args(launch: &Launch, workspace: &AgyWorkspace) -> Vec<String> {
         launch.prompt.clone(),
         "--output-format".into(),
         "stream-json".into(),
+        "--agent".into(),
+        AGY_AGENT.into(),
     ];
     push_opt(&mut args, "--model", launch.model.as_deref());
     push_opt(&mut args, "--effort", launch.effort.as_deref());
@@ -304,6 +321,10 @@ fn agy_args(launch: &Launch, workspace: &AgyWorkspace) -> Vec<String> {
         Permissions::Auto => args.extend(["--mode".into(), "auto".into()]),
         Permissions::Bypass => args.push("--dangerously-skip-permissions".into()),
     }
+    args.extend([
+        "--settings".into(),
+        json!({"permissions": {"allow": workspace.allow}}).to_string(),
+    ]);
     for dir in &workspace.added {
         args.extend(["--add-dir".into(), dir.display().to_string()]);
     }
@@ -1491,6 +1512,7 @@ mod tests {
 
         assert!(!first.args.contains(&"--conversation".to_string()));
         assert!(has_pair(&resumed.args, "--conversation", "s-7"));
+        assert!(has_pair(&resumed.args, "--agent", "ovenspring-agent"));
         assert!(has_pair(&resumed.args, "--mode", "auto"));
         assert_eq!(resumed.stdin, None);
     }
@@ -1502,8 +1524,22 @@ mod tests {
             .map(|(_, c)| c.as_str())
     }
 
+    fn assert_only_auto_adds_sandbox_guidance(auto: &CommandSpec, bypass: &CommandSpec) {
+        let agent = "/s/launches/x/.agents/agents/ovenspring-agent.md";
+        let base = include_str!("agy-agent.md");
+        assert_eq!(file(bypass, agent), Some(base));
+        let mut files = auto.files.clone();
+        let (_, text) = files
+            .iter_mut()
+            .find(|(p, _)| p == Path::new(agent))
+            .unwrap();
+        assert!(text.strip_prefix(base).unwrap().contains("BypassSandbox"));
+        text.truncate(base.len());
+        assert_eq!(files, bypass.files);
+    }
+
     #[test]
-    fn agy_auto_requests_auto_mode_and_bypass_skips_its_checks_with_nothing_else_different() {
+    fn agy_permissions_only_change_mode_flags_and_auto_sandbox_guidance() {
         let auto = command(
             &launch(Cli::Agy, Permissions::Auto),
             &CodexUserConfig::default(),
@@ -1543,7 +1579,7 @@ mod tests {
             without(&auto.args, &["--mode", "auto"]),
             without(&bypass.args, &["--dangerously-skip-permissions"])
         );
-        assert_eq!(auto.files, bypass.files);
+        assert_only_auto_adds_sandbox_guidance(&auto, &bypass);
         assert_eq!(auto.links, bypass.links);
         assert_eq!(auto.cwd, PathBuf::from("/w/ACME-142"));
         assert_eq!(
@@ -1556,45 +1592,26 @@ mod tests {
     }
 
     #[test]
-    fn agy_adds_its_directories_through_links_that_keep_the_worktree_first() {
+    fn agy_grants_only_the_assigned_item_its_atomic_write_and_its_output() {
         let mut l = launch(Cli::Agy, Permissions::Auto);
-        l.writable = vec![
-            PathBuf::from("/s/board/active"),
-            PathBuf::from("/s/outputs"),
-            PathBuf::from("/repo/.git"),
-        ];
+        l.writable.push(PathBuf::from("/s/board/active"));
+        l.writable.push(PathBuf::from("/s/plans"));
         let spec = command(&l, &CodexUserConfig::default());
-
+        let settings = spec.args.windows(2).find(|w| w[0] == "--settings").unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings[1]).unwrap();
+        let name = l.item_name;
+        assert_eq!(
+            settings["permissions"]["allow"],
+            json!([
+                "read_file(/s)",
+                format!("write_file(/s/outputs/{name}.json)"),
+                format!("write_file(/s/board/active/{name}.md)"),
+                format!("write_file(/s/board/active/{name}.tmp)"),
+                "write_file(/s/plans)",
+            ])
+        );
         let links = "/w/ACME-142/.agents/ovenspring";
-        assert_eq!(
-            spec.links,
-            [
-                (format!("{links}/board-active"), "/s/board/active"),
-                (format!("{links}/outputs"), "/s/outputs"),
-                (format!("{links}/git"), "/repo/.git"),
-                (format!("{links}/launches"), "/s/launches"),
-            ]
-            .map(|(l, t)| (PathBuf::from(l), PathBuf::from(t)))
-        );
-        let added: Vec<&String> = spec
-            .args
-            .windows(2)
-            .filter(|w| w[0] == "--add-dir")
-            .map(|w| &w[1])
-            .collect();
-        assert_eq!(
-            added,
-            [
-                format!("{links}/board-active"),
-                format!("{links}/outputs"),
-                format!("{links}/git"),
-                format!("{links}/launches/x"),
-            ]
-            .iter()
-            .collect::<Vec<_>>(),
-            "the writable directories, then the launch's own directory last"
-        );
-        assert!(added.iter().all(|a| a.as_str() > "/w/ACME-142"));
+        assert_eq!(spec.cwd, l.cwd);
         assert_eq!(file(&spec, &format!("{links}/.gitignore")), Some("*\n"));
     }
 

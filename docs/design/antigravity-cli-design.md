@@ -284,12 +284,13 @@ Daemon::launch(item)
        files:
          cwd/.agents/ovenspring/.gitignore    "*"
          launch_dir/guard.json                                      (as today)
+         launch_dir/.agents/agents/ovenspring-agent.md    factory main agent
          launch_dir/.agents/hooks.json        guard hook, matcher "*", command below
          launch_dir/.agents/skills.json       {"exclude":[absolute directory path of each unselected skill]}
          launch_dir/.agents/plugins/ovenspring-mcp/plugin.json      {"name":"ovenspring-mcp"}      (only when servers are allowed)
          launch_dir/.agents/plugins/ovenspring-mcp/mcp_config.json  mcp::agy_config(launch.mcp)    (only when servers are allowed)
        env: OVENSPRING_LAUNCH=<item>
-       program: agy -p <prompt> --output-format stream-json [--model m] [--effort e]
+       program: agy -p <prompt> --output-format stream-json --agent ovenspring-agent [--model m] [--effort e]
                 (auto: --mode auto | bypass: --dangerously-skip-permissions)
                 --add-dir cwd/.agents/ovenspring/<name> (each writable) --add-dir cwd/.agents/ovenspring/launches/<launch>
                 [--conversation <resume id>]
@@ -332,7 +333,9 @@ Daemon::finished: recorded = outcome.recorded or session lookup → classify
 
 1. **CLI value.** `Cli::Agy` serializes as `"agy"`, `name()` is "Antigravity", `skill_dirs()` is `[".agents/skills"]`. Every exhaustive match takes it. `codex_readable` passes it through. Only Claude pre-assigns a session, so agy's session comes from its stream. `ErrorKey::CliAgy` (`cli-agy`) is added. `settings::Skills` gains `agy`.
 
-2. **Command line.** `agy -p <prompt>` with `stdin: None`, as OpenCode passes its prompt. Then `--output-format stream-json`, `--model`/`--effort` when set, and `--add-dir` for each workspace link of §3: each writable directory's, then the launch directory's. When `launch.resume` is set, `--conversation <id>` follows. In `auto` the adapter passes `--mode auto`, the documented request for agy's auto mode. In `bypass` it passes `--dangerously-skip-permissions`. The factory does not inspect the mode agy reports (owner's answer GH-120-spec-89, AC-058). `guard.json` is written to `launch_dir` as today.
+2. **Command line.** `agy -p <prompt>` with `stdin: None`, as OpenCode passes its prompt. Then `--output-format stream-json --agent ovenspring-agent`, `--model`/`--effort` when set, and `--add-dir` for each workspace link of §3: each writable directory's, then the launch directory's. When `launch.resume` is set, `--conversation <id>` follows. In `auto` the adapter passes `--mode auto`, the documented request for agy's auto mode. In `bypass` it passes `--dangerously-skip-permissions`. The factory does not inspect the mode agy reports (owner's answer GH-120-spec-89, AC-058). `guard.json` is written to `launch_dir` as today.
+
+   For both new and resumed conversations, the launch directory supplies the main agent from `crates/agents/src/agy-agent.md`. The agent adds decision and reporting instructions while retaining agy's workspace context, repository rules and skill discovery. The role and step stay in the factory prompt. The definition selects file, shell, task and web search tools. agy supplies MCP tools and server descriptions dynamically when servers are available and rejects MCP tool names in the explicit tool list. The guard hook still applies.
 
 3. **Workspace links.** agy's working directory is the lexicographically first workspace path, and paths are compared as given. A path that extends the working directory's own path always sorts after it. So every directory an agy launch adds is a link inside `<cwd>/.agents/ovenspring/`:
    - `launches` → the state directory's `launches/`. The launch adds `<cwd>/.agents/ovenspring/launches/<item>.<attempt>`, its own launch directory, through it. Nothing per launch is written in the working directory.
