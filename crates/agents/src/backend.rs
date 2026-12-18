@@ -1524,6 +1524,20 @@ mod tests {
             .map(|(_, c)| c.as_str())
     }
 
+    fn assert_only_auto_adds_sandbox_guidance(auto: &CommandSpec, bypass: &CommandSpec) {
+        let agent = "/s/launches/x/.agents/agents/ovenspring-agent.md";
+        let base = include_str!("agy-agent.md");
+        assert_eq!(file(bypass, agent), Some(base));
+        let mut files = auto.files.clone();
+        let (_, text) = files
+            .iter_mut()
+            .find(|(p, _)| p == Path::new(agent))
+            .unwrap();
+        assert!(text.strip_prefix(base).unwrap().contains("BypassSandbox"));
+        text.truncate(base.len());
+        assert_eq!(files, bypass.files);
+    }
+
     #[test]
     fn agy_permissions_only_change_mode_flags_and_auto_sandbox_guidance() {
         let auto = command(
@@ -1565,17 +1579,7 @@ mod tests {
             without(&auto.args, &["--mode", "auto"]),
             without(&bypass.args, &["--dangerously-skip-permissions"])
         );
-        let agent = "/s/launches/x/.agents/agents/ovenspring-agent.md";
-        let base = include_str!("agy-agent.md");
-        assert_eq!(file(&bypass, agent), Some(base));
-        let mut files = auto.files.clone();
-        let (_, text) = files
-            .iter_mut()
-            .find(|(p, _)| p == Path::new(agent))
-            .unwrap();
-        assert!(text.strip_prefix(base).unwrap().contains("BypassSandbox"));
-        text.truncate(base.len());
-        assert_eq!(files, bypass.files);
+        assert_only_auto_adds_sandbox_guidance(&auto, &bypass);
         assert_eq!(auto.links, bypass.links);
         assert_eq!(auto.cwd, PathBuf::from("/w/ACME-142"));
         assert_eq!(
