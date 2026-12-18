@@ -260,6 +260,14 @@ fn agy_files(
     workspace: &AgyWorkspace,
 ) -> Vec<(PathBuf, String)> {
     let customizations = launch.launch_dir.join(".agents");
+    let mut agent = include_str!("agy-agent.md").to_owned();
+    if launch.permissions == Permissions::Auto {
+        agent.push_str(
+            "If you expect an authorized command to need access beyond the sandbox, \
+             you can request Auto review with `BypassSandbox` on the first attempt. \
+             Preserve the project's safeguards.\n",
+        );
+    }
     let hook = format!(
         "{} hook --cli agy --rules {}",
         shell_quote(&launch.ovenspring.display().to_string()),
@@ -276,10 +284,7 @@ fn agy_files(
         .map(|d| d.display().to_string())
         .collect();
     let mut files = vec![
-        (
-            customizations.join(format!("agents/{AGY_AGENT}.md")),
-            include_str!("agy-agent.md").to_owned(),
-        ),
+        (customizations.join(format!("agents/{AGY_AGENT}.md")), agent),
         (workspace.ignore.clone(), "*\n".to_owned()),
         (customizations.join("hooks.json"), hooks.to_string()),
         (
@@ -1520,7 +1525,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_auto_requests_auto_mode_and_bypass_skips_its_checks_with_nothing_else_different() {
+    fn agy_permissions_only_change_mode_flags_and_auto_sandbox_guidance() {
         let auto = command(
             &launch(Cli::Agy, Permissions::Auto),
             &CodexUserConfig::default(),
@@ -1560,7 +1565,17 @@ mod tests {
             without(&auto.args, &["--mode", "auto"]),
             without(&bypass.args, &["--dangerously-skip-permissions"])
         );
-        assert_eq!(auto.files, bypass.files);
+        let agent = "/s/launches/x/.agents/agents/ovenspring-agent.md";
+        let base = include_str!("agy-agent.md");
+        assert_eq!(file(&bypass, agent), Some(base));
+        let mut files = auto.files.clone();
+        let (_, text) = files
+            .iter_mut()
+            .find(|(p, _)| p == Path::new(agent))
+            .unwrap();
+        assert!(text.strip_prefix(base).unwrap().contains("BypassSandbox"));
+        text.truncate(base.len());
+        assert_eq!(files, bypass.files);
         assert_eq!(auto.links, bypass.links);
         assert_eq!(auto.cwd, PathBuf::from("/w/ACME-142"));
         assert_eq!(
