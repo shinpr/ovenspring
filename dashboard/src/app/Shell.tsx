@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Navigate, Outlet, useLocation, useOutletContext } from 'react-router'
 import { api } from '../api/client.ts'
 import type { Overview, SetupState } from '../api/types.gen.ts'
@@ -12,8 +12,8 @@ export interface ShellContext {
   setup: SetupState
   /** The version that runs, as the header shows it; undefined until it is known. */
   version: string | undefined
-  /** Reads the setup state again, as after the setup is saved. */
-  reloadSetup: () => Promise<void>
+  /** Only the current step may advance setup. Undefined asks the server which step comes next. */
+  setSetup: (state: SetupState | undefined) => void
 }
 
 export function useShell(): ShellContext {
@@ -72,26 +72,35 @@ export function Shell() {
   const [main, setMain] = useState<HTMLElement | null>(null)
   usePage(main, pathname)
 
-  const reloadSetup = useCallback(async (): Promise<void> => {
-    try {
-      setSetup(await api.setupState())
-      setFailed(false)
-    } catch {
-      setFailed(true)
-    }
-  }, [])
+  // On first entry and after saving the goal, there is no editable step until setup answers.
   useEffect(() => {
-    reloadSetup().catch(() => undefined)
-  }, [reloadSetup])
-  useEffect(() => {
-    if (!failed) {
-      return undefined
+    if (setup !== undefined) {
+      return
     }
-    const timer = window.setTimeout(() => {
-      reloadSetup().catch(() => undefined)
-    }, 5000)
-    return (): void => window.clearTimeout(timer)
-  }, [failed, reloadSetup])
+    let active = true
+    let retry: number | undefined
+    function load(): void {
+      api.setupState().then(
+        (answer) => {
+          if (active) {
+            setSetup(answer)
+            setFailed(false)
+          }
+        },
+        () => {
+          if (active) {
+            setFailed(true)
+            retry = window.setTimeout(load, 5000)
+          }
+        }
+      )
+    }
+    load()
+    return () => {
+      active = false
+      window.clearTimeout(retry)
+    }
+  }, [setup])
 
   if (setup !== undefined && setup.step !== 'done' && pathname !== '/setup') {
     return <Navigate to="/setup" replace />
@@ -128,7 +137,8 @@ export function Shell() {
                 overview,
                 setup,
                 version: version.data?.running,
-                reloadSetup,
+                // A poll can advance setup before the same step's save returns.
+                setSetup: (next) => setSetup((current) => (current === setup ? next : current)),
               } satisfies ShellContext
             }
           />

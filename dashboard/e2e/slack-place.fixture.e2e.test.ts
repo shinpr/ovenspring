@@ -116,7 +116,13 @@ test('moving Slack from a channel to a direct message keeps the draft on a refus
       channel: 'C0123456789',
       owners: [MEMBER, OTHER],
     }),
-    refuse: { communication: { 'slack.owners': noMember } },
+    saves: [
+      { section: 'communication', errors: { 'slack.owners': noMember } },
+      {
+        section: 'communication',
+        config: { slack: { place: 'direct-message', channel: 'C0123456789', owners: [MEMBER] } },
+      },
+    ],
   })
   await page.goto('/settings/communication')
   const form = page.getByRole('form', { name: 'Communication' })
@@ -178,6 +184,12 @@ test('moving Slack from a channel to a direct message keeps the draft on a refus
 test('with a direct message saved, another member is saved in the same place', async ({ page }) => {
   // Arrange
   const sent = await serve(page, {
+    saves: [
+      {
+        section: 'communication',
+        config: { slack: { place: 'direct-message', channel: 'C0123456789', owners: [OTHER] } },
+      },
+    ],
     // A direct message reached from a channel keeps that channel's ID for a switch back.
     settings: withSlack(['slack'], {
       place: 'direct-message',
@@ -220,6 +232,7 @@ test('adding Slack back with a kept direct message saves it with its place and m
 }) => {
   // Arrange: only the session chosen, with a direct message kept.
   const sent = await serve(page, {
+    saves: [{ section: 'communication', config: { owner: { ways: ['slack', 'session'] } } }],
     settings: withSlack(['session'], {
       place: 'direct-message',
       channel: null,

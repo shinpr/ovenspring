@@ -29,12 +29,9 @@ use ovenspring_integrations::github::ReviewState;
 use ovenspring_integrations::tracker::TrackerIssue;
 use serde_json::{Map, Value, json};
 use support::dashboard::Dashboard;
-use support::fake_github::FakeGitHub;
-use support::recording::{RecordingChannel, RecordingTracker, Sent};
-use support::scripts::{
-    always_passing, implement_run, requirements, requiring_test, stage, straight,
-};
-use support::{Env, SPRINT, daemon, git, run_until, services};
+use support::recording::{RecordingChannel, Sent};
+use support::scripts::{implement_run, requirements, stage, straight};
+use support::{Env, Factory, SPRINT, git, run_until};
 
 const KEY: &str = "ACME-123";
 const OTHER: &str = "ACME-124";
@@ -45,15 +42,6 @@ const OWNER: &str = "U0123456789";
 /// Where the prototype page is, in the repository.
 const PAGE: &str = "docs/ui-spec/assets/export/prototype.html";
 const PAGE_BYTES: &str = "<!doctype html>\n<p>Export</p>\n";
-
-/// The factory with `script` for its agents and a GitHub whose merge waits for one approval, so the
-/// test decides when a pull request merges. Its issues are begun in `SPRINT`, a known sprint.
-struct Factory {
-    d: Daemon,
-    gh: Arc<FakeGitHub>,
-    channel: Arc<RecordingChannel>,
-    tracker: Arc<RecordingTracker>,
-}
 
 fn factory(env: &Env, script: Map<String, Value>) -> Factory {
     filtered_factory(env, script, None)
@@ -75,25 +63,7 @@ fn filtered_factory_deleting(
     if let Some(filter) = filter {
         env.set_tracker_filter(Some(&env.write_filter_script(filter)));
     }
-    env.record_sprint();
-    env.add_branch("develop");
-    env.script_agents(&Value::Object(script));
-    let mut gh = always_passing(env, requiring_test());
-    gh.approvals_required = 1;
-    let gh = Arc::new(gh);
-    let channel = Arc::new(RecordingChannel::default());
-    let tracker = Arc::new(RecordingTracker::default());
-    let built = services(gh.clone(), channel.clone(), tracker.clone());
-    let d = match delete {
-        Some(delete) => support::daemon_deleting(env, built, support::QUICK, delete),
-        None => daemon(env, built),
-    };
-    Factory {
-        d,
-        gh,
-        channel,
-        tracker,
-    }
+    Factory::start(env, script, delete)
 }
 
 /// The tracker reports `keys` open, as it does for an issue the factory works on or holds.

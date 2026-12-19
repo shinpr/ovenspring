@@ -22,14 +22,11 @@ use std::sync::Arc;
 
 use ovenspring_core::flow::Stage;
 use ovenspring_core::item::Status;
-use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_integrations::github::CheckState;
-use ovenspring_server::Context;
-use ovenspring_server::setup::{CheckedGitHub, SetupChecks, SlackSetup, TrackerSetup};
 use ovenspring_store::Store;
 use serde_json::json;
+use support::dashboard::Dashboard;
 use support::fake_github::FakeGitHub;
-use support::http::request;
 use support::recording::RecordingChannel;
 use support::recording::RecordingTracker;
 use support::scripts::{requirements, requiring_test};
@@ -348,13 +345,9 @@ fn saved_role_settings_apply_from_that_roles_next_launch() {
     env.configure("[roles.executor]\ncli = \"claude\"\nmodel = \"model-a\"\neffort = \"low\"\n");
     let mut daemon = in_process_daemon(&env);
     daemon.tick().unwrap();
-    let server = settings_server(&env);
+    let dash = Dashboard::start(&env);
     let put = |section: &str, body: &serde_json::Value| {
-        request(
-            server.addr,
-            &format!("PUT /api/v1/settings/{section}"),
-            Some(body),
-        )
+        dash.put(&format!("/api/v1/settings/{section}"), body)
     };
     let lead = json!({"role": "lead", "cli": "codex", "model": "model-b", "effort": "high",
                       "skills": ["payments-domain"], "append": "Prefer small pull requests."});
@@ -414,16 +407,13 @@ fn a_role_saved_on_agy_runs_its_next_launch_on_agy_with_skills_from_agents_skill
     env.configure("[roles.lead]\ncli = \"codex\"\n");
     let mut daemon = in_process_daemon(&env);
     daemon.tick().unwrap();
-    let server = settings_server(&env);
-    check_agy_skill_choices(&server);
+    let dash = Dashboard::start(&env);
+    check_agy_skill_choices(&dash);
     let save = |skills: serde_json::Value| {
-        request(
-            server.addr,
-            "PUT /api/v1/settings/roles",
-            Some(
-                &json!({"role": "lead", "cli": "agy", "model": "model-g", "effort": "high",
+        dash.put(
+            "/api/v1/settings/roles",
+            &json!({"role": "lead", "cli": "agy", "model": "model-g", "effort": "high",
                          "skills": skills, "append": ""}),
-            ),
         )
     };
 
@@ -505,8 +495,8 @@ fn write_repository_agy_config(env: &Env) {
 
 /// The role's skill choices on agy leave out the skill the repository's manifest keeps out of
 /// every agy session; Codex, which does not read that manifest, still offers it.
-fn check_agy_skill_choices(server: &ovenspring_server::Server) {
-    let offered = request(server.addr, "GET /api/v1/skills", None).json();
+fn check_agy_skill_choices(dash: &Dashboard) {
+    let offered = dash.get("/api/v1/skills").json();
     let names = |cli: &str| -> Vec<String> {
         offered[cli]["skills"]
             .as_array()
@@ -559,22 +549,6 @@ fn daemon_on(env: &Env, channel: Arc<RecordingChannel>) -> ovenspring_daemon::Da
     )
 }
 
-fn settings_server(env: &Env) -> ovenspring_server::Server {
-    ovenspring_server::start(
-        Context {
-            repo: env.repo.clone(),
-            store: Store::open(env.state()).unwrap(),
-            credentials: env.dir.path().join("config/credentials.toml"),
-            checks: Arc::new(Unchecked),
-            home: env.home.clone(),
-            codex_home: env.home.join(".codex"),
-            version: support::no_new_version(),
-        },
-        0,
-    )
-    .unwrap()
-}
-
 /// The lead's launch after the save: Codex with the saved model, effort and permission mode,
 /// `payments-domain` among the skills to load and left on, and the additional instructions last.
 fn check_lead_launch(record: &serde_json::Value) {
@@ -617,24 +591,6 @@ fn file(store: &Store, step: Step, issue: &str) {
     let name = format!("20261121-120500-{step}-{issue}");
     let item = support::item(store, &name, step, Some(issue));
     store.file_item(&name, &item).unwrap();
-}
-
-/// Setup checks the settings sections under test never reach.
-struct Unchecked;
-
-impl SetupChecks for Unchecked {
-    fn tracker(&self, _: &Path, _: &TrackerSetup, _: Option<&str>) -> Result<String, String> {
-        Err("not checked here".into())
-    }
-    fn slack(&self, _: &SlackSetup) -> Result<String, SlackRefusal> {
-        Err(SlackRefusal {
-            part: SlackPart::BotToken,
-            why: "not checked here".into(),
-        })
-    }
-    fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
-        Err("not checked here".into())
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

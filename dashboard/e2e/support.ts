@@ -2,22 +2,17 @@
 // prototype. The fixtures are typed by the server's generated types, so they are sent as they are.
 
 import type { Page, Route } from '@playwright/test'
+import type { SettingsBodies } from '../src/api/client.ts'
 import type {
-  Cli,
   Config,
-  Credential,
   EndedSprint,
-  HeldCredential,
   IssueDetail,
   LaunchDetail,
   LaunchRow,
   Overview,
-  RoleConfig,
-  Roles,
   Settings,
   SetupState,
   SetupStep,
-  SlackConfig,
   SlackPlace,
   VersionState,
   Way,
@@ -27,7 +22,6 @@ import { ended, inReview, running, runs } from '../src/fixtures/issue.ts'
 import { NOW, working } from '../src/fixtures/overview.ts'
 import { settings, skills } from '../src/fixtures/settings.ts'
 import { started } from '../src/fixtures/setup.ts'
-import { ROLES } from '../src/lib/settings.ts'
 
 export interface Fixtures {
   /** The overview, or `null` for a factory that does not answer. */
@@ -46,8 +40,13 @@ export interface Fixtures {
   records: EndedSprint[]
   launch: LaunchDetail
   settings: Settings
-  /** What the first save of a settings section answers; a section left out, or saved again, saves. */
-  refuse: Record<string, Record<string, string>>
+  /** Expected settings PUTs in order, with the changes subsequent reads need to see. */
+  saves: readonly {
+    section: keyof SettingsBodies
+    errors?: Record<string, string>
+    config?: Partial<Config>
+    held?: Settings['held']
+  }[]
   /** The setup step the repository is at; each step's save moves it to the next. */
   step: SetupStep
   /** Why the configuration cannot be used, as setup and the overview both report it. */
@@ -56,8 +55,6 @@ export interface Fixtures {
   version: VersionState
   /** Every recorded line, read again at each request, so a test can add lines as it runs. */
   events: EventsFixture
-  /** How long an answer waits, by path with its query, or by path alone, in milliseconds. */
-  delay: Record<string, number>
   /** Paths a read fails on, as a server that cannot read them answers. */
   unreadable: string[]
   /** The browser's clock, fixed. */
@@ -79,190 +76,6 @@ function waysOf(body: unknown): Way[] {
   return Array.isArray(sent) ? sent.filter((w): w is Way => w === 'slack' || w === 'session') : []
 }
 
-/** The Slack connection a `slack` part sends; undefined when it sends none. */
-function slackOf(sent: unknown): SlackConfig | undefined {
-  const place = field(sent, 'place')
-  const owners = field(sent, 'owners')
-  if (place === undefined || !Array.isArray(owners)) {
-    return undefined
-  }
-  return {
-    place: place === 'direct-message' ? 'direct-message' : 'channel',
-    channel: textOf(field(sent, 'channel')),
-    owners: owners.map(String),
-  }
-}
-
-const countOf = (value: unknown): number | null => (typeof value === 'number' ? value : null)
-
-/**
- * The configuration after a settings save, as the server writes each task's section, so the
- * settings answered from then on carry it.
- */
-function savedConfig(config: Config, path: string, body: unknown): Config {
-  switch (path) {
-    case '/settings/role-edits':
-      return { ...config, roles: { ...config.roles, ...rolesOf(body) } }
-    case '/settings/access':
-      return { ...config, ...accessOf(body) }
-    case '/settings/limits':
-      return {
-        ...config,
-        limits: {
-          issues_at_once: countOf(field(body, 'issues_at_once')) ?? config.limits.issues_at_once,
-          review_rounds: countOf(field(body, 'review_rounds')),
-          fix_ci_rounds: countOf(field(body, 'fix_ci_rounds')),
-          escalation: countOf(field(body, 'escalation')),
-        },
-      }
-    case '/settings/merging':
-      return { ...config, ...mergingOf(body) }
-    case '/settings/storage': {
-      const inRepository = field(body, 'agreementsInRepository') === true
-      return {
-        ...config,
-        agreements: {
-          in_repository: inRepository,
-          path: textOf(field(body, 'agreementsPath')) ?? config.agreements.path,
-        },
-        knowledge: { path: textOf(field(body, 'knowledgePath')) ?? config.knowledge.path },
-      }
-    }
-    case '/settings/app':
-      return {
-        ...config,
-        app:
-          field(body, 'runs') === 'nothing'
-            ? { nothing_to_run: true }
-            : {
-                setup: textOf(field(body, 'setup')),
-                start: textOf(field(body, 'start')),
-                ready: textOf(field(body, 'ready')),
-              },
-      }
-    case '/settings/connections': {
-      const tracker = field(body, 'tracker')
-      if (tracker === null || tracker === undefined) {
-        return config
-      }
-      const linear = field(tracker, 'kind') === 'linear'
-      return {
-        ...config,
-        tracker: {
-          kind: linear ? 'linear' : 'github',
-          team: linear ? textOf(field(tracker, 'team')) : null,
-          filter: textOf(field(tracker, 'filter')),
-          depth: countOf(field(tracker, 'depth')) ?? config.tracker.depth,
-        },
-      }
-    }
-    case '/settings/communication':
-      return {
-        ...config,
-        owner: { ways: waysOf(body) },
-        notices: { errors: field(field(body, 'notices'), 'errors') === true },
-        slack: slackOf(field(body, 'slack')) ?? config.slack ?? null,
-      }
-    default:
-      return config
-  }
-}
-
-/** Who merges, the base branch, held paths, the kinds a person reviews and the review bots a
- * `merging` save sends. */
-function mergingOf(
-  body: unknown
-): Pick<Config, 'repo' | 'merge' | 'held' | 'person_reviews' | 'review'> {
-  const held = field(body, 'held')
-  const kinds = field(body, 'personReviews')
-  return {
-    repo: { base_branch: textOf(field(body, 'baseBranch')) ?? '' },
-    merge: { by: field(body, 'mergeBy') === 'owner' ? 'owner' : 'factory' },
-    held: Object.fromEntries(
-      Object.entries(typeof held === 'object' && held !== null ? held : {}).flatMap(
-        ([category, sent]) => {
-          const paths = texts(sent)
-          return paths.length === 0 ? [] : [[category, { paths }]]
-        }
-      )
-    ),
-    person_reviews: Object.fromEntries(
-      typeof kinds === 'object' && kinds !== null
-        ? Object.entries(kinds).map(([name, what]) => [name, String(what)])
-        : []
-    ),
-    review: { bots: texts(field(body, 'bots')) },
-  }
-}
-
-/** Where each token a save can send is found in its body, by the credential it replaces. */
-const TOKENS: ReadonlyArray<[Credential, string, string]> = [
-  ['github-token', 'github', 'githubToken'],
-  ['linear-api-key', 'tracker', 'apiKey'],
-  ['slack-bot-token', 'slack', 'botToken'],
-  ['slack-app-token', 'slack', 'appToken'],
-]
-
-/** The credentials held after a save, named by how each token sent ends, as the server names them. */
-function heldAfter(held: readonly HeldCredential[], body: unknown): HeldCredential[] {
-  return TOKENS.reduce<HeldCredential[]>(
-    (now, [credential, group, key]) => {
-      const token = field(field(body, group), key)
-      return typeof token === 'string'
-        ? [
-            ...now.filter((h) => h.credential !== credential),
-            { credential, ending: token.slice(-4) },
-          ]
-        : now
-    },
-    [...held]
-  )
-}
-
-/** A field of a sent body; undefined when the body has none. */
-const field = (body: unknown, key: string): unknown =>
-  typeof body === 'object' && body !== null ? Reflect.get(body, key) : undefined
-
-const texts = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : [])
-
-const textOf = (value: unknown): string | null => (typeof value === 'string' ? value : null)
-
-const CLIS: readonly Cli[] = ['claude', 'codex', 'opencode', 'agy']
-
-/** The roles a `role-edits` save sends, as the configuration keeps them. */
-function rolesOf(body: unknown): Partial<Roles> {
-  const sent = field(body, 'roles')
-  return Object.fromEntries(
-    (Array.isArray(sent) ? sent : []).flatMap((entry: unknown) => {
-      const role = ROLES.find((r) => r === field(entry, 'role'))
-      const cli = CLIS.find((c) => c === field(entry, 'cli'))
-      if (role === undefined || cli === undefined) {
-        return []
-      }
-      const config: RoleConfig = {
-        cli,
-        model: textOf(field(entry, 'model')),
-        effort: textOf(field(entry, 'effort')),
-        skills: texts(field(entry, 'skills')),
-        append: textOf(field(entry, 'append')) ?? '',
-      }
-      return [[role, config]]
-    })
-  )
-}
-
-/** The shared agent settings and denied commands an `access` save sends. */
-function accessOf(body: unknown): Pick<Config, 'agents' | 'guard'> {
-  const agents = field(body, 'agents')
-  return {
-    agents: {
-      permissions: field(agents, 'permissions') === 'bypass' ? 'bypass' : 'auto',
-      mcp: texts(field(agents, 'mcp')),
-    },
-    guard: { deny: texts(field(field(body, 'guard'), 'deny')) },
-  }
-}
-
 /** Slack's check, as the server answers it for each place; the member's name is Slack's. */
 const SLACK_FOUND: Record<SlackPlace, string> = {
   channel: 'Connected.',
@@ -275,11 +88,38 @@ function slackFound(body: unknown): string {
   return SLACK_FOUND[direct ? 'direct-message' : 'channel']
 }
 
-/** Waits as long as `delay` holds the request back, by its path with its query or by its path. */
-async function delayed(delay: Fixtures['delay'], path: string, search: string): Promise<void> {
-  const wait = delay[`${path}${search}`] ?? delay[path] ?? 0
-  if (wait > 0) {
-    await new Promise((resolve) => setTimeout(resolve, wait))
+// Hold one request until the intermediate UI has been observed, even if the test runs slowly.
+export async function whilePending(
+  page: Page,
+  path: string,
+  exercise: (arrived: Promise<void>) => Promise<void>,
+  answer?: Fulfilled
+): Promise<void> {
+  let notify = (): void => {}
+  let release = (): void => {}
+  const arrived = new Promise<void>((resolve) => {
+    notify = resolve
+  })
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route(
+    `**/api/v1${path}`,
+    async (route) => {
+      notify()
+      await gate
+      if (answer === undefined) {
+        await route.fallback()
+      } else {
+        await route.fulfill(answer)
+      }
+    },
+    { times: 1 }
+  )
+  try {
+    await exercise(arrived)
+  } finally {
+    release()
   }
 }
 
@@ -314,8 +154,8 @@ function exportOf(scope: string): Fulfilled {
 }
 
 /**
- * Answers `/api/v1/**` from fixtures and records every request the app sends. A saved goal and a
- * saved Error notices choice are served back from then on, as the server would.
+ * Answers `/api/v1/**` from fixtures and records every request the app sends. Saved goals and
+ * settings persist across navigation and reloads.
  */
 export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<Sent[]> {
   const f: Fixtures = {
@@ -329,12 +169,11 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     records: given.ended ?? ended,
     launch: running,
     settings,
-    refuse: {},
+    saves: [],
     step: 'done',
     configError: null,
     version: { running: '0.1.0', update: null },
     events: EVENTS.open,
-    delay: {},
     unreadable: [],
     now: NOW,
     ...given,
@@ -380,19 +219,20 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     '/version': () => f.version,
     '/events': (query) => eventsPage(f.events, query),
   }
-  const refused = new Set<string>()
-  /** A settings save: its section's first save refused as `refuse` says, else the saved settings. */
-  const saveSettings = (path: string, body: unknown): Fulfilled => {
-    const section = path.replace('/settings/', '')
-    const refusal = f.refuse[section]
-    if (refusal !== undefined && !refused.has(section)) {
-      refused.add(section)
-      return { status: 400, json: { errors: refusal } }
+  const saves = [...f.saves]
+  const saveSettings = (path: string): Fulfilled => {
+    const next = saves[0]
+    if (!next || path !== `/settings/${next.section}`) {
+      return { status: 404, json: { errors: { request: `Unexpected PUT ${path}` } } }
+    }
+    saves.shift()
+    if (next.errors) {
+      return { status: 400, json: { errors: next.errors } }
     }
     f.settings = {
       ...f.settings,
-      config: savedConfig(f.settings.config, path, body),
-      held: heldAfter(f.settings.held, body),
+      config: { ...f.settings.config, ...next.config },
+      held: next.held ?? f.settings.held,
     }
     return { json: f.settings }
   }
@@ -413,7 +253,7 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
       await route.fulfill({ json: { goal } })
       return
     }
-    await route.fulfill(saveSettings(path, body))
+    await route.fulfill(saveSettings(path))
   }
   /** Reads answered with a body of their own rather than JSON: a kept prototype, an export. */
   const files: Record<string, (query: URLSearchParams) => Fulfilled> = {
@@ -463,7 +303,6 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     const path = url.pathname.replace('/api/v1', '')
     const body: unknown = request.postDataJSON()
     sent.push({ method: request.method(), path: `${path}${url.search}`, body })
-    await delayed(f.delay, path, url.search)
     if (request.method() === 'PUT') {
       await write(route, path, body)
     } else {

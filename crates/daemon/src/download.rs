@@ -2,11 +2,12 @@
 //! Lines file, every record in time order, for an agent to read or for an audit, with every
 //! secret the factory holds or a token format names replaced by `[masked]`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use ovenspring_core::output::StepOutput;
 use ovenspring_store::Store;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::DaemonError;
@@ -145,14 +146,25 @@ pub fn download(store: &Store, scope: &Scope, secrets: &[&str]) -> Result<String
         }
     }
     let launches = records::lines(store, records::LAUNCHES)?;
-    let items: BTreeSet<String> = launches
+    // Ends carry only the item name. Keep the raw records (including extra fields),
+    // but only a decodable start or end can set the item's time, in file order.
+    let mut items: BTreeMap<String, String> = launches
         .iter()
         .filter(|v| ours(v))
-        .filter_map(|v| text_of(v, "item"))
+        .filter_map(|v| Some((text_of(v, "item")?, String::new())))
         .collect();
     for v in launches {
-        let mine = text_of(&v, "item").is_some_and(|i| items.contains(&i));
-        if mine {
+        if let Some(at) = v
+            .get("item")
+            .and_then(Value::as_str)
+            .and_then(|i| items.get_mut(i))
+        {
+            if let Ok(line) = LaunchLine::deserialize(&v) {
+                *at = match line {
+                    LaunchLine::Start(start) => start.at,
+                    LaunchLine::End(end) => end.at,
+                };
+            }
             out.push(record("launch", &text_of(&v, "at").unwrap_or_default(), v));
         }
     }
@@ -176,8 +188,8 @@ pub fn download(store: &Store, scope: &Scope, secrets: &[&str]) -> Result<String
             out.push(record("approval", &at, json_of(&a)?));
         }
     }
-    for name in &items {
-        out.extend(item_record(store, name)?);
+    for (name, at) in items {
+        out.extend(item_record(store, &name, &at)?);
     }
     out.sort_by_key(|v| text_of(v, "at"));
     let text = out.iter().fold(String::new(), |mut text, v| {
@@ -193,8 +205,8 @@ fn json_of(value: &impl serde::Serialize) -> Result<Value, DaemonError> {
         .map_err(|e| DaemonError::Launch(format!("a record does not serialize: {e}")))
 }
 
-/// A finished item's result and output, at the time its last launch ended.
-fn item_record(store: &Store, name: &str) -> Result<Option<Value>, DaemonError> {
+/// An item's result and output at its last recorded launch time.
+fn item_record(store: &Store, name: &str, at: &str) -> Result<Option<Value>, DaemonError> {
     let Some(path) = store.find_item(name) else {
         return Ok(None);
     };
@@ -208,17 +220,9 @@ fn item_record(store: &Store, name: &str) -> Result<Option<Value>, DaemonError> 
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .filter(|v| StepOutput::parse(item.front.step, v.clone()).is_ok());
-    let ended = records::launch_lines(store)?
-        .into_iter()
-        .filter_map(|line| match line {
-            LaunchLine::Start(s) => (s.item == name).then_some(s.at),
-            LaunchLine::End(e) => (e.item == name).then_some(e.at),
-        })
-        .next_back()
-        .unwrap_or_default();
     Ok(Some(record(
         "item",
-        &ended,
+        at,
         json!({"item": name, "step": item.front.step, "role": item.front.to.as_str(),
                "issue": item.front.issue, "result": result, "output": output}),
     )))

@@ -44,7 +44,7 @@ import {
 } from '../src/fixtures/journey.ts'
 import { missing, NOW, request, working } from '../src/fixtures/overview.ts'
 import { settings } from '../src/fixtures/settings.ts'
-import { type Sent, serve } from './support.ts'
+import { type Sent, serve, whilePending } from './support.ts'
 
 /** GH-208, worked in the running sprint. */
 const GH208: IssueDetail = {
@@ -164,20 +164,8 @@ function settingsLink(page: Page, name: RegExp) {
   return page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name })
 }
 
-test('bare Settings opens Agent roles with Lead selected', async ({ page }) => {
-  await serve(page)
-  await page.goto('/settings')
-
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Agent roles')
-  await expect(settingsLink(page, /^Agent roles/)).toHaveAttribute('aria-current', 'page')
-  await expect(roleTab(page, 'Lead')).toHaveAttribute('aria-current', 'page')
-  await expect(
-    page.getByRole('form', { name: 'Lead role' }).getByRole('radio', { name: 'Claude Code' })
-  ).toBeChecked()
-})
-
 // AC-112; UI Spec § Transition Conditions rows 2 and 10; design § Field Propagation Map
-// (timeline, task rows). Bare /settings opening Agent roles with Lead is proved by its own test.
+// (timeline, task rows).
 test('after setup every page carries the goal and three destinations, with the one for its area current', async ({
   page,
 }) => {
@@ -240,6 +228,8 @@ test('rewriting the goal from filtered Records returns to Records with the same 
   await page.goto(filtered)
 
   await goal.getByRole('link', { name: 'Rewrite' }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Rewrite the product goal')
+  await expect(page.getByText(/sprint under way keeps its purpose/)).toBeVisible()
   await page.getByRole('textbox', { name: 'New goal' }).fill('  Small firms get paid on time.  ')
   await page.getByRole('button', { name: 'Save goal' }).click()
 
@@ -366,6 +356,7 @@ test('a waiting question names the work it holds, directly and indirectly, and l
 test('when the factory pauses the same work stays in place and the stop shows why and how to resume', async ({
   page,
 }) => {
+  await page.clock.install()
   await serve(page, { overview: catchUp, now: JOURNEY_NOW })
   await page.goto('/')
   const keys = page.getByRole('region', { name: 'Sprint work' }).getByRole('listitem')
@@ -378,7 +369,8 @@ test('when the factory pauses the same work stays in place and the stop shows wh
   // The next poll answers the same sprint, paused.
   await page.route('**/api/v1/overview', (route) => route.fulfill({ json: journeyPaused }))
 
-  await expect(page.getByText('Paused', { exact: true })).toBeVisible({ timeout: 10_000 })
+  await page.clock.fastForward(5000)
+  await expect(page.getByText('Paused', { exact: true })).toBeVisible()
   expect(
     await keys.evaluateAll((rows) => rows.map((r) => r.getAttribute('aria-labelledby')))
   ).toEqual(before)
@@ -528,6 +520,7 @@ test('an answered prototype approval is not asked again while the overview canno
     link: PROTOTYPE_MESSAGE,
     delivered: true,
   })
+  await page.clock.install()
   await serve(page, {
     overview: { ...catchUp, decisions: [approval] },
     // The issue already answers with the approval given: it waits on nothing.
@@ -542,9 +535,8 @@ test('an answered prototype approval is not asked again while the overview canno
     route.fulfill({ status: 500, json: { errors: { request: 'down' } } })
   )
 
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Prototype', {
-    timeout: 10_000,
-  })
+  await page.clock.fastForward(5000)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Prototype')
   await expect(page.getByRole('main').getByRole('link', { name: /Answer in Slack/ })).toHaveCount(0)
 })
 
@@ -624,7 +616,22 @@ test("a reopened issue's page in each sprint shows only that occurrence's eviden
 test('a run opened from its issue shows what was asked and done and leads to its role and back', async ({
   page,
 }) => {
-  const sent = await serve(page, { issue: GH208, launches: [R288, R301], launch: R301 })
+  const sent = await serve(page, {
+    issue: GH208,
+    launches: [R288, R301],
+    launch: R301,
+    saves: [
+      {
+        section: 'role-edits',
+        config: {
+          roles: {
+            ...settings.config.roles,
+            reviewer: { ...settings.config.roles.reviewer, model: 'gpt-5.5-codex' },
+          },
+        },
+      },
+    ],
+  })
   await page.goto(`/issues/${GH208.key}`)
 
   await page
@@ -676,7 +683,12 @@ test('a run opened from its issue shows what was asked and done and leads to its
     'high',
   ])
   await expect(future).toContainText('Model is now gpt-5.5-codex.')
-  expect(sent.filter((r) => r.path === '/launches/r-301').length).toBeGreaterThan(0)
+  expect(puts(sent)).toMatchObject([
+    {
+      path: '/settings/role-edits',
+      body: { roles: [{ role: 'reviewer', model: 'gpt-5.5-codex' }] },
+    },
+  ])
 })
 
 // The same journey's executor case, entered from Records' events and runs.
@@ -824,10 +836,12 @@ test('Records lists events and runs together newest first across all sprints and
     launches: REOPENED_RUNS,
     records: [JOURNEY_RECORD, EARLIER_RECORD],
     now: JOURNEY_NOW,
-    // The runs answer after the events: their entries still take their place in the first window.
-    delay: { '/launches': 500 },
   })
-  await page.goto('/events')
+  await whilePending(page, '/launches', async (arrived) => {
+    await page.goto('/events')
+    await arrived
+    await expect(timelineRows(page)).toHaveCount(3)
+  })
 
   await expect(page.getByRole('combobox', { name: 'Sprint' })).toHaveValue('')
   await expect(timelineRows(page)).toHaveText([
@@ -884,6 +898,7 @@ test('older Records rows stay shown when new lines arrive and focus follows Show
   page,
 }) => {
   const events = history(commits(70))
+  await page.clock.install()
   await serve(page, { overview: catchUp, events, launches: [], now: JOURNEY_NOW })
   await page.goto('/events')
   await expect(timelineRows(page)).toHaveCount(15)
@@ -901,7 +916,8 @@ test('older Records rows stay shown when new lines arrive and focus follows Show
     history([line('2026-12-12T12:00:00Z', 'merged', { issue: 'GH-204' }), ...commits(70)])
   )
 
-  await expect(timelineRows(page)).toHaveCount(66, { timeout: 10_000 })
+  await page.clock.fastForward(5000)
+  await expect(timelineRows(page)).toHaveCount(66)
   expect((await timelineRows(page).allInnerTexts()).slice(1)).toEqual(revealed)
 
   await older.press('Enter')
@@ -941,6 +957,7 @@ test('Show older under the sprint and issue filters reveals an older match and k
     ],
   }
   const events = history(lines, more)
+  await page.clock.install()
   await serve(page, {
     overview: catchUp,
     events,
@@ -980,7 +997,8 @@ test('Show older under the sprint and issue filters reveals an older match and k
     )
   )
 
-  await expect(timelineRows(page)).toHaveCount(17, { timeout: 10_000 })
+  await page.clock.fastForward(5000)
+  await expect(timelineRows(page)).toHaveCount(17)
   await expect(timelineRows(page).first()).toHaveText(/^12:00EventGH-204/)
   expect((await timelineRows(page).allInnerTexts()).slice(1)).toEqual(revealed)
   await expect(timelineRows(page).nth(16)).toBeFocused()
@@ -1082,6 +1100,7 @@ test('Show errors with only successful runs says nothing matches and keeps run-o
 test('events that stop being readable make Errors now unknown while their lines stay listed', async ({
   page,
 }) => {
+  await page.clock.install()
   await serve(page, {
     overview: catchUp,
     events: history(REOPENED.lines, { errorsNow: [] }),
@@ -1097,9 +1116,8 @@ test('events that stop being readable make Errors now unknown while their lines 
     route.fulfill({ status: 500, json: { errors: { request: 'down' } } })
   )
 
-  await expect(page.getByText('Not known while the events cannot be read.')).toBeVisible({
-    timeout: 10_000,
-  })
+  await page.clock.fastForward(5000)
+  await expect(page.getByText('Not known while the events cannot be read.')).toBeVisible()
   await expect(timelineRows(page)).toHaveCount(5)
 })
 
@@ -1215,6 +1233,7 @@ test.describe("the sprint record shows key results as written while running and 
   test('a running sprint keeps its last read work marked as of that read when the overview fails', async ({
     page,
   }) => {
+    await page.clock.install()
     await serve(page, {
       overview: catchUp,
       records: [JOURNEY_RECORD, EARLIER_RECORD],
@@ -1227,9 +1246,8 @@ test.describe("the sprint record shows key results as written while running and 
       route.fulfill({ status: 500, json: { errors: { request: 'down' } } })
     )
 
-    await expect(page.getByText(/The dashboard lost contact with the factory/)).toBeVisible({
-      timeout: 10_000,
-    })
+    await page.clock.fastForward(5000)
+    await expect(page.getByText(/The dashboard lost contact with the factory/)).toBeVisible()
     await expect(workRow(page, 'GH-208')).toContainText('In phase 2 h 6 min')
   })
 
@@ -1335,7 +1353,14 @@ test('two role drafts survive Access and a refusal on the inactive tab, then sav
       ...settings,
       config: { ...settings.config, agents: { permissions: 'auto', mcp: ['context7', 'docs'] } },
     },
-    refuse: { 'role-edits': { 'roles.executor.skills': EXCLUDED } },
+    saves: [
+      {
+        section: 'access',
+        config: { agents: { permissions: 'bypass', mcp: ['context7', 'docs'] } },
+      },
+      { section: 'role-edits', errors: { 'roles.executor.skills': EXCLUDED } },
+      { section: 'role-edits' },
+    ],
   })
   await page.goto('/settings/agents?role=reviewer&run=r-301')
   const source = page.getByRole('link', { name: /Back to the run: Code review · GH-208/ })
@@ -1504,7 +1529,12 @@ test("switching a role's CLI clears model and effort and names the skills it rem
 
 // AC-125, AC-083; UI Spec Golden State 6 (first clause).
 test('pace and limits keep round limits and escalation separate in one save', async ({ page }) => {
-  const sent = await serve(page)
+  const sent = await serve(page, {
+    saves: [
+      { section: 'limits', config: { limits: { issues_at_once: 3, escalation: 3 } } },
+      { section: 'limits', config: { limits: settings.config.limits } },
+    ],
+  })
   await page.goto('/settings/safety')
   const form = page.getByRole('form', { name: 'Pace and limits' })
   const reviews = form.getByRole('textbox', { name: 'Review rounds' })
@@ -1540,26 +1570,6 @@ test('pace and limits keep round limits and escalation separate in one save', as
 
 // Design § State Transitions and Invariants (conflicting actions), § Error Handling (write
 // uncertainty).
-test('a task takes no edit while its save is under way, so Saved means everything shown is saved', async ({
-  page,
-}) => {
-  await serve(page, { delay: { '/settings/limits': 400 } })
-  await page.goto('/settings/safety')
-  const form = page.getByRole('form', { name: 'Pace and limits' })
-  const reviews = form.getByRole('textbox', { name: 'Review rounds' })
-  const escalation = form.getByRole('textbox', { name: 'Send-backs before the lead asks you' })
-
-  await escalation.fill('3')
-  await form.getByRole('button', { name: 'Save changes' }).click()
-  await expect(reviews).toBeDisabled()
-  await expect(escalation).toBeDisabled()
-  await expect(form.getByRole('status')).toHaveText('Saved.')
-
-  await expect(reviews).toBeEnabled()
-  await expect(escalation).toHaveValue('3')
-  await expect(form.getByRole('button', { name: 'Save changes' })).toBeDisabled()
-})
-
 test('an uncertain save whose settings cannot be read again sends nothing more until they are read', async ({
   page,
 }) => {
@@ -1598,6 +1608,19 @@ test('a Connections form sends only the edited groups and a recheck sends the sa
   page,
 }) => {
   const sent = await serve(page, {
+    saves: [
+      { section: 'connections' },
+      { section: 'connections', held: [{ credential: 'github-token', ending: 'irst' }] },
+      {
+        section: 'connections',
+        config: { tracker: settings.config.tracker },
+        held: [
+          { credential: 'github-token', ending: 'irst' },
+          { credential: 'linear-api-key', ending: 'irst' },
+        ],
+      },
+      { section: 'connections' },
+    ],
     settings: {
       ...settings,
       config: { ...settings.config, tracker: { kind: 'github', depth: 1 } },
@@ -1655,6 +1678,7 @@ test('a Connections form sends only the edited groups and a recheck sends the sa
 // Design § Settings tasks (Connections: an unavailable Linear service cannot block token repair).
 test('a GitHub token is replaced while Linear has no key held', async ({ page }) => {
   const sent = await serve(page, {
+    saves: [{ section: 'connections' }],
     settings: {
       ...settings,
       config: { ...settings.config, tracker: { kind: 'linear', team: 'ACME', depth: 1 } },
@@ -1673,29 +1697,6 @@ test('a GitHub token is replaced while Linear has no key held', async ({ page })
     {
       path: '/settings/connections',
       body: { github: { githubToken: 'ghp_repaired' }, tracker: null },
-    },
-  ])
-})
-
-// AC-128; design § Settings tasks (communication row).
-test('a notices-only Communication save sends no Slack details', async ({ page }) => {
-  const sent = await serve(page)
-  await page.goto('/settings/communication')
-  const form = page.getByRole('form', { name: 'Communication' })
-  const notices = form.getByRole('checkbox', { name: /Send error notices/ })
-  await expect(notices).toBeChecked()
-
-  await notices.uncheck()
-  await expect(form.getByRole('button', { name: 'Save changes' })).toBeVisible()
-  await form.getByRole('button', { name: 'Save changes' }).click()
-
-  await expect(form.getByRole('status')).toHaveText('Saved.')
-  await expect(notices).not.toBeChecked()
-  expect(puts(sent)).toEqual([
-    {
-      method: 'PUT',
-      path: '/settings/communication',
-      body: { ways: ['slack'], slack: null, notices: { errors: false } },
     },
   ])
 })

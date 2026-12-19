@@ -26,9 +26,6 @@ const DM_UNREACHABLE =
 const CHANNEL_SCOPES =
   "This token still has the app's channel permissions. Slack keeps them until the app is removed: remove the app from your workspace, install it again and enter the new bot token."
 
-/** Whether a story's first Slack check has started, for a story whose first check differs. */
-const slackCheckStarted = { current: false }
-
 const meta = {
   component: ConnectView,
   decorators: [
@@ -349,43 +346,38 @@ export const ContinueWaitsForFailedCheck: Story = {
   },
 }
 
-/** How long the first Slack check below takes to answer: past the second one's answer. */
-const SLOW_CHECK_MS = 2500
-/** Longer than Connect waits for typing to pause, so unchoosing Slack settles. */
-const SETTLED_MS = 1000
-
-const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-
-/**
- * Slack unchosen while its check runs and chosen again with the same values: the check made after
- * choosing it again decides, and the earlier one's later refusal is not shown.
- */
+// A fresh check wins even when Slack is chosen again before typing would have settled.
 export const SlackChosenAgainDuringItsCheck: Story = {
-  args: {
-    onCheck: fn((block: SetupCheck) => {
-      const first = block.section === 'slack' && !slackCheckStarted.current
-      if (block.section === 'slack') {
-        slackCheckStarted.current = true
+  args: { onCheck: fn(async (block: SetupCheck) => passing(block)) },
+  play: async ({ canvasElement, args }) => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let started = false
+    mocked(args.onCheck).mockImplementation(async (block) => {
+      if (block.section === 'slack' && !started) {
+        started = true
+        await gate
+        throw new ApiError(400, { slack: 'Slack refused the bot token (invalid_auth).' })
       }
-      return first
-        ? pause(SLOW_CHECK_MS).then(() => {
-            throw new ApiError(400, { slack: 'Slack refused the bot token (invalid_auth).' })
-          })
-        : Promise.resolve(passing(block))
-    }),
-  },
-  play: async ({ canvasElement }) => {
-    slackCheckStarted.current = false
+      return passing(block)
+    })
     const canvas = within(canvasElement)
-    await fillSlack(canvas)
+    try {
+      await fillSlack(canvas)
+      await userEvent.tab()
+      await waitFor(() => expect(started).toBe(true))
+      const slack = canvas.getByRole('checkbox', { name: 'Slack' })
+      await userEvent.click(slack)
+      await userEvent.click(slack)
+      await expect(
+        await canvas.findByText(/Connected to #acme-factory/, {}, { timeout: 3000 })
+      ).toBeVisible()
+    } finally {
+      release()
+    }
     await userEvent.tab()
-    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
-    await pause(SETTLED_MS)
-    await userEvent.click(canvas.getByRole('checkbox', { name: 'Slack' }))
-    await expect(
-      await canvas.findByText(/Connected to #acme-factory/, {}, { timeout: 3000 })
-    ).toBeVisible()
-    await pause(SLOW_CHECK_MS)
     await expect(canvas.queryByText(/invalid_auth/)).toBeNull()
     await expect(canvas.getByText(/Connected to #acme-factory/)).toBeVisible()
   },

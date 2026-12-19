@@ -3,7 +3,7 @@ import type { EndedSprint, EventLine } from '../src/api/types.gen.ts'
 import { EVENTS, EVENTS_NOW, type EventsFixture } from '../src/fixtures/events.ts'
 import { ended, inReview } from '../src/fixtures/issue.ts'
 import { working } from '../src/fixtures/overview.ts'
-import { serve } from './support.ts'
+import { serve, whilePending } from './support.ts'
 
 /** A copy of a situation's lines a test can change. */
 const copy = (fixture: EventsFixture): EventsFixture => structuredClone(fixture)
@@ -142,16 +142,16 @@ test.describe('issue and sprint subjects lead to their pages, the sprint scrolle
       events: withSprint(true),
       launches: [],
       now: EVENTS_NOW,
-      delay: { '/sprints': 1500 },
     })
     await page.goto('/events')
-
-    await page.getByRole('link', { name: 'Sprint Nov 17' }).click()
-
-    await expect(page).toHaveURL(`/sprints#sprint-${ended[0]?.id ?? ''}`)
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(ended[0]?.purpose ?? '', {
-      timeout: 10_000,
+    const link = page.getByRole('link', { name: 'Sprint Nov 17' })
+    await expect(link).toBeVisible()
+    await whilePending(page, '/sprints?current=true', async (arrived) => {
+      await link.click()
+      await arrived
+      await expect(page).toHaveURL(`/sprints#sprint-${ended[0]?.id ?? ''}`)
     })
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(ended[0]?.purpose ?? '')
   })
 
   test('the current sprint opened directly shows its work once the overview answers', async ({
@@ -175,14 +175,13 @@ test.describe('issue and sprint subjects lead to their pages, the sprint scrolle
     await serve(page, {
       records: [current, ...ended],
       now: EVENTS_NOW,
-      delay: { '/overview': 2000 },
     })
-    await page.goto(`/sprints#sprint-${sprint.id}`)
-
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(sprint.purpose)
-    await expect(page.getByRole('region', { name: 'Sprint work' })).toBeVisible({
-      timeout: 10_000,
+    await whilePending(page, '/overview', async (arrived) => {
+      await page.goto(`/sprints#sprint-${sprint.id}`)
+      await arrived
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText(sprint.purpose)
     })
+    await expect(page.getByRole('region', { name: 'Sprint work' })).toBeVisible()
   })
 
   test('a fragment naming no sprint record says so, and another fragment opens Records', async ({
@@ -223,7 +222,9 @@ test.describe('error notices are turned off from Settings and a refused save kee
   test('the owner turns them off with the keyboard and they stay off after reload', async ({
     page,
   }) => {
-    const sent = await serve(page)
+    const sent = await serve(page, {
+      saves: [{ section: 'communication', config: { notices: { errors: false } } }],
+    })
     await page.goto('/settings/communication')
     const form = page.getByRole('form', { name: 'Communication' })
     const notices = form.getByRole('checkbox', { name: /Send error notices/ })
@@ -254,7 +255,12 @@ test.describe('error notices are turned off from Settings and a refused save kee
 
   test('a refused save shows the reason and keeps the choice', async ({ page }) => {
     await serve(page, {
-      refuse: { communication: { request: 'The settings file could not be written.' } },
+      saves: [
+        {
+          section: 'communication',
+          errors: { request: 'The settings file could not be written.' },
+        },
+      ],
     })
     await page.goto('/settings/communication')
     const form = page.getByRole('form', { name: 'Communication' })

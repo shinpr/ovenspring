@@ -5,17 +5,25 @@
 //! records every `Authorization` field it receives, several on one request included, and each
 //! service it accepted a request for.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead as _, BufReader, Read as _, Seek as _, Write as _};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const POLL: Duration = Duration::from_millis(5);
 
 /// `Authorization` with the username `x-access-token` and the password `test-token`.
 pub const TEST_TOKEN_AUTHORIZATION: &str = "Basic eC1hY2Nlc3MtdG9rZW46dGVzdC10b2tlbg==";
 
 #[derive(Default)]
 struct Seen {
+    // Drop can interrupt a partial request without keeping completed responses open.
+    active: Weak<TcpStream>,
     requests: usize,
     authorizations: Vec<String>,
     accepted: Vec<String>,
@@ -25,10 +33,12 @@ pub struct GitHttp {
     /// `http://127.0.0.1:<port>/<repository directory name>`, the URL `origin` is set to.
     pub url: String,
     seen: Arc<Mutex<Seen>>,
+    stop: Arc<AtomicBool>,
+    server: Option<thread::JoinHandle<()>>,
 }
 
 impl GitHttp {
-    /// Serves `bare` until the test process ends.
+    /// Serves `bare` until the fixture is dropped.
     pub fn serve(bare: &Path) -> GitHttp {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -36,15 +46,35 @@ impl GitHttp {
         let name = bare.file_name().unwrap().to_str().unwrap().to_owned();
         let seen = Arc::new(Mutex::new(Seen::default()));
         let recording = seen.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let (root, seen) = (root.clone(), recording.clone());
-                std::thread::spawn(move || answer(stream, &root, &seen));
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let server = thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        let socket = Arc::new(stream);
+                        recording.lock().unwrap().active = Arc::downgrade(&socket);
+                        // Drop either sees this socket or has already asked us to stop.
+                        if stopping.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        answer(&socket, &root, &recording, &stopping);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::park_timeout(POLL);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => panic!("accept Git request: {e}"),
+                }
             }
         });
         GitHttp {
             url: format!("http://127.0.0.1:{port}/{name}"),
             seen,
+            stop,
+            server: Some(server),
         }
     }
 
@@ -64,6 +94,23 @@ impl GitHttp {
     /// test token, in order.
     pub fn accepted(&self) -> Vec<String> {
         self.seen.lock().unwrap().accepted.clone()
+    }
+}
+
+impl Drop for GitHttp {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let active = self.seen.lock().unwrap().active.upgrade();
+        if let Some(socket) = active {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        let server = self.server.take().unwrap();
+        server.thread().unpark();
+        if let Err(error) = server.join()
+            && !thread::panicking()
+        {
+            std::panic::resume_unwind(error);
+        }
     }
 }
 
@@ -94,9 +141,9 @@ impl Request {
     }
 }
 
-fn answer(stream: TcpStream, root: &Path, seen: &Mutex<Seen>) {
+fn answer(mut stream: &TcpStream, root: &Path, seen: &Mutex<Seen>, stop: &AtomicBool) {
     seen.lock().unwrap().requests += 1;
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut reader = BufReader::new(stream);
     let Some(request) = read_request(&mut reader) else {
         return;
     };
@@ -110,7 +157,6 @@ fn answer(stream: TcpStream, root: &Path, seen: &Mutex<Seen>) {
         .unwrap()
         .authorizations
         .extend(authorizations.iter().cloned());
-    let mut stream = stream;
     if authorizations != [TEST_TOKEN_AUTHORIZATION] {
         let _ = stream.write_all(
             b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"GitHub\"\r\n\
@@ -119,10 +165,10 @@ fn answer(stream: TcpStream, root: &Path, seen: &Mutex<Seen>) {
         return;
     }
     seen.lock().unwrap().accepted.push(request.service());
-    let _ = stream.write_all(&backend(root, &request));
+    let _ = stream.write_all(&backend(root, &request, stop));
 }
 
-fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
+fn read_request(reader: &mut BufReader<&TcpStream>) -> Option<Request> {
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();
@@ -132,7 +178,9 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
     let mut headers = Vec::new();
     loop {
         let mut header = String::new();
-        reader.read_line(&mut header).ok()?;
+        if reader.read_line(&mut header).ok()? == 0 {
+            return None;
+        }
         let header = header.trim_end();
         if header.is_empty() {
             break;
@@ -171,7 +219,12 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
 }
 
 /// Runs `git http-backend` for `request` and turns its CGI answer into an HTTP response.
-fn backend(root: &Path, request: &Request) -> Vec<u8> {
+fn backend(root: &Path, request: &Request, stop: &AtomicBool) -> Vec<u8> {
+    // With files for both directions, no pipe can block the worker that must stop Git.
+    let mut input = tempfile::tempfile().unwrap();
+    input.write_all(&request.body).unwrap();
+    input.rewind().unwrap();
+    let mut output = tempfile::tempfile().unwrap();
     let mut command = Command::new("git");
     command
         .arg("http-backend")
@@ -183,8 +236,9 @@ fn backend(root: &Path, request: &Request) -> Vec<u8> {
         .env("PATH_INFO", &request.path)
         .env("QUERY_STRING", &request.query)
         .env("CONTENT_LENGTH", request.body.len().to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .process_group(0)
+        .stdin(input)
+        .stdout(output.try_clone().unwrap())
         .stderr(Stdio::null());
     for (header, variable) in [
         ("Content-Type", "CONTENT_TYPE"),
@@ -195,28 +249,32 @@ fn backend(root: &Path, request: &Request) -> Vec<u8> {
             command.env(variable, value);
         }
     }
+    if stop.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
     let mut child = command.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(&request.body)
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+    let deadline = Instant::now() + super::PATIENCE;
+    while child.try_wait().unwrap().is_none() {
+        if stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            // http-backend may itself be waiting on upload-pack or receive-pack.
+            super::kill(&format!("-{}", child.id()));
+            let _ = child.kill();
+            child.wait().unwrap();
+            return Vec::new();
+        }
+        thread::sleep(POLL);
+    }
+    let mut out = Vec::new();
+    output.rewind().unwrap();
+    output.read_to_end(&mut out).unwrap();
     let split = out
-        .stdout
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|i| (i, 4))
-        .or_else(|| {
-            out.stdout
-                .windows(2)
-                .position(|w| w == b"\n\n")
-                .map(|i| (i, 2))
-        });
+        .or_else(|| out.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2)));
     let (head, body) = match split {
-        Some((i, gap)) => (&out.stdout[..i], &out.stdout[i + gap..]),
-        None => (&out.stdout[..], &[][..]),
+        Some((i, gap)) => (&out[..i], &out[i + gap..]),
+        None => (&out[..], &[][..]),
     };
     let head = String::from_utf8_lossy(head);
     let mut status = "200 OK".to_owned();

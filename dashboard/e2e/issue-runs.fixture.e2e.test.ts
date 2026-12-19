@@ -128,6 +128,7 @@ test('a cancel form opened for one run does not cancel the next run of the key',
     title: 'Find products by colour, again',
     begunAt: '2026-11-26T09:00:00Z',
   }
+  await page.clock.install()
   const sent = await serve(page, { issue: runA })
   await page.goto(`/issues/${K}`)
   await page.getByText('Cancel this issue…').click()
@@ -135,7 +136,8 @@ test('a cancel form opened for one run does not cancel the next run of the key',
   // From here the page's polls answer run B, as the server does once B begins.
   await page.route(`**/api/v1/issues/${K}`, (route) => route.fulfill({ json: runB }))
 
-  await expect(page.getByText(runB.title, { exact: true })).toBeVisible({ timeout: 10_000 })
+  await page.clock.fastForward(5000)
+  await expect(page.getByText(runB.title, { exact: true })).toBeVisible()
 
   await expect(page.getByRole('textbox', { name: /Reason for Linear/ })).toBeHidden()
   expect(sent.filter((r) => r.method === 'POST')).toEqual([])
