@@ -390,20 +390,15 @@ pub fn wait_until(mut check: impl FnMut() -> bool) -> bool {
     false
 }
 
-/// One test of this test binary run again in a process of its own, for a test that observes what
-/// an interrupted test run leaves behind. The run stays in this process's group, so a Ctrl-C of
-/// the outer run ends it too, and it never outlives the value: dropped before its interrupt, it is
-/// killed.
+/// One test of this binary in a child process. It shares the parent's process group for Ctrl-C
+/// and is killed on drop if it has not finished.
 pub struct Rerun {
     child: std::process::Child,
     log: PathBuf,
 }
 
 impl Rerun {
-    /// Runs `test` with `envs` set, its output in a log beside `marker`, and returns once the run
-    /// creates `marker`. Fails, with the run's output, when the run ends first or [`PATIENCE`] passes.
-    pub fn start(test: &str, envs: &[(&str, &Path)], marker: &Path) -> Rerun {
-        let log = marker.with_extension("log");
+    fn spawn(test: &str, envs: &[(&str, &Path)], log: PathBuf) -> Rerun {
         let out = std::fs::File::create(&log).unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
             .args([test, "--exact", "--nocapture", "--test-threads=1"])
@@ -412,7 +407,31 @@ impl Rerun {
             .stderr(out)
             .spawn()
             .unwrap();
-        let mut run = Rerun { child, log };
+        Rerun { child, log }
+    }
+
+    /// Bounds the whole run, including a blocked tick or teardown that cannot check a deadline.
+    pub fn run_to_completion(test: &str, envs: &[(&str, &Path)], log: PathBuf) {
+        let mut run = Self::spawn(test, envs, log);
+        if !wait_until(|| run.child.try_wait().unwrap().is_some()) {
+            run.stop();
+            panic!(
+                "{test} did not finish within {PATIENCE:?}:\n{}",
+                run.output()
+            );
+        }
+        let status = run.child.wait().unwrap();
+        let output = run.output();
+        assert!(
+            status.success() && output.contains("1 passed"),
+            "{test} ended with {status}:\n{output}"
+        );
+    }
+
+    /// Runs `test` with `envs` set, its output in a log beside `marker`, and returns once the run
+    /// creates `marker`. Fails, with the run's output, when the run ends first or [`PATIENCE`] passes.
+    pub fn start(test: &str, envs: &[(&str, &Path)], marker: &Path) -> Rerun {
+        let mut run = Self::spawn(test, envs, marker.with_extension("log"));
         let deadline = std::time::Instant::now() + PATIENCE;
         while !marker.exists() {
             if run.child.try_wait().unwrap().is_some() || std::time::Instant::now() > deadline {
