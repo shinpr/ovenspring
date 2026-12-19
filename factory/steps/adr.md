@@ -55,7 +55,7 @@ For each ADR:
 
 ## Update Mode
 
-Change what the applied findings, and a `lead_decision` your item names, require, and the statements that depend on them. If the outcome cannot otherwise be achieved, write the failing condition and evidence as the blocking condition (Output) instead of changing that design. Preserve unaffected decisions and safeguards. Re-check only identifiers or contracts whose meaning the update changes. An update operates on one existing ADR.
+Change what the applied findings, and a `lead_decision` your item names, require, and the statements that depend on them. If the outcome cannot otherwise be achieved, write the failing condition and evidence as the blocking condition (Output) instead of changing that design. Preserve unaffected decisions and safeguards. Re-check only identifiers or contracts whose meaning the update changes.
 
 ## ADR Files
 
@@ -66,8 +66,7 @@ Change what the applied findings, and a `lead_decision` your item names, require
 
 Write to the path in your item's `out` field one of:
 
-- ADR batch: `{"status":"completed","documentType":"ADRBatch","paths":["path"]}`
-- Update: `{"status":"completed","documentType":"ADR","path":"existing path"}`
+- Create or update: `{"status":"completed","documentType":"ADRBatch","paths":["path"]}`. Return the full batch in its original order, including unchanged ADRs.
 - Blocking condition: `{"status":"blocked","reason":"contradiction or exact unusable input"}`
 
 ## Completion Check

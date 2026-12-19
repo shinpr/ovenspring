@@ -84,14 +84,14 @@ Write to the path in your item's `out` field one JSON object:
   "verdict": {"decision": "pass|needs_revision|rejected"},
   "issues": [
     {"id": "I001", "category": "consistency|completeness|compliance|clarity|feasibility", "target": "artifact path", "location": "section or line", "relatedLocations": ["same-cause location"], "description": "specific issue", "basis": "governing source or observed fact", "effect": "observable consequence"}
-  ],
-  "prior_feedback_reconciliation": [
-    {"id": "D001", "prior_disposition": "apply|decline", "status": "resolved|withdrawn|maintained", "evidence": "current governing evidence"}
   ]
 }
 ```
 
-Use the `target` as the sole `targets` entry. An initial review's output carries metadata, verdict, and issues; a rerun's carries every received ID exactly once in `prior_feedback_reconciliation` in place of `issues`. Use an empty `issues` array for `pass`.
+Use the `target` as the sole `targets` entry.
+
+- Without `prior_feedback`, use `issues` as shown, with `[]` for `pass`.
+- With `prior_feedback`, replace `issues` with `prior_feedback_reconciliation`. Include each received ID exactly once and copy its `disposition` to `prior_disposition`: `[{"id": "<received ID>", "prior_disposition": "apply|decline", "status": "resolved|withdrawn|maintained", "evidence": "current governing evidence"}]`.
 
 ## Completion Check
 

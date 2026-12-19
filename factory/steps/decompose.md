@@ -44,7 +44,7 @@ Generate exactly one implementation task file per Work Plan task. `Already Satis
 For each task:
 
 1. Copy every governing-source citation unchanged into `Governing Sources`.
-2. Add those cited sections, the target implementation, and one representative adjacent test to `Investigation Targets`.
+2. Add those cited sections and the target implementation to `Investigation Targets`. Include representative adjacent tests when needed to implement or verify the task.
 3. When an exact file is not yet knowable, name the smallest owner directory or module and the search criterion the executor can resolve.
 
 The task file points to authoritative governing content instead of reproducing it. The executor reads every Investigation Target before implementation.

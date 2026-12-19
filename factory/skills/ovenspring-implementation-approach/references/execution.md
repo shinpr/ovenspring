@@ -154,7 +154,7 @@ Write to the path in your item's `out` field one JSON object matching one of the
 
 ### Field Specifications
 
-**requiresTestReview**: Set to `true` when the task added or updated integration tests or E2E tests. Set to `false` for unit-test-only tasks or tasks with no tests.
+**requiresTestReview**: Set to `true` if the task changed integration or E2E tests, otherwise `false`.
 
 **newTestsPassed**: Set to `true` only for an observed passing test run. Use `false` with the exact result in `runnableCheck` when tests fail or the environment prevents execution.
 
