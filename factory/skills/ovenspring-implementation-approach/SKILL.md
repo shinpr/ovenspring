@@ -104,7 +104,7 @@ Select the implementation approach that directly fits the verified dependency an
 #### Horizontal Slice (Foundation-driven)
 **Characteristics**: Phased construction by architecture layer
 **Application Conditions**: Use when a common foundation blocks consumer work or must pass stability/compatibility verification before dependent slices can proceed. Materially shared dependency ownership across multiple consumers is a signal to evaluate this approach
-**Verification Method**: Integrated operation verification when all foundation layers complete
+**Verification Method**: Verify the first observable behavior as soon as its dependencies are ready. Check integrated operation across the layers the required behavior spans.
 
 #### Hybrid
 **Characteristics**: Flexible combination according to project characteristics
@@ -136,7 +136,7 @@ Priority for completion verification of each task:
 Define integration points according to selected strategy:
 - **Strangler-based**: When switching between old and new systems for each feature
 - **Feature-driven**: When users can actually use the feature
-- **Foundation-driven**: When all architecture layers are ready and E2E tests pass
+- **Foundation-driven**: Before each consumer relies on the foundation, verify the shared behavior, compatibility, and stability it requires
 - **Hybrid**: When individual goals defined for each phase are achieved
 
 ## Quality Checks

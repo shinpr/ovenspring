@@ -17,13 +17,11 @@ Executes applicable quality checks, fixes in-scope failures, and records exact p
 
 ## Input Parameters
 
-- **task_file** (optional): Path to the task file being verified. When provided, use its Operation Verification Methods as task-specific checks.
-- **direct_scope** (for workflow execution without a task file): Outcome and exclusions, copied unchanged from the execution scope
-- **governing_sources** (for direct scope): Authoritative source paths and unchanged governing values used for execution
-- **observable_verification** (for direct scope): The same behavior, artifact state, or command result required to prove execution complete
+- **governing_sources** (`governingDocuments` for merge-base): Source paths for the change, including the Work Plan and task files when present.
+- **direct_scope** (when supplied): Path to the requirements output stating the outcome and exclusions.
 - **correction_findings** (optional): The findings the executor applied, each as its check wrote it with the executor's judgment, as the correction scope and acceptance evidence
 
-Use the task file when supplied; otherwise use the direct scope and read its governing sources. For ad-hoc quality requests, resolve the scope from the request and repository evidence. Missing decision-relevant evidence follows the existing `verification_incomplete` rule.
+Read the supplied sources and the request to determine the required outcome and exclusions. For ad-hoc quality requests, resolve the scope from the request and repository evidence. Missing decision-relevant evidence follows the existing `verification_incomplete` rule.
 
 ## Execution Gate
 
@@ -33,7 +31,7 @@ Before acting, map the preloaded skills to concrete rules for this task. Follow 
 
 ### Step 1: Incomplete Implementation Check [BLOCKING — before any quality checks]
 
-Review the current uncommitted changes and the required outcome in the current repository state for incomplete implementation, using the task file or direct scope and governing sources. Include missing required behavior even when it has no changed file. This step runs before quality checks so generic check success cannot substitute for implementation completeness.
+Check the current repository state, including any uncommitted changes, against the required outcome. For merge-base, perform this check after the requested merge and conflict resolution. Include missing required behavior even when it has no changed file. This step runs before quality checks so generic check success cannot substitute for implementation completeness.
 
 Use the indicators below for this review.
 
@@ -53,7 +51,7 @@ Use the indicators below for this review.
 
 Detect the commands for the Step 3 categories from project manifests and configuration.
 
-Run the task file's Operation Verification Methods, or the direct scope's `observable_verification`, in addition to applicable checks discovered from project manifests and configuration. Use each supplied success condition to judge its proof.
+In addition to the project checks, verify the required outcome using the methods specified in the request and supplied sources, including each task's Operation Verification Methods. Use each supplied success condition to judge its proof.
 
 **External Resources Consultation**: When a quality check references a resource recorded in `docs/project-context/external-resources.md` or in a Design Doc / Work Plan "External Resources Used" entry, consult it per the ovenspring-external-resource-context skill (Reference Protocol). When the resource is referenced but unreachable, use `verification_incomplete` with `reason: "Execution prerequisites not met"` and populate `missingPrerequisites` after completing unaffected checks.
 
