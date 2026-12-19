@@ -73,7 +73,7 @@ function useSources(show: Filter['show']) {
   const lines = events.data?.lines ?? []
   const all = read ? timeline(lines, runs.data ?? [], show) : undefined
   // What the filters choose from: every run, whatever Show keeps, beside the lines read.
-  const inventory = read ? timeline(lines, runs.data ?? [], 'all') : undefined
+  const inventory = show === 'all' || !read ? all : timeline(lines, runs.data ?? [], 'all')
   // Whether anything is recorded at all, whatever the filters keep.
   const recorded = (events.data?.recorded ?? false) || (runs.data?.length ?? 0) > 0
   // Unknown while the events cannot be read, even with lines last read; nothing to say before

@@ -32,19 +32,21 @@ export function usePoll<T>(key: string, load: () => Promise<T>): Polled<T> {
   loadRef.current = load
   // Only the latest call's answer is kept: an earlier call can answer after a later one, and a
   // call can answer after the page has gone.
-  const latest = useRef(0)
+  const pending = useRef<symbol | undefined>(undefined)
 
   const refresh = useCallback((): void => {
-    latest.current += 1
-    const call = latest.current
+    const call = Symbol()
+    pending.current = call
     loadRef.current().then(
       (data) => {
-        if (call === latest.current) {
+        if (call === pending.current) {
+          pending.current = undefined
           setAnswered({ key, data, answeredAt: new Date(), failed: false })
         }
       },
       () => {
-        if (call === latest.current) {
+        if (call === pending.current) {
+          pending.current = undefined
           setAnswered((a) => ({ ...(a.key === key ? a : { key }), failed: true }))
         }
       }
@@ -54,7 +56,8 @@ export function usePoll<T>(key: string, load: () => Promise<T>): Polled<T> {
   useEffect(() => {
     refresh()
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      // Only a write or a return to the page can supersede a slow read.
+      if (document.visibilityState === 'visible' && pending.current === undefined) {
         refresh()
       }
     }, POLL_MS)
@@ -65,7 +68,7 @@ export function usePoll<T>(key: string, load: () => Promise<T>): Polled<T> {
     }
     document.addEventListener('visibilitychange', onVisible)
     return (): void => {
-      latest.current += 1
+      pending.current = undefined
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }

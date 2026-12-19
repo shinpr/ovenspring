@@ -1,12 +1,19 @@
 import { expect, type Locator, test } from '@playwright/test'
 import { settings } from '../src/fixtures/settings.ts'
-import { serve } from './support.ts'
+import { serve, whilePending } from './support.ts'
 
 test('golden state 7: the lead moved to Codex', async ({ page }) => {
-  const sent = await serve(page)
+  const sent = await serve(page, { saves: [{ section: 'role-edits' }] })
   await page.goto('/settings')
 
   const lead = page.getByRole('form', { name: 'Lead role' })
+  await expect(
+    page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: /^Agent roles/ })
+  ).toHaveAttribute('aria-current', 'page')
+  await expect(
+    page.getByRole('navigation', { name: 'Roles' }).getByRole('link', { name: /^Lead/ })
+  ).toHaveAttribute('aria-current', 'page')
+  await expect(lead.getByRole('radio', { name: 'Claude Code' })).toBeChecked()
   await lead.getByRole('radio', { name: 'Codex' }).check()
   await expect(lead.getByRole('textbox', { name: 'Model' })).toHaveValue('')
   await lead.getByRole('combobox', { name: 'Effort' }).selectOption('xhigh')
@@ -30,7 +37,7 @@ test('a connection the tracker refuses keeps what was entered with the reason', 
   page,
 }) => {
   const sent = await serve(page, {
-    refuse: { connections: { tracker: 'Linear has no team ACMX.' } },
+    saves: [{ section: 'connections', errors: { tracker: 'Linear has no team ACMX.' } }],
   })
   await page.goto('/settings/connections')
   const form = page.getByRole('form', { name: 'GitHub and issue tracker' })
@@ -73,19 +80,33 @@ test('leaving a task says its edits were discarded only when it differs from wha
 test('a save still under way when the owner leaves and returns is kept, and is not undone by the next edit', async ({
   page,
 }) => {
-  const sent = await serve(page, { delay: { '/settings/limits': 1500 } })
+  const sent = await serve(page, {
+    saves: [
+      { section: 'limits', config: { limits: { issues_at_once: 3, escalation: 3 } } },
+      {
+        section: 'limits',
+        config: { limits: { issues_at_once: 3, escalation: 3, review_rounds: 4 } },
+      },
+    ],
+  })
   await page.goto('/settings/safety')
   const form = page.getByRole('form', { name: 'Pace and limits' })
   const escalation = form.getByRole('textbox', { name: 'Send-backs before the lead asks you' })
   const status = page.getByText(/^(Saving|Saved|Unsaved edits discarded) ·/)
 
   await escalation.fill('3')
-  await form.getByRole('button', { name: 'Save changes' }).click()
-  await page.getByRole('link', { name: 'Agent roles' }).click()
-  await expect(status).toHaveText('Saving · Pace and limits')
-  await page.getByRole('link', { name: 'Pace and limits' }).click()
-  await expect(escalation).toBeDisabled()
+  await whilePending(page, '/settings/limits', async (arrived) => {
+    await form.getByRole('button', { name: 'Save changes' }).click()
+    await arrived
+    await expect(form.getByRole('textbox', { name: 'Review rounds' })).toBeDisabled()
+    await expect(escalation).toBeDisabled()
+    await page.getByRole('link', { name: 'Agent roles' }).click()
+    await expect(status).toHaveText('Saving · Pace and limits')
+    await page.getByRole('link', { name: 'Pace and limits' }).click()
+    await expect(escalation).toBeDisabled()
+  })
   await expect(status).toHaveText('Saved · Pace and limits')
+  await expect(form.getByRole('button', { name: 'Save changes' })).toBeDisabled()
   await expect(escalation).toHaveValue('3')
   await form.getByRole('textbox', { name: 'Review rounds' }).fill('4')
   await form.getByRole('button', { name: 'Save changes' }).click()
@@ -125,7 +146,14 @@ test('leaving after removing a kind says the change was discarded, unless the ki
 test('keeping the working agreements and knowledge only on this machine hides the folders and keeps them after reload', async ({
   page,
 }) => {
-  const sent = await serve(page)
+  const sent = await serve(page, {
+    saves: [
+      {
+        section: 'storage',
+        config: { agreements: { ...settings.config.agreements, in_repository: false } },
+      },
+    ],
+  })
   await page.goto('/settings')
   await page.getByRole('link', { name: 'Agreements and knowledge' }).click()
   const form = page.getByRole('form', { name: 'Agreements and knowledge' })
@@ -161,7 +189,10 @@ test('a Merge and review save leaves where the files are kept', async ({ page })
     ...settings.config,
     agreements: { ...settings.config.agreements, in_repository: false },
   }
-  const sent = await serve(page, { settings: { ...settings, config } })
+  const sent = await serve(page, {
+    settings: { ...settings, config },
+    saves: [{ section: 'merging' }],
+  })
   await page.goto('/settings/merging')
   const form = page.getByRole('form', { name: 'Merge and review' })
 
@@ -255,7 +286,16 @@ test('long saved values read in full in their fields before any is focused', asy
 test('a command field keeps to one line: a pasted line break becomes a space and Enter saves', async ({
   page,
 }) => {
-  const sent = await serve(page)
+  const sent = await serve(page, {
+    saves: [
+      {
+        section: 'connections',
+        config: {
+          tracker: { ...settings.config.tracker, filter: './scripts/admit-issue --label ready' },
+        },
+      },
+    ],
+  })
   await page.goto('/settings/connections')
   const filter = page
     .getByRole('form', { name: 'GitHub and issue tracker' })

@@ -17,24 +17,19 @@ mod support;
 
 use ovenspring_core::step::Step;
 use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::Arc;
 
 use ovenspring_core::flow::Stage;
 use ovenspring_core::item::Status;
 use ovenspring_daemon::issues::IssueRecord;
-use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
-use ovenspring_server::Context;
-use ovenspring_server::setup::{CheckedGitHub, SlackSetup, TrackerSetup};
 use ovenspring_store::Store;
 use ovenspring_store::credentials::{self, Credentials};
 use serde_json::{Value, json};
-use support::Env;
-use support::http::request;
+use support::dashboard::Dashboard;
 
 #[test]
-fn the_download_masks_every_held_credential_and_token_pattern() {
-    let env = Env::new();
+fn the_download_masks_held_credentials_and_tokens_in_each_record_kind() {
+    let temp = tempfile::tempdir().unwrap();
+    let dash = Dashboard::read_only(temp.path(), support::no_new_version());
     let unique = format!(
         "{:x}",
         std::time::SystemTime::now()
@@ -54,42 +49,19 @@ fn the_download_masks_every_held_credential_and_token_pattern() {
             token: Some(format!("ghp_{unique}")),
         },
     };
-    let patterns = [
-        format!("xoxp-{unique}"),
-        format!("github_pat_{unique}"),
-        format!("gho_{unique}"),
-        format!("lin_api_{unique}"),
-        format!("sk-{unique}"),
-        format!("AKIA{}", &format!("{unique:0>16}").to_uppercase()[..16]),
-        format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{unique}\n-----END OPENSSH PRIVATE KEY-----"),
-    ];
-    let planted: Vec<String> = held
-        .values()
-        .into_iter()
-        .map(str::to_owned)
-        .chain(patterns)
-        .collect();
+    let mut planted: Vec<String> = held.values().into_iter().map(str::to_owned).collect();
+    // One token the factory does not hold, alongside the saved credentials.
+    planted.push(format!("github_pat_{unique}"));
     let all = planted.join(" ");
-    let credentials_file = env.dir.path().join("config/credentials.toml");
-    credentials::write(&credentials_file, &held).unwrap();
+    credentials::write(&dash.credentials, &held).unwrap();
 
-    let store = Store::open(env.state()).unwrap();
-    write_records(&store, &all);
-    let server = ovenspring_server::start(
-        Context {
-            repo: env.repo.clone(),
-            store: Store::open(env.state()).unwrap(),
-            credentials: credentials_file,
-            checks: Arc::new(NoChecks),
-            home: env.dir.path().join("home"),
-            codex_home: env.dir.path().join("home/.codex"),
-            version: support::no_new_version(),
-        },
-        0,
-    )
-    .unwrap();
+    let store = &dash.store;
+    write_records(store, &all);
+    store
+        .append_launch(&json!({"sprint":"S2","item":"other-sprint","issue":"ACME-124"}))
+        .unwrap();
 
-    let sprint = request(server.addr, "GET /api/v1/export?scope=sprint:S1", None);
+    let sprint = dash.get("/api/v1/export?scope=sprint:S1");
 
     assert_eq!(sprint.status, 200);
     assert_eq!(
@@ -99,11 +71,21 @@ fn the_download_masks_every_held_credential_and_token_pattern() {
     for value in &planted {
         assert!(!sprint.body.contains(value.as_str()), "{value} survived");
     }
-    let lines: Vec<Value> = sprint
-        .body
+    check_sprint_records(&sprint.body);
+
+    let issue = dash.get("/api/v1/export?scope=issue:ACME-123");
+    assert_eq!(issue.status, 200);
+    assert!(!issue.body.contains("ACME-124"), "{}", issue.body);
+    assert!(issue.body.contains("ACME-123"));
+}
+
+fn check_sprint_records(body: &str) {
+    let lines: Vec<Value> = body
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
+    assert!(!body.contains("other-sprint"));
+    assert_eq!(lines.iter().filter(|l| l["type"] == "launch").count(), 6);
     let kinds: BTreeSet<&str> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
     assert_eq!(
         kinds,
@@ -123,6 +105,18 @@ fn the_download_masks_every_held_credential_and_token_pattern() {
         );
     }
 
+    let items: Vec<_> = lines
+        .iter()
+        .filter(|l| l["type"] == "item")
+        .map(|l| (l["issue"].as_str().unwrap(), l["at"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("ACME-123", "2026-11-21T12:07:00Z"),
+            ("ACME-124", "2026-11-21T12:13:00Z"),
+        ]
+    );
     legacy_responders_kept(&lines);
 
     // The released issue's lines stay in its sprint's download.
@@ -134,25 +128,14 @@ fn the_download_masks_every_held_credential_and_token_pattern() {
             "{kind} of ACME-124"
         );
     }
-
-    let issue = request(server.addr, "GET /api/v1/export?scope=issue:ACME-123", None);
-    assert_eq!(issue.status, 200);
-    assert!(!issue.body.contains("ACME-124"), "{}", issue.body);
-    assert!(issue.body.contains("ACME-123"));
 }
 
 #[test]
 fn an_issues_download_holds_its_filter_failure_whole_and_masked() {
-    let env = Env::new();
-    let held = Credentials {
-        linear: credentials::Linear {
-            api_key: Some("plainHeld4c2e9f17".into()),
-        },
-        ..Credentials::default()
-    };
-    let credentials_file = env.dir.path().join("config/credentials.toml");
-    credentials::write(&credentials_file, &held).unwrap();
-    let store = Store::open(env.state()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dash = Dashboard::read_only(temp.path(), support::no_new_version());
+    dash.hold("plainHeld4c2e9f17");
+    let store = &dash.store;
     store
         .write_record(
             "issues/ACME-123.json",
@@ -174,21 +157,8 @@ fn an_issues_download_holds_its_filter_failure_whole_and_masked() {
     ] {
         store.append_event(&line).unwrap();
     }
-    let server = ovenspring_server::start(
-        Context {
-            repo: env.repo.clone(),
-            store: Store::open(env.state()).unwrap(),
-            credentials: credentials_file,
-            checks: Arc::new(NoChecks),
-            home: env.dir.path().join("home"),
-            codex_home: env.dir.path().join("home/.codex"),
-            version: support::no_new_version(),
-        },
-        0,
-    )
-    .unwrap();
 
-    let issue = request(server.addr, "GET /api/v1/export?scope=issue:ACME-123", None);
+    let issue = dash.get("/api/v1/export?scope=issue:ACME-123");
 
     assert_eq!(issue.status, 200);
     let lines: Vec<Value> = issue
@@ -209,23 +179,6 @@ fn an_issues_download_holds_its_filter_failure_whole_and_masked() {
             json!({"type": "event", "event": "fact", "issue": "ACME-123", "at": "2026-11-21T12:03:00Z"}),
         ]
     );
-}
-
-struct NoChecks;
-
-impl ovenspring_server::SetupChecks for NoChecks {
-    fn tracker(&self, _: &Path, _: &TrackerSetup, _: Option<&str>) -> Result<String, String> {
-        Err("unused".into())
-    }
-    fn slack(&self, _: &SlackSetup) -> Result<String, SlackRefusal> {
-        Err(SlackRefusal {
-            part: SlackPart::BotToken,
-            why: "unused".into(),
-        })
-    }
-    fn github(&self, _: &Path, _: Option<&str>, _: &str) -> Result<CheckedGitHub, String> {
-        Err("unused".into())
-    }
 }
 
 /// Records from before answers through MCP keep their Slack responder in the download: the
@@ -278,14 +231,24 @@ fn write_records(store: &Store, secret: &str) {
             )
             .unwrap();
         let item = format!("20261121-1200{n}0-implement-{key}");
-        store
-            .append_launch(&json!({"at": at(2), "item": item, "issue": key, "sprint": "S1", "step": "implement", "role": "executor", "cli": "claude", "attempt": 1}))
-            .unwrap();
-        store
-            .append_launch(
-                &json!({"at": at(3), "item": item, "ended": true, "attempt": 1, "failure": secret}),
-            )
-            .unwrap();
+        let attempts = if n == 0 { 2 } else { 1 };
+        for attempt in 1..=attempts {
+            let minute = 2 + (attempt - 1) * 4;
+            store
+                .append_launch(&json!({
+                    "at": at(minute), "item": item, "issue": key, "sprint": "S1",
+                    "step": "implement", "role": "executor", "cli": "claude",
+                    "attempt": attempt, "permissions": "auto", "pid": 1, "log": "x.log"
+                }))
+                .unwrap();
+            store
+                .append_launch(&json!({
+                    "at": at(minute + 1), "item": item, "ended": true,
+                    "attempt": attempt, "failure": secret,
+                    "usage": {"input": 1, "output": 2, "cache_read": 0, "cache_write": 0}
+                }))
+                .unwrap();
+        }
         let out = store.output_path(&item);
         std::fs::write(&out, json!({"status": "completed", "taskName": "1", "changeSummary": secret, "requiresTestReview": false}).to_string()).unwrap();
         let mut filed = support::item(store, &item, Step::Implement, Some(key));

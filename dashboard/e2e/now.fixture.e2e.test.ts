@@ -9,9 +9,9 @@ import {
   reviewingRuns,
   runs,
 } from '../src/fixtures/issue.ts'
-import { addressingFeedback, GOAL } from '../src/fixtures/overview.ts'
+import { addressingFeedback, GOAL, working } from '../src/fixtures/overview.ts'
 import tokens from '../tokens/tokens.json' with { type: 'json' }
-import { serve } from './support.ts'
+import { serve, whilePending } from './support.ts'
 
 test('golden states 1, 5 and 6: from Now to an issue and the run under way', async ({ page }) => {
   await serve(page)
@@ -37,31 +37,6 @@ test('golden states 1, 5 and 6: from Now to an issue and the run under way', asy
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(inReview.outcome ?? '')
 })
 
-test('the goal is rewritten from the band on its own page', async ({ page }) => {
-  const sent = await serve(page)
-  await page.goto('/')
-
-  await page.getByRole('link', { name: 'Rewrite', exact: true }).click()
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Rewrite the product goal')
-  await expect(page.getByText(/sprint under way keeps its purpose/)).toBeVisible()
-  const field = page.getByRole('textbox', { name: 'New goal' })
-  await field.fill('Shoppers return a product without contacting support.')
-  await page.getByRole('button', { name: 'Save goal' }).click()
-
-  await expect(page).toHaveURL('/')
-  await expect(page.getByText('Factory working', { exact: true })).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Product goal' })).toContainText(
-    'Shoppers return a product without contacting support.'
-  )
-  expect(sent.filter((r) => r.method === 'PUT')).toEqual([
-    {
-      method: 'PUT',
-      path: '/goal',
-      body: { text: 'Shoppers return a product without contacting support.' },
-    },
-  ])
-})
-
 test('a factory that does not answer is said to be out of contact', async ({ page }) => {
   await serve(page, { overview: null })
   await page.goto('/')
@@ -69,21 +44,96 @@ test('a factory that does not answer is said to be out of contact', async ({ pag
   await expect(page.getByRole('alert')).toContainText('ovenspring start')
 })
 
-test('contact lost after an answer keeps the page and names the time of the last answer', async ({
+const firstAnswer = new Date('2026-11-21T14:18:00Z')
+
+for (const trigger of ['return', 'save']) {
+  test(`a ${trigger} refreshes even with the first overview pending and ignores its late answer`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await serve(page, { saves: trigger === 'save' ? [{ section: 'limits' }] : [] })
+    const first = page.waitForRequest('**/api/v1/overview')
+    const goal = page.getByRole('region', { name: 'Product goal' })
+    await whilePending(
+      page,
+      '/overview',
+      async (arrived) => {
+        await page.goto(trigger === 'save' ? '/settings/safety' : '/')
+        await arrived
+        if (trigger === 'save') {
+          await page.getByRole('textbox', { name: 'Review rounds' }).fill('4')
+          await page.getByRole('button', { name: 'Save changes' }).click()
+          await expect(
+            page.getByRole('form', { name: 'Pace and limits' }).getByRole('status')
+          ).toHaveText('Saved.')
+        } else {
+          await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+        }
+        await expect(goal).toContainText(GOAL)
+      },
+      { json: { ...working, goal: 'Obsolete goal' } }
+    )
+    const response = await (await first).response()
+    if (!response) {
+      throw new Error('The first overview did not return')
+    }
+    await response.finished()
+    await page.evaluate(
+      () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    )
+    await expect(goal).toContainText(GOAL)
+  })
+}
+
+test('setup recovers after consecutive failures and stops retrying', async ({ page }) => {
+  await page.clock.install()
+  await serve(page)
+  let requests = 0
+  await page.route('**/api/v1/setup', async (route) => {
+    requests += 1
+    if (requests <= 2) {
+      await route.fulfill({ status: 500, json: {} })
+    } else {
+      await route.fallback()
+    }
+  })
+  await page.goto('/')
+  const warning = page.getByRole('alert')
+  await expect(warning).toContainText('ovenspring start')
+  await expect
+    .poll(async () => {
+      await page.clock.fastForward(5000)
+      return requests
+    })
+    .toBe(3)
+  await expect(page.getByText('Factory working', { exact: true })).toBeVisible()
+  await expect(warning).toBeHidden()
+  await page.clock.fastForward(5000)
+  expect(requests).toBe(3)
+})
+
+test('contact lost after a slow first answer keeps the page and names the time of the last answer', async ({
   page,
 }) => {
-  await serve(page)
-  await page.goto('/')
+  await page.clock.install()
+  // Only the first read succeeds. A poll that overtakes it would lose the work on screen.
+  await serve(page, { now: firstAnswer, overview: null })
+  await whilePending(
+    page,
+    '/overview',
+    async (arrived) => {
+      await page.goto('/')
+      await arrived
+      await page.clock.fastForward(5000)
+    },
+    { json: working }
+  )
   await expect(page.getByText('Results page for attribute search')).toBeVisible()
 
-  await page.route('**/api/v1/overview', (route) =>
-    route.fulfill({ status: 500, json: { errors: { request: 'down' } } })
-  )
-  await expect(page.getByText('The dashboard lost contact with the factory')).toBeVisible({
-    timeout: 10_000,
-  })
-  // The page's clock is fixed: the time named is the last answer's, in the browser's zone.
-  await expect(page.getByText(/Last contact \d{1,2}:\d{2}\./)).toBeVisible()
+  await page.clock.setFixedTime(new Date('2026-11-21T14:20:00Z'))
+  await page.clock.fastForward(5000)
+  await expect(page.getByText('The dashboard lost contact with the factory')).toBeVisible()
+  await expect(page.getByText('Last contact 14:18.', { exact: false })).toBeVisible()
   await expect(page.getByText('Results page for attribute search')).toBeVisible()
 })
 

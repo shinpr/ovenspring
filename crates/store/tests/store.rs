@@ -55,6 +55,22 @@ fn refused(r: Result<Item, StoreError>) -> String {
 }
 
 #[test]
+fn missing_record_folders_are_empty_but_failed_enumeration_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("state")).unwrap();
+    assert_eq!(store.record_names("history/S1").unwrap(), [] as [String; 0]);
+    std::fs::write(store.root().join("history"), "").unwrap();
+    assert!(store.record_names("history/S1").is_err());
+
+    std::fs::create_dir_all(store.isolated()).unwrap();
+    std::fs::write(store.isolated().join("session"), "").unwrap();
+    assert!(store.isolated_names("session/requests").is_err());
+
+    std::fs::remove_dir(store.active_dir()).unwrap();
+    assert!(store.active_items().is_err());
+}
+
+#[test]
 fn done_is_refused_until_a_valid_output_exists_then_accepted() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("state")).unwrap();
@@ -194,7 +210,11 @@ fn records_kept_from_agents_live_in_the_isolated_directory_beside_the_state() {
         .unwrap();
     assert!(store.isolated().join("decisions/d-1.json").exists());
     assert!(!state.join("decisions").exists());
-    assert_eq!(store.isolated_names("decisions").unwrap(), ["d-1"]);
+    store
+        .write_isolated("decisions/d-0.json", &serde_json::json!({"id": "d-0"}))
+        .unwrap();
+    std::fs::write(store.isolated().join("decisions/d-2.tmp"), "").unwrap();
+    assert_eq!(store.isolated_names("decisions").unwrap(), ["d-0", "d-1"]);
     let read: Option<serde_json::Value> = store.read_isolated("decisions/d-1.json").unwrap();
     assert_eq!(read.unwrap()["id"], "d-1");
 }

@@ -88,7 +88,12 @@ export function useChecks(
     const wait = opened.current ? 0 : SETTLE_MS
     opened.current = false
     for (const [block, key] of now) {
-      if (key !== asked.current[block]) {
+      if (key === asked.current[block]) {
+        continue
+      }
+      if (key === null) {
+        run(block, null)
+      } else {
         timers.current[block] = window.setTimeout(
           () => run(block, latest.current[block] ?? null),
           wait

@@ -32,22 +32,10 @@ use support::recording::{RecordingChannel, RecordingTracker, Sent};
 use support::scripts::{
     always_passing, history_entry, implement_run, requiring_test, stage, straight,
 };
-use support::{
-    Env, QUICK, SPRINT, daemon, daemon_deleting, git, push_as_person, run_until, services,
-    wait_until,
-};
+use support::{Env, Factory, SPRINT, daemon, git, push_as_person, run_until, services, wait_until};
 
 const CONFIG: &str = "[repo]\nbase_branch = \"develop\"\n[review]\n";
 const OWNER: &str = "U0123456789";
-
-/// The factory with `script` for its agents, `extra` added to the configuration, and a GitHub
-/// whose merge waits for one approval, so the test decides when each pull request merges.
-struct Factory {
-    d: Daemon,
-    gh: Arc<FakeGitHub>,
-    channel: Arc<RecordingChannel>,
-    tracker: Arc<RecordingTracker>,
-}
 
 fn factory(env: &Env, extra: &str, script: Map<String, Value>) -> Factory {
     factory_deleting(env, extra, script, None)
@@ -60,25 +48,7 @@ fn factory_deleting(
     delete: Option<ovenspring_daemon::DeleteFolder>,
 ) -> Factory {
     env.configure(&format!("{CONFIG}{extra}"));
-    env.record_sprint();
-    env.add_branch("develop");
-    env.script_agents(&Value::Object(script));
-    let mut gh = always_passing(env, requiring_test());
-    gh.approvals_required = 1;
-    let gh = Arc::new(gh);
-    let channel = Arc::new(RecordingChannel::default());
-    let tracker = Arc::new(RecordingTracker::default());
-    let built = services(gh.clone(), channel.clone(), tracker.clone());
-    let d = match delete {
-        Some(delete) => daemon_deleting(env, built, QUICK, delete),
-        None => daemon(env, built),
-    };
-    Factory {
-        d,
-        gh,
-        channel,
-        tracker,
-    }
+    Factory::start(env, script, delete)
 }
 
 /// `key`'s pull request, from its working record or, once released, its history entry.

@@ -459,6 +459,42 @@ impl Drop for Rerun {
     }
 }
 
+/// An issue in the recorded sprint waits for one approval, so the test controls when it merges.
+pub struct Factory {
+    pub d: ovenspring_daemon::Daemon,
+    pub gh: Arc<fake_github::FakeGitHub>,
+    pub channel: Arc<recording::RecordingChannel>,
+    pub tracker: Arc<recording::RecordingTracker>,
+}
+
+impl Factory {
+    pub fn start(
+        env: &Env,
+        script: serde_json::Map<String, serde_json::Value>,
+        delete: Option<ovenspring_daemon::DeleteFolder>,
+    ) -> Self {
+        env.record_sprint();
+        env.add_branch("develop");
+        env.script_agents(&serde_json::Value::Object(script));
+        let mut gh = scripts::always_passing(env, scripts::requiring_test());
+        gh.approvals_required = 1;
+        let gh = Arc::new(gh);
+        let channel = Arc::new(recording::RecordingChannel::default());
+        let tracker = Arc::new(recording::RecordingTracker::default());
+        let built = services(gh.clone(), channel.clone(), tracker.clone());
+        let d = match delete {
+            Some(delete) => daemon_deleting(env, built, QUICK, delete),
+            None => daemon(env, built),
+        };
+        Self {
+            d,
+            gh,
+            channel,
+            tracker,
+        }
+    }
+}
+
 /// The daemon built in this process the way `ovenspring daemon` builds it, with the given
 /// services, launching the fake agents and the built `ovenspring`.
 pub fn daemon(env: &Env, services: ovenspring_daemon::Services) -> ovenspring_daemon::Daemon {

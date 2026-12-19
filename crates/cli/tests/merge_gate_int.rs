@@ -85,8 +85,18 @@ fn an_out_of_date_pull_request_returns_to_push_while_its_checks_are_still_runnin
         .unwrap();
     run_until(
         &mut d,
-        |_| {},
+        |_| assert_eq!(merges(&gh), [] as [String; 0]),
         |d| stage(d, "ACME-124") == Stage::HeldForOwner,
+    );
+    let held = d
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.issue.as_deref() == Some("ACME-124"))
+        .unwrap();
+    assert_eq!(
+        held.categories,
+        [ovenspring_core::output::Approval::FactoryConfiguration]
     );
     let held_head = pushed_shas(&env, "ACME-124")[0].clone();
     let pending = gh.clone();
@@ -226,47 +236,6 @@ fn a_required_approval_the_branch_rules_do_not_show_holds_the_ready_notice_until
         |d| stage(d, "ACME-123") == Stage::ReadyForOwner,
     );
     assert_eq!(ready(&channel), 1);
-}
-
-#[test]
-fn a_change_to_the_agent_instructions_waits_for_the_owner_whatever_the_design_declared() {
-    let env = Env::new();
-    env.configure(CONFIG);
-    env.add_branch("develop");
-    let mut script = straight("ACME-123");
-    script.insert(
-        "implement@ACME-123".into(),
-        json!([support::scripts::implement_run("AGENTS.md")]),
-    );
-    env.script_agents(&Value::Object(script));
-    let gh = Arc::new(always_passing(&env, requiring_test()));
-    let channel = Arc::new(RecordingChannel::default());
-    let mut d = daemon(
-        &env,
-        services(
-            gh.clone(),
-            channel.clone(),
-            Arc::new(RecordingTracker::default()),
-        ),
-    );
-    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
-        .unwrap();
-    run_until(
-        &mut d,
-        |_| {},
-        |d| stage(d, "ACME-123") == Stage::HeldForOwner,
-    );
-    let decision = d
-        .decisions()
-        .unwrap()
-        .into_iter()
-        .find(|x| x.issue.as_deref() == Some("ACME-123"))
-        .unwrap();
-    assert_eq!(
-        decision.categories,
-        [ovenspring_core::output::Approval::FactoryConfiguration]
-    );
-    assert_eq!(merges(&gh), [] as [String; 0]);
 }
 
 #[test]

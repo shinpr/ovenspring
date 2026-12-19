@@ -262,6 +262,8 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
     /// Accepts one connection, answers it with `head` and `body`, and returns the request's
     /// header lines in lowercase.
     fn serve_once(
@@ -270,12 +272,33 @@ mod tests {
         body: Vec<u8>,
     ) -> thread::JoinHandle<Vec<String>> {
         thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + TIMEOUT;
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "no request within {TIMEOUT:?}"
+                        );
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("accept request: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            stream.set_write_timeout(Some(TIMEOUT)).unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut lines = Vec::new();
             loop {
                 let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
+                assert_ne!(
+                    reader.read_line(&mut line).expect("read request headers"),
+                    0,
+                    "incomplete headers"
+                );
                 if line.trim_end().is_empty() {
                     break;
                 }

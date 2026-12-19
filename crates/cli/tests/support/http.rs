@@ -20,7 +20,7 @@ impl Response {
     }
 
     pub fn json(&self) -> serde_json::Value {
-        serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("{e}: {}", self.body))
+        serde_json::from_str(&self.body).unwrap()
     }
 }
 
@@ -38,7 +38,10 @@ pub fn request_to(
     body: Option<&serde_json::Value>,
 ) -> Response {
     let (method, path) = line.split_once(' ').unwrap();
-    let mut stream = TcpStream::connect(addr).unwrap();
+    let mut stream = TcpStream::connect_timeout(&addr, super::PATIENCE)
+        .unwrap_or_else(|e| panic!("{line} connect: {e}"));
+    stream.set_read_timeout(Some(super::PATIENCE)).unwrap();
+    stream.set_write_timeout(Some(super::PATIENCE)).unwrap();
     let body = body.map(ToString::to_string).unwrap_or_default();
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     if !body.is_empty() {
@@ -50,9 +53,11 @@ pub fn request_to(
     }
     stream
         .write_all(format!("{head}\r\n{body}").as_bytes())
-        .unwrap();
+        .unwrap_or_else(|e| panic!("{line} write request: {e}"));
     let mut raw = String::new();
-    stream.read_to_string(&mut raw).unwrap();
+    stream
+        .read_to_string(&mut raw)
+        .unwrap_or_else(|e| panic!("{line} read response: {e}"));
     let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
     let mut lines = head.lines();
     let status = lines

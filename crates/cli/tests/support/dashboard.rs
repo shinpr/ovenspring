@@ -45,26 +45,46 @@ impl Dashboard {
     }
 
     pub fn with_checks(env: &Env, checks: impl SetupChecks + 'static) -> Dashboard {
-        let credentials = env
-            .dir
-            .path()
-            .join("config/ovenspring/credentials/storefront.toml");
+        Self::serve(
+            env.repo.clone(),
+            env.state(),
+            checks,
+            super::no_new_version(),
+        )
+    }
+
+    /// A fresh directory suffices when the request only reads stored records or versions.
+    pub fn read_only(root: &Path, version: ovenspring_server::version::Sources) -> Dashboard {
+        let repo = root.join("storefront");
+        std::fs::create_dir_all(&repo).unwrap();
+        Self::serve(repo, root.join("state"), NoChecks, version)
+    }
+
+    fn serve(
+        repo: PathBuf,
+        state: PathBuf,
+        checks: impl SetupChecks + 'static,
+        version: ovenspring_server::version::Sources,
+    ) -> Dashboard {
+        let root = repo.parent().unwrap();
+        let credentials = root.join("config/ovenspring/credentials/storefront.toml");
+        let store = Store::open(state).unwrap();
         let server = ovenspring_server::start(
             Context {
-                repo: env.repo.clone(),
-                store: Store::open(env.state()).unwrap(),
+                store: store.clone(),
                 credentials: credentials.clone(),
                 checks: Arc::new(checks),
-                home: env.dir.path().join("home"),
-                codex_home: env.dir.path().join("home/.codex"),
-                version: super::no_new_version(),
+                home: root.join("home"),
+                codex_home: root.join("home/.codex"),
+                version,
+                repo,
             },
             0,
         )
         .unwrap();
         Dashboard {
             server,
-            store: Store::open(env.state()).unwrap(),
+            store,
             credentials,
         }
     }

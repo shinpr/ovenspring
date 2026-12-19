@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
 import { Navigate } from 'react-router'
 import { ApiError, api } from '../../api/client.ts'
-import type { SetupState } from '../../api/types.gen.ts'
 import { usePoll } from '../../api/usePoll.ts'
 import { useShell } from '../Shell.tsx'
 import { ConnectView } from './ConnectView.tsx'
@@ -11,7 +10,7 @@ import { SetupFrame } from './SetupFrame.tsx'
 
 /** Setup opens on its first step not done, as the server reads it from what is saved. */
 export function SetupPage() {
-  const { setup, reloadSetup, overview, version } = useShell()
+  const { setup, setSetup, overview, version } = useShell()
   switch (setup.step) {
     case 'done':
       return <Navigate to="/" replace />
@@ -23,15 +22,12 @@ export function SetupPage() {
             origin={setup.origin}
             version={version}
             onCheck={api.checkSetup}
-            onSave={async (request) => {
-              await api.saveSetup(request)
-              await reloadSetup()
-            }}
+            onSave={(request) => api.saveSetup(request).then(setSetup)}
           />
         </SetupFrame>
       )
     case 'run':
-      return <RunStep setup={setup} reloadSetup={reloadSetup} />
+      return <RunStep />
     case 'goal':
       return (
         <SetupFrame repository={setup.repository} step={3}>
@@ -45,7 +41,7 @@ export function SetupPage() {
                   ? (e.errors['text'] ?? 'The goal could not be saved.')
                   : 'The goal could not be saved.'
               }
-              await reloadSetup()
+              setSetup(undefined)
               overview.refresh()
               return undefined
             }}
@@ -56,27 +52,24 @@ export function SetupPage() {
 }
 
 /** Run the product, asking again while the lead reads and the factory starts the product. */
-function RunStep({ setup, reloadSetup }: { setup: SetupState; reloadSetup: () => Promise<void> }) {
-  const polled = usePoll('setup', api.setupState)
-  const run = polled.data?.run ?? setup.run
-  // Settled elsewhere (in Settings, or the file): setup moves on.
-  const moved = polled.data !== undefined && polled.data.step !== 'run'
+function RunStep() {
+  const { setup, setSetup } = useShell()
+  const { data } = usePoll('setup', api.setupState)
+  // The run can also be settled in Settings or the configuration file.
   useEffect(() => {
-    if (moved) {
-      reloadSetup().catch(() => undefined)
+    if (data !== undefined && data.step !== 'run') {
+      setSetup(data)
     }
-  }, [moved, reloadSetup])
+  }, [data, setSetup])
+  const current = data ?? setup
   return (
-    <SetupFrame repository={setup.repository} step={2}>
-      {run !== null && (
+    <SetupFrame repository={current.repository} step={2}>
+      {current.run !== null && (
         <RunView
-          run={run}
-          ways={polled.data?.ways ?? setup.ways}
-          slackPlace={polled.data === undefined ? setup.slackPlace : polled.data.slackPlace}
-          onSave={async (request) => {
-            await api.saveRun(request)
-            await reloadSetup()
-          }}
+          run={current.run}
+          ways={current.ways}
+          slackPlace={current.slackPlace}
+          onSave={(request) => api.saveRun(request).then(setSetup)}
         />
       )}
     </SetupFrame>

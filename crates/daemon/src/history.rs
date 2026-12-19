@@ -1702,13 +1702,20 @@ pub fn launch_rows(
 
 /// The log of the launch `id`, only for a launch the records name.
 pub fn launch_log(store: &Store, id: &str) -> Result<Option<String>, DaemonError> {
-    if !launches(store)?.iter().any(|l| id_of(l) == id) {
+    let Some(launch) = launches(store)?.into_iter().find(|l| id_of(l) == id) else {
         return Ok(None);
-    }
-    let path = store.root().join("launches").join(format!("{id}.log"));
+    };
+    read_log(store, &launch).map(Some)
+}
+
+fn read_log(store: &Store, launch: &Launch) -> Result<String, DaemonError> {
+    let path = store
+        .root()
+        .join("launches")
+        .join(format!("{}.log", id_of(launch)));
     match fs::read_to_string(&path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(String::new())),
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(StoreError::io(&path)(e).into()),
     }
 }
@@ -1718,7 +1725,7 @@ pub fn latest_messages(store: &Store, item: &str) -> Result<Vec<String>, DaemonE
     let Some(l) = launches(store)?.into_iter().rev().find(|l| l.item == item) else {
         return Ok(Vec::new());
     };
-    let log = launch_log(store, &id_of(&l))?.unwrap_or_default();
+    let log = read_log(store, &l)?;
     Ok(ovenspring_agents::backend::read_stream(l.cli, &log).messages)
 }
 
@@ -1735,7 +1742,7 @@ pub fn launch_detail(store: &Store, id: &str) -> Result<Option<LaunchDetail>, Da
     let Some(l) = all.iter().find(|l| id_of(l) == id) else {
         return Ok(None);
     };
-    let log = launch_log(store, id)?.unwrap_or_default();
+    let log = read_log(store, l)?;
     let facts = readable_facts(store);
     let context = launch_context(store, l, &all, facts.as_deref())?;
     Ok(Some(LaunchDetail {

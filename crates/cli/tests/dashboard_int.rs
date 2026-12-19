@@ -33,7 +33,6 @@ use ovenspring_daemon::token_account::TokenAccount;
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_integrations::channel::{DecisionKind, MessageRef};
 use ovenspring_integrations::github::{Account, GitRemote};
-use ovenspring_server::Context;
 use ovenspring_server::setup::{
     CheckedGitHub, GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
 };
@@ -647,90 +646,35 @@ fn a_proposed_issue_title_is_masked_or_withheld_when_credentials_cannot_be_read(
     );
 }
 
-/// A sprint whose working agreements' pull request is open and waits to merge, with GitHub
-/// requiring an approving review on it when `need_approval`.
-fn applying_agreements(store: &Store, need_approval: bool) {
-    store
-        .write_record(
-            "sprint.json",
-            &SprintState {
-                id: "20261124-2113".into(),
-                stage: SprintStage::ApplyingAgreements,
-                plan: None,
-                review: None,
-                agreements_pr: Some(9),
-                agreements_url: Some("https://github.com/acme/storefront/pull/9".into()),
-                agreements_need_approval: need_approval,
-                agreements_pushed_at: None,
-                started_at: Some("2026-11-24T12:13:00Z".into()),
-                ended_at: None,
-                failed: None,
-                failure: None,
-                resume: None,
-                proposed_toward: None,
-            },
-        )
-        .unwrap();
-}
-
 #[test]
-fn agreements_the_factory_merges_are_linked_while_they_wait_to_merge() {
+fn the_agreements_pull_request_names_what_the_owner_should_do() {
     let env = Env::new();
     env.configure("");
-    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
-    applying_agreements(&dash.store, false);
+    let dash = Dashboard::start(&env);
+    let url = "https://github.com/acme/storefront/pull/9";
+    let (mut sprint, _) = ovenspring_core::sprint::begin("20261124-2113");
+    sprint.stage = SprintStage::ApplyingAgreements;
+    sprint.agreements_pr = Some(9);
+    sprint.agreements_url = Some(url.into());
+    dash.store.write_record("sprint.json", &sprint).unwrap();
+    let read = || dash.get("/api/v1/overview").json();
 
-    let o = dash.get("/api/v1/overview").json();
+    let linked = read();
+    assert_eq!(linked["agreements"], url);
+    assert_eq!(linked["decisions"], json!([]));
 
-    assert_eq!(
-        (o["agreements"].clone(), o["decisions"].clone()),
-        (
-            json!("https://github.com/acme/storefront/pull/9"),
-            json!([])
-        )
-    );
-}
+    sprint.agreements_need_approval = true;
+    dash.store.write_record("sprint.json", &sprint).unwrap();
+    let review = read();
+    assert_eq!(review["decisions"][0]["ask"], "approve-on-github");
+    assert_eq!(review["decisions"][0]["link"], url);
 
-#[test]
-fn agreements_waiting_for_an_approving_review_wait_for_the_owner() {
-    let env = Env::new();
-    env.configure("");
-    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
-    applying_agreements(&dash.store, true);
-
-    let o = dash.get("/api/v1/overview").json();
-
-    assert_eq!(
-        (
-            o["decisions"][0]["ask"].clone(),
-            o["decisions"][0]["link"].clone()
-        ),
-        (
-            json!("approve-on-github"),
-            json!("https://github.com/acme/storefront/pull/9")
-        )
-    );
-}
-
-#[test]
-fn agreements_the_owner_merges_wait_for_the_owner() {
-    let env = Env::new();
+    sprint.agreements_need_approval = false;
+    dash.store.write_record("sprint.json", &sprint).unwrap();
     env.configure("[merge]\nby = \"owner\"\n");
-    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
-    applying_agreements(&dash.store, false);
-
-    let o = dash.get("/api/v1/overview").json();
-
-    assert_eq!(
-        (
-            o["decisions"][0]["ask"].clone(),
-            o["decisions"][0]["link"].clone()
-        ),
-        (
-            json!("merge-on-github"),
-            json!("https://github.com/acme/storefront/pull/9")
-        )
-    );
+    let merge = read();
+    assert_eq!(merge["decisions"][0]["ask"], "merge-on-github");
+    assert_eq!(merge["decisions"][0]["link"], url);
 }
 
 #[test]
@@ -1976,28 +1920,16 @@ fn install(path: &Path, content: &[u8]) {
 
 #[test]
 fn the_version_answer_offers_a_newer_release_then_a_restart_once_it_is_installed() {
-    let env = Env::new();
-    let installed = env.dir.path().join("bin/ovenspring");
+    let temp = tempfile::tempdir().unwrap();
+    let installed = temp.path().join("bin/ovenspring");
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
     install(
         &installed,
         &std::fs::read(env!("CARGO_BIN_EXE_ovenspring")).unwrap(),
     );
     let running = env!("CARGO_PKG_VERSION");
-    let server = ovenspring_server::start(
-        Context {
-            repo: env.repo.clone(),
-            store: Store::open(env.state()).unwrap(),
-            credentials: env.dir.path().join("config/credentials.toml"),
-            checks: Arc::new(Checks { refuse: None }),
-            home: env.dir.path().join("home"),
-            codex_home: env.dir.path().join("home/.codex"),
-            version: support::versions(installed.clone(), "v99.0.0"),
-        },
-        0,
-    )
-    .unwrap();
-    let version = || request(server.addr, "GET /api/v1/version", None).json();
+    let dash = Dashboard::read_only(temp.path(), support::versions(installed.clone(), "v99.0.0"));
+    let version = || dash.get("/api/v1/version").json();
 
     let offered = wait_until(|| !version()["update"].is_null());
     assert!(offered, "no update offered: {}", version());
@@ -2024,8 +1956,8 @@ const UNOPTIMIZED_ALLOWANCE: u32 = if cfg!(debug_assertions) { 4 } else { 1 };
 
 #[test]
 fn the_events_page_answers_within_a_poll_over_a_year_of_lines() {
-    let env = Env::new();
-    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let temp = tempfile::tempdir().unwrap();
+    let dash = Dashboard::read_only(temp.path(), support::no_new_version());
     let mut lines = Vec::with_capacity(YEAR_OF_LINES);
     for i in 0..YEAR_OF_LINES {
         let line = if i % 100 == 0 {
@@ -2042,11 +1974,9 @@ fn the_events_page_answers_within_a_poll_over_a_year_of_lines() {
     let text = lines.join("\n");
     std::fs::write(dash.store.root().join("events.jsonl"), &text).unwrap();
 
-    for path in [
-        "/api/v1/events",
-        "/api/v1/events?show=errors",
-        "/api/v1/events?from=0",
-    ] {
+    // Every hundredth line belongs to the same error, folded into its first row.
+    let failures = YEAR_OF_LINES / 100;
+    let timed = |path: &str| {
         let started = std::time::Instant::now();
         let answer = dash.get(path);
         let took = started.elapsed();
@@ -2059,7 +1989,25 @@ fn the_events_page_answers_within_a_poll_over_a_year_of_lines() {
             took < std::time::Duration::from_secs(5) * UNOPTIMIZED_ALLOWANCE,
             "{path} took {took:?}, longer than the page's poll (x{UNOPTIMIZED_ALLOWANCE} unoptimized)"
         );
-    }
+        let page = answer.json();
+        assert_eq!(page["unreadable"], false, "{path}");
+        page
+    };
+    assert_eq!(
+        timed("/api/v1/events")["lines"][0]["seq"],
+        YEAR_OF_LINES - 1
+    );
+    assert_eq!(
+        timed("/api/v1/events?show=errors")["lines"][0]["error"]["times"],
+        failures
+    );
+    assert_eq!(
+        timed("/api/v1/events?from=0")["lines"]
+            .as_array()
+            .unwrap()
+            .len(),
+        YEAR_OF_LINES - failures + 1
+    );
 }
 
 #[test]
@@ -3781,6 +3729,10 @@ fn launches_carry_their_sprint_and_issue_title_and_a_completed_run_serves_its_me
     let stored_log =
         std::fs::read_to_string(dash.store.root().join("launches/implement-2.1.log")).unwrap();
     assert_eq!((first_log.status, first_log.body), (200, stored_log));
+    let retry = dash.get("/api/v1/launches/implement-2.2/log");
+    assert_eq!((retry.status, retry.body.as_str()), (200, ""));
+    std::fs::write(dash.store.root().join("launches/unknown.log"), "unrecorded").unwrap();
+    assert_eq!(dash.get("/api/v1/launches/unknown/log").status, 404);
     let title = json!("Rates default when missing");
     let sprint = json!(ATTEMPTS_SPRINT);
     assert_eq!(

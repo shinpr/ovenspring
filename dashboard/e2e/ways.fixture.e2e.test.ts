@@ -88,7 +88,12 @@ test("the owner removes Slack from Settings; Slack's part goes and Error notices
   page,
 }) => {
   // Arrange: the settings fixture has Slack chosen.
-  const sent = await serve(page)
+  const sent = await serve(page, {
+    saves: [
+      { section: 'communication', config: { owner: { ways: ['session'] } } },
+      { section: 'communication', config: { notices: { errors: false } } },
+    ],
+  })
   await page.goto('/settings/communication')
   const form = page.getByRole('form', { name: 'Communication' })
   await expect(form.getByRole('heading', { name: 'Slack' })).toBeVisible()
@@ -130,7 +135,12 @@ test('adding Slack back with a kept connection that the check refuses opens the 
   // Arrange: only the session chosen, with Slack's channel, members and tokens kept.
   const sent = await serve(page, {
     settings: { ...settings, config: { ...settings.config, owner: { ways: ['session'] } } },
-    refuse: { communication: { bot_token: 'Slack refused the bot token (invalid_auth).' } },
+    saves: [
+      {
+        section: 'communication',
+        errors: { bot_token: 'Slack refused the bot token (invalid_auth).' },
+      },
+    ],
   })
   await page.goto('/settings/communication')
   const form = page.getByRole('form', { name: 'Communication' })

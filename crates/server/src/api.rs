@@ -410,33 +410,41 @@ fn no_launch() -> Response {
 }
 
 async fn get_launch(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Response {
-    match history::launch_detail(&shared.context.store, &id) {
-        Ok(Some(mut detail)) => {
-            let held = held_credentials(&shared);
-            mask_launch(
-                &mut detail.row,
-                held.as_ref().map(Credentials::values).as_deref(),
-            );
-            Json(detail).into_response()
-        }
-        Ok(None) => no_launch(),
-        Err(e) => internal(&e),
-    }
+    tokio::task::spawn_blocking(
+        move || match history::launch_detail(&shared.context.store, &id) {
+            Ok(Some(mut detail)) => {
+                let held = held_credentials(&shared);
+                mask_launch(
+                    &mut detail.row,
+                    held.as_ref().map(Credentials::values).as_deref(),
+                );
+                Json(detail).into_response()
+            }
+            Ok(None) => no_launch(),
+            Err(e) => internal(&e),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| internal(&e))
 }
 
 async fn get_launch_log(State(shared): State<Arc<Shared>>, Path(id): Path<String>) -> Response {
-    match history::launch_log(&shared.context.store, &id) {
-        Ok(Some(log)) => (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "text/plain; charset=utf-8",
-            )],
-            log,
-        )
-            .into_response(),
-        Ok(None) => no_launch(),
-        Err(e) => internal(&e),
-    }
+    tokio::task::spawn_blocking(
+        move || match history::launch_log(&shared.context.store, &id) {
+            Ok(Some(log)) => (
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    "text/plain; charset=utf-8",
+                )],
+                log,
+            )
+                .into_response(),
+            Ok(None) => no_launch(),
+            Err(e) => internal(&e),
+        },
+    )
+    .await
+    .unwrap_or_else(|e| internal(&e))
 }
 
 #[derive(Deserialize)]
@@ -491,16 +499,20 @@ async fn get_events(
         Ok(query) => query,
         Err(errors) => return refuse(StatusCode::BAD_REQUEST, errors),
     };
-    let held = match credentials::read(&shared.context.credentials) {
-        Ok(held) => held,
-        Err(e) => return internal(&e),
-    };
-    // Notices are on unless the settings in force say otherwise, as the daemon reads them.
-    let notices = Config::read(&shared.context.repo).map_or(true, |c| c.notices.errors);
-    match events::page(&shared.context.store, &query, notices, &held.values()) {
-        Ok(page) => Json(page).into_response(),
-        Err(e) => internal(&e),
-    }
+    tokio::task::spawn_blocking(move || {
+        let held = match credentials::read(&shared.context.credentials) {
+            Ok(held) => held,
+            Err(e) => return internal(&e),
+        };
+        // Notices are on unless the settings in force say otherwise, as the daemon reads them.
+        let notices = Config::read(&shared.context.repo).map_or(true, |c| c.notices.errors);
+        match events::page(&shared.context.store, &query, notices, &held.values()) {
+            Ok(page) => Json(page).into_response(),
+            Err(e) => internal(&e),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| internal(&e))
 }
 
 #[derive(Deserialize)]
@@ -519,27 +531,31 @@ async fn get_export(State(shared): State<Arc<Shared>>, Query(q): Query<ExportQue
             )]),
         );
     };
-    let held = match credentials::read(&shared.context.credentials) {
-        Ok(held) => held,
-        Err(e) => return internal(&e),
-    };
-    match download::download(&shared.context.store, &scope, &held.values()) {
-        Ok(text) => (
-            [
-                (
-                    axum::http::header::CONTENT_TYPE,
-                    "application/jsonl; charset=utf-8".to_owned(),
-                ),
-                (
-                    axum::http::header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"ovenspring-{}.jsonl\"", scope.name()),
-                ),
-            ],
-            text,
-        )
-            .into_response(),
-        Err(e) => internal(&e),
-    }
+    tokio::task::spawn_blocking(move || {
+        let held = match credentials::read(&shared.context.credentials) {
+            Ok(held) => held,
+            Err(e) => return internal(&e),
+        };
+        match download::download(&shared.context.store, &scope, &held.values()) {
+            Ok(text) => (
+                [
+                    (
+                        axum::http::header::CONTENT_TYPE,
+                        "application/jsonl; charset=utf-8".to_owned(),
+                    ),
+                    (
+                        axum::http::header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"ovenspring-{}.jsonl\"", scope.name()),
+                    ),
+                ],
+                text,
+            )
+                .into_response(),
+            Err(e) => internal(&e),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| internal(&e))
 }
 
 fn refused(refusal: Refusal) -> Response {
@@ -583,8 +599,7 @@ async fn get_skills(State(shared): State<Arc<Shared>>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
-    use std::net::{SocketAddr, TcpStream};
+    use std::net::SocketAddr;
     use std::path::Path;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
@@ -594,6 +609,8 @@ mod tests {
 
     use crate::setup::{CheckedGitHub, SetupChecks, SlackSetup, TrackerSetup};
     use crate::test_support::configured;
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
 
     struct BlockingChecks {
         slack_entered: mpsc::Sender<()>,
@@ -608,7 +625,14 @@ mod tests {
         fn slack(&self, slack: &SlackSetup) -> Result<String, SlackRefusal> {
             if slack.channel.as_deref() == Some("C9999999999") {
                 self.slack_entered.send(()).unwrap();
-                self.release_slack.lock().unwrap().recv().unwrap();
+                self.release_slack
+                    .lock()
+                    .unwrap()
+                    .recv()
+                    .map_err(|_| SlackRefusal {
+                        part: ovenspring_integrations::channel::slack::SlackPart::Channel,
+                        why: "save test stopped".into(),
+                    })?;
             }
             Ok("checked".into())
         }
@@ -619,29 +643,25 @@ mod tests {
     }
 
     fn put(addr: SocketAddr, path: &str, body: &serde_json::Value) -> u16 {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        let body = body.to_string();
-        write!(
-            stream,
-            "PUT {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|status| status.parse().ok())
+        use ovenspring_integrations::http::{Method, Request, Transport, Ureq};
+        Ureq::new()
+            .send(&Request {
+                method: Method::Put,
+                url: format!("http://{addr}{path}"),
+                headers: Vec::new(),
+                body: Some(body.clone()),
+                raw: None,
+                limit: None,
+            })
             .unwrap()
+            .status
     }
 
     #[test]
     fn settings_saves_do_not_overwrite_each_others_connection_fields() {
         let temp = tempfile::tempdir().unwrap();
         let (slack_entered_tx, slack_entered_rx) = mpsc::channel();
-        let (release_slack_tx, release_slack_rx) = mpsc::channel();
+        let (release, release_slack_rx) = mpsc::channel();
         let checks = Arc::new(BlockingChecks {
             slack_entered: slack_entered_tx,
             release_slack: Mutex::new(release_slack_rx),
@@ -660,6 +680,8 @@ mod tests {
         )
         .unwrap();
 
+        // On panic, disconnect the blocked check before Server joins its runtime.
+        let release_slack_tx = release;
         let addr = server.addr;
         let a = std::thread::spawn(move || {
             put(
@@ -674,10 +696,10 @@ mod tests {
             )
         });
         lock_attempt_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(TIMEOUT)
             .expect("the first save reached the shared lock");
         slack_entered_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(TIMEOUT)
             .expect("the first save reached its connection check");
         assert!(
             server.try_with_connection_writes(|| ()).is_none(),
@@ -698,7 +720,7 @@ mod tests {
             )
         });
         lock_attempt_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(TIMEOUT)
             .expect("the second save reached the shared lock before A was released");
         release_slack_tx.send(()).unwrap();
 

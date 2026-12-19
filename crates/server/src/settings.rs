@@ -627,71 +627,49 @@ fn apply_slack(config: &mut Config, held: &mut Credentials, slack: SlackSection)
     }
 }
 
-/// Applies the `ways` section to `config`; returns whether it adds Slack, whose fields it then
-/// applies too. Slack chosen in a file with no `[slack]` is added the same way, so its details are
-/// entered here.
+/// Both sections check Slack when given its details. Only communication edits an
+/// existing connection; ways accepts details solely when adding Slack.
 fn apply_ways(
     config: &mut Config,
     held: &mut Credentials,
-    section: WaysSection,
-) -> Result<bool, Refusal> {
-    let ways: BTreeSet<Way> = section.ways.into_iter().collect();
-    let adds_slack = ways.contains(&Way::Slack) && config.chosen_slack().is_none();
-    let misplaced = match (adds_slack, section.slack) {
-        (true, Some(slack)) => {
-            apply_slack(config, held, slack);
-            None
-        }
-        (false, None) => None,
-        (true, None) => Some("Enter the Slack details."),
-        (false, Some(_)) if ways.contains(&Way::Slack) => {
+    section: SettingsSection,
+    body: Value,
+) -> Result<Vec<Connection>, Refusal> {
+    let (ways, slack) = if section == SettingsSection::Ways {
+        let input: WaysSection = parse(body)?;
+        (input.ways, input.slack)
+    } else {
+        let input: CommunicationSection = parse(body)?;
+        config.notices = input.notices;
+        (input.ways, input.slack)
+    };
+    let ways: BTreeSet<Way> = ways.into_iter().collect();
+    let chosen = ways.contains(&Way::Slack);
+    let adding = chosen && config.chosen_slack().is_none();
+    let refused = match (section, &slack) {
+        (_, Some(_)) if !chosen => Some("Slack is not chosen."),
+        (SettingsSection::Ways, Some(_)) if !adding => {
             Some("Slack is already chosen; change its details under Slack.")
         }
-        (false, Some(_)) => Some("Slack is not chosen."),
+        (SettingsSection::Ways, None) if adding => Some("Enter the Slack details."),
+        (_, None) if adding => {
+            Some("Enter the Slack details; Slack is checked before it is added.")
+        }
+        _ => None,
     };
-    if let Some(why) = misplaced {
+    if let Some(why) = refused {
         return Err(Refusal::Invalid(BTreeMap::from([(
             "slack".to_owned(),
             why.to_owned(),
         )])));
     }
     config.owner.ways = ways;
-    Ok(adds_slack)
-}
-
-/// Applies `communication`'s ways and Slack; returns whether Slack's details came with it, which
-/// are then checked. Adding Slack needs them, even back to a connection saved before; leaving Slack
-/// as it is needs none, and leaving it out of the ways takes none.
-fn apply_communication(
-    config: &mut Config,
-    held: &mut Credentials,
-    ways: Vec<Way>,
-    slack: Option<SlackSection>,
-) -> Result<bool, Refusal> {
-    let ways: BTreeSet<Way> = ways.into_iter().collect();
-    let chosen = ways.contains(&Way::Slack);
-    let adds_slack = chosen && config.chosen_slack().is_none();
-    let checked = match (chosen, slack) {
-        (true, Some(slack)) => {
-            apply_slack(config, held, slack);
-            true
-        }
-        (true, None) if adds_slack => {
-            return Err(Refusal::Invalid(BTreeMap::from([(
-                "slack".to_owned(),
-                "Enter the Slack details; Slack is checked before it is added.".to_owned(),
-            )])));
-        }
-        (false, Some(_)) => {
-            return Err(Refusal::Invalid(BTreeMap::from([(
-                "slack".to_owned(),
-                "Slack is not chosen.".to_owned(),
-            )])));
-        }
-        (_, None) => false,
-    };
-    config.owner.ways = ways;
-    Ok(checked)
+    if let Some(details) = slack {
+        apply_slack(config, held, details);
+        Ok(vec![Connection::Slack])
+    } else {
+        Ok(vec![])
+    }
 }
 
 /// The configuration and credentials a save would write, changed in memory and checked first.
@@ -778,25 +756,14 @@ fn apply(
             config.notices = parse::<NoticesConfig>(body)?;
             vec![]
         }
-        SettingsSection::Ways => {
-            let adds_slack = apply_ways(config, held, parse(body)?)?;
-            adds_slack
-                .then_some(Connection::Slack)
-                .into_iter()
-                .collect()
-        }
         SettingsSection::Merging => apply_merging(config, parse(body)?),
         SettingsSection::Storage => {
             apply_storage(config, parse(body)?)?;
             vec![]
         }
         SettingsSection::Connections => apply_connections(config, held, parse(body)?)?,
-        SettingsSection::Communication => {
-            let communication: CommunicationSection = parse(body)?;
-            config.notices = communication.notices;
-            let checked =
-                apply_communication(config, held, communication.ways, communication.slack)?;
-            checked.then_some(Connection::Slack).into_iter().collect()
+        SettingsSection::Ways | SettingsSection::Communication => {
+            apply_ways(config, held, section, body)?
         }
     })
 }

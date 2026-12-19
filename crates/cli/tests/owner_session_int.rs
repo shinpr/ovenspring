@@ -55,7 +55,6 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
 
 use ovenspring_core::config::Config;
 use ovenspring_core::flow::{Approve, Cause, Stage};
@@ -2069,22 +2068,12 @@ fn returned(session: &mut Session, d: &mut Daemon, call: u64) -> (bool, String) 
     tool_outcome(&session.response(call))
 }
 
-/// How long a queued call is watched for a reply while the daemon does not tick. An assumed bound:
-/// a reply sent as soon as the request is queued arrives well within it.
-const UNTICKED: Duration = Duration::from_millis(500);
-
-/// Calls the spawned server's tool `name` without ticking the daemon, and returns the call's id
-/// once its request is queued and no reply has come for `UNTICKED`.
+/// Leaves the tool queued so the test can choose what the daemon sees at its next tick.
 fn queued(session: &mut Session, env: &Env, name: &str, arguments: &Value) -> u64 {
     let call = session.request("tools/call", &json!({"name": name, "arguments": arguments}));
     assert!(
         support::wait_until(|| !request_files(env).is_empty()),
         "the {name} request is queued"
-    );
-    std::thread::sleep(UNTICKED);
-    assert!(
-        !session.answered(call),
-        "{name} returns only once a tick applies it"
     );
     call
 }
@@ -2160,11 +2149,13 @@ fn pause_and_resume_through_mcp_have_the_same_effect_as_pause_and_resume_in_slac
     d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
         .unwrap();
     let pause = queued(&mut session, &env, "pause", &json!({"reason": "lunch"}));
+    assert_eq!(halt_text(&env), None);
     let paused = returned(&mut session, &mut d, pause);
     let halt = halt_text(&env);
     ticks(&mut d, 3);
     let while_paused = stage(&d, "ACME-123");
     let resume = queued(&mut session, &env, "resume", &json!({}));
+    assert_eq!(halt_text(&env).as_deref(), Some("lunch\n"));
     let resumed = returned(&mut session, &mut d, resume);
     let halt_after = halt_text(&env);
     starts(&mut d, "ACME-123");
@@ -2250,6 +2241,37 @@ fn pause_and_resume_through_mcp_have_the_same_effect_as_pause_and_resume_in_slac
         "{with_token}"
     );
     assert_eq!(token_line["reason"], json!(with_token.trim_end()));
+}
+
+#[test]
+fn queued_mcp_tools_return_the_daemons_refusal_when_the_session_is_disabled() {
+    for name in ["pause", "resume"] {
+        let env = Env::new();
+        let (mut d, _stub, _slack) = pausable(&env, ON, &json!({}));
+        let _daemon = hold_daemon_lock(&env.state());
+        let mut session = Session::start(&env, &env.repo, "2025-11-25", &json!({}));
+        if name == "resume" {
+            assert_eq!(
+                applied(&mut session, &mut d, "pause", &json!({})),
+                (false, PAUSED.into())
+            );
+        }
+        let before = halt_text(&env);
+        let events = || (lines_of(&env, "paused"), lines_of(&env, "resumed"));
+        let recorded = events();
+        let call = queued(&mut session, &env, name, &json!({}));
+        assert_eq!(halt_text(&env), before);
+        reconfigure(&env, ON, SLACK_ONLY);
+        d.tick_after_config_reload().unwrap();
+        assert_eq!(
+            tool_outcome(&session.response(call)),
+            (true, NOT_CHOSEN.into()),
+            "{name}"
+        );
+        session.close();
+        assert_eq!(halt_text(&env), before);
+        assert_eq!(events(), recorded);
+    }
 }
 
 /// Design: the `pause` tool's `reason` is an optional string. A supplied value that is not text

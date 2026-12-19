@@ -185,11 +185,7 @@ impl Store {
     /// The names (without `.json`) of the records in `<isolated>/<dir>`, sorted; none before the
     /// first is written.
     pub fn isolated_names(&self, dir: &str) -> Result<Vec<String>, StoreError> {
-        let path = self.isolated.join(dir);
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        json_names(&path)
+        json_names(&self.isolated.join(dir))
     }
 
     pub fn active_dir(&self) -> PathBuf {
@@ -351,11 +347,7 @@ impl Store {
 
     /// The names (without `.json`) of the records in `<state>/<dir>`, sorted.
     pub fn record_names(&self, dir: &str) -> Result<Vec<String>, StoreError> {
-        let path = self.root.join(dir);
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        json_names(&path)
+        json_names(&self.root.join(dir))
     }
 
     /// Writes a new item into `board/active/<name>.md`.
@@ -570,14 +562,14 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, S
 }
 
 fn json_names(path: &Path) -> Result<Vec<String>, StoreError> {
-    let mut names: Vec<String> = fs::read_dir(path)
-        .map_err(StoreError::io(path))?
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let p = e.path();
-            (p.extension()? == "json")
-                .then(|| p.file_stem().map(|s| s.to_string_lossy().into_owned()))?
-        })
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(StoreError::io(path)(e)),
+    };
+    let mut names: Vec<_> = files_with_extension(path, entries, "json")?
+        .iter()
+        .map(|p| item_name(p))
         .collect();
     names.sort();
     Ok(names)
@@ -585,14 +577,25 @@ fn json_names(path: &Path) -> Result<Vec<String>, StoreError> {
 
 /// The `.md` files in `dir`, sorted: an item another process is rewriting has its `.tmp` beside it.
 fn item_files(dir: &Path) -> Result<Vec<PathBuf>, StoreError> {
-    let mut items: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(StoreError::io(dir))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "md"))
-        .collect();
+    let entries = fs::read_dir(dir).map_err(StoreError::io(dir))?;
+    let mut items = files_with_extension(dir, entries, "md")?;
     items.sort();
     Ok(items)
+}
+
+fn files_with_extension(
+    dir: &Path,
+    entries: impl IntoIterator<Item = std::io::Result<fs::DirEntry>>,
+    extension: &str,
+) -> Result<Vec<PathBuf>, StoreError> {
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(StoreError::io(dir))?.path();
+        if path.extension().is_some_and(|ext| ext == extension) {
+            files.push(path);
+        }
+    }
+    Ok(files)
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), StoreError> {
@@ -604,6 +607,17 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::open_without_links;
+
+    #[test]
+    fn an_entry_error_cannot_leave_a_partial_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("decision.json"), "{}").unwrap();
+        let first = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+        let entries = [first, Err(std::io::ErrorKind::PermissionDenied.into())];
+        let result = super::files_with_extension(dir.path(), entries, "json");
+        assert!(matches!(result, Err(super::StoreError::Io(path, e))
+            if std::path::Path::new(&path) == dir.path() && e.kind() == std::io::ErrorKind::PermissionDenied));
+    }
 
     // A file or folder can be swapped for a link after its path was resolved.
     #[cfg(unix)]
