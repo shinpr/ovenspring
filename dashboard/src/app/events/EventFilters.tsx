@@ -11,7 +11,7 @@ const SHOW_WORDS: Record<Show, string> = {
 interface Props extends Filter {
   sprints: readonly Option[]
   issues: readonly Option[]
-  onFilter: (filter: Filter) => void
+  onFilter: (change: Partial<Filter>) => void
   /** The download of the selected scope, beside the choices that select it. */
   children?: ReactNode
 }
@@ -46,7 +46,6 @@ function Choice({
 
 /** Sprint, Issue and Show: each narrows the timeline on its own. */
 export function EventFilters({ show, sprint, issue, sprints, issues, onFilter, children }: Props) {
-  const filter = { show, sprint, issue }
   return (
     <div className={styles['filters']}>
       <Choice
@@ -54,21 +53,21 @@ export function EventFilters({ show, sprint, issue, sprints, issues, onFilter, c
         value={sprint}
         all={{ value: '', label: 'All sprints' }}
         options={sprints}
-        onChange={(value) => onFilter({ ...filter, sprint: value })}
+        onChange={(value) => onFilter({ sprint: value })}
       />
       <Choice
         label="Issue"
         value={issue}
         all={{ value: '', label: 'All issues' }}
         options={issues}
-        onChange={(value) => onFilter({ ...filter, issue: value })}
+        onChange={(value) => onFilter({ issue: value })}
       />
       <Choice
         label="Show"
         value={show}
         all={{ value: 'all', label: SHOW_WORDS.all }}
         options={SHOWS.filter((s) => s !== 'all').map((s) => ({ value: s, label: SHOW_WORDS[s] }))}
-        onChange={(value) => onFilter({ ...filter, show: SHOWS.find((s) => s === value) ?? 'all' })}
+        onChange={(value) => onFilter({ show: SHOWS.find((s) => s === value) ?? 'all' })}
       />
       {children}
     </div>

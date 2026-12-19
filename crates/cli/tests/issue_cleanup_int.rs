@@ -1699,7 +1699,16 @@ fn a_preview_accepted_before_the_ending_starts_nothing_once_its_turn_comes() {
 
 #[test]
 fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_has_ended() {
-    let env = Env::new();
+    let Ok(root) = std::env::var(ROOT) else {
+        let env = Env::new();
+        support::Rerun::run_to_completion(
+            "a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_has_ended",
+            &[(ROOT, env.dir.path())],
+            env.dir.path().join("preview.log"),
+        );
+        return;
+    };
+    let env = Env::reopen(Path::new(&root));
     let (app, ready) = gated_app(&env);
     std::fs::write(&ready, "").unwrap();
     let mut f = factory(&env, &app, straight("ACME-123"));
@@ -1707,8 +1716,10 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
         .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
     let earlier = posted_now();
+    eprintln!("Canceling the original run");
     cancel(&f.d, "ACME-123");
     run_until(&mut f.d, |_| {}, |d| d.issue("ACME-123").unwrap().is_none());
+    eprintln!("Starting the new run");
     f.d.begin_issue(&ovenspring_daemon::issues::IssueRecord::new(
         "ACME-123",
         "Export",
@@ -1718,6 +1729,7 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
     .unwrap();
     until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
 
+    eprintln!("Pressing the original preview button");
     f.channel.push_event(ChannelEvent::Preview {
         issue: "ACME-123".into(),
         user: OWNER.into(),
@@ -1734,6 +1746,7 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
     );
     assert!(!app_folder(&env, "ACME-123").exists());
 
+    eprintln!("Starting the current preview");
     let current = press_preview(&f, "ACME-123");
 
     run_until(
@@ -1746,4 +1759,5 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
         },
     );
     assert!(app_folder(&env, "ACME-123").join("app.pid").exists());
+    eprintln!("Cleaning up the preview");
 }

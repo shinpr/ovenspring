@@ -22,7 +22,7 @@ export type Empty = 'nothing-recorded' | 'no-match'
 interface Props extends Filter {
   sprints: readonly Option[]
   issues: readonly Option[]
-  onFilter: (filter: Filter) => void
+  onFilter: (change: Partial<Filter>) => void
   /** The entries shown, newest first; undefined while neither source has answered. */
   rows: readonly Row[] | undefined
   empty: Empty | null

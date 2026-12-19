@@ -182,7 +182,9 @@ export function EventsPage() {
       {...filter}
       sprints={sprintOptions(records.data ?? [], inventory ?? [], filter.sprint)}
       issues={issueOptions(inventory ?? [], events.data?.issues ?? [], filter.issue)}
-      onFilter={(next) => {
+      onFilter={(change) => {
+        // BrowserRouter updates the address before React renders the previous selection.
+        const next = { ...filterOf(new URLSearchParams(window.location.search)), ...change }
         announcement.expect(keyOf(next))
         setParams(paramsOf(next))
       }}

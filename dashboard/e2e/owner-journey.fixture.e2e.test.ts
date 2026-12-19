@@ -843,7 +843,9 @@ test('Records lists events and runs together newest first across all sprints and
     await expect(timelineRows(page)).toHaveCount(3)
   })
 
-  await expect(page.getByRole('combobox', { name: 'Sprint' })).toHaveValue('')
+  const sprint = page.getByRole('combobox', { name: 'Sprint' })
+  const issue = page.getByRole('combobox', { name: 'Issue' })
+  await expect(sprint).toHaveValue('')
   await expect(timelineRows(page)).toHaveText([
     '11:00EventDaemon started.',
     /^10:00EventGH-204Committed its work\.Sprint Dec 12$/,
@@ -857,10 +859,22 @@ test('Records lists events and runs together newest first across all sprints and
     'Dec 1',
   ])
 
-  await page.getByRole('combobox', { name: 'Sprint' }).selectOption(EARLIER_SPRINT)
-  const issue = page.getByRole('combobox', { name: 'Issue' })
-  await issue.focus()
-  await issue.selectOption('GH-204')
+  // Two separate Playwright actions can let the first navigation render between changes.
+  await sprint.or(issue).evaluateAll(
+    (fields, values) => {
+      const selects = fields.filter((field) => field instanceof HTMLSelectElement)
+      for (const value of values) {
+        const select = selects.find((s) => Array.from(s.options).some((o) => o.value === value))
+        if (!select) {
+          throw new Error(`No filter offers ${value}`)
+        }
+        select.focus()
+        select.value = value
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+    },
+    [EARLIER_SPRINT, 'GH-204']
+  )
 
   await expect(page).toHaveURL(`/events?sprint=${EARLIER_SPRINT}&issue=GH-204`)
   await expect(timelineRows(page)).toHaveText([/^13:00Event/, /^12:30Run/])
@@ -881,7 +895,7 @@ test('Records lists events and runs together newest first across all sprints and
 
   await expect(page).toHaveURL('/runs/implement-gh204-a.1')
   await page.goBack()
-  await expect(page.getByRole('combobox', { name: 'Sprint' })).toHaveValue(EARLIER_SPRINT)
+  await expect(sprint).toHaveValue(EARLIER_SPRINT)
   await expect(timelineRows(page)).toHaveCount(2)
 })
 
@@ -1030,6 +1044,8 @@ test.describe('Records names a missing source and keeps what it can read', () =>
 
     await page.getByRole('combobox', { name: 'Issue' }).selectOption('GH-204')
     await page.getByRole('combobox', { name: 'Sprint' }).selectOption(EARLIER_SPRINT)
+    await expect(page).toHaveURL(`/events?sprint=${EARLIER_SPRINT}&issue=GH-204`)
+    await expect(timelineRows(page)).toHaveText([/^12:30Run/])
     await timelineRows(page)
       .getByRole('link', { name: /^Executor/ })
       .click()
