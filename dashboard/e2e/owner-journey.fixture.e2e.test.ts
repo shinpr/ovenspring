@@ -968,8 +968,20 @@ test('Show older under the sprint and issue filters reveals an older match and k
   await page.goto('/events')
   await expect(timelineRows(page)).toHaveCount(15)
 
-  await page.getByRole('combobox', { name: 'Sprint' }).selectOption(JOURNEY_SPRINT)
-  await page.getByRole('combobox', { name: 'Issue' }).selectOption('GH-204')
+  // Change both filters in one browser task, before the first navigation can render.
+  await page.getByRole('region', { name: 'Events and runs' }).evaluate(
+    (region, values) => {
+      for (const value of values) {
+        const select = region.querySelector(`option[value="${value}"]`)?.closest('select')
+        if (!select) {
+          throw new Error(`No filter offers ${value}`)
+        }
+        select.value = value
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      }
+    },
+    [JOURNEY_SPRINT, 'GH-204']
+  )
 
   await expect(page).toHaveURL(`/events?sprint=${JOURNEY_SPRINT}&issue=GH-204`)
   await expect(timelineRows(page)).toHaveCount(15)
@@ -1030,6 +1042,8 @@ test.describe('Records names a missing source and keeps what it can read', () =>
 
     await page.getByRole('combobox', { name: 'Issue' }).selectOption('GH-204')
     await page.getByRole('combobox', { name: 'Sprint' }).selectOption(EARLIER_SPRINT)
+    await expect(page).toHaveURL(`/events?sprint=${EARLIER_SPRINT}&issue=GH-204`)
+    await expect(timelineRows(page)).toHaveText([/^12:30Run/])
     await timelineRows(page)
       .getByRole('link', { name: /^Executor/ })
       .click()
