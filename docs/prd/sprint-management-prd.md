@@ -45,6 +45,7 @@ All requirements below are `desired-future`.
   - AC-056: The product goal is shown in the same place on every dashboard screen after setup, whose last step sets it first, and the owner rewrites it there; the next sprint proposal uses the goal as it stands, and the running sprint continues.
   - AC-057: Every agent launch receives the product goal and the current sprint's purpose, and every message that proposes or reviews a sprint states the product goal it serves.
   - AC-016: When the owner approves a sprint proposal, in Slack or through MCP (AC-032), then the sprint starts and its independent issues run in parallel, each on its own branch and worktree.
+  - AC-129: When tests for multiple issues run in parallel with `ovenspring app run` and `nothing_to_run = true` (AC-066), each issue gets a distinct port for every server its tests start. No two issues share any of those ports while their tests overlap.
   - AC-017: When the owner answers a sprint proposal with anything other than approval, then the lead revises the proposal from that answer.
 
 - [ ] **Review and close a sprint**
@@ -65,7 +66,11 @@ All requirements below are `desired-future`.
 
 ### Scalability
 
-- Issues run in parallel up to the limits the owner configures, each with its own worktree, port and local data.
+- Issues run in parallel up to the limits the owner configures, each with its own worktree, port and local data. Port isolation extends to every server the tests start under AC-129.
+
+## Success Criteria
+
+- Developers can run tests for multiple issues in parallel under AC-129 without coordinating ports manually. Each issue's tests reach their own servers.
 
 ## Appendix
 
