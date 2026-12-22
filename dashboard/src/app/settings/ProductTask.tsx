@@ -11,6 +11,7 @@ import {
   runRequest,
   sameCommands,
 } from '../../components/RunChoice/RunChoice.tsx'
+import { Warning } from '../../components/Warning/Warning.tsx'
 import styles from './Settings.module.css'
 import { type Save, TaskForm, useTask } from './TaskForm.tsx'
 
@@ -35,6 +36,7 @@ export function ProductTask({ settings, save, onEdited }: Props) {
   })
   const { draft, errors } = task
   const commands = draft.runs === 'commands'
+  const stopsCopies = !commands && saved.start !== ''
   const checks = commands && !sameCommands(draft, saved)
   const printed = errors['check']
   return (
@@ -85,6 +87,12 @@ export function ProductTask({ settings, save, onEdited }: Props) {
             Changed commands are checked by starting one copy before they are saved. They apply from
             the next start.
           </p>
+        )}
+        {stopsCopies && (
+          <Warning>
+            Saving stops running copies of the product across all active issues. This can interrupt
+            checks and previews even if the save later fails.
+          </Warning>
         )}
       </Part>
     </TaskForm>

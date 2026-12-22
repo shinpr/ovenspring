@@ -16,11 +16,13 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use ovenspring_core::config::Config;
 use ovenspring_core::flow::Stage;
 use ovenspring_core::item::Status;
 use ovenspring_core::step::Step;
 use ovenspring_store::Store;
 use support::Env;
+use support::dashboard::Dashboard;
 
 fn app() -> String {
     let start = support::serve("\"$OVENSPRING_DATA_DIR\"");
@@ -411,4 +413,174 @@ fn app_pid(env: &Env) -> u32 {
         .trim()
         .parse()
         .unwrap()
+}
+
+/// Serves its own marker on `$PORT` and prints what that port then answers and what it was given.
+const OWN_SERVER: &str = r#"
+import http.server, os, threading, urllib.request
+class Answer(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"the-tests-own-server")
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Answer)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print(urllib.request.urlopen("http://127.0.0.1:" + os.environ["PORT"] + "/", timeout=30).read().decode())
+for name in ["PORT", "OVENSPRING_PORTS", "OVENSPRING_DATA_DIR"]:
+    print(os.environ[name])
+"#;
+
+const PRODUCT: &str = "the-running-product";
+
+/// ACME-1 with its product up through `ovenspring app run`, answering [`PRODUCT`].
+fn serving_product(env: &Env) -> (ovenspring_daemon::Daemon, PathBuf, String) {
+    let start = format!(
+        r#"printf {PRODUCT} > "$OVENSPRING_DATA_DIR/index.html"; {}"#,
+        support::serve("\"$OVENSPRING_DATA_DIR\"")
+    );
+    env.configure(&format!(
+        "\n[app]\nstart = {}\nready = \"http://127.0.0.1:$PORT/\"\n",
+        serde_json::to_string(&start).unwrap()
+    ));
+    let d = begun(env, &["ACME-1"]);
+    let (worktree, launch) = agent_of(env, "ACME-1");
+    let up = in_worktree(env, &worktree, Some(&launch), &["app", "run", "--", "true"]);
+    assert!(up.status.success(), "{up:?}");
+    assert_eq!(product_body(env), PRODUCT);
+    (d, worktree, launch)
+}
+
+fn product_body(env: &Env) -> String {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], env.ports("ACME-1")[0]));
+    support::http::request(addr, "GET /", None).body
+}
+
+#[test]
+fn the_first_command_after_saving_nothing_to_run_serves_its_own_tests_on_the_issues_port() {
+    let env = Env::new();
+    let (_d, worktree, launch) = serving_product(&env);
+    let ports = env.ports("ACME-1");
+    assert_eq!(ports.len(), 1);
+    let product = app_pid(&env);
+    let dash = Dashboard::start(&env);
+
+    let saved = dash.put(
+        "/api/v1/settings/app",
+        &serde_json::json!({"runs": "nothing", "port_count": 4}),
+    );
+    // Before the command starts: an agent's sandbox can refuse it the signal that stops a product.
+    let product_left = ovenspring_daemon::app::alive(product);
+    let out = in_worktree(
+        &env,
+        &worktree,
+        Some(&launch),
+        &["app", "run", "--", "python3", "-c", OWN_SERVER],
+    );
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert!(
+        !product_left,
+        "the product was still running after the save"
+    );
+    assert!(out.status.success(), "{out:?}");
+    let data = env.state().join("apps/ACME-1/data");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "the-tests-own-server",
+            &ports[0].to_string(),
+            &ports[0].to_string(),
+            data.to_str().unwrap(),
+        ]
+    );
+    assert_eq!(env.ports("ACME-1"), ports);
+    let app = Config::load(&env.repo).unwrap().app;
+    assert!(app.nothing_to_run && app.start.is_none(), "{app:?}");
+    assert_eq!(app.port_count, 4);
+}
+
+#[test]
+fn nothing_to_run_is_not_saved_while_a_running_product_cannot_be_stopped() {
+    let env = Env::new();
+    let (d, worktree, _launch) = serving_product(&env);
+    let file = env.repo.join(".ovenspring/config.toml");
+    let configured = std::fs::read_to_string(&file).unwrap();
+    // The product keeps its lock and its port with no recorded process to stop.
+    let pid = env.state().join("apps/ACME-1/app.pid");
+    let aside = pid.with_extension("aside");
+    std::fs::rename(&pid, &aside).unwrap();
+    let dash = Dashboard::start(&env);
+
+    let refused = dash.put(
+        "/api/v1/settings/app",
+        &serde_json::json!({"runs": "nothing", "port_count": 4}),
+    );
+    let answers = product_body(&env);
+
+    std::fs::rename(&aside, &pid).unwrap();
+    let app = ovenspring_daemon::app::App {
+        state: d.store().root(),
+        issue: "ACME-1",
+        worktree: &worktree,
+        config: &ovenspring_core::config::AppConfig::default(),
+    };
+    assert!(app.stop().unwrap());
+    assert_eq!(refused.status, 500, "{}", refused.body);
+    assert!(
+        refused.json()["errors"]["request"].is_string(),
+        "{}",
+        refused.body
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), configured);
+    assert_eq!(answers, PRODUCT);
+}
+
+#[test]
+fn saving_nothing_to_run_while_a_command_is_starting_the_product_waits_and_then_stops_it() {
+    let env = Env::new();
+    let go = env.dir.path().join("setup-may-end");
+    let setup = format!(
+        r#"touch "$OVENSPRING_DATA_DIR/setting-up"; {}"#,
+        support::wait_for(&go)
+    );
+    env.configure(&format!(
+        "{}setup = {}\n",
+        app(),
+        serde_json::to_string(&setup).unwrap()
+    ));
+    let _d = begun(&env, &["ACME-1"]);
+    let (worktree, launch) = agent_of(&env, "ACME-1");
+    let dash = Dashboard::start(&env);
+
+    let (command, saved, waited) = std::thread::scope(|scope| {
+        let command = scope.spawn(|| {
+            in_worktree(
+                &env,
+                &worktree,
+                Some(&launch),
+                &["app", "run", "--", "true"],
+            )
+        });
+        let data = env.state().join("apps/ACME-1/data");
+        let starting = support::wait_until(|| data.join("setting-up").exists());
+        let save = scope.spawn(|| {
+            dash.put(
+                "/api/v1/settings/app",
+                &serde_json::json!({"runs": "nothing", "port_count": 1}),
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let waited = starting && !save.is_finished();
+        std::fs::write(&go, "").unwrap();
+        (command.join().unwrap(), save.join().unwrap(), waited)
+    });
+
+    assert!(waited, "the save met the start under way: {}", saved.body);
+    assert!(command.status.success(), "{command:?}");
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    assert!(!ovenspring_daemon::app::alive(app_pid(&env)));
 }

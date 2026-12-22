@@ -12,6 +12,7 @@ use ovenspring_core::config::{
     Permissions, ReviewConfig, Role, SlackConfig, SlackPlace, TrackerKind, Way,
 };
 use ovenspring_core::output::Approval;
+use ovenspring_daemon::app::retire_products;
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_store::Store;
 use ovenspring_store::credentials::{self, Credentials};
@@ -798,7 +799,17 @@ pub(crate) fn save(
             Connection::GitHub => None,
         });
     }
+    // Held until the new setting is written, so no start goes by the old one after the products
+    // stopped.
+    let retired = (before.config.app.start.is_some() && candidate.config.app.nothing_to_run)
+        .then(|| retire_products(&context.store, &before.config.app))
+        .transpose()
+        .map_err(|e| Refusal::Failed(e.to_string()))?;
     commit(context, &before, &candidate, &passed).map_err(Refusal::Failed)?;
+    if section == SettingsSection::App {
+        context.config_tracking.saved(&candidate.config.app);
+    }
+    drop(retired);
     state(context)
 }
 

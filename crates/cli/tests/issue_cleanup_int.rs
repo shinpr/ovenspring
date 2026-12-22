@@ -1767,3 +1767,101 @@ fn a_preview_button_posted_before_the_current_run_began_replies_that_the_issue_h
     assert!(app_folder(&env, "ACME-123").join("app.pid").exists());
     eprintln!("Cleaning up the preview");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Preview while the configuration file is refused
+// ---------------------------------------------------------------------------------------------
+
+/// ACME-123 waiting for review with a product a preview can start at once, and the text of the
+/// configuration in force.
+fn previewable(env: &Env) -> (Factory, String) {
+    let (app, ready) = gated_app(env);
+    std::fs::write(&ready, "").unwrap();
+    let mut f = factory(env, &app, straight("ACME-123"));
+    f.d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    until_stage(&mut f.d, "ACME-123", &Stage::WaitingReview);
+    let text = std::fs::read_to_string(config_file(env)).unwrap();
+    (f, text)
+}
+
+fn config_file(env: &Env) -> PathBuf {
+    env.repo.join(".ovenspring/config.toml")
+}
+
+/// Edits the file by hand into one the factory refuses.
+fn break_config(env: &Env) {
+    let text = std::fs::read_to_string(config_file(env)).unwrap();
+    std::fs::write(config_file(env), format!("unknown_key = 1\n{text}")).unwrap();
+}
+
+/// Presses Preview for ACME-123 and returns the reply it gets.
+fn preview_reply(f: &mut Factory) -> String {
+    let pressed = press_preview(f, "ACME-123");
+    let channel = Arc::clone(&f.channel);
+    run_until(
+        &mut f.d,
+        |_| {},
+        |_| !replies_to(&channel, &pressed.ts).is_empty(),
+    );
+    replies_to(&channel, &pressed.ts).join("\n")
+}
+
+fn assert_previewed(env: &Env, reply: &str) {
+    let port = env.ports("ACME-123")[0];
+    assert!(
+        reply.starts_with(&format!("ACME-123's preview: [http://localhost:{port}")),
+        "{reply}"
+    );
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    assert_eq!(
+        support::http::request(addr, "GET /started", None).status,
+        200
+    );
+}
+
+#[test]
+fn a_preview_still_starts_the_accepted_product_after_a_configuration_edit_is_rejected() {
+    let env = Env::new();
+    let (mut f, _) = previewable(&env);
+    break_config(&env);
+    f.d.tick().unwrap();
+    assert!(env.events().iter().any(|e| e["event"] == "config-refused"));
+
+    let reply = preview_reply(&mut f);
+
+    assert_previewed(&env, &reply);
+    assert_eq!(stage(&f.d, "ACME-123"), Stage::WaitingReview);
+}
+
+#[test]
+fn a_preview_starts_nothing_once_nothing_to_run_is_saved_even_if_the_file_is_then_rejected() {
+    let env = Env::new();
+    let (mut f, accepted) = previewable(&env);
+    let dash = Dashboard::start(&env);
+    f.d = f.d.with_config_tracking(dash.config_tracking.clone());
+    f.d.tick().unwrap();
+    let saved = dash.put(
+        "/api/v1/settings/app",
+        &json!({"runs": "nothing", "port_count": 1}),
+    );
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    // No pass has read the save, so the daemon still holds the start command, as a queued preview
+    // does.
+    break_config(&env);
+
+    let reply = preview_reply(&mut f);
+
+    assert_eq!(
+        reply,
+        "ACME-123's preview cannot start: `app.start` is not set in .ovenspring/config.toml."
+    );
+    assert!(f.d.config().app.start.is_some(), "the edit was refused");
+    assert!(!app_folder(&env, "ACME-123").join("data/started").exists());
+    assert_eq!(stage(&f.d, "ACME-123"), Stage::WaitingReview);
+
+    std::fs::write(config_file(&env), accepted).unwrap();
+    f.d.tick().unwrap();
+    let resumed = preview_reply(&mut f);
+    assert_previewed(&env, &resumed);
+}

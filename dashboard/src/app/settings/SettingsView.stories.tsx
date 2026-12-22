@@ -368,7 +368,13 @@ export const ProductAndPreviews: Story = {
       expect(canvas.getByText(/Did not start\. The saved commands are unchanged\./)).toHaveFocus()
     )
     await expect(canvas.getByText(/missing script: dev/)).toBeVisible()
+    await expect(canvas.queryByText(/Saving stops running copies/)).toBeNull()
     await userEvent.click(canvas.getByRole('radio', { name: /There is nothing to run/ }))
+    await expect(
+      canvas.getByText(
+        'Saving stops running copies of the product across all active issues. This can interrupt checks and previews even if the save later fails.'
+      )
+    ).toBeVisible()
     await userEvent.click(canvas.getByRole('button', { name: 'Save changes' }))
     await expect(args.save).toHaveBeenLastCalledWith('app', { runs: 'nothing', port_count: 1 })
   },

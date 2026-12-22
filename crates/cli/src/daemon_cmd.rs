@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use ovenspring_agents::backend;
 use ovenspring_core::config::{CONFIG_FILE, Config, TrackerKind};
+use ovenspring_daemon::config_tracking::ConfigTracking;
 use ovenspring_daemon::{ConnectedTracker, Daemon, Parts, Paths, Services, Timing, slack_place};
 use ovenspring_integrations::channel::slack::Slack;
 use ovenspring_integrations::channel::{Channel, Place, Unconnected};
@@ -229,6 +230,7 @@ pub fn run(repo: &Path) -> Result<()> {
     // Read once, at start: on Linux, once the install script has put a new file at this path, the
     // running executable's own path reads as deleted.
     let executable = std::env::current_exe()?;
+    let config_tracking = ConfigTracking::default();
     let server = ovenspring_server::start(
         ovenspring_server::Context {
             repo: repo.to_path_buf(),
@@ -242,6 +244,7 @@ pub fn run(repo: &Path) -> Result<()> {
                 latest_release: ovenspring_server::version::LATEST_RELEASE.to_owned(),
                 transport: Arc::new(Ureq::new()),
             },
+            config_tracking: config_tracking.clone(),
         },
         last_port(repo),
     )
@@ -270,6 +273,7 @@ pub fn run(repo: &Path) -> Result<()> {
         credentials,
         factory: None,
         refused: String::new(),
+        config_tracking,
     };
     while !stop.load(Ordering::Relaxed) {
         resident.turn(&server);
@@ -294,6 +298,8 @@ struct Resident<'a> {
     factory: Option<RunningFactory>,
     /// The last reason the factory could not open, printed once.
     refused: String,
+    /// The one the dashboard's saves use.
+    config_tracking: ConfigTracking,
 }
 
 impl Resident<'_> {
@@ -312,7 +318,12 @@ impl Resident<'_> {
             });
         } else if self.repo.join(CONFIG_FILE).exists()
             && let Some(result) = server.try_with_connection_writes(|| {
-                RunningFactory::open(&self.paths, &self.store, &self.credentials)
+                RunningFactory::open(
+                    &self.paths,
+                    &self.store,
+                    &self.credentials,
+                    self.config_tracking.clone(),
+                )
             })
         {
             match result {
@@ -345,7 +356,12 @@ struct RunningFactory {
 }
 
 impl RunningFactory {
-    fn open(paths: &Paths, store: &Store, credentials: &Path) -> Result<Self> {
+    fn open(
+        paths: &Paths,
+        store: &Store,
+        credentials: &Path,
+        config_tracking: ConfigTracking,
+    ) -> Result<Self> {
         let config = Config::load(&paths.repo)?;
         let held = ovenspring_store::credentials::read(credentials)?;
         let connections = connection_inputs(&config, &held);
@@ -372,7 +388,8 @@ impl RunningFactory {
             timing: Timing::default(),
             delete_folder: Arc::new(|folder: &Path| fs::remove_dir_all(folder)),
         })
-        .with_services_place(channel);
+        .with_services_place(channel)
+        .with_config_tracking(config_tracking);
         daemon.recover()?;
         Ok(Self {
             daemon,
@@ -708,6 +725,7 @@ mod tests {
                     latest_release: String::new(),
                     transport: Arc::new(Ureq::new()),
                 },
+                config_tracking: ConfigTracking::default(),
             },
             0,
         )
@@ -726,6 +744,7 @@ mod tests {
             credentials,
             factory: None,
             refused: String::new(),
+            config_tracking: ConfigTracking::default(),
         };
 
         resident.turn(&server);
@@ -957,7 +976,8 @@ ways = ["slack"]
             agent_path: vec![],
             dashboard: None,
         };
-        let mut factory = RunningFactory::open(&paths, &store, &credentials).unwrap();
+        let mut factory =
+            RunningFactory::open(&paths, &store, &credentials, ConfigTracking::default()).unwrap();
         let tracker_before = factory.active.tracker.as_ref().unwrap().client.clone();
 
         held.linear.api_key = Some("new-linear".into());
@@ -1010,7 +1030,8 @@ ways = ["slack"]
             agent_path: vec![],
             dashboard: None,
         };
-        let mut factory = RunningFactory::open(&paths, &store, &credentials).unwrap();
+        let mut factory =
+            RunningFactory::open(&paths, &store, &credentials, ConfigTracking::default()).unwrap();
         assert_eq!(
             factory.daemon.place_in_force(),
             Some(&channel("C0123456789"))

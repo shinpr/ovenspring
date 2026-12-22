@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
 use ovenspring_core::config::Config;
-use ovenspring_daemon::app::{App, READY_WAIT};
+use ovenspring_daemon::app::{App, READY_WAIT, share_starts};
 use ovenspring_store::{LAUNCH_ENV, Store};
 
 /// The issue worktree containing `dir`: `<state>/worktrees/<issue>`. Returns the state
@@ -60,6 +60,7 @@ pub fn run(command: &[String]) -> Result<ExitCode> {
         )
     })?;
     check_launch(&state, &issue)?;
+    let starts = share_starts(&state)?;
     let config = load_app_config(&worktree)?;
     let app = App {
         state: &state,
@@ -67,7 +68,10 @@ pub fn run(command: &[String]) -> Result<ExitCode> {
         worktree: &worktree,
         config: &config.app,
     };
-    let status = app.run(command, READY_WAIT)?;
+    let mut prepared = app.prepare_command(command, READY_WAIT)?;
+    // The command can run for long, and a Settings save waits for this.
+    drop(starts);
+    let status = prepared.status()?;
     Ok(status
         .code()
         .and_then(|c| u8::try_from(c).ok())

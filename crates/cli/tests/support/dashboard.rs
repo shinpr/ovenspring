@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ovenspring_daemon::config_tracking::ConfigTracking;
 use ovenspring_integrations::channel::slack::{SlackPart, SlackRefusal};
 use ovenspring_server::setup::{
     CheckedGitHub, GitHubAccount, GitHubConnection, SetupChecks, SlackSetup, TrackerSetup,
@@ -18,6 +19,8 @@ pub struct Dashboard {
     pub server: Server,
     pub store: Store,
     pub credentials: PathBuf,
+    /// For a daemon that runs beside this dashboard, as the resident gives both one.
+    pub config_tracking: ConfigTracking,
 }
 
 /// Setup's connection checks, which a test that saves no connection never calls.
@@ -69,6 +72,7 @@ impl Dashboard {
         let root = repo.parent().unwrap();
         let credentials = root.join("config/ovenspring/credentials/storefront.toml");
         let store = Store::open(state).unwrap();
+        let config_tracking = ConfigTracking::default();
         let server = ovenspring_server::start(
             Context {
                 store: store.clone(),
@@ -78,6 +82,7 @@ impl Dashboard {
                 codex_home: root.join("home/.codex"),
                 version,
                 repo,
+                config_tracking: config_tracking.clone(),
             },
             0,
         )
@@ -86,6 +91,7 @@ impl Dashboard {
             server,
             store,
             credentials,
+            config_tracking,
         }
     }
 
