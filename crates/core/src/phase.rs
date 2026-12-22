@@ -141,7 +141,9 @@ impl Step {
             | Step::PlanReview
             | Step::Decompose => Some(Phase::Design),
             Step::Implement | Step::TestReview | Step::Quality => Some(Phase::Build),
-            Step::CodeReview | Step::SecurityReview | Step::RerunCheck => Some(Phase::Review),
+            Step::CodeReview | Step::SecurityReview | Step::ScopeReview | Step::RerunCheck => {
+                Some(Phase::Review)
+            }
             Step::FixCi | Step::MergeBase => Some(Phase::Merge),
             Step::ReviewResponse
             | Step::Exception
@@ -180,7 +182,7 @@ impl Step {
             Step::Implement => Activity::Implementing,
             Step::TestReview => Activity::ReviewingTests,
             Step::Quality => Activity::QualityChecks,
-            Step::CodeReview | Step::SecurityReview => Activity::ReviewsRunning,
+            Step::CodeReview | Step::SecurityReview | Step::ScopeReview => Activity::ReviewsRunning,
             Step::RerunCheck => Activity::Rechecking,
             Step::ReviewResponse => Activity::ApplyingFindings,
             Step::FixCi => Activity::FixingCi,

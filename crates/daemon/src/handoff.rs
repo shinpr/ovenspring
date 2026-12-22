@@ -700,7 +700,7 @@ impl Ctx<'_> {
         v
     }
 
-    /// code-reviewer's and security-reviewer's entries: a large change's unit, or the whole change.
+    /// Implementation review inputs: a large change's unit, or the whole change.
     fn code_review(&self) -> Entries {
         let r = self.record;
         let mut v: Entries = vec![(
@@ -791,7 +791,7 @@ impl Ctx<'_> {
         // key judged an earlier change.
         let initial = matches!(
             step,
-            Step::TestReview | Step::CodeReview | Step::SecurityReview
+            Step::TestReview | Step::CodeReview | Step::SecurityReview | Step::ScopeReview
         ) && self.filing.round <= Some(1);
         if initial {
             return;
@@ -882,7 +882,7 @@ impl Ctx<'_> {
             Step::Decompose => vec![("Work Plan", document(r, Step::WorkPlan).map(text))],
             Step::Implement | Step::ReviewResponse | Step::Quality => self.executor(),
             Step::TestReview => self.test_review(),
-            Step::CodeReview | Step::SecurityReview => self.code_review(),
+            Step::CodeReview | Step::SecurityReview | Step::ScopeReview => self.code_review(),
             Step::FixCi | Step::MergeBase => {
                 vec![(
                     "governingDocuments",

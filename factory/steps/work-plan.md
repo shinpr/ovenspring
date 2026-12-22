@@ -25,7 +25,7 @@ Before writing, map the loaded skills to concrete rules for this task. Follow th
 - **adr**: optional accepted ADR path or path array
 - **testSkeletons**: optional test-design output: generated integration/E2E skeleton paths by lane, and in `reason`, each required boundary no skeleton can prove
 - **correction_findings**: The plan review's findings as it wrote them, to judge (update mode)
-- **priorExecution**: present once implementation of the issue has begun: every earlier `implement`, `test-review`, `quality`, `review-response`, `code-review` and `security-review` run of the issue, oldest first, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the plan you write is a replacement plan (see *Replacement Plan*)
+- **priorExecution**: present once implementation of the issue has begun: every earlier `implement`, `test-review`, `quality`, `review-response`, `code-review`, `security-review` and `scope-review` run of the issue, oldest first, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the plan you write is a replacement plan (see *Replacement Plan*)
 
 Validate every supplied document and skeleton path. A Work Plan requires at least one Design Doc. A run in `priorExecution` that did not finish `done` may have written no output; its path is listed anyway.
 

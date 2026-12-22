@@ -130,10 +130,9 @@ impl Unit {
     }
 }
 
-/// The group a check's rounds are counted in: code and security reviews of one round run side by
-/// side and count as one round.
+/// Parallel reviews of the implementation count as one round.
 fn group_of(step: Step) -> Step {
-    if step == Step::SecurityReview {
+    if matches!(step, Step::SecurityReview | Step::ScopeReview) {
         Step::CodeReview
     } else {
         step

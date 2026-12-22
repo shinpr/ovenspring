@@ -37,13 +37,14 @@ pub(crate) struct PriorRun {
 }
 
 /// The steps whose earlier runs a replacement plan is written from.
-const PRIOR_RUN_STEPS: [Step; 6] = [
+const PRIOR_RUN_STEPS: [Step; 7] = [
     Step::Implement,
     Step::TestReview,
     Step::Quality,
     Step::ReviewResponse,
     Step::CodeReview,
     Step::SecurityReview,
+    Step::ScopeReview,
 ];
 
 /// Whether the issue's implementation has started: an `implement` run of it has ended, done or
@@ -1062,6 +1063,7 @@ impl Daemon {
                 Some(u) => format!("Review unit {u} of {key}'s change{round}."),
                 None => format!("Review the code of {key}{round}."),
             },
+            Step::ScopeReview => format!("Review the scope of {key}'s complete change."),
             Step::SecurityReview => format!("Review the security of {key}'s change{round}."),
             Step::RerunCheck => format!(
                 "Judge whether {key}'s correction changed the evidence the reviews that passed relied on."

@@ -392,6 +392,13 @@ pub struct CodeReviewOutput {
     pub approvals: Vec<Approval>,
 }
 
+/// The independent, whole-issue review has no reconciliation or approval authority.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScopeReviewOutput {
+    pub verdict: CodeVerdict,
+    pub findings: Vec<Value>,
+}
+
 /// security-reviewer's result: `security-review`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecurityReviewOutput {
@@ -456,12 +463,13 @@ pub fn author_applies(dispositions: &[FindingDisposition]) -> bool {
 }
 
 /// A review of the post-implementation round: `code-review/<unit>` (units counted from 1) or
-/// `security-review`.
+/// `security-review` or `scope-review`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Review {
     CodeReview { unit: usize },
     SecurityReview,
+    ScopeReview,
 }
 
 impl Review {
@@ -469,13 +477,14 @@ impl Review {
         match self {
             Review::CodeReview { .. } => Step::CodeReview,
             Review::SecurityReview => Step::SecurityReview,
+            Review::ScopeReview => Step::ScopeReview,
         }
     }
 
     pub fn unit(self) -> Option<usize> {
         match self {
             Review::CodeReview { unit } => Some(unit),
-            Review::SecurityReview => None,
+            Review::SecurityReview | Review::ScopeReview => None,
         }
     }
 
@@ -484,6 +493,7 @@ impl Review {
         match (step, unit) {
             (Step::CodeReview, Some(unit)) => Some(Review::CodeReview { unit }),
             (Step::SecurityReview, None) => Some(Review::SecurityReview),
+            (Step::ScopeReview, None) => Some(Review::ScopeReview),
             _ => None,
         }
     }
@@ -507,12 +517,17 @@ impl TryFrom<String> for Review {
         if text == Step::SecurityReview.as_str() {
             return Ok(Review::SecurityReview);
         }
+        if text == Step::ScopeReview.as_str() {
+            return Ok(Review::ScopeReview);
+        }
         text.strip_prefix(Step::CodeReview.as_str())
             .and_then(|rest| rest.strip_prefix('/'))
             .and_then(|n| n.parse().ok())
             .filter(|n| *n >= 1)
             .map(|unit| Review::CodeReview { unit })
-            .ok_or_else(|| format!("{text:?} is not code-review/<unit> or security-review"))
+            .ok_or_else(|| {
+                format!("{text:?} is not code-review/<unit>, security-review or scope-review")
+            })
     }
 }
 
@@ -865,6 +880,7 @@ pub enum StepOutput {
     RetryCiJob(u64),
     CodeReview(CodeReviewOutput),
     SecurityReview(SecurityReviewOutput),
+    ScopeReview(ScopeReviewOutput),
     RerunCheck(RerunCheckOutput),
     AgreementsCheck(AgreementsCheckOutput),
     Exception(ExceptionOutput),
@@ -920,6 +936,7 @@ impl StepOutput {
             | StepOutput::Quality(_)
             | StepOutput::CodeReview(_)
             | StepOutput::SecurityReview(_)
+            | StepOutput::ScopeReview(_)
             | StepOutput::RerunCheck(_)
             | StepOutput::AgreementsCheck(_)
             | StepOutput::Exception(_)
@@ -1007,6 +1024,7 @@ impl StepOutput {
             }
             Step::CodeReview => StepOutput::CodeReview(read(step, value)?),
             Step::SecurityReview => StepOutput::SecurityReview(read(step, value)?),
+            Step::ScopeReview => StepOutput::ScopeReview(read(step, value)?),
             Step::RerunCheck => StepOutput::RerunCheck(read(step, value)?),
             Step::AgreementsCheck => StepOutput::AgreementsCheck(read(step, value)?),
             Step::Exception => StepOutput::Exception(read(step, value)?),
@@ -1049,6 +1067,12 @@ impl StepOutput {
             StepOutput::Document(d) => check_document(step, d),
             StepOutput::Executor(e) => judged(&e.dispositions),
             StepOutput::CodeReview(r) => declared(&r.approvals),
+            StepOutput::ScopeReview(r)
+                if r.verdict != CodeVerdict::Blocked
+                    && (r.verdict == CodeVerdict::Pass) != r.findings.is_empty() =>
+            {
+                Err("scope review verdict disagrees with findings".into())
+            }
             StepOutput::Prototype(p) => filled("path", &p.path),
             StepOutput::AgreementsCheck(r) => r.findings.iter().try_for_each(|f| {
                 filled("findings.id", &f.id)?;
@@ -1114,6 +1138,7 @@ impl StepOutput {
             | StepOutput::RetryCiJob(_)
             | StepOutput::Quality(_)
             | StepOutput::SecurityReview(_)
+            | StepOutput::ScopeReview(_)
             | StepOutput::RerunCheck(_) => Ok(()),
         }
     }
@@ -1145,6 +1170,11 @@ impl StepOutput {
                 r.verdict == CodeVerdict::Blocked,
                 &r.prior_feedback_reconciliation,
                 !r.findings.is_empty() || r.verdict != CodeVerdict::Pass,
+            ),
+            StepOutput::ScopeReview(r) => found(
+                r.verdict == CodeVerdict::Blocked,
+                &[],
+                !r.findings.is_empty(),
             ),
             StepOutput::SecurityReview(r) => found(
                 r.status == ReviewStatus::Blocked,

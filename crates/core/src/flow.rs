@@ -173,6 +173,7 @@ impl CommitPoint {
             | Step::TestReview
             | Step::CodeReview
             | Step::SecurityReview
+            | Step::ScopeReview
             | Step::RerunCheck
             | Step::ReviewResponse
             | Step::Exception
@@ -488,6 +489,9 @@ pub struct IssueState {
     /// A refused commit or push being corrected: the commit point it returns to, and how many
     /// quality runs it has had.
     pub refused: Option<(CommitPoint, u32)>,
+    /// Survives starting over from requirements or design, unlike the review round.
+    #[serde(default)]
+    pub scope_reviewed: bool,
     pub round: Round,
     pub review_round: u32,
     pub fix_ci_round: u32,
@@ -641,6 +645,7 @@ impl IssueState {
             check: None,
             attempts: 0,
             refused: None,
+            scope_reviewed: false,
             round: Round::default(),
             review_round: 0,
             fix_ci_round: 0,
@@ -887,7 +892,10 @@ pub fn filing(s: &IssueState, step: Step, unit: Option<usize>) -> Filing {
     Filing {
         step,
         role: step.role(),
-        round: if matches!(step, Step::CodeReview | Step::SecurityReview) {
+        round: if matches!(
+            step,
+            Step::CodeReview | Step::SecurityReview | Step::ScopeReview
+        ) {
             Some(s.round.number.max(1))
         } else {
             step.is_check().then_some(s.review_round.max(1))
@@ -968,6 +976,7 @@ fn work_of(s: &IssueState, step: Step) -> Option<Work> {
         Step::ReviewResponse
         | Step::CodeReview
         | Step::SecurityReview
+        | Step::ScopeReview
         | Step::RerunCheck
         | Step::Quality
         | Step::FixCi
@@ -1380,6 +1389,7 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, given: Given) -> Ve
         | StepOutput::TestReview(_)
         | StepOutput::CodeReview(_)
         | StepOutput::SecurityReview(_)
+        | StepOutput::ScopeReview(_)
         | StepOutput::RerunCheck(_)
         | StepOutput::AgreementsCheck(_)
         | StepOutput::SprintPlan(_)
@@ -1880,8 +1890,7 @@ fn owning_reviews(round: &Round, dispositions: &[FindingDisposition]) -> BTreeSe
     owning
 }
 
-/// Files every review of a fresh round: a code review per unit (three at once) and the security
-/// review.
+/// Review each code unit, security, and (once per issue) the scope of the whole change.
 fn start_round(s: &mut IssueState) -> Vec<Action> {
     s.correction = Some(Correction::Round);
     s.round = Round {
@@ -1891,6 +1900,7 @@ fn start_round(s: &mut IssueState) -> Vec<Action> {
     let reviews: Vec<Review> = (1..=s.units.max(1))
         .map(|unit| Review::CodeReview { unit })
         .chain([Review::SecurityReview])
+        .chain((!s.scope_reviewed).then_some(Review::ScopeReview))
         .collect();
     file_reviews(s, reviews)
 }
@@ -1918,6 +1928,13 @@ fn file_reviews(s: &mut IssueState, reviews: Vec<Review>) -> Vec<Action> {
 /// After a round's correction passed `quality`: the reviews that own a corrected finding recheck,
 /// and `rerun-check` runs when a passed review is retained.
 fn recheck_round(s: &mut IssueState, limits: Limits) -> Vec<Action> {
+    // Scope challenges the original premise once. Only code and security can recheck a fix.
+    if s.round.correcting.remove(&Review::ScopeReview)
+        && s.round.correcting.is_empty()
+        && s.round.passed.is_empty()
+    {
+        return round_converged(s);
+    }
     s.round.number += 1;
     s.round.rerun_check = !s.round.passed.is_empty();
     if limits.review_rounds.is_some_and(|l| s.round.number > l) {
@@ -1952,9 +1969,17 @@ fn reviewed(
         return vec![];
     }
     join_approvals(s, output);
-    match output.check_result() {
+    let result = output.check_result();
+    if review == Review::ScopeReview
+        && matches!(result, Some(CheckResult::Clear | CheckResult::Findings))
+    {
+        s.scope_reviewed = true;
+    }
+    match result {
         Some(CheckResult::Clear) => {
-            s.round.passed.insert(review);
+            if review != Review::ScopeReview {
+                s.round.passed.insert(review);
+            }
         }
         Some(CheckResult::Findings) => {
             s.round.passed.remove(&review);
@@ -2280,10 +2305,12 @@ fn retry(s: &mut IssueState, failed: &Cause) -> Vec<Action> {
             run(s, Step::ReviewResponse)
         }
         Cause::Step {
-            step: step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview),
+            step:
+                step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview | Step::ScopeReview),
         }
         | Cause::Unsettled {
-            step: step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview),
+            step:
+                step @ (Step::RerunCheck | Step::CodeReview | Step::SecurityReview | Step::ScopeReview),
         } => {
             s.round.rerun_check |= *step == Step::RerunCheck;
             if s.round.correcting.is_empty() && *step != Step::RerunCheck {
@@ -2718,10 +2745,15 @@ mod tests {
         }
     }
 
-    const ROUND: [&str; 3] = ["commit after quality", "code-review/1", "security-review"];
+    const ROUND: [&str; 4] = [
+        "commit after quality",
+        "code-review/1",
+        "security-review",
+        "scope-review",
+    ];
 
     #[test]
-    fn a_small_issue_goes_from_requirements_to_implementation_and_both_reviews_in_parallel() {
+    fn a_small_issue_goes_from_requirements_to_implementation_and_parallel_reviews() {
         let s = drive(
             at(Stage::Queued),
             vec![
@@ -2732,6 +2764,7 @@ mod tests {
                 (requirements("small"), vec!["implement"]),
                 (implemented(false), vec!["quality"]),
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("code-review/1", code_pass()), vec![]),
                 (
                     reviewed("security-review", security_pass()),
@@ -2935,8 +2968,10 @@ mod tests {
                         "code-review/2",
                         "code-review/3",
                         "security-review",
+                        "scope-review",
                     ],
                 ),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (
                     reviewed("code-review/2", code_pass()),
                     vec!["code-review/4"],
@@ -3044,6 +3079,7 @@ mod tests {
             start,
             vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (
                     reviewed(
                         "code-review/1",
@@ -3090,6 +3126,7 @@ mod tests {
             at(running("quality")),
             vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("code-review/1", code_findings()), vec![]),
                 (
                     reviewed("security-review", security_pass()),
@@ -3123,11 +3160,36 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_only_fix_checks_retained_passes_or_finishes_if_none_remain() {
+        for (passed, next_step) in [
+            (BTreeSet::from([Review::SecurityReview]), "rerun-check"),
+            (BTreeSet::new(), "Push"),
+        ] {
+            let state = IssueState {
+                correction: Some(Correction::Round),
+                round: Round {
+                    number: 1,
+                    correcting: [Review::ScopeReview].into(),
+                    passed,
+                    ..Round::default()
+                },
+                ..at(running("quality"))
+            };
+            drive(
+                state,
+                vec![(quality("pass"), vec!["commit after quality", next_step])],
+                Limits::default(),
+            );
+        }
+    }
+
+    #[test]
     fn findings_from_both_reviews_get_one_correction_and_both_recheck() {
         drive(
             at(running("quality")),
             vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("security-review", security_findings()), vec![]),
                 (
                     reviewed("code-review/1", code_findings()),
@@ -3155,6 +3217,7 @@ mod tests {
             at(running("quality")),
             vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("security-review", security_findings()), vec![]),
                 (
                     reviewed("code-review/1", code_findings()),
@@ -3554,6 +3617,7 @@ mod tests {
             };
             let steps = vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("code-review/1", code_findings()), vec![]),
                 (
                     reviewed("security-review", security_pass()),
@@ -3987,6 +4051,7 @@ mod tests {
             at(running("quality")),
             vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (
                     Fact::Stuck {
                         step: step_named("security-review"),
@@ -4525,6 +4590,7 @@ mod tests {
             at(running("quality")),
             vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("code-review/1", code_findings()), vec![]),
                 (
                     reviewed("security-review", security_pass()),
@@ -4570,8 +4636,10 @@ mod tests {
                         "code-review/1",
                         "code-review/2",
                         "security-review",
+                        "scope-review",
                     ],
                 ),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("code-review/1", code_findings()), vec![]),
                 (reviewed("code-review/2", code_findings()), vec![]),
                 (
@@ -4608,6 +4676,7 @@ mod tests {
             at(running("quality")),
             vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("security-review", security_pass()), vec![]),
                 (kept(), vec!["round 1 ended", "review-response"]),
                 (corrected(), vec!["quality"]),
@@ -4638,6 +4707,7 @@ mod tests {
             at(running("quality")),
             vec![
                 (quality("pass"), ROUND.to_vec()),
+                (reviewed("scope-review", code_pass()), vec![]),
                 (reviewed("code-review/1", code_pass()), vec![]),
                 (kept(), vec!["round 1 ended", "review-response"]),
                 (corrected(), vec!["quality"]),
