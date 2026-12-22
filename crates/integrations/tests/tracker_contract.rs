@@ -182,7 +182,7 @@ fn linear_moves_an_issue_to_the_teams_first_state_of_the_kind_and_comments() {
         )
         .on_body(
             LINEAR,
-            "mutation UpdateState",
+            "mutation UpdateIssue",
             &json!({"data": {"issueUpdate": {"success": true}}}),
         )
         .on_body(
@@ -207,8 +207,8 @@ fn linear_moves_an_issue_to_the_teams_first_state_of_the_kind_and_comments() {
         json!({"team": "ACME", "type": "completed"})
     );
     assert_eq!(
-        variables("mutation UpdateState"),
-        json!({"id": "uuid-1", "state": "st-done"})
+        variables("mutation UpdateIssue"),
+        json!({"id": "uuid-1", "input": {"stateId": "st-done"}})
     );
     assert_eq!(
         variables("mutation Comment"),
@@ -368,8 +368,8 @@ fn github_issues_closes_as_completed_or_not_planned_and_comments() {
     );
 }
 
-#[test]
-fn linear_starts_an_issue_by_moving_it_to_the_teams_first_started_state_and_writing_no_assignee() {
+/// The variables of the one update Linear is sent when an issue with `assignee` starts.
+fn linear_start_update(assignee: &serde_json::Value) -> serde_json::Value {
     let t = Recorded::new()
         .on_body(
             LINEAR,
@@ -380,37 +380,49 @@ fn linear_starts_an_issue_by_moving_it_to_the_teams_first_started_state_and_writ
         )
         .on_body(
             LINEAR,
-            "query IssueId",
-            &json!({"data": {"issue": {"id": "uuid-1"}}}),
+            "query Viewer",
+            &json!({"data": {"viewer": {"id": "user-1"}}}),
         )
         .on_body(
             LINEAR,
-            "mutation UpdateState",
+            "assignee { id }",
+            &json!({"data": {"issue": {"id": "uuid-1", "assignee": assignee}}}),
+        )
+        .on_body(
+            LINEAR,
+            "mutation UpdateIssue",
             &json!({"data": {"issueUpdate": {"success": true}}}),
         );
     linear(&t).start("ACME-1").unwrap();
     let sent: Vec<serde_json::Value> = t.sent().into_iter().map(|r| r.body.unwrap()).collect();
-    let query = |b: &serde_json::Value| b["query"].as_str().unwrap().to_owned();
+    let variables = |operation: &str| -> Vec<serde_json::Value> {
+        sent.iter()
+            .filter(|b| b["query"].as_str().unwrap().starts_with(operation))
+            .map(|b| b["variables"].clone())
+            .collect()
+    };
     assert_eq!(
-        sent[0]["variables"],
-        json!({"team": "ACME", "type": "started"})
+        variables("query States"),
+        [json!({"team": "ACME", "type": "started"})]
     );
-    // A person may assign themselves between any read and the update; an update that carries
-    // no assignee cannot replace them (AC-081).
-    let updates: Vec<&serde_json::Value> = sent
-        .iter()
-        .filter(|b| query(b).starts_with("mutation"))
-        .collect();
+    let mut updates = variables("mutation");
     assert_eq!(updates.len(), 1, "one update: {sent:?}");
-    assert!(query(updates[0]).contains("mutation UpdateState"));
-    assert!(
-        !query(updates[0]).contains("assignee"),
-        "the update sends no assignee field: {}",
-        query(updates[0])
-    );
+    updates.remove(0)
+}
+
+#[test]
+fn linear_starts_an_unassigned_issue_in_the_first_started_state_assigned_to_the_keys_user() {
     assert_eq!(
-        updates[0]["variables"],
-        json!({"id": "uuid-1", "state": "st-progress"})
+        linear_start_update(&serde_json::Value::Null),
+        json!({"id": "uuid-1", "input": {"stateId": "st-progress", "assigneeId": "user-1"}})
+    );
+}
+
+#[test]
+fn linear_starts_an_assigned_issue_without_writing_an_assignee() {
+    assert_eq!(
+        linear_start_update(&json!({"id": "user-2"})),
+        json!({"id": "uuid-1", "input": {"stateId": "st-progress"}})
     );
 }
 

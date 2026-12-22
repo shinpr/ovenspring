@@ -37,12 +37,15 @@ const OPEN_ISSUES: &str = r#"query OpenIssues($team: String!, $after: String) {
 
 const ISSUE_ID: &str = r"query IssueId($key: String!) { issue(id: $key) { id } }";
 
+const ISSUE_ASSIGNEE: &str =
+    r"query IssueAssignee($key: String!) { issue(id: $key) { id assignee { id } } }";
+
 const STATES: &str = r"query States($team: String!, $type: String!) {
   workflowStates(filter: {team: {key: {eq: $team}}, type: {eq: $type}}) { nodes { id position } }
 }";
 
-const UPDATE_STATE: &str = r"mutation UpdateState($id: String!, $state: String!) {
-  issueUpdate(id: $id, input: {stateId: $state}) { success }
+const UPDATE_ISSUE: &str = r"mutation UpdateIssue($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) { success }
 }";
 
 const VIEWER: &str = r"query Viewer { viewer { id } }";
@@ -163,6 +166,12 @@ struct Id {
 }
 
 #[derive(Deserialize)]
+struct Assigned {
+    id: String,
+    assignee: Option<Id>,
+}
+
+#[derive(Deserialize)]
 struct Mutation {
     success: bool,
 }
@@ -276,13 +285,10 @@ impl<T: Transport> Linear<T> {
             .ok_or_else(|| HttpError::Decode(format!("the team has no {kind} state")))
     }
 
-    /// Moves the issue to the team's first workflow state of `kind`.
-    fn move_to_first(&self, key: &str, kind: &str) -> Result<(), HttpError> {
-        let state = self.first_state(kind)?;
-        let id = self.issue_id(key)?;
+    fn update_issue(&self, id: &str, input: &Value) -> Result<(), HttpError> {
         self.mutate(
-            UPDATE_STATE,
-            &json!({"id": id, "state": state}),
+            UPDATE_ISSUE,
+            &json!({"id": id, "input": input}),
             "issueUpdate",
         )
     }
@@ -373,9 +379,16 @@ impl<T: Transport> Tracker for Linear<T> {
     }
 
     fn start(&self, key: &str) -> Result<(), HttpError> {
-        // Only the state changes. Linear has one assignee and no conditional update, so any
-        // assignee write could replace a person who assigned themselves since a lookup.
-        self.move_to_first(key, "started")
+        let state = self.first_state("started")?;
+        let me = self.viewer()?;
+        // Linear has no conditional update, so a person who takes the issue between this read and
+        // the update is replaced. The read comes last to keep that interval to one request.
+        let issue: Assigned = self.query(ISSUE_ASSIGNEE, &json!({"key": key}), "issue")?;
+        let input = match issue.assignee {
+            Some(_) => json!({"stateId": state}),
+            None => json!({"stateId": state, "assigneeId": me}),
+        };
+        self.update_issue(&issue.id, &input)
     }
 
     fn set_state(&self, key: &str, state: TrackerState) -> Result<(), HttpError> {
@@ -383,7 +396,9 @@ impl<T: Transport> Tracker for Linear<T> {
             TrackerState::Done => "completed",
             TrackerState::Canceled => "canceled",
         };
-        self.move_to_first(key, kind)
+        let state = self.first_state(kind)?;
+        let id = self.issue_id(key)?;
+        self.update_issue(&id, &json!({"stateId": state}))
     }
 
     /// The key goes only to Linear's upload host: a link anywhere else is not downloaded.

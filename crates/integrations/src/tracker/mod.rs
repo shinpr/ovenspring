@@ -225,10 +225,10 @@ pub trait Tracker: Send + Sync {
     /// Open issues that are not done or canceled, with their blockers.
     fn open_issues(&self) -> Result<Vec<TrackerIssue>, HttpError>;
     fn comment(&self, key: &str, body: &str) -> Result<(), HttpError>;
-    /// The factory has taken the issue. It never removes or replaces anyone already assigned:
-    /// on GitHub the account the factory acts as is added to the assignees; on Linear the issue
-    /// only moves to a started state and no assignee is written, since Linear has one assignee
-    /// and no conditional update.
+    /// The factory has taken the issue. On GitHub the account the factory acts as is added to the
+    /// assignees. On Linear the issue moves to the team's first started state and, when a read
+    /// just before the update finds no assignee, is assigned to the account the factory acts as;
+    /// that can replace a person who takes the issue between the read and the update.
     fn start(&self, key: &str) -> Result<(), HttpError>;
     fn set_state(&self, key: &str, state: TrackerState) -> Result<(), HttpError>;
     /// The image an issue's text links to at `url`, downloaded with this tracker's own access;
