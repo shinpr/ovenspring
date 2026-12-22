@@ -391,20 +391,20 @@ fn prepared_resolution(env: &Env) -> String {
     push_as_person(env, "resolution", "src/ACME-123.ts", RESOLUTION)
 }
 
-/// Opens the merge of the base, stages the prepared resolution and leaves the merge open.
-fn open_merge_resolved_from(resolution: &str) -> Value {
-    json!([
-        [
-            "merge",
-            "-q",
-            "--no-ff",
-            "--no-commit",
-            "-X",
-            "ours",
-            "origin/develop"
-        ],
-        ["checkout", "-q", resolution, "--", "src/ACME-123.ts"]
-    ])
+/// Stages the prepared resolution, and does nothing about the merge itself.
+fn stage_resolution_from(resolution: &str) -> Value {
+    json!([["checkout", "-q", resolution, "--", "src/ACME-123.ts"]])
+}
+
+/// The worktree holds the merge of `incoming` into `head`, stopped at its conflict.
+fn assert_conflict_handed_over(env: &Env, head: &str, incoming: &str) {
+    let worktree = env.state().join("worktrees/ACME-123");
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&worktree, &["rev-parse", "MERGE_HEAD"]), incoming);
+    assert_eq!(
+        git(&worktree, &["diff", "--name-only", "--diff-filter=U"]),
+        "src/ACME-123.ts"
+    );
 }
 
 /// The worktree still holds the merge of `incoming` into `head`, with the resolution staged and
@@ -433,7 +433,7 @@ fn a_conflict_resolution_left_unchecked_survives_recovery_and_is_committed_only_
     script.insert(
         "merge-base@ACME-123".into(),
         json!([
-            {"wait": true, "git": open_merge_resolved_from(&resolution), "output": incomplete()},
+            {"wait": true, "git": stage_resolution_from(&resolution), "output": incomplete()},
             {"wait": true, "output": quality_pass()["output"]}
         ]),
     );
@@ -462,6 +462,7 @@ fn a_conflict_resolution_left_unchecked_survives_recovery_and_is_committed_only_
     let head = git(&worktree, &["rev-parse", "HEAD"]);
     let base = push_as_person(&env, "develop", "src/ACME-123.ts", "the base's own\n");
     run_until(&mut d, |_| {}, |_| merge_base_launches(&env) == 1);
+    assert_conflict_handed_over(&env, &head, &base);
     // Both later launches have a branch head to bring in.
     let person = push_as_person(&env, "ovenspring/ACME-123", "docs/NOTE.md", "note\n");
     let release = env
@@ -505,15 +506,6 @@ fn a_conflict_resolution_left_unchecked_survives_recovery_and_is_committed_only_
     assert_eq!(recoveries(&d).len(), 1);
     let steps = filed_steps(&env, "ACME-123");
     assert_eq!(steps.iter().filter(|s| *s == "exception").count(), 1);
-    let requests = filed_items(&env, "ACME-123", "merge-base");
-    assert_eq!(requests.len(), 2);
-    for request in &requests {
-        assert!(
-            request.contains("`origin/ovenspring/ACME-123`")
-                && request.contains("`origin/develop`"),
-            "{request}"
-        );
-    }
 
     gh.review(pr_of(&d, "ACME-123"), "acme-lead", ReviewState::Approved);
     run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
@@ -533,7 +525,7 @@ fn a_pull_request_closed_during_an_open_merge_is_pushed_again_with_the_resolutio
     script.insert(
         "merge-base@ACME-123".into(),
         json!([
-            {"git": open_merge_resolved_from(&resolution), "output": incomplete()},
+            {"git": stage_resolution_from(&resolution), "output": incomplete()},
             {"wait": true, "output": quality_pass()["output"]},
             quality_pass()
         ]),
@@ -593,7 +585,7 @@ fn rescoped_during_a_merge(resolution: &str) -> Value {
         ),
         (
             "merge-base",
-            json!([{"git": open_merge_resolved_from(resolution), "output": incomplete()}]),
+            json!([{"git": stage_resolution_from(resolution), "output": incomplete()}]),
         ),
         (
             "exception",
@@ -699,7 +691,8 @@ fn documents_written_during_an_open_merge_wait_and_are_committed_with_it_after_q
 }
 
 #[test]
-fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_only_the_branch() {
+fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_hands_over_only_the_branch()
+ {
     let env = Env::new();
     env.configure(CONFIG);
     env.add_branch("develop");
@@ -716,8 +709,7 @@ fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_o
     );
     script.insert(
         "merge-base@ACME-123".into(),
-        json!([{"git": [["fetch", "-q", "origin"],
-                        ["merge", "-q", "--no-ff", "--no-commit", "-X", "theirs", "origin/ovenspring/ACME-123"]],
+        json!([{"git": [["checkout", "-q", "--theirs", "--", "src/ACME-123.ts"], ["add", "src/ACME-123.ts"]],
                 "output": {"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}}]),
     );
     env.script_agents(&Value::Object(script));
@@ -761,17 +753,40 @@ fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_o
     std::fs::write(root.join("release-ACME-123-review-response"), "").unwrap();
 
     run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
-    let requests = filed_items(&env, "ACME-123", "merge-base");
-    assert_eq!(requests.len(), 1);
-    assert!(
-        requests[0].contains("`origin/ovenspring/ACME-123`"),
-        "{}",
-        requests[0]
+    let resolved = commits_at(&env, "merge-base");
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(
+        git(&env.origin, &["rev-parse", &format!("{}^2", resolved[0])]),
+        person
     );
-    assert!(!requests[0].contains("origin/develop"), "{}", requests[0]);
     let head = &pushed(&env, "ACME-123")[1];
     assert!(contains(&env, head, &person));
     assert!(!contains(&env, head, &base));
+}
+
+#[test]
+fn a_merge_git_refuses_to_start_before_a_push_goes_to_the_lead_and_not_to_the_executor() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    env.script_agents(&json!({"exception@ACME-123": [{"hang": true}]}));
+    seed_pushing(&env, None);
+    push_as_person(&env, "develop", "BASE.md", "the base moved\n");
+    let untracked = env.state().join("worktrees/ACME-123/BASE.md");
+    std::fs::write(&untracked, "local\n").unwrap();
+    let gh = Arc::new(always_passing(&env, requiring_test()));
+    let mut d = in_daemon(&env, &gh);
+
+    run_until(
+        &mut d,
+        |_| {},
+        |_| !filed_steps(&env, "ACME-123").is_empty(),
+    );
+    assert_eq!(filed_steps(&env, "ACME-123"), ["exception"]);
+    let requests = filed_items(&env, "ACME-123", "exception");
+    assert!(requests[0].contains("BASE.md"), "{}", requests[0]);
+    assert_eq!(std::fs::read_to_string(&untracked).unwrap(), "local\n");
+    assert_eq!(pushed(&env, "ACME-123"), Vec::<String>::new());
 }
 
 #[test]

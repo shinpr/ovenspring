@@ -221,13 +221,6 @@ fn whole_sprint_script() -> Map<String, Value> {
         "implement@ACME-125".into(),
         json!([implement_run("db/migrations/0002_add_index.sql")]),
     );
-    for key in ["ACME-123", "ACME-124", "ACME-125"] {
-        script.insert(
-            format!("merge-base@{key}"),
-            json!([{"git": [["fetch", "-q", "origin"], ["merge", "-q", "--no-ff", "--no-commit", "origin/develop"]],
-                    "output": {"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}}]),
-        );
-    }
     script.insert(
         "sprint-plan".into(),
         json!([

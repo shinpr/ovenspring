@@ -62,6 +62,7 @@ use ovenspring_store::{Store, StoreError, item_name};
 use serde_json::{Map, Value, json};
 
 use crate::errors::ErrorKey;
+use crate::pulls::BroughtIn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
@@ -849,15 +850,22 @@ impl Daemon {
         let Some(record) = self.issue(issue)? else {
             return Ok(());
         };
-        if record.flow.pr.is_some()
-            && !worktree::merge_is_open(cwd)?
-            && !self.merged_into(issue, || {
-                pulls::merge_from_origin(cwd, self.github()?, &[&record.branch()])
-            })?
-        {
-            self.event(&json!({"event": "head-conflict", "issue": issue}))?;
+        if record.flow.pr.is_none() || worktree::merge_is_open(cwd)? {
+            return Ok(());
         }
-        Ok(())
+        let brought = self.merged_into(issue, || {
+            let brought = pulls::merge_from_origin(cwd, self.github()?, &[&record.branch()])?;
+            if matches!(brought, BroughtIn::LeftOpen) {
+                worktree::git(cwd, &["merge", "--abort"])?;
+            }
+            Ok(brought)
+        })?;
+        match brought {
+            BroughtIn::Merged => Ok(()),
+            BroughtIn::LeftOpen | BroughtIn::NotStarted(_) => {
+                self.event(&json!({"event": "head-conflict", "issue": issue}))
+            }
+        }
     }
 
     /// Where the item's launch runs, ready for it: the issue's worktree with what was pushed to

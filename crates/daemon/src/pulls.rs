@@ -21,7 +21,7 @@ use crate::errors::{ErrorKey, Failure, Via, out_of_reach, unanswered_cause};
 use crate::issues::{Dispatch, IssueRecord};
 use crate::owner::{DecisionRecord, DecisionStatus};
 use crate::stops::GitReach;
-use crate::worktree::{git, git_as, git_remote, merge_is_open};
+use crate::worktree::{GitError, git, git_as, git_remote, merge_is_open};
 use crate::{Daemon, DaemonError};
 
 /// Whether the checks on a commit passed: every check reported on it finished and succeeded, and
@@ -216,11 +216,15 @@ impl Daemon {
             Some(pull) if record.flow.base_due => Some(self.target_of(Some(pull))),
             Some(_) => None,
         };
-        if !self.merged_into(key, || self.bring_in(&worktree, &branch, target.as_deref()))? {
-            self.event(&json!({"event": "push-conflict", "issue": key}))?;
-            return Ok(Some(Fact::PushConflict {
-                base: target.is_some(),
-            }));
+        match self.merged_into(key, || self.bring_in(&worktree, &branch, target.as_deref()))? {
+            BroughtIn::Merged => {}
+            BroughtIn::LeftOpen => {
+                self.event(&json!({"event": "push-conflict", "issue": key}))?;
+                return Ok(Some(Fact::PushConflict {
+                    base: target.is_some(),
+                }));
+            }
+            BroughtIn::NotStarted(e) => return Err(e.into()),
         }
         let remote = self.github()?.git_remote();
         let pushed = git_remote(
@@ -385,20 +389,19 @@ impl Daemon {
     }
 
     /// Merges the branch's current head on `origin` (what anyone pushed to it), and `target` when
-    /// a base is due, into the worktree before a push. `Ok(false)` when one conflicts: the merge
-    /// is undone and the executor resolves it.
+    /// a base is due, into the worktree before a push.
     pub(crate) fn bring_in(
         &self,
         worktree: &std::path::Path,
         branch: &str,
         target: Option<&str>,
-    ) -> Result<bool, DaemonError> {
+    ) -> Result<BroughtIn, DaemonError> {
         let refs: Vec<&str> = target
             .into_iter()
             .chain(self.on_origin(worktree, branch)?.then_some(branch))
             .collect();
         if refs.is_empty() {
-            return Ok(true);
+            return Ok(BroughtIn::Merged);
         }
         merge_from_origin(worktree, self.github()?, &refs)
     }
@@ -1153,17 +1156,27 @@ fn categories_of_change<'a>(
     categories
 }
 
+/// How merging what `origin` has into a worktree ended.
+#[must_use]
+pub(crate) enum BroughtIn {
+    Merged,
+    /// A merge waits in the worktree to be completed, usually for its conflicts to be resolved.
+    LeftOpen,
+    /// Git refused to start a merge, as when it would overwrite local changes: none is open.
+    NotStarted(GitError),
+}
+
 /// Fetches `refs` from `origin` and merges each one the worktree does not contain yet, the last
-/// first, as the GitHub account. `Ok(false)` when one conflicts: the merge is undone. A merge already
-/// open there counts as a conflict too, and stays as its resolution left it.
+/// first, as the GitHub account, up to the first that Git cannot complete. A merge already open
+/// there stays as its resolution left it, and nothing is merged over it.
 pub(crate) fn merge_from_origin(
     worktree: &std::path::Path,
     github: &dyn GitHub,
     refs: &[&str],
-) -> Result<bool, DaemonError> {
+) -> Result<BroughtIn, DaemonError> {
     fetch_from_origin(worktree, github, refs)?;
     if merge_is_open(worktree)? {
-        return Ok(false);
+        return Ok(BroughtIn::LeftOpen);
     }
     let mut account = None;
     for name in refs.iter().rev() {
@@ -1175,12 +1188,17 @@ pub(crate) fn merge_from_origin(
             Some(account) => account,
             None => account.insert(github.viewer()?),
         };
-        if git_as(worktree, account, &["merge", "-q", "--no-edit", &target]).is_err() {
-            let _ = git(worktree, &["merge", "--abort"]);
-            return Ok(false);
+        // `--ff` allows a true merge too, which a developer's `merge.ff=only` would refuse.
+        let merge = ["merge", "-q", "--ff", "--no-edit", &target];
+        if let Err(e) = git_as(worktree, account, &merge) {
+            return Ok(if merge_is_open(worktree)? {
+                BroughtIn::LeftOpen
+            } else {
+                BroughtIn::NotStarted(e)
+            });
         }
     }
-    Ok(true)
+    Ok(BroughtIn::Merged)
 }
 
 /// The paths `head` changes from `target`, the branch its merge lands in, as fetched last.

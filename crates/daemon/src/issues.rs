@@ -1070,7 +1070,9 @@ impl Daemon {
                 format!("Judge the findings on {key} and complete each correction you apply.")
             }
             Step::FixCi => self.fix_ci_request(record)?,
-            Step::MergeBase => self.merge_base_request(record)?,
+            // The push that conflicted left its merge open in the worktree, and the daemon commits it
+            // once the checks pass.
+            Step::MergeBase => "Resolve the merge conflicts, preserving existing fixes. Stage the resolution and leave the merge open.".to_owned(),
             Step::Exception => {
                 let failed = if held_step(record) == Some(Step::FixCi) {
                     self.failed_on_pushed_head(record)?
@@ -1089,49 +1091,12 @@ impl Daemon {
         })
     }
 
-    /// What the conflicting push merged, for `merge-base` to bring in: the branch's head on
-    /// `origin` once the branch is there, and the pull request's target only when the push
-    /// brought a base in.
-    fn merge_base_refs(&self, record: &IssueRecord) -> Result<Vec<String>, DaemonError> {
-        let branch = record.branch();
-        let mut refs = Vec::new();
-        if self.on_origin(&self.worktree_of(record.key()), &branch)? {
-            refs.push(format!("origin/{branch}"));
-        }
-        if record.flow.base_due {
-            let open = self.open_pull_of(record)?;
-            refs.push(format!("origin/{}", self.target_of(open.as_ref())));
-        }
-        Ok(refs)
-    }
-
     /// The checks that failed on the pushed head.
     fn failed_on_pushed_head(&self, record: &IssueRecord) -> Result<Vec<String>, DaemonError> {
         Ok(match &record.pushed_sha {
             Some(sha) => self.failed_checks(sha)?.unwrap_or_default(),
             None => vec![],
         })
-    }
-
-    /// merge-base's request, naming what the conflicting push merged. The executor leaves its merge
-    /// open, so an unchecked resolution is never a commit.
-    fn merge_base_request(&self, record: &IssueRecord) -> Result<String, DaemonError> {
-        let key = record.key();
-        let refs = self.merge_base_refs(record)?;
-        let them = if refs.len() == 1 { "it" } else { "them" };
-        Ok(format!(
-            "First bring {} into {key}'s branch: merging {them} before the push conflicted. \
-             Work on one merge in this run. If a merge is already open in the worktree (`MERGE_HEAD` exists), resume it and keep the fixes already there. \
-             Otherwise start a merge of only the first ref named above that `HEAD` does not contain, with `git merge --no-ff --no-commit <ref>`. \
-             Resolve each conflict within the issue's outcome and stage the resolution, then run the checks on that worktree. \
-             Whatever the result, leave the merge open: the daemon commits it once the checks pass and has any ref still missing brought in after that. \
-             Do not commit, continue or abort it, and do not start a second one. \
-             If `HEAD` already contains every ref, check the worktree as it is. If the merge cannot be started, report `blocked`.",
-            refs.iter()
-                .map(|r| format!("`{r}`"))
-                .collect::<Vec<_>>()
-                .join(" and ")
-        ))
     }
 
     /// fix-ci's request, naming the checks that failed on the pushed head.
@@ -1589,11 +1554,11 @@ impl Daemon {
     /// what the merge brought in is moved into the change's start, so it is not listed as the
     /// change's own. When the trees around the merge or the moved start cannot be recorded, the
     /// change loses its start: the old one would list what the merge brought in.
-    pub(crate) fn merged_into(
+    pub(crate) fn merged_into<T>(
         &self,
         key: &str,
-        merge: impl FnOnce() -> Result<bool, DaemonError>,
-    ) -> Result<bool, DaemonError> {
+        merge: impl FnOnce() -> Result<T, DaemonError>,
+    ) -> Result<T, DaemonError> {
         let Some(Change::Open {
             before: Some(start),
         }) = self.issue(key)?.and_then(|r| r.change)
