@@ -110,12 +110,18 @@ fn sprint_samples() -> Samples {
                 json!({"runs": "commands", "setup": "pnpm i", "start": "pnpm dev", "ready": "http://localhost:$PORT/health", "reason": "r"}),
                 json!({"runs": "nothing", "reason": "r"}),
                 json!({"runs": "unknown", "reason": "r"}),
+                json!({"runs": "commands", "start": "pnpm dev", "port_count": 2, "reason": "r"}),
+                json!({"runs": "nothing", "port_count": 12768, "reason": "r"}),
+                json!({"runs": "unknown", "port_count": 2, "reason": "r"}),
             ],
             vec![
                 json!({"runs": "commands", "setup": "pnpm i", "reason": "r"}),
                 json!({"runs": "nothing", "start": "pnpm dev", "reason": "r"}),
                 json!({"runs": "unknown", "ready": "http://localhost:$PORT", "reason": "r"}),
                 json!({"runs": "commands", "start": "pnpm dev", "reason": " "}),
+                json!({"runs": "commands", "start": "pnpm dev", "port_count": 0, "reason": "r"}),
+                json!({"runs": "nothing", "port_count": 12769, "reason": "r"}),
+                json!({"runs": "unknown", "port_count": 1.5, "reason": "r"}),
             ],
         ),
     ]

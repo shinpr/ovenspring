@@ -945,14 +945,12 @@ fn keeping_the_leads_started_commands_or_nothing_to_run_settles_how_the_product_
     let dash = Dashboard::with_checks(&env, Checks { refuse: None });
     let kept = dash.put(
         "/api/v1/setup/run",
-        &json!({"runs": "commands", "setup": null, "start": "exit 1", "ready": null}),
+        &json!({"runs": "commands", "setup": null, "start": "exit 1", "ready": null, "port_count": 3}),
     );
     assert_eq!(kept.status, 200, "{}", kept.body);
     assert_eq!(kept.json()["step"], "goal");
-    assert_eq!(
-        Config::load(&env.repo).unwrap().app.start.as_deref(),
-        Some("exit 1")
-    );
+    let app = Config::load(&env.repo).unwrap().app;
+    assert_eq!((app.start.as_deref(), app.port_count), (Some("exit 1"), 3));
 
     let other = Env::new();
     other.configure("[app]\n");
@@ -962,6 +960,7 @@ fn keeping_the_leads_started_commands_or_nothing_to_run_settles_how_the_product_
     assert_eq!(nothing.json()["step"], "goal");
     let app = Config::load(&other.repo).unwrap().app;
     assert!(app.nothing_to_run && app.start.is_none(), "{app:?}");
+    assert_eq!(app.port_count, 1, "no count was sent");
 }
 
 #[test]
@@ -1631,6 +1630,117 @@ fn app_guard_and_review_settings_are_saved_to_the_configuration() {
     assert_eq!(config.app.ready, None);
     assert_eq!(config.guard.deny, ["terraform apply *"]);
     assert_eq!(config.review.bots, ["ai-reviewer[bot]"]);
+}
+
+#[test]
+fn a_port_count_saved_in_settings_is_kept_and_starts_the_product_only_for_changed_commands() {
+    let env = Env::new();
+    let starts = env.dir.path().join("starts");
+    let recording = |then: &str| {
+        format!(
+            "echo \"$OVENSPRING_PORTS\" >> '{}'; {then}",
+            starts.display()
+        )
+    };
+    let started_with = || -> Vec<usize> {
+        std::fs::read_to_string(&starts)
+            .unwrap_or_default()
+            .lines()
+            .map(|ports| ports.split(',').count())
+            .collect()
+    };
+    let commands = |start: &str, count: u32| json!({"runs": "commands", "setup": null, "start": start, "ready": null, "port_count": count});
+    let saved_start = recording(&support::serve("\"$OVENSPRING_DATA_DIR\""));
+    env.configure(&format!(
+        "[app]\nstart = {}\n",
+        serde_json::to_string(&saved_start).unwrap()
+    ));
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let origin = env.origin.to_str().unwrap();
+    dash.connect_github("test-token", origin);
+    let put = |body: &Value| dash.put("/api/v1/settings/app", body);
+    let kept = || {
+        let app = Config::load(&env.repo).unwrap().app;
+        (app.start, app.port_count)
+    };
+
+    // A fetch is refused while `origin` is not the one the connection was checked for.
+    git(&env.repo, &["remote", "set-url", "origin", "/elsewhere"]);
+    let count_only = put(&commands(&saved_start, 3));
+    assert_eq!(count_only.status, 200, "{}", count_only.body);
+    assert_eq!(
+        dash.get("/api/v1/settings").json()["config"]["app"]["port_count"],
+        3
+    );
+    assert_eq!(kept(), (Some(saved_start.clone()), 3));
+    let unfetched = put(&commands("exit 3", 2));
+    assert!(
+        unfetched.json()["errors"]["request"].is_string(),
+        "changed commands are fetched for: {}",
+        unfetched.body
+    );
+    git(&env.repo, &["remote", "set-url", "origin", origin]);
+    assert_eq!(started_with(), [0_usize; 0], "nothing was started");
+
+    let failed = put(&commands(&recording("exit 3"), 2));
+    assert_eq!(failed.status, 400, "{}", failed.body);
+    assert!(failed.json()["errors"]["check"].is_string());
+    assert_eq!(kept(), (Some(saved_start.clone()), 3));
+
+    let changed_start = format!("true; {saved_start}");
+    let changed = put(&commands(&changed_start, 2));
+    assert_eq!(changed.status, 200, "{}", changed.body);
+    assert_eq!(kept(), (Some(changed_start), 2));
+    assert_eq!(started_with(), [2, 2], "each check got the count sent");
+}
+
+#[test]
+fn a_port_count_is_saved_with_nothing_to_run() {
+    let env = Env::new();
+    env.configure("[app]\nstart = \"pnpm dev\"\n");
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+
+    let saved = dash.put(
+        "/api/v1/settings/app",
+        &json!({"runs": "nothing", "port_count": 4}),
+    );
+
+    assert_eq!(saved.status, 200, "{}", saved.body);
+    let app = Config::load(&env.repo).unwrap().app;
+    assert_eq!(
+        (app.start, app.nothing_to_run, app.port_count),
+        (None, true, 4)
+    );
+}
+
+#[test]
+fn a_port_count_outside_the_range_is_refused_for_both_answers_before_a_start_or_a_save() {
+    let env = Env::new();
+    env.configure("[app]\nstart = \"pnpm dev\"\n");
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    dash.connect_github("test-token", env.origin.to_str().unwrap());
+    let started = env.dir.path().join("started");
+    let start = format!("touch '{}'; exit 3", started.display());
+    let file = env.repo.join(".ovenspring/config.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+
+    for count in [0, 12_769] {
+        for body in [
+            json!({"runs": "commands", "setup": null, "start": start, "ready": null, "port_count": count}),
+            json!({"runs": "nothing", "port_count": count}),
+        ] {
+            let refused = dash.put("/api/v1/settings/app", &body);
+            assert_eq!(refused.status, 400, "{body}: {}", refused.body);
+            assert!(
+                refused.json()["errors"]["app.port_count"].is_string(),
+                "{body}: {}",
+                refused.body
+            );
+        }
+    }
+
+    assert!(!started.exists(), "a refused count started the product");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
 
 /// The GitHub connection the last passed check recorded, as stored.

@@ -1277,6 +1277,8 @@ fn a_held_issue_carried_into_the_next_sprint_stays_held_in_the_earlier_sprint_wi
         user: OWNER.into(),
     });
     until_stage(&mut f.d, KEY, &Stage::Held);
+    let ports = env.ports(KEY);
+    assert_eq!(ports.len(), 1);
 
     run_sprint(&f, NEXT, &[(KEY, &[])]);
     f.d.tick().unwrap();
@@ -1294,6 +1296,7 @@ fn a_held_issue_carried_into_the_next_sprint_stays_held_in_the_earlier_sprint_wi
         f.d.issue(KEY).unwrap().unwrap().sprint.as_deref(),
         Some(NEXT)
     );
+    assert_eq!(env.ports(KEY), ports);
     let sprints = dash.get("/api/v1/sprints").json();
     let earlier_sprint = sprints
         .as_array()

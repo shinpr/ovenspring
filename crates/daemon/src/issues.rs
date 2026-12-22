@@ -21,6 +21,7 @@ use ovenspring_store::{StoreError, item_name};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::app::PortPool;
 use crate::handoff::{CommentCorrectionPurpose, comment_correction_purpose};
 use crate::history::prototype_path;
 use crate::worktree::{git, git_as_with_reflog_action, merge_is_open};
@@ -118,6 +119,10 @@ pub struct IssueRecord {
     /// When its work ended, merged, dropped or held (RFC 3339); cleared when it is taken up again.
     #[serde(default)]
     pub ended_at: Option<String>,
+    /// The ports reserved for the issue from its start until its working record is removed, in
+    /// ascending order: `PORT` is the first. Empty until it starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<u16>,
     /// The review units of a large change: task indexes, from `decompose`'s task files.
     #[serde(default)]
     pub units: Vec<Vec<usize>>,
@@ -267,6 +272,7 @@ impl IssueRecord {
             sprint: Some(sprint.to_owned()),
             begun_at: jiff::Timestamp::now().to_string(),
             ended_at: None,
+            ports: Vec::new(),
             units: Vec::new(),
             trees: Vec::new(),
             summaries: Vec::new(),
@@ -442,6 +448,11 @@ const JUDGING: [Step; 7] = [
     Step::MergeBase,
 ];
 
+/// Whether the issue waits to start: queued, or stopped there because it could not start.
+fn not_started(flow: &IssueState) -> bool {
+    flow.stage == Stage::Queued || flow.resume() == Some(&Stage::Queued)
+}
+
 pub(crate) fn record_path(key: &str) -> String {
     format!("issues/{key}.json")
 }
@@ -572,6 +583,10 @@ impl Daemon {
             let (state, actions) =
                 flow::next_with_comment_coverage(&record.flow, &fact, self.flow_limits(), covered);
             let from = record.flow.stage.clone();
+            let starts = not_started(&record.flow)
+                && !not_started(&state)
+                && !state.stage.has_ended()
+                && record.ports.is_empty();
             self.record_passing_tree(&mut record, &fact, &state.stage);
             if let Fact::Done {
                 step: Step::FixCi,
@@ -623,7 +638,11 @@ impl Daemon {
             if actions.contains(&Action::NotifyReadyForOwner) {
                 record.ready_since = Some(jiff::Timestamp::now().to_string());
             }
-            self.save_issue(&record)?;
+            if starts {
+                self.save_with_ports(&mut record)?;
+            } else {
+                self.save_issue(&record)?;
+            }
             if record.flow.stage.is_finished() && !from.is_finished() {
                 self.end_work(key)?;
                 self.supersede_open_decisions(key)?;
@@ -643,6 +662,22 @@ impl Daemon {
             }
         }
         Ok(())
+    }
+
+    /// Saves the record that starts its issue together with the ports reserved for it. The pool
+    /// stays locked until the save, which is what makes the reservation hold.
+    fn save_with_ports(&self, record: &mut IssueRecord) -> Result<(), DaemonError> {
+        let root = self.store.root();
+        let owner = root
+            .canonicalize()
+            .map_err(StoreError::io(root))?
+            .join(record_path(record.key()));
+        let pool = PortPool::account().map_err(DaemonError::Ports)?;
+        let claims = pool.lock().map_err(DaemonError::Ports)?;
+        record.ports = claims
+            .reserve(&owner, self.config.app.port_count)
+            .map_err(DaemonError::Ports)?;
+        self.save_issue(record)
     }
 
     /// An issue that ended while work for it was open (merged or dropped by someone, or with a

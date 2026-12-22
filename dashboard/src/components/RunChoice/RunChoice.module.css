@@ -1,0 +1,8 @@
+.choice {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.number {
+  max-width: 120px;
+}

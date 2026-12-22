@@ -1,5 +1,5 @@
-//! Each issue's worktree runs the product on its own port with its own data directory, so
-//! issues in parallel can run their checks against their own server at the same time (AC-016).
+//! The product started from an issue's worktree, on the issue's first port with the issue's own data
+//! directory: its reuse, its failures and its stop.
 #![cfg_attr(
     test,
     allow(
@@ -14,10 +14,12 @@
 use std::fs;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ovenspring_core::config::AppConfig;
-use ovenspring_daemon::app::{App, AppError};
+use ovenspring_daemon::app::{APP_PORTS, App, AppError, PortPool};
+use ovenspring_daemon::issues::IssueRecord;
+use ovenspring_store::Store;
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -35,7 +37,7 @@ fn server_config() -> AppConfig {
             std::process::id()
         )),
         ready: Some("http://127.0.0.1:$PORT/started".into()),
-        nothing_to_run: false,
+        ..AppConfig::default()
     }
 }
 
@@ -52,88 +54,19 @@ fn answers(port: u16) -> bool {
     TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
+/// A worktree of `issue`, whose working record holds a port reserved as its start reserves it.
 fn worktree(state: &Path, issue: &str) -> std::path::PathBuf {
-    let w = state.join("worktrees").join(issue);
+    let store = Store::open(state).unwrap();
+    let path = format!("issues/{issue}.json");
+    let pool = PortPool::account().unwrap();
+    let claims = pool.lock().unwrap();
+    let mut record = IssueRecord::new(issue, "Export", vec![], "20261101-090000");
+    let owner = state.canonicalize().unwrap().join(&path);
+    record.ports = claims.reserve(&owner, 1).unwrap();
+    store.write_record(&path, &record).unwrap();
+    let w = store.worktree(issue);
     fs::create_dir_all(&w).unwrap();
     w
-}
-
-#[test]
-fn two_worktrees_run_their_apps_on_different_ports_each_with_its_own_data_directory() {
-    let state = tempfile::tempdir().unwrap();
-    let config = server_config();
-    let trees = [
-        worktree(state.path(), "ACME-1"),
-        worktree(state.path(), "ACME-2"),
-    ];
-    let apps: Vec<App<'_>> = ["ACME-1", "ACME-2"]
-        .iter()
-        .zip(&trees)
-        .map(|(issue, worktree)| App {
-            state: state.path(),
-            issue,
-            worktree,
-            config: &config,
-        })
-        .collect();
-    let _stop: Vec<Stopping<'_>> = apps.iter().map(Stopping).collect();
-
-    let ports: Vec<u16> = apps.iter().map(|a| a.start(WAIT).unwrap()).collect();
-
-    assert_ne!(ports[0], ports[1]);
-    assert!(answers(ports[0]) && answers(ports[1]), "both serve at once");
-    for app in &apps {
-        let started = fs::read_to_string(app.data_dir().join("started")).unwrap();
-        assert_eq!(Path::new(started.trim()), app.data_dir());
-    }
-}
-
-#[test]
-fn another_app_claims_a_different_port_while_the_first_is_still_in_setup() {
-    let first = tempfile::tempdir().unwrap();
-    let second = tempfile::tempdir().unwrap();
-    let config = server_config();
-    let app = |state| App {
-        state,
-        issue: "ACME-1",
-        worktree: state,
-        config: &config,
-    };
-    let first_app = app(first.path());
-    let second_app = app(second.path());
-    let saved = second.path().join("apps/ACME-1");
-    fs::create_dir_all(&saved).unwrap();
-
-    let mut gated = server_config();
-    gated.setup = Some(format!(
-        "touch waiting; while [ -d gate ]; do kill -0 {} 2>/dev/null || exit 1; sleep 0.1; done",
-        std::process::id()
-    ));
-    let first_app = App {
-        config: &gated,
-        ..first_app
-    };
-    let _first = Stopping(&first_app);
-    let _second = Stopping(&second_app);
-    std::thread::scope(|scope| {
-        let gate = tempfile::Builder::new()
-            .prefix("gate")
-            .rand_bytes(0)
-            .tempdir_in(first.path())
-            .unwrap();
-        let starting = scope.spawn(|| first_app.start(WAIT));
-        let deadline = Instant::now() + WAIT;
-        while !first.path().join("waiting").exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(first.path().join("waiting").exists(), "setup did not start");
-        let port = first_app.port().unwrap();
-        fs::write(saved.join("port"), port.to_string()).unwrap();
-        let next = second_app.start(WAIT);
-        drop(gate);
-        assert_eq!(starting.join().unwrap().unwrap(), port);
-        assert_ne!(next.unwrap(), port);
-    });
 }
 
 #[test]
@@ -158,29 +91,6 @@ fn starting_a_running_app_again_keeps_its_port_and_runs_setup_once() {
 }
 
 #[test]
-fn an_app_whose_port_another_process_took_starts_on_another_port() {
-    let state = tempfile::tempdir().unwrap();
-    let config = server_config();
-    let tree = worktree(state.path(), "ACME-1");
-    let app = App {
-        state: state.path(),
-        issue: "ACME-1",
-        worktree: &tree,
-        config: &config,
-    };
-    let _stop = Stopping(&app);
-    let other = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let kept = other.local_addr().unwrap().port();
-    fs::create_dir_all(state.path().join("apps/ACME-1")).unwrap();
-    fs::write(state.path().join("apps/ACME-1/port"), kept.to_string()).unwrap();
-
-    let port = app.start(WAIT).unwrap();
-
-    assert_ne!(port, kept);
-    assert!(answers(port));
-}
-
-#[test]
 fn an_apps_port_is_never_one_the_system_hands_out_for_port_0() {
     let handed_out: Vec<TcpListener> = (0..100)
         .map(|_| TcpListener::bind(("127.0.0.1", 0)).unwrap())
@@ -190,21 +100,10 @@ fn an_apps_port_is_never_one_the_system_hands_out_for_port_0() {
         .map(|l| l.local_addr().unwrap().port())
         .min()
         .unwrap();
-    let state = tempfile::tempdir().unwrap();
-    let config = server_config();
-    let tree = worktree(state.path(), "ACME-1");
-    let app = App {
-        state: state.path(),
-        issue: "ACME-1",
-        worktree: &tree,
-        config: &config,
-    };
-
-    let port = app.port().unwrap();
 
     assert!(
-        port < lowest,
-        "{port} is among the ports handed out from {lowest}"
+        *APP_PORTS.end() < lowest,
+        "{APP_PORTS:?} reaches the ports handed out from {lowest}"
     );
 }
 
@@ -264,13 +163,12 @@ fn a_stopped_app_no_longer_answers_and_has_nothing_left_to_stop() {
 #[test]
 fn an_app_that_exits_before_it_is_ready_reports_its_log() {
     let state = tempfile::tempdir().unwrap();
-    let worktree = state.path().join("worktrees/ACME-3");
-    fs::create_dir_all(&worktree).unwrap();
+    let worktree = worktree(state.path(), "ACME-3");
     let config = AppConfig {
         setup: None,
         start: Some("echo 'cannot find module next' >&2; exit 1".into()),
         ready: None,
-        nothing_to_run: false,
+        ..AppConfig::default()
     };
     let app = App {
         state: state.path(),
@@ -289,13 +187,12 @@ fn an_app_that_exits_before_it_is_ready_reports_its_log() {
 #[test]
 fn a_failing_setup_stops_before_the_app_starts() {
     let state = tempfile::tempdir().unwrap();
-    let worktree = state.path().join("worktrees/ACME-4");
-    fs::create_dir_all(&worktree).unwrap();
+    let worktree = worktree(state.path(), "ACME-4");
     let config = AppConfig {
         setup: Some("echo 'lockfile out of date'; exit 3".into()),
         start: Some("touch \"$OVENSPRING_DATA_DIR/started\"; sleep 30".into()),
         ready: None,
-        nothing_to_run: false,
+        ..AppConfig::default()
     };
     let app = App {
         state: state.path(),

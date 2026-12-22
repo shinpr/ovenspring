@@ -87,7 +87,6 @@ fn app_pid(env: &Env, key: &str) -> Option<u32> {
 /// An app folder as a stopped app leaves it.
 fn leave_app_folder(env: &Env, key: &str) {
     std::fs::create_dir_all(app_folder(env, key).join("data")).unwrap();
-    std::fs::write(app_folder(env, key).join("port"), "4100\n").unwrap();
 }
 
 fn branch_tip(env: &Env, key: &str) -> String {
@@ -710,11 +709,18 @@ fn a_release_waits_for_a_preview_start_without_holding_the_pass() {
         "the preview start is under way"
     );
     let pid = app_pid(&env, "ACME-123").unwrap();
+    let ports = env.ports("ACME-123");
+    assert_eq!(ports.len(), 1);
 
     approve_and_merge(&mut f, "ACME-123");
 
     assert!(checkout(&env, "ACME-123").join(".git").exists());
     assert_release_waits(&env, &f.d);
+    assert_eq!(
+        env.ports("ACME-123"),
+        ports,
+        "reserved until the release removes the record"
+    );
     std::fs::write(&ready, "").unwrap();
     assert!(
         wait_until(|| app_folder(&env, "ACME-123").join("data/started").exists()),
