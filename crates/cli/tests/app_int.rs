@@ -150,7 +150,6 @@ fn the_daemons_stop_ends_the_apps_it_started() {
     d.stop_launches();
 
     assert!(support::wait_until(|| !ovenspring_daemon::app::alive(pid)));
-    assert!(!env.state().join("apps/ACME-1/app.pid").exists());
 }
 
 /// Where the interrupted run of the test below keeps its environment.

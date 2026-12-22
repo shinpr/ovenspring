@@ -19,24 +19,6 @@ use crate::{Daemon, DaemonError};
 
 const FILE: &str = "product-run.json";
 
-/// What the lead's `run-commands` item asks for. The step text covers the commands; how many ports
-/// an issue needs is asked here.
-const REQUEST: &str = "\
-Find how this repository's product starts, for each issue's own copy, and how many ports one issue needs.
-
-This adds to your step's environment variables and output:
-
-- `OVENSPRING_PORTS`: every port of the issue, as decimal numbers separated by commas, such as `20001,20004`. `PORT` is the first of them. The product, its setup and the issue's tests all get the same list. When a command starts several servers, have it split the list and give each server its own position; the product's main server takes the first.
-- `port_count` in your output: a whole number, allowed with every `runs` answer, such as `\"port_count\": 2`. It is the largest number of servers that listen on a port at the same time while one issue's product and its tests run. Read it from the scripts, test configuration and fixtures, manifests, compose files and CI workflows:
-  - Count the product's servers, when it has any, together with the servers a test run starts beside them.
-  - Count a server that several suites share once.
-  - For suites that run one after another, take the largest count rather than the sum.
-
-Give `port_count` when the repository shows which servers run at the same time, and name in `reason` the files that show it. When it does not, or when no server listens on a port, omit `port_count`: the issue then gets one port, and the owner can change the count.
-
-## Result
-";
-
 /// Where finding how the product runs stands. What comes next is read from it: no answer and no
 /// item on the board files the lead's step; commands with no start recorded start the product.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -150,7 +132,8 @@ impl Daemon {
                 prepare: false,
                 resume: None,
             },
-            body: REQUEST.into(),
+            body: "Find how this repository's product starts, for each issue's own copy.\n\n## Result\n"
+                .into(),
         };
         self.store.file_item(&name, &item)?;
         run.item = Some(name.clone());

@@ -1748,22 +1748,6 @@ fn how_the_product_runs_is_found_and_started_once_before_any_sprint() {
         [2],
         "one start, with the ports the lead found: {started}"
     );
-    let request = d
-        .store()
-        .archived_items()
-        .unwrap()
-        .iter()
-        .map(|path| d.store().read_item(path).unwrap())
-        .find(|item| item.front.step == ovenspring_core::step::Step::RunCommands)
-        .unwrap()
-        .body;
-    for asked in [
-        "`OVENSPRING_PORTS`",
-        "the largest number of servers that listen on a port at the same time",
-        "omit `port_count`",
-    ] {
-        assert!(request.contains(asked), "{asked}: {request}");
-    }
     assert!(
         matches!(
             run.check,

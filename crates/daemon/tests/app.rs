@@ -206,3 +206,42 @@ fn a_failing_setup_stops_before_the_app_starts() {
     }
     assert!(!app.data_dir().join("started").exists());
 }
+
+#[test]
+fn a_start_whose_pid_cannot_be_recorded_runs_nothing_and_the_next_one_succeeds() {
+    let state = tempfile::tempdir().unwrap();
+    let tree = worktree(state.path(), "ACME-5");
+    let served = server_config();
+    let app = App {
+        state: state.path(),
+        issue: "ACME-5",
+        worktree: &tree,
+        config: &served,
+    };
+    let in_the_way = state.path().join("apps/ACME-5/app.pid");
+    let config = AppConfig {
+        setup: Some(format!("mkdir '{}'", in_the_way.display())),
+        ..server_config()
+    };
+    let blocked = App {
+        config: &config,
+        ..app
+    };
+    let _stop = Stopping(&app);
+
+    let failed = blocked.start(WAIT);
+
+    assert!(
+        matches!(&failed, Err(AppError::Exited { tail }) if tail.contains("app.pid")),
+        "{failed:?}"
+    );
+    assert!(!app.data_dir().join("started").exists(), "no product ran");
+    assert!(!app.stop().unwrap(), "nothing is left to stop");
+
+    fs::remove_dir(&in_the_way).unwrap();
+    let port = app.start(WAIT).unwrap();
+
+    assert!(answers(port));
+    assert!(app.stop().unwrap());
+    assert!(!answers(port));
+}

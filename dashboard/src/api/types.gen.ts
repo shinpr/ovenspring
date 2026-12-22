@@ -860,8 +860,8 @@ export type RunCheck = { "started": { port: number, seconds: number, } } | { "fa
  */
 export type RunCommandsOutput = { runs: Runs, setup: string | null, start: string | null, ready: string | null, 
 /**
- * How many servers the product and its tests run at the same time, whichever `runs` is; one
- * when the repository does not show it.
+ * The most ports the product and its tests need at the same time, whichever `runs` is; one when
+ * the repository does not show it.
  */
 port_count: number, 
 /**

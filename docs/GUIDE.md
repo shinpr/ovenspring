@@ -121,7 +121,7 @@ Each issue gets its own ports and data folder (`OVENSPRING_DATA_DIR`), so severa
 
 #### Ports per issue
 
-Whether the product runs or there is nothing to run, each issue gets its own ports, so tests of several issues can start servers at the same time without meeting each other's. **Ports per issue** is how many each one gets. Count every server that the product and its tests run at the same time. The lead suggests a number when the repository shows it; otherwise it is 1, which is all a product with a single `PORT` needs.
+Whether the product runs or there is nothing to run, each issue gets its own ports, so tests of several issues can start servers at the same time without meeting each other's. **Ports per issue** is how many each one gets. Count every port that the product and its tests listen on at the same time. The lead suggests a number when the repository shows it; otherwise it is 1, which is all a product with a single `PORT` needs.
 
 Setup, Start and the agents' test commands all receive the issue's ports:
 

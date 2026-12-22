@@ -811,8 +811,8 @@ pub struct RunCommandsOutput {
     pub start: Option<String>,
     #[serde(default)]
     pub ready: Option<String>,
-    /// How many servers the product and its tests run at the same time, whichever `runs` is; one
-    /// when the repository does not show it.
+    /// The most ports the product and its tests need at the same time, whichever `runs` is; one when
+    /// the repository does not show it.
     #[serde(default = "default_port_count")]
     pub port_count: u32,
     /// What in the repository says so, as the owner reads it.

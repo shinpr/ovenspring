@@ -62,26 +62,16 @@ const PROBE_WAIT: Duration = Duration::from_millis(250);
 /// How long a start waits before it looks again.
 const POLL: Duration = Duration::from_millis(200);
 
+/// Records its own pid, `$$`, and becomes the product: `$1` is `app.pid`, `$2` is `app.start`. The
+/// product never runs unrecorded, and a start whose record fails leaves no process to kill, which
+/// an agent's sandbox would refuse.
+const RECORDED_START: &str = r#"echo "$$" > "$1" && exec sh -c "$2""#;
+
 pub struct App<'a> {
     pub state: &'a Path,
     pub issue: &'a str,
     pub worktree: &'a Path,
     pub config: &'a AppConfig,
-}
-
-/// The lock on an app's folder, held for as long as this lives.
-struct Guard {
-    _dir: File,
-}
-
-/// What a start found when it tried to become the one that launches the app.
-enum Election {
-    /// It launches the app, handing it this lock.
-    Won(File),
-    /// The app runs, or is still coming up, as this pid.
-    Running(u32),
-    /// Another start has the lock and has not launched the app yet, or a probe has it.
-    Contended,
 }
 
 impl App<'_> {
@@ -156,93 +146,39 @@ impl App<'_> {
         lock_held(&self.lock_path())
     }
 
-    /// Exclusive use of `app.lock` and `app.pid` together, taken for each look at or change of
-    /// them, so a pid is never read as that of an app it does not belong to.
-    fn guard(&self) -> std::io::Result<Guard> {
-        let dir = File::open(self.dir())?;
-        dir.lock()?;
-        Ok(Guard { _dir: dir })
-    }
-
-    /// Who may start the app now. It launches only after taking the lock, not after probing it: a
-    /// child forked while a probe holds the lock keeps it until that child execs.
-    fn elect(&self, _guard: &Guard) -> std::io::Result<Election> {
-        if self.running()? {
-            return Ok(match self.published_pid()? {
-                Some(pid) => Election::Running(pid),
-                None => Election::Contended,
-            });
-        }
-        // Left by an app that ended by itself.
-        match fs::remove_file(self.pid_path()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            Ok(()) | Err(_) => {}
-        }
+    /// The lock a new start hands to the app, or `None` while something holds it. The pid an app
+    /// that ended left behind goes with it, so while the lock is held a pid is that of its holder.
+    fn claim(&self) -> std::io::Result<Option<File>> {
+        fs::create_dir_all(self.dir())?;
         let lock = locked(File::create(self.lock_path())?)?;
-        Ok(lock.map_or(Election::Contended, Election::Won))
-    }
-
-    fn published_pid(&self) -> std::io::Result<Option<u32>> {
-        match fs::read_to_string(self.pid_path()) {
-            Ok(pid) => pid
-                .trim()
-                .parse()
-                .map(Some)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+        if lock.is_some() {
+            match fs::remove_file(self.pid_path()) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                Ok(()) | Err(_) => {}
+            }
         }
-    }
-
-    /// Whether the app started as `pid` still runs.
-    fn runs_as(&self, pid: u32) -> std::io::Result<bool> {
-        let _guard = self.guard()?;
-        Ok(self.running()? && self.published_pid()? == Some(pid))
+        Ok(lock)
     }
 
     /// Starts the app unless it already runs and answers, and waits until it does. Returns its
     /// port, the first of the issue's.
     pub fn start(&self, wait: Duration) -> Result<u16, AppError> {
-        self.until_ready(&self.ports()?, None, wait)
+        self.start_on(&self.ports()?, wait)
     }
 
-    /// Waits until the app answers, launching it if this caller is, or already was, `elected`.
-    fn until_ready(
-        &self,
-        ports: &[u16],
-        elected: Option<File>,
-        wait: Duration,
-    ) -> Result<u16, AppError> {
+    /// It launches only after taking the lock, not after probing it: a child forked while a probe
+    /// holds the lock keeps it until that child execs.
+    fn start_on(&self, ports: &[u16], wait: Duration) -> Result<u16, AppError> {
         let port = self.primary(ports)?;
-        fs::create_dir_all(self.dir())?;
-        let mut elected = elected.map(Election::Won);
-        let mut launched = false;
-        let mut deadline = Instant::now() + wait;
+        let deadline = Instant::now() + wait;
         loop {
-            let election = match elected.take() {
-                Some(won) => won,
-                None => self.elect(&self.guard()?)?,
-            };
-            match election {
-                // The app this caller launched has let go of its lock: it ended.
-                Election::Won(_) if launched => {
-                    return Err(AppError::Exited {
-                        tail: tail(&self.log_path()),
-                    });
-                }
-                Election::Won(lock) => {
-                    self.launch(ports, lock)?;
-                    launched = true;
-                    deadline = Instant::now() + wait;
-                    continue;
-                }
-                // Something else may answer on the port, so the app must have run throughout.
-                Election::Running(pid) => {
-                    if self.ready(port) && self.runs_as(pid)? {
-                        return Ok(port);
-                    }
-                }
-                Election::Contended => {}
+            if let Some(lock) = self.claim()? {
+                return self.launch(ports, lock, wait);
+            }
+            // Something else may answer on the port. A probe's lock fails the claim too, with no app
+            // running, and another start has the lock before it has launched the app.
+            if self.ready(port) && self.running()? && self.pid_path().exists() {
+                return Ok(port);
             }
             if Instant::now() >= deadline {
                 return Err(self.not_ready(port, wait));
@@ -260,30 +196,27 @@ impl App<'_> {
     fn check_in(&self, pool: &PortPool, wait: Duration) -> Result<u16, AppError> {
         let _ = self.stop();
         let result = self
-            .elected_with_ports(pool, wait)
-            .and_then(|(lock, ports)| self.until_ready(&ports, Some(lock), wait));
+            .claim_with_ports(pool, wait)
+            .and_then(|(lock, ports)| self.launch(&ports, lock, wait));
         let _ = self.stop();
         result
     }
 
     /// The app's lock, with ports from `pool` that stay claimed while the lock is held.
-    fn elected_with_ports(
+    fn claim_with_ports(
         &self,
         pool: &PortPool,
         wait: Duration,
     ) -> Result<(File, Vec<u16>), AppError> {
-        fs::create_dir_all(self.dir())?;
         let deadline = Instant::now() + wait;
         loop {
             let claims = pool.lock()?;
-            // Not waited for here: whoever has it would keep every issue from starting.
-            if let Some(dir) = locked(File::open(self.dir())?)?
-                && let Election::Won(lock) = self.elect(&Guard { _dir: dir })?
-            {
+            if let Some(lock) = self.claim()? {
                 let owner = self.lock_path().canonicalize()?;
                 let ports = claims.reserve(&owner, self.config.port_count)?;
                 return Ok((lock, ports));
             }
+            // Not held while waiting, which would keep every issue from starting.
             drop(claims);
             if Instant::now() >= deadline {
                 return Err(std::io::Error::other("another start of the app has not ended").into());
@@ -292,7 +225,8 @@ impl App<'_> {
         }
     }
 
-    fn launch(&self, ports: &[u16], lock: File) -> Result<(), AppError> {
+    /// Launches the app, handing it `lock`, and waits until it answers.
+    fn launch(&self, ports: &[u16], lock: File, wait: Duration) -> Result<u16, AppError> {
         let start = self
             .config
             .start
@@ -305,15 +239,29 @@ impl App<'_> {
             unoccupied(port)?;
         }
         let log = File::create(self.log_path())?;
-        let mut app = self.shell(start, ports)?;
-        app.stdin(lock)
+        self.shell(RECORDED_START, ports)?
+            .arg("sh")
+            .arg(self.pid_path())
+            .arg(start)
+            .stdin(lock)
             .stdout(log.try_clone()?)
             .stderr(log)
-            .process_group(0);
-        let _guard = self.guard()?;
-        let spawned = app.spawn()?;
-        fs::write(self.pid_path(), format!("{}\n", spawned.id()))?;
-        Ok(())
+            .process_group(0)
+            .spawn()?;
+        // Liveness first: once the app has ended, whatever answers on the port is not this app.
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            if !self.running()? {
+                return Err(AppError::Exited {
+                    tail: tail(&self.log_path()),
+                });
+            }
+            if self.ready(port) {
+                return Ok(port);
+            }
+            std::thread::sleep(POLL);
+        }
+        Err(self.not_ready(port, wait))
     }
 
     fn not_ready(&self, port: u16, wait: Duration) -> AppError {
@@ -337,21 +285,18 @@ impl App<'_> {
         })
     }
 
-    /// Stops the app and everything it started. Returns whether one was running.
+    /// Stops the app and everything it started. Returns whether one was running. The pid stays for
+    /// the next start to remove: by now it may be that of an app started since.
     pub fn stop(&self) -> Result<bool, AppError> {
-        let _guard = match self.guard() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            guard => guard?,
-        };
         if !self.running()? {
-            let _ = fs::remove_file(self.pid_path());
             return Ok(false);
         }
-        let pid = self
-            .published_pid()?
-            .ok_or_else(|| std::io::Error::other("the app is starting; its pid is not recorded"))?;
+        let pid = fs::read_to_string(self.pid_path())?;
+        let pid = pid
+            .trim()
+            .parse()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         stop_group(pid);
-        fs::remove_file(self.pid_path())?;
         Ok(true)
     }
 
@@ -360,7 +305,7 @@ impl App<'_> {
     pub fn run(&self, command: &[String], wait: Duration) -> Result<ExitStatus, AppError> {
         let ports = self.ports()?;
         if self.config.start.is_some() {
-            self.until_ready(&ports, None, wait)?;
+            self.start_on(&ports, wait)?;
         }
         let (program, args) = command
             .split_first()
@@ -813,17 +758,13 @@ mod tests {
         // Stands in for a probe's lock that a forked child inherited.
         let inherited = File::create(app.lock_path()).unwrap();
         inherited.try_lock_shared().unwrap();
-        // A start removes a stale pid just before it tries the lock.
-        fs::write(app.pid_path(), "1\n").unwrap();
         let started = std::thread::scope(|scope| {
             let start = scope.spawn(|| app.start(PATIENCE));
-            let tried = wait_until(|| !app.pid_path().exists());
-            // Its look at the lock ends with the guard.
-            drop(app.guard().unwrap());
+            std::thread::sleep(2 * POLL);
             let waits = !start.is_finished();
             drop(inherited);
             let started = start.join().unwrap();
-            assert!(tried && waits, "the start met the held lock: {started:?}");
+            assert!(waits, "the start met the held lock: {started:?}");
             started
         });
 
@@ -1013,17 +954,6 @@ mod tests {
         );
     }
 
-    /// How many times this process has the folder `dir` open.
-    fn times_open(dir: &Path) -> usize {
-        // Not the device: macOS gives that of `/dev/fd` itself.
-        let wanted = fs::metadata(dir).unwrap().ino();
-        fs::read_dir("/dev/fd")
-            .unwrap()
-            .filter_map(|fd| fs::metadata(fd.ok()?.path()).ok())
-            .filter(|open| open.is_dir() && open.ino() == wanted)
-            .count()
-    }
-
     /// ACME-1 with a server of someone else's on its port, on every address.
     fn beside_another_server(state: &Path) -> (AppConfig, Vec<u16>, TcpListener) {
         let ports = begin(state, &PortPool::account().unwrap(), 1);
@@ -1043,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_never_takes_another_server_on_its_port_for_the_product() {
+    fn a_start_refuses_a_port_another_server_has_and_runs_nothing() {
         let state = tempfile::tempdir().unwrap();
         let (config, ports, _other) = beside_another_server(state.path());
         let app = App {
@@ -1052,35 +982,13 @@ mod tests {
             worktree: state.path(),
             config: &config,
         };
-        fs::create_dir_all(app.dir()).unwrap();
-        let mut ended = Command::new("true").spawn().unwrap();
-        fs::write(app.pid_path(), format!("{}\n", ended.id())).unwrap();
-        ended.wait().unwrap();
         let command = ["touch".to_owned(), "command-ran".to_owned()];
 
-        // The first start, taken step by step as `until_ready` takes it.
-        let guard = app.guard().unwrap();
-        let (contended, looked, first, second) = std::thread::scope(|scope| {
-            let second = scope.spawn(|| app.run(&command, PATIENCE));
-            let contended = wait_until(|| times_open(&app.dir()) == 2);
-            let Election::Won(lock) = app.elect(&guard).unwrap() else {
-                panic!("nothing else has the lock");
-            };
-            let old_pid_left = app.pid_path().exists();
-            drop(guard);
-            let looked = wait_until(|| times_open(&app.dir()) == 0) && !old_pid_left;
-            let first = app.launch(&ports, lock);
-            (contended, looked, first, second.join().unwrap())
-        });
+        let refused = app.run(&command, PATIENCE);
 
-        assert!(contended && looked, "the second start met the first");
         assert!(
-            matches!(first, Err(AppError::Occupied(port)) if port == ports[0]),
-            "{first:?}"
-        );
-        assert!(
-            matches!(second, Err(AppError::Occupied(port)) if port == ports[0]),
-            "{second:?}"
+            matches!(refused, Err(AppError::Occupied(port)) if port == ports[0]),
+            "{refused:?}"
         );
         assert_nothing_ran(state.path());
         assert_eq!(recorded(state.path()), ports);
@@ -1097,14 +1005,37 @@ mod tests {
             config: &config,
         };
         fs::create_dir_all(app.dir()).unwrap();
-        let Election::Won(_held) = app.elect(&app.guard().unwrap()).unwrap() else {
-            panic!("nothing else has the lock");
-        };
+        // Left by an app that ended by itself.
+        fs::write(app.pid_path(), "1\n").unwrap();
+        let _held = app.claim().unwrap().unwrap();
         let command = ["touch".to_owned(), "command-ran".to_owned()];
 
         let ended = app.run(&command, Duration::from_millis(500));
 
         assert!(matches!(ended, Err(AppError::NotReady { .. })), "{ended:?}");
         assert_nothing_ran(state.path());
+    }
+
+    #[test]
+    fn a_probe_of_an_ended_products_lock_is_not_taken_for_the_product() {
+        let state = tempfile::tempdir().unwrap();
+        let (config, ports, _other) = beside_another_server(state.path());
+        let app = App {
+            state: state.path(),
+            issue: "ACME-1",
+            worktree: state.path(),
+            config: &config,
+        };
+        fs::create_dir_all(app.dir()).unwrap();
+        fs::write(app.pid_path(), "1\n").unwrap();
+        let probe = File::create(app.lock_path()).unwrap();
+        probe.try_lock_shared().unwrap();
+        let command = ["touch".to_owned(), "command-ran".to_owned()];
+
+        let ended = app.run(&command, Duration::from_millis(500));
+
+        assert!(matches!(ended, Err(AppError::NotReady { .. })), "{ended:?}");
+        assert_nothing_ran(state.path());
+        assert_eq!(recorded(state.path()), ports);
     }
 }

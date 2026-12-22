@@ -181,9 +181,9 @@ export function RunChoice({
         label="Ports per issue"
         hint={
           <>
-            One for each server that the product and its tests run at the same time. Commands and
-            tests get them all in <code>$OVENSPRING_PORTS</code>, separated by commas;{' '}
-            <code>$PORT</code> is the first.
+            Every port that the product and its tests listen on at the same time. Commands and tests
+            get them all in <code>$OVENSPRING_PORTS</code>, separated by commas; <code>$PORT</code>{' '}
+            is the first.
             {portCountApplies !== undefined && ` ${portCountApplies}`}
           </>
         }
