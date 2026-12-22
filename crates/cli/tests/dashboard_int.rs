@@ -3912,8 +3912,8 @@ fn free_text_newly_served_with_launches_is_masked() {
     assert_eq!(detail["issueTitle"], "Rates leak [masked] in logs");
 }
 
-/// GH-208's code review `code-review-3`, done with a blocked verdict for `limitation`, launched
-/// once per entry of `failures`, each launch ended with that failure or none.
+/// Records a finished code review blocked for `limitation`, with one launch per entry in
+/// `failures`, in order, each ended with that failure or, for `None`, without one.
 fn write_blocked_review(store: &Store, limitation: &str, failures: &[Option<&str>]) {
     use ovenspring_core::item::Status;
     let name = "code-review-3";

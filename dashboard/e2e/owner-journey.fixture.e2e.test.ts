@@ -710,8 +710,8 @@ const drawn = (text: Locator): Promise<{ right: number; within: number }> =>
 const leftOf = (locator: Locator): Promise<number> =>
   locator.evaluate((e) => e.getBoundingClientRect().left)
 
-// AC-120, AC-123. The reason holds a path with nowhere to break, which would run over what is
-// beside it without widening the page, so each result is measured against its neighbor.
+// A long path in the reason can overlap adjacent text without widening the page, so each result is
+// measured against its neighbor.
 test('a blocked review says so and why on its issue, in Records and on its run page', async ({
   page,
 }) => {
