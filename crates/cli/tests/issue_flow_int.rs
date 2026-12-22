@@ -570,8 +570,8 @@ fn one_issue_runs_from_requirements_to_the_merge_of_its_checked_sha() {
         &mut d,
         |d| {
             assert!(
-                active_items_of(d, "ACME-123") <= 2,
-                "one step at a time, or the review round's two reviews"
+                active_items_of(d, "ACME-123") <= 3,
+                "one step at a time, or the review round's three reviews"
             );
             note_sources(&env, &mut sources);
         },
@@ -641,17 +641,13 @@ fn begin_at_first_push(env: &Env, daemon: &mut ovenspring_daemon::Daemon, key: &
     daemon.begin_issue(&record).unwrap();
 }
 
-#[test]
-fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
-    let key = "ACME-130";
-    let env = Env::new();
-    env.configure("");
+fn reviews_with_overlapping_finding_ids() -> Value {
     let resolved = |ids: &[&str]| -> Value {
         ids.iter()
             .map(|id| json!({"id": id, "prior_disposition": "apply", "status": "resolved", "evidence": "src/export.ts"}))
             .collect()
     };
-    env.script_agents(&json!({
+    json!({
         "quality": [quality_pass()],
         "code-review": [
             {"output": {"verdict": "needs-improvement", "findings": [
@@ -660,6 +656,11 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
              "verdict": "findings"},
             {"output": {"verdict": "pass", "findings": [], "prior_feedback_reconciliation": resolved(&["F001", "F002"])},
              "verdict": "pass"}
+        ],
+        "scope-review": [
+            {"output": {"verdict": "needs-redesign", "findings": [
+                {"id": "F001", "category": "scope_excess", "location": "src/export.ts:4", "description": "The export duplicates its backing store."}]},
+             "verdict": "findings"}
         ],
         "security-review": [
             {"wait": true, "output": {"status": "needs_revision", "findings": [
@@ -673,8 +674,17 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
                            "dispositions": [
                                {"id": "F001", "review": "code-review/1", "disposition": "apply", "reason": "AC 1 exports every page"},
                                {"id": "F002", "review": "code-review/1", "disposition": "apply", "reason": "AC 1 names the columns"},
+                               {"id": "F001", "review": "scope-review", "disposition": "apply", "reason": "Reuse the existing store"},
                                {"id": "F001", "review": "security-review", "disposition": "apply", "reason": "AC 2 names the file"}]}}]
-    }));
+    })
+}
+
+#[test]
+fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
+    let key = "ACME-130";
+    let env = Env::new();
+    env.configure("");
+    env.script_agents(&reviews_with_overlapping_finding_ids());
     env.tracker_issue(key, "Export orders", "Export every order.");
     let mut d = daemon(
         &env,
@@ -711,7 +721,11 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
         |d| {
             held.exists()
                 && d.issue(key).unwrap().unwrap().flow.round.findings
-                    == [ovenspring_core::output::Review::CodeReview { unit: 1 }].into()
+                    == [
+                        ovenspring_core::output::Review::CodeReview { unit: 1 },
+                        ovenspring_core::output::Review::ScopeReview,
+                    ]
+                    .into()
         },
     );
     assert_eq!(ended(), Vec::<Value>::new(), "no end while a review runs");
@@ -727,9 +741,16 @@ fn a_review_round_is_recorded_once_with_the_findings_it_hands_to_correction() {
     run_until(&mut d, |_| {}, |d| stage(d, key) == Stage::Merged);
 
     assert_eq!(
+        filed_steps(&env, key)
+            .iter()
+            .filter(|s| *s == "scope-review")
+            .count(),
+        1
+    );
+    assert_eq!(
         ended(),
         [
-            json!({"issue": key, "sprint": support::SPRINT, "round": 1, "findings": 3}),
+            json!({"issue": key, "sprint": support::SPRINT, "round": 1, "findings": 4}),
             json!({"issue": key, "sprint": support::SPRINT, "round": 2, "findings": 0}),
         ]
     );
@@ -1731,7 +1752,8 @@ fn a_large_issue_has_its_prd_approved_and_its_change_reviewed_by_unit() {
             "code-review",
             "code-review",
             "code-review",
-            "security-review"
+            "security-review",
+            "scope-review"
         ]
     );
     assert_each_unit_reviews_its_tasks(&env);
@@ -2996,7 +3018,7 @@ fn comments_corrected_through_a_stub_repair_are_pushed_and_answered_without_a_re
         .iter()
         .filter(|e| e["event"] == "filed" && e["issue"] == "ACME-160")
         .map(|e| e["step"].as_str().unwrap())
-        .filter(|step| ["code-review", "security-review"].contains(step))
+        .filter(|step| ["code-review", "security-review", "scope-review"].contains(step))
         .collect();
     assert!(reviews.is_empty(), "{reviews:?}");
 
@@ -4237,7 +4259,7 @@ fn an_incomplete_quality_result_waits_uncommitted_and_recovery_reruns_it_before_
     run_until(
         &mut d,
         |_| {},
-        |_| filed_steps(&env, KEY).contains(&"security-review".to_owned()),
+        |_| filed_steps(&env, KEY).contains(&"scope-review".to_owned()),
     );
     assert_eq!(
         filed_and_committed(&env, KEY)[3..],
@@ -4246,7 +4268,8 @@ fn an_incomplete_quality_result_waits_uncommitted_and_recovery_reruns_it_before_
             "quality",
             "commit at quality",
             "code-review",
-            "security-review"
+            "security-review",
+            "scope-review"
         ]
     );
     assert_eq!(recoveries(&d).len(), 1);
@@ -4782,7 +4805,7 @@ fn a_redesign_after_a_blocked_task_runs_only_the_replacement_plan_and_reviews_th
                 at_design_commit = Some(git(&worktree, &["status", "--porcelain"]));
             }
         },
-        |_| filed_steps(&env, LARGE_REDESIGN).contains(&"security-review".to_owned()),
+        |_| filed_steps(&env, LARGE_REDESIGN).contains(&"scope-review".to_owned()),
     );
 
     assert_the_design_commit_waits_for_quality(
@@ -4899,7 +4922,8 @@ fn assert_only_the_replacement_plan_runs(env: &Env) {
             "quality",
             "commit at quality",
             "code-review",
-            "security-review"
+            "security-review",
+            "scope-review"
         ]
     );
     let tasks: Vec<String> = filed_items(env, LARGE_REDESIGN, "implement")
@@ -5033,7 +5057,8 @@ fn an_empty_replacement_plan_goes_to_quality_and_review_without_an_implement() {
             "quality",
             "commit at quality",
             "code-review",
-            "security-review"
+            "security-review",
+            "scope-review"
         ]
     );
     let quality = filed_items(&env, KEY, "quality");
@@ -5295,7 +5320,7 @@ fn a_later_run_of_a_key_gets_first_plan_checks_even_after_an_earlier_implement_e
     let env = Env::new();
     let mut later = LaterRun::of_a_dropped_implement(&env, KEY, script, Earlier::Launched);
     later.run_until(&env, |env| {
-        filed_steps(env, KEY).contains(&"security-review".to_owned())
+        filed_steps(env, KEY).contains(&"scope-review".to_owned())
     });
 
     let plans = filed_items(&env, KEY, "work-plan");

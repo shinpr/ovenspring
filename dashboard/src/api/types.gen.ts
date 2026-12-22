@@ -1161,7 +1161,7 @@ reviewPart: ReviewPart | null, };
 /**
  * Serialized by its name, the same as [`Step::as_str`].
  */
-export type Step = "requirements" | "prd" | "prd-review" | "codebase-analysis" | "scope-check" | "prototype" | "ui-analysis" | "ui-spec" | "ui-spec-review" | "adr" | "adr-review" | "design" | "design-verify" | "design-review" | "design-sync" | "test-design" | "work-plan" | "plan-review" | "decompose" | "implement" | "test-review" | "quality" | "code-review" | "security-review" | "rerun-check" | "review-response" | "fix-ci" | "merge-base" | "exception" | "sprint-plan" | "facts" | "sprint-review" | "agreements-check" | "conversation" | "run-commands";
+export type Step = "requirements" | "prd" | "prd-review" | "codebase-analysis" | "scope-check" | "prototype" | "ui-analysis" | "ui-spec" | "ui-spec-review" | "adr" | "adr-review" | "design" | "design-verify" | "design-review" | "design-sync" | "test-design" | "work-plan" | "plan-review" | "decompose" | "implement" | "test-review" | "quality" | "code-review" | "security-review" | "scope-review" | "rerun-check" | "review-response" | "fix-ci" | "merge-base" | "exception" | "sprint-plan" | "facts" | "sprint-review" | "agreements-check" | "conversation" | "run-commands";
 
 /**
  * `storage`: in the repository, at the two folders given, or only on this machine, where the

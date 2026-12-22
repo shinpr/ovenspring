@@ -62,7 +62,7 @@ pub fn task_file(id: &str, deps: &str) -> String {
 }
 
 /// Script entries (`step@key`) for a small issue that passes every step: requirements, one
-/// implementation, the quality run and both reviews.
+/// implementation, the quality run and parallel reviews.
 pub fn straight(key: &str) -> serde_json::Map<String, Value> {
     let entries = [
         ("requirements", json!([requirements(key, "small")])),
@@ -73,6 +73,7 @@ pub fn straight(key: &str) -> serde_json::Map<String, Value> {
         ("quality", json!([quality_pass()])),
         ("code-review", json!([code_pass()])),
         ("security-review", json!([security_pass()])),
+        ("scope-review", json!([code_pass()])),
     ];
     entries
         .into_iter()
@@ -140,6 +141,7 @@ pub fn designed(
         ("quality", json!([quality_pass()])),
         ("code-review", json!([code_pass()])),
         ("security-review", json!([security_pass()])),
+        ("scope-review", json!([code_pass()])),
     ];
     entries
         .into_iter()

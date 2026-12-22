@@ -382,6 +382,7 @@ fn code_samples() -> Samples {
             vec![json!({"status": "ok"})],
         ),
         ("quality", quality.0.clone(), quality.1.clone()),
+        ("scope-review", code_review.0.clone(), code_review.1.clone()),
         ("code-review", code_review.0.clone(), code_review.1.clone()),
         (
             "security-review",

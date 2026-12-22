@@ -37,6 +37,7 @@ pub enum Step {
     Quality,
     CodeReview,
     SecurityReview,
+    ScopeReview,
     RerunCheck,
     ReviewResponse,
     FixCi,
@@ -51,7 +52,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 35] = [
+    pub const ALL: [Step; 36] = [
         Step::Requirements,
         Step::Prd,
         Step::PrdReview,
@@ -76,6 +77,7 @@ impl Step {
         Step::Quality,
         Step::CodeReview,
         Step::SecurityReview,
+        Step::ScopeReview,
         Step::RerunCheck,
         Step::ReviewResponse,
         Step::FixCi,
@@ -121,6 +123,7 @@ impl Step {
             | Step::Quality
             | Step::CodeReview
             | Step::SecurityReview
+            | Step::ScopeReview
             | Step::RerunCheck
             | Step::Exception
             | Step::SprintPlan
@@ -159,6 +162,7 @@ impl Step {
             Step::Quality => "quality",
             Step::CodeReview => "code-review",
             Step::SecurityReview => "security-review",
+            Step::ScopeReview => "scope-review",
             Step::RerunCheck => "rerun-check",
             Step::ReviewResponse => "review-response",
             Step::FixCi => "fix-ci",
@@ -192,6 +196,7 @@ impl Step {
             | Step::TestReview
             | Step::CodeReview
             | Step::SecurityReview
+            | Step::ScopeReview
             | Step::AgreementsCheck => Role::Reviewer,
             Step::Facts => Role::Analyzer,
             Step::Requirements
@@ -241,6 +246,7 @@ impl Step {
             | Step::Quality
             | Step::CodeReview
             | Step::SecurityReview
+            | Step::ScopeReview
             | Step::RerunCheck
             | Step::ReviewResponse
             | Step::FixCi
@@ -283,6 +289,7 @@ impl Step {
             | Step::Quality
             | Step::CodeReview
             | Step::SecurityReview
+            | Step::ScopeReview
             | Step::RerunCheck
             | Step::ReviewResponse
             | Step::FixCi
@@ -299,7 +306,11 @@ impl Step {
 
     /// A check runs in rounds: a recheck after a correction is its next round.
     pub fn is_check(self) -> bool {
-        self.check().is_some() || matches!(self, Step::CodeReview | Step::SecurityReview)
+        self.check().is_some()
+            || matches!(
+                self,
+                Step::CodeReview | Step::SecurityReview | Step::ScopeReview
+            )
     }
 }
 

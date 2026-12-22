@@ -181,6 +181,7 @@ fn takes_role_prompt(step: Step) -> bool {
         | Step::Quality
         | Step::CodeReview
         | Step::SecurityReview
+        | Step::ScopeReview
         | Step::ReviewResponse
         | Step::FixCi
         | Step::MergeBase => false,

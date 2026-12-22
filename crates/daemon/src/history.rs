@@ -1579,6 +1579,7 @@ fn detail(
                 &r.prior_feedback_reconciliation,
             ));
         }
+        Some(StepOutput::ScopeReview(r)) => d.found = Some(r.findings.len()),
         Some(StepOutput::SecurityReview(r)) => {
             d.found = Some(left_open(
                 r.findings.len(),

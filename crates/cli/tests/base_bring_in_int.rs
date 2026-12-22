@@ -654,10 +654,17 @@ fn documents_written_during_an_open_merge_wait_and_are_committed_with_it_after_q
     let reviews = |env: &Env| {
         filed_steps(env, "ACME-123")
             .iter()
-            .filter(|s| s.ends_with("-review") && *s != "prd-review")
+            .filter(|s| matches!(s.as_str(), "code-review" | "security-review"))
             .count()
     };
     run_until(&mut d, |_| {}, |_| reviews(&env) == 4);
+    assert_eq!(
+        filed_steps(&env, "ACME-123")
+            .iter()
+            .filter(|s| *s == "scope-review")
+            .count(),
+        1
+    );
     assert_eq!(quality_runs(&env), 2);
     let commits = commits_at(&env, "quality");
     assert_eq!(commits.len(), 2);
