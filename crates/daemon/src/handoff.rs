@@ -93,7 +93,7 @@ pub(crate) fn kept_under(flow: &IssueState, step: Step, unit: Option<usize>) -> 
 }
 
 /// The keys under which a check's source reports its findings.
-pub(crate) const FINDING_KEYS: [&str; 4] = ["findings", "issues", "discrepancies", "qualityIssues"];
+pub(crate) const FINDING_KEYS: [&str; 3] = ["findings", "issues", "qualityIssues"];
 
 /// Whether a check output is a correction re-review: one that reconciles the judgments of its
 /// earlier findings rather than reporting new ones.
@@ -292,11 +292,7 @@ fn prior_feedback(record: &IssueRecord, key: &str, base: &str) -> Value {
             Some(feedback_entry(d, &original, &correction))
         })
         .collect();
-    if [Step::DesignVerify, Step::DesignSync]
-        .iter()
-        .any(|s| s.as_str() == key)
-    {
-        // A bounded verifier receives its previous complete result with the dispositions.
+    if key == Step::DesignSync.as_str() {
         return json!({
             "previous_result": record.outputs.get(key),
             "dispositions": entries,
@@ -868,10 +864,6 @@ impl Ctx<'_> {
                         .then(|| output(r, Step::Requirements))
                         .flatten(),
                 ),
-            ],
-            Step::DesignVerify => vec![
-                ("doc_type", Some(text("design-doc"))),
-                ("document_path", document(r, Step::Design).map(text)),
             ],
             Step::DesignSync => vec![("source_design", document(r, Step::Design).map(text))],
             Step::TestDesign => vec![

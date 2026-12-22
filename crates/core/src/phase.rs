@@ -53,7 +53,6 @@ pub enum Activity {
     RecordingDecisions,
     ReviewingDecisions,
     WritingTheDesign,
-    CheckingTheDesign,
     ReviewingTheDesign,
     ComparingDesigns,
     WritingTestPlans,
@@ -133,7 +132,6 @@ impl Step {
             | Step::Adr
             | Step::AdrReview
             | Step::Design
-            | Step::DesignVerify
             | Step::DesignReview
             | Step::DesignSync
             | Step::TestDesign
@@ -172,7 +170,6 @@ impl Step {
             Step::Adr => Activity::RecordingDecisions,
             Step::AdrReview => Activity::ReviewingDecisions,
             Step::Design => Activity::WritingTheDesign,
-            Step::DesignVerify => Activity::CheckingTheDesign,
             Step::DesignReview => Activity::ReviewingTheDesign,
             Step::DesignSync => Activity::ComparingDesigns,
             Step::TestDesign => Activity::WritingTestPlans,
@@ -402,12 +399,9 @@ impl IssueState {
             Check::TestReview => Some(self.after_tasks()),
             // A design review checks again, or the design sync follows it: either way the
             // design's checks run before the round's.
-            Check::DesignReview | Check::DesignVerify if in_round => {
-                Some(Upcoming::DesignThenRechecks)
-            }
+            Check::DesignReview if in_round => Some(Upcoming::DesignThenRechecks),
             Check::DesignSync if in_round => Some(Upcoming::Rechecks),
             Check::DesignReview
-            | Check::DesignVerify
             | Check::DesignSync
             | Check::PrdReview
             | Check::UiSpecReview
@@ -487,7 +481,7 @@ mod tests {
         };
         assert_eq!(document.phase(), Some(Phase::Requirements));
         let design_check = IssueState {
-            check: Some(Check::DesignVerify),
+            check: Some(Check::DesignReview),
             ..document.clone()
         };
         assert_eq!(design_check.phase(), Some(Phase::Design));
@@ -550,7 +544,7 @@ mod tests {
     fn a_problem_or_a_stop_keeps_the_phase_it_happened_in() {
         let failed_step = at(Stage::Exception {
             cause: Cause::Step {
-                step: Step::DesignVerify,
+                step: Step::DesignReview,
             },
             resume: None,
         });

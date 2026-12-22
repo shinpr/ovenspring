@@ -296,14 +296,6 @@ fn design_samples() -> Samples {
             ],
         ),
         (
-            "design-verify",
-            vec![
-                json!({"summary": {"docType": "design-doc", "status": "consistent"}, "discrepancies": [], "limitations": []}),
-                json!({"summary": {"status": "needs_review"}, "discrepancies": [{"id": "D001", "status": "drift"}]}),
-            ],
-            vec![json!({"summary": {"status": "fine"}})],
-        ),
-        (
             "design-review",
             document_review.0.clone(),
             document_review.1.clone(),
@@ -366,7 +358,7 @@ fn code_samples() -> Samples {
         vec![
             json!({"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}),
             json!({"status": "stub_detected", "incompleteImplementations": [{"file": "a.ts", "location": "f", "description": "d"}]}),
-            json!({"status": "verification_incomplete", "missingPrerequisites": [{"type": "library", "description": "d", "affectedTests": ["t"]}]}),
+            json!({"status": "blocked", "reason": "The test database is unavailable."}),
         ],
         vec![json!({"status": "passed"})],
     );
@@ -434,37 +426,6 @@ fn code_samples() -> Samples {
             ],
         ),
     ]
-}
-
-/// Both kinds of missing proof quality's prompt reports stay as reported.
-#[test]
-fn a_quality_result_keeps_each_verification_limit_its_prompt_reports() {
-    let output = StepOutput::parse(
-        Step::Quality,
-        json!({
-            "status": "verification_incomplete",
-            "missingPrerequisites": [{"type": "running_service", "description": "No test database",
-                "affectedTests": ["e2e/orders"]}],
-            "separateResponsibilityFailures": [{"command": "pnpm lint", "file": "src/legacy.ts",
-                "evidence": "lint fails on src/legacy.ts:4", "owningBoundary": "the legacy module"}]
-        }),
-    )
-    .unwrap();
-    let StepOutput::Quality(q) = output else {
-        panic!("{output:?}");
-    };
-    assert_eq!(
-        q.missing_prerequisites,
-        [
-            json!({"type": "running_service", "description": "No test database",
-                "affectedTests": ["e2e/orders"]})
-        ]
-    );
-    assert_eq!(
-        q.separate_responsibility_failures,
-        [json!({"command": "pnpm lint", "file": "src/legacy.ts",
-                "evidence": "lint fails on src/legacy.ts:4", "owningBoundary": "the legacy module"})]
-    );
 }
 
 /// An implementation result that does not say whether it touched integration or E2E tests is

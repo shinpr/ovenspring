@@ -46,7 +46,6 @@ const ACTIVITY: Record<Activity, string> = {
   'recording-decisions': 'Recording decisions',
   'reviewing-decisions': 'Reviewing decisions',
   'writing-the-design': 'Writing the design',
-  'checking-the-design': 'Checking the design',
   'reviewing-the-design': 'Reviewing the design',
   'comparing-designs': 'Comparing designs',
   'writing-test-plans': 'Writing test plans',
@@ -184,7 +183,6 @@ export const STEP_NAME: Record<Step, string> = {
   adr: 'Decision record',
   'adr-review': 'Decision review',
   design: 'Design',
-  'design-verify': 'Design check',
   'design-review': 'Design review',
   'design-sync': 'Design comparison',
   'test-design': 'Test plans',
@@ -224,7 +222,6 @@ const STEP_DID: Record<Step, string> = {
   adr: 'recorded the decisions',
   'adr-review': 'reviewed the decisions',
   design: 'wrote the design',
-  'design-verify': 'checked the design against the code',
   'design-review': 'reviewed the design',
   'design-sync': 'compared it with the other designs',
   'test-design': 'wrote the test skeletons',
@@ -264,7 +261,6 @@ const STEP_DOING: Record<Step, string> = {
   adr: 'recording the decisions',
   'adr-review': 'reviewing the decisions',
   design: 'writing the design',
-  'design-verify': 'checking the design against the code',
   'design-review': 'reviewing the design',
   'design-sync': 'comparing it with the other designs',
   'test-design': 'writing the test skeletons',
@@ -404,7 +400,6 @@ function did(run: LaunchRow, running: boolean): string {
 
 /** What a check's pass is called where "pass" says less. */
 const PASSED: Partial<Record<Step, string>> = {
-  'design-verify': 'consistent',
   'design-sync': 'no conflicts',
 }
 
@@ -481,8 +476,7 @@ const NEXT: Partial<Record<Activity, string>> = {
   'choosing-documents': 'each document it chose and its review, then the work plan and its tasks.',
   'making-a-prototype': 'your approval of the prototype, then the rest of the design.',
   'writing-the-design': 'the design review and checks, then the work plan and its tasks.',
-  'reviewing-the-design': 'the design checks, then the test plan, the work plan and its tasks.',
-  'checking-the-design': 'the test plan, the work plan and its tasks.',
+  'reviewing-the-design': 'the design comparison, then the test plan, the work plan and its tasks.',
   planning: 'its review, then the tasks.',
   'reviewing-the-plan': 'the plan split into tasks.',
   'reviews-running': 'the executor judges what the reviews find.',

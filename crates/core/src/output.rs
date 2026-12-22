@@ -243,28 +243,6 @@ pub struct DocumentReviewOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VerifierStatus {
-    Consistent,
-    NeedsReview,
-    Inconsistent,
-    Blocked,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VerifierSummary {
-    pub status: VerifierStatus,
-}
-
-/// code-verifier's result: `design-verify`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct VerifierOutput {
-    pub summary: VerifierSummary,
-    #[serde(default)]
-    pub discrepancies: Vec<Value>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SyncStatus {
     ConflictsFound,
@@ -354,7 +332,6 @@ pub struct TestReviewOutput {
 pub enum QualityStatus {
     Pass,
     StubDetected,
-    VerificationIncomplete,
     Blocked,
 }
 
@@ -365,10 +342,6 @@ pub struct QualityOutput {
     pub status: QualityStatus,
     #[serde(default)]
     pub incomplete_implementations: Vec<Value>,
-    #[serde(default)]
-    pub missing_prerequisites: Vec<Value>,
-    #[serde(default)]
-    pub separate_responsibility_failures: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -876,7 +849,6 @@ pub enum StepOutput {
     Prototype(PrototypeOutput),
     Analysis(AnalysisOutput),
     DocumentReview(DocumentReviewOutput),
-    Verifier(VerifierOutput),
     DesignSync(DesignSyncOutput),
     TestDesign(TestDesignOutput),
     Executor(ExecutorOutput),
@@ -933,7 +905,6 @@ impl StepOutput {
             | StepOutput::Prototype(_)
             | StepOutput::Analysis(_)
             | StepOutput::DocumentReview(_)
-            | StepOutput::Verifier(_)
             | StepOutput::DesignSync(_)
             | StepOutput::TestDesign(_)
             | StepOutput::TestReview(_)
@@ -1011,7 +982,6 @@ impl StepOutput {
             | Step::AdrReview
             | Step::DesignReview
             | Step::PlanReview => StepOutput::DocumentReview(read(step, value)?),
-            Step::DesignVerify => StepOutput::Verifier(read(step, value)?),
             Step::DesignSync => StepOutput::DesignSync(read(step, value)?),
             Step::TestDesign => StepOutput::TestDesign(read(step, value)?),
             Step::Implement | Step::ReviewResponse => StepOutput::Executor(read(step, value)?),
@@ -1136,7 +1106,6 @@ impl StepOutput {
             StepOutput::RunCommands(r) => check_run_commands(r),
             StepOutput::Analysis(_)
             | StepOutput::DocumentReview(_)
-            | StepOutput::Verifier(_)
             | StepOutput::DesignSync(_)
             | StepOutput::TestDesign(_)
             | StepOutput::TestReview(_)
@@ -1157,11 +1126,6 @@ impl StepOutput {
                 false,
                 &r.prior_feedback_reconciliation,
                 !r.issues.is_empty() || r.verdict.decision == DocumentVerdict::Rejected,
-            ),
-            StepOutput::Verifier(v) => found(
-                v.summary.status == VerifierStatus::Blocked,
-                &[],
-                !v.discrepancies.is_empty(),
             ),
             StepOutput::DesignSync(d) => {
                 found(false, &[], d.sync_status == SyncStatus::ConflictsFound)

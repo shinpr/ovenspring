@@ -70,8 +70,8 @@ describe('runSentence', () => {
     ],
     [
       'a check whose pass has its own word',
-      run({ step: 'design-verify', result: 'pass' }),
-      { who: 'Reviewer', what: 'checked the design against the code', result: 'consistent' },
+      run({ step: 'design-sync', result: 'pass' }),
+      { who: 'Reviewer', what: 'compared it with the other designs', result: 'no conflicts' },
     ],
     [
       'a judgment with how it came out',
@@ -507,7 +507,7 @@ describe('activityWords for reviews whose findings the lead addresses', () => {
     [['design-review'], 'Addressing design review feedback'],
     [['prd-review'], 'Addressing PRD review feedback'],
     [['ui-spec-review'], 'Addressing UI Spec review feedback'],
-    [['design-verify'], 'Addressing design check feedback'],
+    [['design-sync'], 'Addressing design comparison feedback'],
     [['security-review'], 'Addressing security review feedback'],
     [['code-review', 'security-review'], 'Addressing code and security review feedback'],
   ])('%j reads "%s"', (feedback, words) => {
