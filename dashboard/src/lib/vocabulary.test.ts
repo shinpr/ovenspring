@@ -6,12 +6,14 @@ import {
   eventSentence,
   nextInPhase,
   plain,
+  resultTone,
   runSentence,
 } from './vocabulary.ts'
 
 const none: LaunchRow['detail'] = {
   round: null,
   found: null,
+  blockedReason: null,
   applied: null,
   declined: null,
   judging: null,
@@ -189,6 +191,49 @@ describe('runSentence', () => {
       { who: 'Reviewer', what: 'was reviewing the code', result: 'stopped: provider overloaded' },
     ],
     [
+      'a blocked review with its reason and no count of zero',
+      run({
+        result: 'blocked',
+        detail: { ...none, found: 0, blockedReason: 'Diff unavailable' },
+      }),
+      {
+        who: 'Reviewer',
+        what: 'was reviewing the code',
+        result: 'blocked · Diff unavailable',
+      },
+    ],
+    [
+      'a blocked recheck with its reason, then what it found',
+      run({
+        step: 'security-review',
+        result: 'blocked',
+        detail: { ...none, round: 2, found: 2, blockedReason: 'Plan unreadable' },
+      }),
+      {
+        who: 'Reviewer',
+        what: 'was reviewing security again (round 2)',
+        result: 'blocked · Plan unreadable · 2 findings',
+      },
+    ],
+    [
+      'a blocked review whose reason is missing or withheld',
+      run({ result: 'blocked', detail: { ...none, found: 1 } }),
+      {
+        who: 'Reviewer',
+        what: 'was reviewing the code',
+        result: 'blocked · reason unavailable · 1 finding',
+      },
+    ],
+    [
+      'a blocked review whose reason is blank and count unknown',
+      run({ result: 'blocked', detail: { ...none, blockedReason: ' ' } }),
+      {
+        who: 'Reviewer',
+        what: 'was reviewing the code',
+        result: 'blocked · reason unavailable',
+      },
+    ],
+    [
       'a preparation turn under way, before the step it prepares',
       run({
         role: 'lead',
@@ -225,6 +270,16 @@ describe('runSentence', () => {
     ],
   ])('%s', (_, given, expected) => {
     expect(runSentence(given)).toEqual(expected)
+  })
+})
+
+describe('resultTone', () => {
+  it('shows a block as a failure, apart from findings and a pass', () => {
+    expect([resultTone('blocked'), resultTone('findings'), resultTone('pass')]).toEqual([
+      'fail',
+      'muted',
+      'ok',
+    ])
   })
 })
 

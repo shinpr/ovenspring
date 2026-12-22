@@ -42,12 +42,15 @@ function launchOfK(id: string, startedAt: string, endedAt: string, costUsd: numb
 }
 
 test("an ended sprint's issue opens that sprint's run of the issue", async ({ page }) => {
-  const inS = launchOfK(
-    `20261118-100000-review-response-${K}.1`,
-    '2026-11-18T10:00:00Z',
-    '2026-11-18T10:12:00Z',
-    0.25
-  )
+  const inS: LaunchRow = {
+    ...launchOfK(
+      `20261118-100000-review-response-${K}.1`,
+      '2026-11-18T10:00:00Z',
+      '2026-11-18T10:12:00Z',
+      0.25
+    ),
+    sprint: S,
+  }
   const later = launchOfK(
     `20261121-163000-review-response-${K}.1`,
     '2026-11-21T16:30:00Z',
@@ -58,7 +61,6 @@ test("an ended sprint's issue opens that sprint's run of the issue", async ({ pa
     ended: [sprintWithK()],
     issueRuns: { [S]: dropped },
     launches: [inS, later],
-    launchSprints: { [inS.id]: S },
   })
   await page.goto('/sprints')
   await page.getByRole('link', { name: sprintWithK().purpose }).click()

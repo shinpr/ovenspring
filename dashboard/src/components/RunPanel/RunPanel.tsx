@@ -97,7 +97,11 @@ function Result({ run }: { run: LaunchDetail }) {
         {result.charAt(0).toUpperCase()}
         {result.slice(1)}
       </p>
-      {run.failure !== null && <p className={styles['why']}>Why: {run.failure}</p>}
+      {run.failure !== null && (
+        <p className={styles['why']}>
+          {run.result === 'blocked' ? 'CLI error' : 'Why'}: {run.failure}
+        </p>
+      )}
     </>
   )
 }

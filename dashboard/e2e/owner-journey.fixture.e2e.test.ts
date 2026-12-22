@@ -20,7 +20,7 @@
 // the tasks that change those features (design § Integration Verification Points bullet 4). The
 // tests below are only the journeys no existing file proves.
 
-import { expect, type Page, type Route, test } from '@playwright/test'
+import { expect, type Locator, type Page, type Route, test } from '@playwright/test'
 import type { EventLine, IssueDetail, LaunchDetail, LaunchRow } from '../src/api/types.gen.ts'
 import { EVENTS, type EventsFixture } from '../src/fixtures/events.ts'
 import { inReview, NO_DETAIL, running, runs } from '../src/fixtures/issue.ts'
@@ -544,14 +544,19 @@ test('an answered prototype approval is not asked again while the overview canno
 test("a reopened issue's page in each sprint shows only that occurrence's evidence and runs", async ({
   page,
 }) => {
-  const inA = launchOf('20261201-100000-implement-GH-208.1', '2026-12-01T10:00:00Z', 0.4)
-  const inB = launchOf('20261212-090000-implement-GH-208.1', '2026-12-12T09:00:00Z', 1.1)
+  const inA: LaunchRow = {
+    ...launchOf('20261201-100000-implement-GH-208.1', '2026-12-01T10:00:00Z', 0.4),
+    sprint: EARLIER_SPRINT,
+  }
+  const inB: LaunchRow = {
+    ...launchOf('20261212-090000-implement-GH-208.1', '2026-12-12T09:00:00Z', 1.1),
+    sprint: JOURNEY_SPRINT,
+  }
   await serve(page, {
     overview: catchUp,
     issue: GH208_LIVE,
     issueRuns: { [EARLIER_SPRINT]: GH208_EARLIER },
     launches: [inB, inA],
-    launchSprints: { [inA.id]: EARLIER_SPRINT, [inB.id]: JOURNEY_SPRINT },
     now: JOURNEY_NOW,
   })
 
@@ -689,6 +694,88 @@ test('a run opened from its issue shows what was asked and done and leads to its
       body: { roles: [{ role: 'reviewer', model: 'gpt-5.5-codex' }] },
     },
   ])
+})
+
+/** Where an element's text is drawn, line by line, and the right edge of the box holding it. */
+const drawn = (text: Locator): Promise<{ right: number; within: number }> =>
+  text.evaluate((e) => {
+    const lines = document.createRange()
+    lines.selectNodeContents(e)
+    return {
+      right: Math.max(...[...lines.getClientRects()].map((r) => r.right)),
+      within: e.parentElement?.getBoundingClientRect().right ?? 0,
+    }
+  })
+
+const leftOf = (locator: Locator): Promise<number> =>
+  locator.evaluate((e) => e.getBoundingClientRect().left)
+
+// AC-120, AC-123. The reason holds a path with nowhere to break, which would run over what is
+// beside it without widening the page, so each result is measured against its neighbor.
+test('a blocked review says so and why on its issue, in Records and on its run page', async ({
+  page,
+}) => {
+  const reason = `Diff unavailable: /work/${'a'.repeat(240)}/rates.diff`
+  const blocked: LaunchDetail = {
+    ...R301,
+    result: 'blocked',
+    failure: 'Process exited 1',
+    detail: { ...NO_DETAIL, round: 2, found: 0, blockedReason: reason },
+  }
+  const words = 'Reviewer was reviewing the code again (round 2)'
+  await serve(page, {
+    issue: GH208,
+    events: EVENTS.new,
+    launches: [blocked],
+    launch: blocked,
+  })
+  const expectRunPage = async () => {
+    await expect(page).toHaveURL('/runs/r-301')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(words)
+    const result = page.getByText(`Blocked · ${reason}`, { exact: true })
+    await expect(result).toBeVisible()
+    await expect(page.getByText('CLI error: Process exited 1', { exact: true })).toBeVisible()
+    await expect(page.getByText('Why:')).toHaveCount(0)
+    await expect(page.getByRole('region', { name: 'Session' }).getByRole('listitem')).toHaveText(
+      R301.messages
+    )
+    await expect(page.getByRole('region', { name: 'Reviewer · This run' })).toContainText(
+      'Nov 21, 14:17 · 9 min · $0.80'
+    )
+    const { right, within } = await drawn(result)
+    expect(right).toBeLessThanOrEqual(within)
+    expect(await overflow(page)).toBe(0)
+  }
+
+  await page.goto(`/issues/${GH208.key}`)
+  const listed = page
+    .getByRole('list', { name: 'Runs, newest first' })
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: words, exact: true }) })
+  await expect(listed).toContainText(`${words} → blocked · ${reason}`)
+  await expect(listed).toContainText('9 min · $0.80')
+  await expect(listed).not.toContainText('0 findings')
+  const onIssue = await drawn(listed.getByText('→ blocked'))
+  expect(onIssue.right).toBeLessThanOrEqual(onIssue.within)
+  expect(onIssue.right).toBeLessThanOrEqual(await leftOf(listed.getByText('9 min · $0.80')))
+  expect(await overflow(page)).toBe(0)
+  await listed.getByRole('link', { name: words }).click()
+  await expectRunPage()
+
+  await page.goto('/events')
+  const row = timelineRows(page).filter({
+    has: page.getByRole('link', { name: words, exact: true }),
+  })
+  await expect(row).toContainText(`${words} → blocked · ${reason} · 9 min · $0.80`)
+  await expect(row).not.toContainText('0 findings')
+  const inRecords = await drawn(row.getByText('→ blocked'))
+  expect(inRecords.right).toBeLessThanOrEqual(inRecords.within)
+  expect(inRecords.right).toBeLessThanOrEqual(
+    await leftOf(row.getByText('Sprint Nov 21', { exact: true }))
+  )
+  expect(await overflow(page)).toBe(0)
+  await row.getByRole('link', { name: words }).click()
+  await expectRunPage()
 })
 
 // The same journey's executor case, entered from Records' events and runs.

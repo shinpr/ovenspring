@@ -3912,6 +3912,123 @@ fn free_text_newly_served_with_launches_is_masked() {
     assert_eq!(detail["issueTitle"], "Rates leak [masked] in logs");
 }
 
+/// GH-208's code review `code-review-3`, done with a blocked verdict for `limitation`, launched
+/// once per entry of `failures`, each launch ended with that failure or none.
+fn write_blocked_review(store: &Store, limitation: &str, failures: &[Option<&str>]) {
+    use ovenspring_core::item::Status;
+    let name = "code-review-3";
+    let mut review = support::item(store, name, Step::CodeReview, Some("GH-208"));
+    review.front.status = Status::Done;
+    let out = Path::new(&review.front.out);
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    std::fs::write(
+        out,
+        json!({"verdict": "blocked", "findings": [], "limitations": [limitation]}).to_string(),
+    )
+    .unwrap();
+    store.file_item(name, &review).unwrap();
+    for (attempt, failure) in (1..).zip(failures) {
+        store
+            .append_launch(
+                &json!({"at": format!("2026-11-21T12:{attempt}0:00Z"), "role": "reviewer",
+                "item": name, "step": "code-review", "issue": "GH-208",
+                "sprint": ATTEMPTS_SPRINT, "cli": "claude", "model": null, "effort": "high",
+                "permissions": "auto", "attempt": attempt, "pid": 999_999,
+                "log": format!("launches/{name}.{attempt}.log")}),
+            )
+            .unwrap();
+        store
+            .append_launch(
+                &json!({"at": format!("2026-11-21T12:{attempt}5:00Z"), "item": name,
+                "ended": true, "code": i32::from(failure.is_some()), "attempt": attempt,
+                "failure": failure, "error_kind": null, "session": null,
+                "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+                "model": "claude-opus-5-5", "cost_usd": 0.3}),
+            )
+            .unwrap();
+    }
+}
+
+/// How a launch's review came out, as its row serves it: result, count and reason.
+fn review_outcome(row: &Value) -> Value {
+    json!([
+        row["result"],
+        row["detail"]["found"],
+        row["detail"]["blockedReason"]
+    ])
+}
+
+#[test]
+fn a_blocked_review_whose_cli_failed_is_served_as_blocked_on_its_latest_attempt_only() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    let failures = ["transient: the model is overloaded", "Process exited 1"];
+    write_blocked_review(&dash.store, "Diff unavailable", &failures.map(Some));
+
+    let rows = dash.get("/api/v1/launches").json();
+    let first = dash.get("/api/v1/launches/code-review-3.1").json();
+    let latest = dash.get("/api/v1/launches/code-review-3.2").json();
+
+    let blocked = json!(["blocked", 0, "Diff unavailable"]);
+    let retried = json!(["retried", null, null]);
+    assert_eq!(
+        (&rows[0]["id"], &rows[1]["id"]),
+        (&json!("code-review-3.2"), &json!("code-review-3.1"))
+    );
+    assert_eq!(
+        [&rows[0], &rows[1], &latest, &first].map(review_outcome),
+        [blocked.clone(), retried.clone(), blocked, retried]
+    );
+    assert_eq!([&first["failure"], &latest["failure"]], failures);
+}
+
+#[test]
+fn a_blocked_reviews_reason_is_masked_or_withheld_when_credentials_cannot_be_read() {
+    let env = Env::new();
+    let dash = Dashboard::with_checks(&env, Checks { refuse: None });
+    // No token format matches the held key, and no credential holds the token.
+    let secret = "heldvalue0123456789";
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    let mut held = ovenspring_store::credentials::Credentials::default();
+    held.linear.api_key = Some(secret.into());
+    ovenspring_store::credentials::write(&dash.credentials, &held).unwrap();
+    let limitation = format!("Diff unavailable: {secret} and {token} were refused");
+    write_blocked_review(&dash.store, &limitation, &[None]);
+    let read = || {
+        ["/api/v1/launches", "/api/v1/launches/code-review-3.1"].map(|path| {
+            let answer = dash.get(path);
+            assert_eq!(answer.status, 200, "{path}");
+            for value in [secret, token.as_str()] {
+                assert!(!answer.body.contains(value), "{}", answer.body);
+            }
+            answer.json()
+        })
+    };
+
+    let [rows, detail] = read();
+
+    let masked = json!([
+        "blocked",
+        0,
+        "Diff unavailable: [masked] and [masked] were refused"
+    ]);
+    assert_eq!(
+        [&rows[0], &detail].map(review_outcome),
+        [masked.clone(), masked]
+    );
+
+    std::fs::remove_file(&dash.credentials).unwrap();
+    std::fs::create_dir(&dash.credentials).unwrap();
+
+    let [rows, detail] = read();
+
+    let withheld = json!(["blocked", 0, null]);
+    assert_eq!(
+        [&rows[0], &detail].map(review_outcome),
+        [withheld.clone(), withheld]
+    );
+}
+
 /// Each launch's id, role, result and cost, the facts that stay whether or not its task is known.
 fn run_facts(rows: &Value) -> Vec<Value> {
     rows.as_array()

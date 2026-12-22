@@ -167,6 +167,10 @@
   color: inherit;
 }
 
+.message {
+  overflow-wrap: anywhere;
+}
+
 .message a {
   color: var(--color-accent);
   text-decoration-color: currentColor;

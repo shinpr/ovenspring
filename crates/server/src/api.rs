@@ -344,9 +344,11 @@ fn mask(text: &mut Option<String>, secrets: Option<&[&str]>) {
     };
 }
 
-/// A launch's issue title, the free text its row adds to the records.
+/// A launch's issue title and why its review was blocked, the free text its row adds to the
+/// records.
 fn mask_launch(row: &mut history::LaunchRow, secrets: Option<&[&str]>) {
     mask(&mut row.issue_title, secrets);
+    mask(&mut row.detail.blocked_reason, secrets);
 }
 
 /// A request's decision text and its proposed issues' titles, the free text it adds to the wait.
