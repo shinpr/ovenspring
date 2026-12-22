@@ -631,6 +631,94 @@ fn dependency_closed_as_already_delivered_files_exception_for_its_queued_depende
         ["exception"],
         "the lead decides; ACME-124 does not start on its own"
     );
+    assert_eq!(env.ports("ACME-124").len(), 1, "the lead can take it up");
+}
+
+#[test]
+fn an_issue_gets_its_ports_when_it_starts_and_keeps_them_across_a_daemon_restart() {
+    let env = Env::new();
+    let mut script = Map::new();
+    script.insert("requirements".into(), json!([{"hang": true}]));
+    env.configure(&CONFIG.replace("issues_at_once = 3", "issues_at_once = 1"));
+    env.add_branch("develop");
+    env.script_agents(&Value::Object(script));
+    let (mut d, _, _) = start(&env, vec![], Arc::new(RecordingChannel::default()));
+    for key in ["ACME-1", "ACME-2"] {
+        d.begin_issue(&support::new_issue(key, "Export", vec![]))
+            .unwrap();
+    }
+    d.tick().unwrap();
+    assert_eq!(stage(&d, "ACME-2"), Stage::Queued);
+    let first = env.ports("ACME-1");
+    assert_eq!((first.len(), env.ports("ACME-2").len()), (1, 0));
+
+    env.set_port_count(2);
+    drop(d);
+    let (mut d, _, _) = start(&env, vec![], Arc::new(RecordingChannel::default()));
+    d.recover().unwrap();
+    d.tick().unwrap();
+    assert_eq!(env.ports("ACME-1"), first);
+    assert_eq!(env.ports("ACME-2"), [] as [u16; 0], "still queued");
+    support::request_cancel(d.store(), "ACME-1", "Not needed.");
+    let started = |d: &Daemon| stage(d, "ACME-2") != Stage::Queued;
+    run_until(
+        &mut d,
+        |d| assert_eq!(env.ports("ACME-2").len(), if started(d) { 2 } else { 0 }),
+        started,
+    );
+}
+
+#[test]
+fn an_issue_whose_ports_cannot_all_be_supplied_does_not_start_and_says_why() {
+    let env = Env::new();
+    let mut script = Map::new();
+    script.insert(
+        "exception".into(),
+        json!([{"output": {"action": "rescope", "note": "Try it again."}}]),
+    );
+    prepare(&env, "", &script);
+    env.set_port_count(12_768);
+    // Bound while the pool is locked, so it is no port a test beside this one was given.
+    let _taken = {
+        let pool = ovenspring_daemon::app::PortPool::account().unwrap();
+        let claims = pool.lock().unwrap();
+        let port = claims.reserve(&env.state().join("taken"), 1).unwrap()[0];
+        support::bind(port)
+    };
+    let (mut d, _, _) = start(&env, vec![], Arc::new(RecordingChannel::default()));
+    d.begin_issue(&support::new_issue("ACME-1", "Export", vec![]))
+        .unwrap();
+
+    run_until(
+        &mut d,
+        |_| {},
+        |d| d.issue("ACME-1").unwrap().unwrap().stopped.is_some(),
+    );
+
+    let stopped = d.issue("ACME-1").unwrap().unwrap().stopped.unwrap();
+    assert_eq!(stopped.operation, "starting it");
+    assert!(
+        stopped.error.contains("12768 ports are needed")
+            && stopped.error.contains("from 20000 to 32767"),
+        "{}",
+        stopped.error
+    );
+    // Nor does the lead's answer start it without them.
+    let only_the_lead_has_it = |_: &Daemon| {
+        let filed = support::scripts::filed_steps(&env, "ACME-1");
+        assert!(
+            filed.iter().all(|step| step == "exception"),
+            "a step of its work was filed: {filed:?}"
+        );
+    };
+    run_until(&mut d, only_the_lead_has_it, |_| {
+        env.events().iter().any(|e| {
+            e["event"] == "operation-failed"
+                && e["issue"] == "ACME-1"
+                && e["operation"] != "starting it"
+        })
+    });
+    assert_eq!(env.ports("ACME-1"), [] as [u16; 0]);
 }
 
 #[test]
@@ -1612,11 +1700,18 @@ fn recovery_sprint(env: &Env) -> String {
 #[test]
 fn how_the_product_runs_is_found_and_started_once_before_any_sprint() {
     let env = Env::new();
+    let starts = env.dir.path().join("starts");
+    let start = format!(
+        "echo \"$OVENSPRING_PORTS\" >> '{}'; {}",
+        starts.display(),
+        support::serve("\"$OVENSPRING_DATA_DIR/www\"")
+    );
     let script = json!({"run-commands": [{"output": {
         "runs": "commands",
         "setup": "mkdir -p \"$OVENSPRING_DATA_DIR/www\" && touch \"$OVENSPRING_DATA_DIR/www/ready\"",
-        "start": support::serve("\"$OVENSPRING_DATA_DIR/www\""),
+        "start": start,
         "ready": "http://127.0.0.1:$PORT/ready",
+        "port_count": 2,
         "reason": "README.md says the shop runs with its dev server."
     }}]});
     let Value::Object(script) = script else {
@@ -1643,8 +1738,15 @@ fn how_the_product_runs_is_found_and_started_once_before_any_sprint() {
     );
     let run = ovenspring_daemon::product_run::read(d.store()).unwrap();
     assert_eq!(
-        run.found.map(|f| f.runs),
-        Some(ovenspring_core::output::Runs::Commands)
+        run.found.map(|f| (f.runs, f.port_count)),
+        Some((ovenspring_core::output::Runs::Commands, 2))
+    );
+    let started = std::fs::read_to_string(&starts).unwrap();
+    let ports: Vec<Vec<&str>> = started.lines().map(|l| l.split(',').collect()).collect();
+    assert_eq!(
+        ports.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2],
+        "one start, with the ports the lead found: {started}"
     );
     assert!(
         matches!(
@@ -1664,14 +1766,52 @@ fn how_the_product_runs_is_found_and_started_once_before_any_sprint() {
 }
 
 #[test]
+fn a_port_count_found_for_a_product_with_nothing_to_run_is_kept_without_a_start() {
+    let env = Env::new();
+    let script = json!({"run-commands": [{"output": {
+        "runs": "nothing",
+        "port_count": 2,
+        "reason": "The package is a library; its tests start an API and a mail stub together."
+    }}]});
+    let Value::Object(script) = script else {
+        unreachable!()
+    };
+    let (mut d, _, _, _) = setup(&env, "[app]\n", &script, vec![]);
+
+    run_until(
+        &mut d,
+        |_| {},
+        |d| {
+            ovenspring_daemon::product_run::read(d.store())
+                .unwrap()
+                .found
+                .is_some()
+        },
+    );
+    d.tick().unwrap();
+
+    let run = ovenspring_daemon::product_run::read(d.store()).unwrap();
+    let found = run.found.clone().unwrap();
+    assert_eq!(
+        (found.runs, found.port_count),
+        (ovenspring_core::output::Runs::Nothing, 2)
+    );
+    assert!(run.check.is_none() && run.to_check().is_none(), "{run:?}");
+}
+
+#[test]
 fn a_start_check_the_daemon_stopped_during_runs_again_on_the_next_start() {
     let env = Env::new();
     let (mut d, _, _, _) = setup(&env, "[app]\n", &Map::new(), vec![]);
     let found: ovenspring_core::output::RunCommandsOutput = serde_json::from_value(json!({
         "runs": "commands",
         "setup": "mkdir -p \"$OVENSPRING_DATA_DIR/www\"",
-        "start": support::serve("\"$OVENSPRING_DATA_DIR/www\""),
+        "start": format!(
+            "[ \"$OVENSPRING_PORTS\" != \"$PORT\" ] && {}",
+            support::serve("\"$OVENSPRING_DATA_DIR/www\"")
+        ),
         "ready": null,
+        "port_count": 2,
         "reason": "README.md says the shop runs with its dev server."
     }))
     .unwrap();

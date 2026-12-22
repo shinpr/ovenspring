@@ -579,8 +579,7 @@ fn preview_press_starts_the_issue_app_and_replies_with_its_local_address() {
     deliver(&slack, &[press_on(&request, "preview", OWNER)]);
     run_until(&mut d, |_| {}, |_| replies().len() == 1);
     let apps = env.state().join("apps/ACME-125");
-    let port = std::fs::read_to_string(apps.join("port")).unwrap();
-    let port = port.trim();
+    let port = env.ports("ACME-125")[0];
     assert_eq!(
         replies()[0],
         format!("ACME-125's preview: [http://localhost:{port}](http://localhost:{port})")

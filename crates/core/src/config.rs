@@ -7,6 +7,7 @@
 //! Unknown keys are errors, so a misspelled setting is reported instead of silently ignored.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -444,7 +445,40 @@ struct LegacyOwnerSession {
     mcp: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, TS)]
+/// The ports issues are given. Below the ones the system hands out for port 0 (from 32768 on Linux,
+/// 49152 on macOS), so no other server is given an issue's port by chance. The start, 20000, is
+/// assumed.
+pub const APP_PORTS: RangeInclusive<u16> = 20000..=32767;
+
+/// The key a refused port count is reported under.
+pub const PORT_COUNT_KEY: &str = "app.port_count";
+
+/// How many ports there are to give.
+const PORT_CAPACITY: u32 = (*APP_PORTS.end() - *APP_PORTS.start()) as u32 + 1;
+
+/// The port count wherever none is given: one server.
+pub fn default_port_count() -> u32 {
+    1
+}
+
+/// Why `count` ports cannot be given to an issue, if they cannot.
+pub fn check_port_count(count: u32) -> Result<(), String> {
+    if (1..=PORT_CAPACITY).contains(&count) {
+        Ok(())
+    } else {
+        Err(format!("Enter a whole number from 1 to {PORT_CAPACITY}."))
+    }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn is_default_port_count(count: &u32) -> bool {
+    *count == default_port_count()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -457,6 +491,25 @@ pub struct AppConfig {
     /// preview is offered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_run: bool,
+    /// How many ports each issue gets when it starts: one for each server its product and its
+    /// tests run at the same time.
+    #[serde(
+        default = "default_port_count",
+        skip_serializing_if = "is_default_port_count"
+    )]
+    pub port_count: u32,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        AppConfig {
+            setup: None,
+            start: None,
+            ready: None,
+            nothing_to_run: false,
+            port_count: default_port_count(),
+        }
+    }
 }
 
 impl AppConfig {
@@ -713,6 +766,7 @@ impl Config {
                     .into(),
             ));
         }
+        check_port_count(self.app.port_count).map_err(|why| invalid(PORT_COUNT_KEY, why))?;
         if self.tracker.depth == 0 {
             return Err(invalid("tracker.depth", "Enter 1 or more.".into()));
         }
@@ -881,6 +935,27 @@ owners = ["U0123456789"]
         let text = MINIMAL.replace("[roles.analyzer]\ncli = \"codex\"\n", "");
         let err = Config::parse(&text, "config.toml").unwrap_err().to_string();
         assert!(err.contains("analyzer"), "{err}");
+    }
+
+    #[test]
+    fn a_port_count_is_one_unless_set_and_stays_within_the_ports_there_are() {
+        let with =
+            |count: &str| Config::parse(&format!("{MINIMAL}\n[app]\nport_count = {count}\n"), "c");
+        let absent = Config::parse(MINIMAL, "c").unwrap();
+        assert_eq!(absent.app.port_count, 1);
+        assert_eq!(AppConfig::default().port_count, 1);
+        assert!(!absent.to_toml().unwrap().contains("port_count"));
+
+        for count in [1, 3, 12768] {
+            assert_eq!(with(&count.to_string()).unwrap().app.port_count, count);
+        }
+        let saved = with("3").unwrap().to_toml().unwrap();
+        assert_eq!(Config::parse(&saved, "c").unwrap().app.port_count, 3);
+        for count in ["0", "12769"] {
+            let err = with(count).unwrap_err().to_string();
+            assert!(err.contains("app.port_count"), "{count}: {err}");
+        }
+        assert!(with("1.5").is_err() && with("-1").is_err());
     }
 
     #[test]

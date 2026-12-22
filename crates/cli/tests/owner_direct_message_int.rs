@@ -485,8 +485,7 @@ fn preview_pressed_in_the_direct_message_answers_in_its_thread_there() {
     deliver_direct(&slack, OWNER, &[press_on(&notice, "preview", OWNER)]);
     run_until(&mut d, |_| {}, |_| !in_thread(&stub, &ts).is_empty());
 
-    let port = std::fs::read_to_string(env.state().join("apps/ACME-123/port")).unwrap();
-    let port = port.trim();
+    let port = env.ports("ACME-123")[0].to_string();
     let reply = &in_thread(&stub, &ts)[0];
     assert_eq!(
         (&reply["channel"], &reply["text"]),

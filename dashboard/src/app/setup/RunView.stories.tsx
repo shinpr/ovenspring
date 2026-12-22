@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 import { ApiError } from '../../api/client.ts'
 import {
   checking,
@@ -67,7 +67,58 @@ export const Started: Story = {
       setup: 'pnpm install --frozen-lockfile',
       start: 'pnpm dev --port $PORT',
       ready: 'http://localhost:$PORT/health',
+      port_count: 2,
     })
+  },
+}
+
+/** Only the port count changed: the started commands are saved without announcing a start. */
+export const PortCountAlone: Story = {
+  args: { onSave: fn(() => new Promise<undefined>(() => undefined)) },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement)
+    const ports = canvas.getByRole('textbox', { name: 'Ports per issue' })
+    await userEvent.clear(ports)
+    await userEvent.type(ports, '3')
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await expect(args.onSave).toHaveBeenCalledWith(expect.objectContaining({ port_count: 3 }))
+    await expect(await canvas.findByRole('button', { name: 'Saving…' })).toBeDisabled()
+    await expect(canvas.queryByText('Starting it once to check')).toBeNull()
+    await expect(canvas.getByText(/^Started on port 4101/)).toBeVisible()
+  },
+}
+
+/** Commands edited back to the ones that started need no start, so none is announced. */
+export const EditUndone: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const start = canvas.getByRole('textbox', { name: 'Start' })
+    await userEvent.type(start, 'x')
+    await expect(canvas.getByText(/^Changed\. The factory starts it once/)).toBeVisible()
+    await userEvent.type(start, '{Backspace} ')
+    await expect(canvas.queryByText(/^Changed\./)).toBeNull()
+    await expect(canvas.getByText(/^Started on port 4101/)).toBeVisible()
+  },
+}
+
+/** A port count the server refuses is said at its field, which keeps what was entered. */
+export const PortCountRefused: Story = {
+  args: {
+    onSave: fn(async () => {
+      throw new ApiError(400, { 'app.port_count': 'Enter a whole number from 1 to 12768.' })
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const ports = canvas.getByRole('textbox', { name: 'Ports per issue' })
+    await userEvent.clear(ports)
+    await userEvent.type(ports, '12769')
+    await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+    await waitFor(() =>
+      expect(ports).toHaveAccessibleDescription(/Enter a whole number from 1 to 12768\./)
+    )
+    await expect(ports).toHaveValue('12769')
+    await expect(canvas.queryByRole('alert')).toBeNull()
   },
 }
 
@@ -93,15 +144,33 @@ export const DidNotStart: Story = {
   },
 }
 
-/** Nothing to run: the lead's reading, and what it means. */
+/**
+ * Nothing to run: the lead's reading, and what it means. The port count found for the tests is
+ * suggested, refused at its field when it is no count, and kept while the choice changes.
+ */
 export const NothingToRun: Story = {
   args: { run: nothing },
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('radio', { name: /There is nothing to run/ })).toBeChecked()
     await expect(canvas.getByText(/describes the package as a library/)).toBeVisible()
+    const ports = canvas.getByRole('textbox', { name: 'Ports per issue' })
+    await expect(ports).toHaveValue('2')
+    for (const entered of [' ', '0', '1.5']) {
+      await userEvent.clear(ports)
+      await userEvent.type(ports, entered)
+      await expect(ports).not.toHaveAttribute('aria-invalid')
+      await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
+      await expect(ports).toHaveAccessibleDescription(/Enter a whole number, 1 or more\./)
+    }
+    await expect(args.onSave).not.toHaveBeenCalled()
+    await userEvent.clear(ports)
+    await userEvent.type(ports, '3')
+    await userEvent.click(canvas.getByRole('radio', { name: /It runs with these commands/ }))
+    await userEvent.click(canvas.getByRole('radio', { name: /There is nothing to run/ }))
+    await expect(ports).toHaveValue('3')
     await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
-    await expect(args.onSave).toHaveBeenCalledWith({ runs: 'nothing' })
+    await expect(args.onSave).toHaveBeenCalledWith({ runs: 'nothing', port_count: 3 })
   },
 }
 
@@ -129,6 +198,7 @@ export const Unknown: Story = {
   play: async ({ canvasElement, args }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByText('The lead could not tell how it starts.')).toBeVisible()
+    await expect(canvas.getByRole('textbox', { name: 'Ports per issue' })).toHaveValue('1')
     await userEvent.click(canvas.getByRole('button', { name: 'Continue' }))
     await expect(canvas.getByRole('textbox', { name: 'Start' })).toHaveAccessibleDescription(
       /Enter the command that starts the product/

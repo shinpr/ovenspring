@@ -4,18 +4,20 @@
 import type { Settings } from '../../api/types.gen.ts'
 import { Part } from '../../components/Part/Part.tsx'
 import {
+  PORT_COUNT,
   RunChoice,
   type RunDraft,
   runDraft,
   runRequest,
+  sameCommands,
 } from '../../components/RunChoice/RunChoice.tsx'
 import styles from './Settings.module.css'
 import { type Save, TaskForm, useTask } from './TaskForm.tsx'
 
 const sameRun = (a: RunDraft, b: RunDraft): boolean =>
-  JSON.stringify(runRequest(a)) === JSON.stringify(runRequest(b))
+  sameCommands(a, b) && a.portCount.trim() === b.portCount.trim()
 
-const FIELDS = ['start', 'check', 'app.nothing_to_run']
+const FIELDS = ['start', 'check', 'app.nothing_to_run', PORT_COUNT]
 
 interface Props {
   settings: Settings
@@ -25,13 +27,15 @@ interface Props {
 
 export function ProductTask({ settings, save, onEdited }: Props) {
   const app = settings.config.app
+  const saved = runDraft(app, app.nothing_to_run === true)
   const task = useTask({
-    saved: runDraft(app, app.nothing_to_run === true),
+    saved,
     same: sameRun,
     onEdited,
   })
   const { draft, errors } = task
-  const checks = draft.runs === 'commands'
+  const commands = draft.runs === 'commands'
+  const checks = commands && !sameCommands(draft, saved)
   const printed = errors['check']
   return (
     <TaskForm
@@ -44,7 +48,10 @@ export function ProductTask({ settings, save, onEdited }: Props) {
       outcome={task.outcome}
       onSave={() =>
         task.submit(
-          () => save('app', runRequest(draft)),
+          async () => {
+            const sent = runRequest(draft)
+            return 'body' in sent ? save('app', sent.body) : { [PORT_COUNT]: sent.refused }
+          },
           (key) => FIELDS.includes(key)
         )
       }
@@ -53,13 +60,15 @@ export function ProductTask({ settings, save, onEdited }: Props) {
       <Part title="How each issue’s copy runs">
         <p className={styles['explain']}>
           Each issue runs its own copy of the product, for agents to check their changes and for the
-          preview you can start before approving a merge. Each copy gets its own port (
-          <code>$PORT</code>) and data folder.
+          preview you can start before approving a merge. Each issue gets its own ports and data
+          folder.
         </p>
         <RunChoice
           draft={draft}
           onChange={task.change}
           startError={errors['start']}
+          portCountError={errors[PORT_COUNT]}
+          portCountApplies="A changed number applies to issues that start after it is saved."
           status={
             printed === undefined ? undefined : (
               <>
@@ -71,9 +80,10 @@ export function ProductTask({ settings, save, onEdited }: Props) {
             )
           }
         />
-        {checks && (
+        {commands && (
           <p className={styles['explain']}>
-            Saving starts one copy to check changed commands. They apply from the next start.
+            Changed commands are checked by starting one copy before they are saved. They apply from
+            the next start.
           </p>
         )}
       </Part>

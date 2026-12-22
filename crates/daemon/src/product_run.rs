@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use ovenspring_core::config::{AppConfig, Role};
+use ovenspring_core::config::{AppConfig, Role, default_port_count};
 use ovenspring_core::item::{Front, Item, Status};
 use ovenspring_core::output::{RunCommandsOutput, Runs, StepOutput};
 use ovenspring_core::step::Step;
@@ -65,10 +65,8 @@ pub fn check(state: &Path, worktree: &Path, config: &AppConfig) -> RunCheck {
         worktree,
         config,
     };
-    let _ = app.stop();
     let began = Instant::now();
-    let result = app.start(READY_WAIT);
-    let _ = app.stop();
+    let result = app.check(READY_WAIT);
     match result {
         Ok(port) => RunCheck::Started {
             port,
@@ -87,6 +85,7 @@ pub fn commands_of(found: &RunCommandsOutput) -> Option<AppConfig> {
         start: found.start.clone(),
         ready: found.ready.clone(),
         nothing_to_run: false,
+        port_count: found.port_count,
     })
 }
 
@@ -174,6 +173,7 @@ fn unanswered() -> RunCommandsOutput {
         setup: None,
         start: None,
         ready: None,
+        port_count: default_port_count(),
         reason: "The lead's run ended without an answer; its run is in Records.".into(),
     }
 }

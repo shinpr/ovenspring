@@ -12,9 +12,10 @@ Load and read each skill completely before acting on your item: `ovenspring-writ
 
 ## The commands
 
-Each issue's copy runs beside the others, so every command gets two variables:
+Each issue's copy runs beside the others, so every command, and the issue's tests, get these variables:
 
-- `PORT`: the port this copy listens on.
+- `PORT`: the product's main port, the first of `OVENSPRING_PORTS`.
+- `OVENSPRING_PORTS`: the ports assigned to the issue, in order and separated by commas, such as `20001,20004`. Each listener that is up at the same time takes a different one.
 - `OVENSPRING_DATA_DIR`: this copy's own directory for its data, kept across its starts (empty at the first). Where the repository lets the product's data (a local database, uploads, files it writes) be placed, place it there, so copies never share data.
 
 | Field | What it does | When |
@@ -23,7 +24,7 @@ Each issue's copy runs beside the others, so every command gets two variables:
 | `start` | Starts the product on `$PORT` in the foreground and keeps running; the factory stops it | Always, for `commands` |
 | `ready` | A URL, with the port written as `$PORT`, that answers 2xx or 3xx once the product is up; without it, the factory waits for the port to accept connections | When the product has such a URL |
 
-Write them the way the repository's own documentation and scripts start the product for development on a laptop, and take each from what the repository says; passing `PORT` and `OVENSPRING_DATA_DIR` through the options of the tools the repository uses is part of that. The factory's one start is the check of your answer: read the repository rather than starting the product yourself.
+Write them the way the repository's own documentation and scripts start the product for development on a laptop, and take each from what the repository says; passing these variables through the options of the tools the repository uses is part of that. The factory's one start is the check of your answer: read the repository rather than starting the product yourself.
 
 ## Choosing the answer
 
@@ -45,8 +46,11 @@ Write to the path in your item's `out` field:
   "setup": "<command, or null>",
   "start": "<command, or null>",
   "ready": "<URL, or null>",
+  "port_count": <positive integer; omit when unknown or zero>,
   "reason": "<what in the repository decides the answer, in one or two sentences for the owner>"
 }
 ```
 
 Only `commands` gives commands; `start` is required with it.
+
+`port_count` goes with any `runs` value: the maximum number of distinct ports the product and the tests need simultaneously, as a positive integer. Give it when the repository shows it, and omit it when it is unknown or zero.

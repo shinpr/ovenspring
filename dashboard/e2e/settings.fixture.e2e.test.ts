@@ -445,3 +445,48 @@ test('Model and Effort controls align despite unequal descriptions', async ({ pa
   expect(stackedEffortBox.x).toBe(stackedModelBox.x)
   expect(stackedEffortBox.y).toBeGreaterThan(stackedModelBox.y)
 })
+
+test('a refused port count stays in its field with the reason, and a corrected one is kept after reload', async ({
+  page,
+}) => {
+  const reason = 'Enter a whole number from 1 to 12768.'
+  const { app } = settings.config
+  const sent = await serve(page, {
+    saves: [
+      { section: 'app', errors: { 'app.port_count': reason } },
+      { section: 'app', config: { app: { ...app, port_count: 3 } } },
+    ],
+  })
+  await page.goto('/settings/product')
+  const form = page.getByRole('form', { name: 'Product and previews' })
+  const ports = form.getByRole('textbox', { name: 'Ports per issue' })
+  await expect(ports).toHaveValue('1')
+
+  await ports.fill('12769')
+  await whilePending(page, '/settings/app', async (arrived) => {
+    await form.getByRole('button', { name: 'Save changes' }).click()
+    await arrived
+    await expect(form.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    await expect(form.getByRole('status')).toHaveText('Saving…')
+  })
+  await expect(ports).toHaveAccessibleDescription(new RegExp(reason))
+  await expect(ports).toBeFocused()
+  await expect(ports).toHaveValue('12769')
+
+  await ports.fill('3')
+  await form.getByRole('button', { name: 'Save changes' }).click()
+  await expect(form.getByRole('status')).toHaveText('Saved.')
+  await page.reload()
+  await expect(ports).toHaveValue('3')
+
+  const commands = {
+    runs: 'commands',
+    setup: app.setup ?? null,
+    start: app.start,
+    ready: app.ready ?? null,
+  }
+  expect(sent.filter((r) => r.method === 'PUT').map((r) => r.body)).toEqual([
+    { ...commands, port_count: 12769 },
+    { ...commands, port_count: 3 },
+  ])
+})

@@ -9,10 +9,12 @@ import type {
 } from '../../api/types.gen.ts'
 import { Button } from '../../components/Button/Button.tsx'
 import {
+  PORT_COUNT,
   RunChoice,
   type RunDraft,
   runDraft,
   runRequest,
+  sameCommands,
 } from '../../components/RunChoice/RunChoice.tsx'
 import { ResumeInSlack } from '../../lib/resume.tsx'
 import { seconds } from '../../lib/time.ts'
@@ -25,7 +27,7 @@ interface Props {
   ways: readonly Way[] | null
   /** Where in Slack the factory talks, while Slack is chosen. */
   slackPlace: SlackPlace | null
-  /** Settles how the product runs; a refusal carries `check` (the failed start) or `start`. */
+  /** Settles how the product runs; a refusal carries `check` (the failed start) or a field's key. */
   onSave: (request: RunRequest) => Promise<void>
 }
 
@@ -192,22 +194,31 @@ function Decide({
   const [edited, setEdited] = useState(false)
   const [failed, setFailed] = useState<string | undefined>()
   const [startError, setStartError] = useState<string | undefined>()
+  const [portCountError, setPortCountError] = useState<string | undefined>()
   const [notSaved, setNotSaved] = useState<string | undefined>()
   const [saving, setSaving] = useState(false)
+  const started = run.check !== null && 'started' in run.check ? run.check.started : undefined
+  const checks =
+    draft.runs === 'commands' &&
+    (started === undefined || !sameCommands(draft, runDraft(found, found.runs === 'nothing')))
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
-    if (draft.runs === 'commands' && draft.start.trim() === '') {
-      setStartError('Enter the command that starts the product.')
+    const sent = runRequest(draft)
+    const noStart = draft.runs === 'commands' && draft.start.trim() === ''
+    setStartError(noStart ? 'Enter the command that starts the product.' : undefined)
+    setPortCountError('refused' in sent ? sent.refused : undefined)
+    if (noStart || 'refused' in sent) {
       return
     }
     setSaving(true)
     setNotSaved(undefined)
     try {
-      await onSave(runRequest(draft))
+      await onSave(sent.body)
     } catch (e) {
       const r = refusal(e)
       setStartError(r.start)
+      setPortCountError(r.portCount)
       setFailed(r.check)
       setNotSaved(r.notSaved)
       if (r.check !== undefined) {
@@ -219,7 +230,7 @@ function Decide({
   }
 
   const status = (() => {
-    if (saving) {
+    if (saving && checks) {
       return (
         <p className={styles['small']}>
           <span className={styles['accent']} aria-hidden="true">
@@ -232,7 +243,7 @@ function Decide({
         </p>
       )
     }
-    if (edited) {
+    if (edited && checks) {
       return (
         <p className={`${styles['small']} ${styles['muted']}`}>
           Changed. The factory starts it once when you continue.
@@ -265,7 +276,6 @@ function Decide({
         </p>
       )
     }
-    const started = run.check !== null && 'started' in run.check ? run.check.started : undefined
     return started === undefined ? null : (
       <p className={styles['small']}>
         <span className={styles['ok']} aria-hidden="true">
@@ -275,6 +285,8 @@ function Decide({
       </p>
     )
   })()
+
+  const label = checks ? 'Checking…' : 'Saving…'
 
   return (
     <form
@@ -290,18 +302,20 @@ function Decide({
         onChange={(d) => {
           setDraft(d)
           setStartError(undefined)
+          setPortCountError(undefined)
           if (d.setup !== draft.setup || d.start !== draft.start || d.ready !== draft.ready) {
             setEdited(true)
             setFailed(undefined)
           }
         }}
         startError={startError}
+        portCountError={portCountError}
         status={status}
         nothingReason={found.runs === 'nothing' ? found.reason : undefined}
       />
       <div className={styles['actions']}>
         <Button variant="primary" type="submit" disabled={saving}>
-          {saving ? 'Checking…' : 'Continue'}
+          {saving ? label : 'Continue'}
         </Button>
       </div>
       {notSaved !== undefined && (
@@ -314,20 +328,22 @@ function Decide({
 }
 
 /** Why a save was refused: only a start that ran and failed is "did not start"; a refused start
- * command is the field's; anything else is the request's. */
+ * command or port count is the field's; anything else is the request's. */
 function refusal(e: unknown): {
   start: string | undefined
+  portCount: string | undefined
   check: string | undefined
   notSaved: string | undefined
 } {
   const errors = e instanceof ApiError ? e.errors : {}
   const start = errors['start']
+  const portCount = errors[PORT_COUNT]
   const check = errors['check']
   const notSaved =
-    check === undefined && start === undefined
+    check === undefined && start === undefined && portCount === undefined
       ? (errors['request'] ?? 'It could not be saved: the factory did not answer.')
       : undefined
-  return { start, check, notSaved }
+  return { start, portCount, check, notSaved }
 }
 
 function failedOutput(run: SetupRun): string | undefined {

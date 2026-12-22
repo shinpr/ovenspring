@@ -21,6 +21,9 @@ test('a first start goes through Connect, with the sub-issue depth chosen, Run t
 
   await expect(page.getByRole('heading', { level: 2 })).toHaveText('Run the product')
   await expect(page.getByText(/Started on port 4101/)).toBeVisible()
+  const ports = page.getByRole('textbox', { name: 'Ports per issue' })
+  await expect(ports).toHaveValue('2')
+  await ports.fill('3')
   await page.getByRole('button', { name: 'Continue' }).click()
 
   await expect(page.getByRole('heading', { level: 2 })).toHaveText('Set the goal')
@@ -61,6 +64,7 @@ test('a first start goes through Connect, with the sub-issue depth chosen, Run t
         setup: 'pnpm install --frozen-lockfile',
         start: 'pnpm dev --port $PORT',
         ready: 'http://localhost:$PORT/health',
+        port_count: 3,
       },
     ],
     ['/goal', { text: 'Shoppers find the right product.' }],

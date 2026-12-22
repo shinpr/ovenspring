@@ -33,6 +33,16 @@ pub fn serve(dir: &str) -> String {
     )
 }
 
+/// A listener on `port`, which a child forked while the port was probed can keep for a moment.
+pub fn bind(port: u16) -> std::net::TcpListener {
+    let mut listener = None;
+    wait_until(|| {
+        listener = std::net::TcpListener::bind(("127.0.0.1", port)).ok();
+        listener.is_some()
+    });
+    listener.unwrap()
+}
+
 /// A shell loop that waits until `file` exists and, like [`serve`], exits once this test process
 /// is gone, so a gate a test never opens leaves nothing running after the test.
 pub fn wait_for(file: &std::path::Path) -> String {
@@ -208,6 +218,28 @@ impl Env {
             config.to_toml().unwrap(),
         )
         .unwrap();
+    }
+
+    /// Sets `[app] port_count` in the repository's configuration, serialized as a Settings save
+    /// serializes it.
+    pub fn set_port_count(&self, count: u32) {
+        let mut config = ovenspring_core::config::Config::read(&self.repo).unwrap();
+        config.app.port_count = count;
+        std::fs::write(
+            self.repo.join(".ovenspring/config.toml"),
+            config.to_toml().unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// The ports `key`'s working record holds, read from its file; none before it starts.
+    pub fn ports(&self, key: &str) -> Vec<u16> {
+        let path = self.state().join(format!("issues/{key}.json"));
+        let record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        record.get("ports").map_or_else(Vec::new, |ports| {
+            serde_json::from_value(ports.clone()).unwrap()
+        })
     }
 
     /// Writes the real shell script run by an integration test and returns its repository-relative command.

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
+use crate::config::{check_port_count, default_port_count};
 use crate::step::{Document, Step};
 
 /// Structural Scale; `unresolved` while the Small evidence gate is open.
@@ -825,6 +826,10 @@ pub struct RunCommandsOutput {
     pub start: Option<String>,
     #[serde(default)]
     pub ready: Option<String>,
+    /// The most ports the product and its tests need at the same time, whichever `runs` is; one when
+    /// the repository does not show it.
+    #[serde(default = "default_port_count")]
+    pub port_count: u32,
     /// What in the repository says so, as the owner reads it.
     pub reason: String,
 }
@@ -1204,6 +1209,7 @@ impl StepOutput {
 
 fn check_run_commands(r: &RunCommandsOutput) -> Result<(), String> {
     filled("reason", &r.reason)?;
+    check_port_count(r.port_count).map_err(|why| format!("port_count: {why}"))?;
     let commands = [
         ("setup", &r.setup),
         ("start", &r.start),
