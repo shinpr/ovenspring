@@ -80,5 +80,6 @@ ways = ["slack"]
             latest_release: String::new(),
             transport: Arc::new(ovenspring_integrations::http::Ureq::new()),
         },
+        config_tracking: ovenspring_daemon::config_tracking::ConfigTracking::default(),
     }
 }

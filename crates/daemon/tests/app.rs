@@ -123,7 +123,7 @@ fn a_command_run_against_an_app_gets_its_port_and_data_directory() {
     let out = app.data_dir().join("env.txt");
 
     let status = app
-        .run(
+        .prepare_command(
             &[
                 "sh".into(),
                 "-c".into(),
@@ -131,6 +131,8 @@ fn a_command_run_against_an_app_gets_its_port_and_data_directory() {
             ],
             WAIT,
         )
+        .unwrap()
+        .status()
         .unwrap();
 
     assert!(status.success());

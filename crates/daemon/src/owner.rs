@@ -18,7 +18,8 @@ use sha2::{Digest as _, Sha256};
 use std::fs::File;
 use std::sync::{Arc, PoisonError};
 
-use crate::app::{App, READY_WAIT};
+use crate::app::{App, AppError, READY_WAIT, share_starts};
+use crate::config_tracking::ConfigTracking;
 use crate::conversation::Said;
 use crate::issues::IssueRecord;
 use crate::session::SessionResult;
@@ -168,9 +169,22 @@ pub(crate) fn with_by(mut line: Value, by: Option<&By>) -> Value {
 /// The reason of a pause the owner made without giving one.
 pub(crate) const OWNER_PAUSE: &str = "paused by the owner";
 
-/// What a preview refused when it was asked for says.
+/// Why no preview starts while the configuration has no command that starts the product.
+const NO_START: &str = "`app.start` is not set in .ovenspring/config.toml";
+
+/// What a refused preview says.
 fn cannot_start(key: &str, why: &str) -> String {
     format!("{key}'s preview cannot start: {why}.")
+}
+
+/// Starts `app` unless the last accepted configuration has nothing to run: the owner may have saved
+/// that since the preview was asked for.
+fn start_accepted(app: &App<'_>, accepted: &ConfigTracking) -> Result<Option<u16>, AppError> {
+    let _starts = share_starts(app.state)?;
+    if !accepted.starts_product() {
+        return Ok(None);
+    }
+    app.start(READY_WAIT).map(Some)
 }
 
 /// The note a resolved decision's message shows: what was done, and by whom.
@@ -1296,9 +1310,7 @@ impl Daemon {
             };
             Some((why, text))
         } else if self.config.app.start.is_none() {
-            let why = "`app.start` is not set in .ovenspring/config.toml".to_owned();
-            let text = cannot_start(key, &why);
-            Some((why, text))
+            Some((NO_START.to_owned(), cannot_start(key, NO_START)))
         } else {
             None
         };
@@ -1322,6 +1334,7 @@ impl Daemon {
         let store = self.store.clone();
         let replies = self.preview_replies.0.clone();
         let one_at_a_time = Arc::clone(&self.previews);
+        let config_tracking = self.config_tracking.clone();
         let key = key.to_owned();
         std::thread::spawn(move || {
             let _turn = one_at_a_time.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1334,8 +1347,9 @@ impl Daemon {
             let (text, started) = match to.run_ended(&store, &key) {
                 Ok(true) => (to.nothing_to_preview(&key), false),
                 Err(e) => (format!("{key}'s preview did not start: {e}"), false),
-                Ok(false) => match app.start(READY_WAIT) {
-                    Ok(port) => (to.address(&key, port), true),
+                Ok(false) => match start_accepted(&app, &config_tracking) {
+                    Ok(Some(port)) => (to.address(&key, port), true),
+                    Ok(None) => (cannot_start(&key, NO_START), false),
                     Err(e) => (
                         format!(
                             "{key}'s preview did not start: {}. Its log: `{}`",

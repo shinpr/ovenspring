@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::JoinHandle;
 
 use axum::Router;
+use ovenspring_daemon::config_tracking::ConfigTracking;
 use ovenspring_store::Store;
 use tokio::sync::oneshot;
 
@@ -48,6 +49,8 @@ pub struct Context {
     pub codex_home: PathBuf,
     /// Where the installed and the latest released versions are read.
     pub version: version::Sources,
+    /// Shared with the daemon that runs beside this server.
+    pub config_tracking: ConfigTracking,
 }
 
 /// The dashboard while it serves: dropping it closes its port and its connections, and returns

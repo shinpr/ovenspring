@@ -13,6 +13,7 @@
 )]
 
 pub mod app;
+pub mod config_tracking;
 pub mod conversation;
 pub(crate) mod corrections;
 pub mod download;
@@ -61,6 +62,7 @@ use ovenspring_integrations::tracker::Tracker;
 use ovenspring_store::{Store, StoreError, item_name};
 use serde_json::{Map, Value, json};
 
+use crate::config_tracking::ConfigTracking;
 use crate::errors::ErrorKey;
 use crate::pulls::BroughtIn;
 
@@ -252,8 +254,7 @@ pub struct Daemon {
     /// Why the tracker's last read failed, while it fails.
     pub(crate) tracker_error: Option<String>,
     pub(crate) last_prerequisites: Option<Instant>,
-    /// The configuration file's text the daemon last compared, so a saved change is read once.
-    pub(crate) config_text: Option<String>,
+    pub(crate) config_tracking: ConfigTracking,
     /// Held while a preview starts its app.
     pub(crate) previews: Arc<std::sync::Mutex<()>>,
     /// How the previews pressed in Slack started, from the threads that started them.
@@ -329,6 +330,8 @@ pub struct Parts {
 impl Daemon {
     pub fn new(parts: Parts) -> Daemon {
         let pause_announced = parts.store.halt_file().exists();
+        let config_tracking = ConfigTracking::default();
+        config_tracking.accept(&parts.config.app);
         let daemon = Daemon {
             services_channel: slack_place(&parts.config),
             paths: parts.paths,
@@ -357,7 +360,7 @@ impl Daemon {
             agreements_waiting: None,
             tracker_error: None,
             last_prerequisites: None,
-            config_text: None,
+            config_tracking,
             previews: Arc::default(),
             preview_replies: channel(),
             failures: HashMap::new(),
@@ -404,6 +407,15 @@ impl Daemon {
         self
     }
 
+    /// Tracks the configuration file with `tracking`, which the dashboard's saves use too, from
+    /// the configuration given to `new` on.
+    #[must_use]
+    pub fn with_config_tracking(mut self, tracking: ConfigTracking) -> Daemon {
+        tracking.accept(&self.config.app);
+        self.config_tracking = tracking;
+        self
+    }
+
     /// Replaces the services and records the place their Slack listener actually uses, none when
     /// it uses none. A connection save that is still pending may preserve the previous listener
     /// while another settings section changes.
@@ -429,11 +441,14 @@ impl Daemon {
     fn reload_config(&mut self) -> Result<(), DaemonError> {
         let path = self.paths.repo.join(ovenspring_core::config::CONFIG_FILE);
         let text = fs::read_to_string(&path).map_err(StoreError::io(&path))?;
-        if self.config_text.as_deref() == Some(text.as_str()) {
+        if !self.config_tracking.changed(&text) {
             return Ok(());
         }
-        self.config_text = Some(text);
-        match Config::load(&self.paths.repo) {
+        let loaded = Config::load(&self.paths.repo);
+        if let Ok(config) = &loaded {
+            self.config_tracking.accept(&config.app);
+        }
+        match loaded {
             Ok(config) if config == self.config => Ok(()),
             Ok(config) => {
                 let filter_changed = config.tracker.filter != self.config.tracker.filter;

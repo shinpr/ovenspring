@@ -38,6 +38,13 @@ pub enum AppError {
     Occupied(u16),
     #[error("reading the issue's record: {0}")]
     Record(String),
+    #[error("the product still runs after it was told to stop")]
+    StillRuns,
+    #[error("stopping the product of {issue}: {source}")]
+    Retire {
+        issue: String,
+        source: Box<AppError>,
+    },
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -291,18 +298,50 @@ impl App<'_> {
         if !self.running()? {
             return Ok(false);
         }
-        let pid = fs::read_to_string(self.pid_path())?;
-        let pid = pid
-            .trim()
-            .parse()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        stop_group(pid);
+        stop_group(self.recorded_group()?);
         Ok(true)
     }
 
-    /// Runs `command` in the worktree with the app's environment, starting the app first when
+    /// The process group `app.pid` names. 0 and 1 are refused: a signal to those groups reaches
+    /// the caller's own processes or every process.
+    fn recorded_group(&self) -> std::io::Result<u32> {
+        let pid = fs::read_to_string(self.pid_path())?;
+        pid.trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|pid| *pid > 1)
+            .and_then(|pid| u32::try_from(pid).ok())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "app.pid does not name a process group",
+                )
+            })
+    }
+
+    /// Stops the app when it runs, and fails unless its last process has ended and its port is
+    /// free. Both are needed: a process left could bind the port again, and the lock says nothing
+    /// of the port.
+    fn retire(&self) -> Result<(), AppError> {
+        if !self.running()? {
+            return Ok(());
+        }
+        let port = self.primary(&self.ports()?)?;
+        match self.recorded_group() {
+            Ok(group) => stop_group(group),
+            Err(e) if self.running()? => return Err(e.into()),
+            // It ended by itself meanwhile.
+            Err(_) => return Ok(()),
+        }
+        if !let_go(|| Ok(!self.running()?))? {
+            return Err(AppError::StillRuns);
+        }
+        unoccupied(port)
+    }
+
+    /// `command`, to run in the worktree with the app's environment, once the app answers when
     /// `app.start` is set.
-    pub fn run(&self, command: &[String], wait: Duration) -> Result<ExitStatus, AppError> {
+    pub fn prepare_command(&self, command: &[String], wait: Duration) -> Result<Command, AppError> {
         let ports = self.ports()?;
         if self.config.start.is_some() {
             self.start_on(&ports, wait)?;
@@ -310,11 +349,12 @@ impl App<'_> {
         let (program, args) = command
             .split_first()
             .ok_or_else(|| std::io::Error::other("no command given after `--`"))?;
-        Ok(Command::new(program)
+        let mut prepared = Command::new(program);
+        prepared
             .args(args)
             .current_dir(self.worktree)
-            .envs(self.env(&ports)?)
-            .status()?)
+            .envs(self.env(&ports)?);
+        Ok(prepared)
     }
 
     fn probe(&self, port: u16) -> String {
@@ -330,6 +370,57 @@ impl App<'_> {
             None => TcpStream::connect(("127.0.0.1", port)).is_ok(),
         }
     }
+}
+
+/// The directory whose lock orders the starts of issues' products against a change to nothing to
+/// run.
+fn apps_dir(state: &Path) -> std::io::Result<File> {
+    let dir = state.join("apps");
+    fs::create_dir_all(&dir)?;
+    File::open(dir)
+}
+
+/// Taken before reading whether the product starts and held until it answers, so
+/// [`retire_products`] never misses a product about to start. Starts share it.
+pub fn share_starts(state: &Path) -> std::io::Result<File> {
+    let starts = apps_dir(state)?;
+    starts.lock_shared()?;
+    Ok(starts)
+}
+
+/// Stops the product of every issue in progress, started with `config`, and returns the lock that
+/// keeps any from starting: hold it until the configuration says there is nothing to run.
+pub fn retire_products(store: &Store, config: &AppConfig) -> Result<File, AppError> {
+    let deadline = Instant::now() + READY_WAIT;
+    let starts = loop {
+        if let Some(starts) = locked(apps_dir(store.root())?)? {
+            break starts;
+        }
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::other("a start of a product has not ended").into());
+        }
+        std::thread::sleep(POLL);
+    };
+    let issues = crate::records::issues(store).map_err(|e| AppError::Record(e.to_string()))?;
+    for record in issues {
+        // An issue not yet started has no ports, and so no product.
+        if record.flow.stage.has_ended() || record.ports.is_empty() {
+            continue;
+        }
+        let issue = record.key();
+        App {
+            state: store.root(),
+            issue,
+            worktree: &store.worktree(issue),
+            config,
+        }
+        .retire()
+        .map_err(|e| AppError::Retire {
+            issue: issue.to_owned(),
+            source: Box::new(e),
+        })?;
+    }
+    Ok(starts)
 }
 
 fn lock_held(path: &Path) -> std::io::Result<bool> {
@@ -516,14 +607,23 @@ fn is_free(port: u16) -> bool {
 /// Fails when a server has `port` and keeps it. A port just let go of can still look taken: a child
 /// forked while a probe or an ended app had it open keeps it until that child execs or ends.
 fn unoccupied(port: u16) -> Result<(), AppError> {
+    if let_go(|| Ok(is_free(port)))? {
+        Ok(())
+    } else {
+        Err(AppError::Occupied(port))
+    }
+}
+
+/// Whether `free` comes to hold within [`LET_GO`].
+fn let_go(free: impl Fn() -> std::io::Result<bool>) -> std::io::Result<bool> {
     let deadline = Instant::now() + LET_GO;
-    while !is_free(port) {
+    while !free()? {
         if Instant::now() >= deadline {
-            return Err(AppError::Occupied(port));
+            return Ok(false);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Whether a GET of `url` answers 2xx or 3xx.
@@ -991,7 +1091,7 @@ mod tests {
         };
         let command = ["touch".to_owned(), "command-ran".to_owned()];
 
-        let refused = app.run(&command, PATIENCE);
+        let refused = app.prepare_command(&command, PATIENCE);
 
         assert!(
             matches!(refused, Err(AppError::Occupied(port)) if port == ports[0]),
@@ -1017,7 +1117,7 @@ mod tests {
         let _held = app.claim().unwrap().unwrap();
         let command = ["touch".to_owned(), "command-ran".to_owned()];
 
-        let ended = app.run(&command, Duration::from_millis(500));
+        let ended = app.prepare_command(&command, Duration::from_millis(500));
 
         assert!(matches!(ended, Err(AppError::NotReady { .. })), "{ended:?}");
         assert_nothing_ran(state.path());
@@ -1039,7 +1139,7 @@ mod tests {
         probe.try_lock_shared().unwrap();
         let command = ["touch".to_owned(), "command-ran".to_owned()];
 
-        let ended = app.run(&command, Duration::from_millis(500));
+        let ended = app.prepare_command(&command, Duration::from_millis(500));
 
         assert!(matches!(ended, Err(AppError::NotReady { .. })), "{ended:?}");
         assert_nothing_ran(state.path());
