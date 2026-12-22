@@ -224,7 +224,7 @@ fn whole_sprint_script() -> Map<String, Value> {
     for key in ["ACME-123", "ACME-124", "ACME-125"] {
         script.insert(
             format!("merge-base@{key}"),
-            json!([{"git": [["fetch", "-q", "origin"], ["merge", "-q", "--no-edit", "origin/develop"]],
+            json!([{"git": [["fetch", "-q", "origin"], ["merge", "-q", "--no-ff", "--no-commit", "origin/develop"]],
                     "output": {"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}}]),
         );
     }

@@ -366,6 +366,19 @@ pub fn redacted(url: &str) -> String {
     }
 }
 
+/// Whether the worktree holds a merge that is not committed yet.
+pub(crate) fn merge_is_open(worktree: &Path) -> Result<bool, GitError> {
+    let args = ["rev-parse", "--git-path", "MERGE_HEAD"];
+    worktree
+        .join(git(worktree, &args)?)
+        .try_exists()
+        .map_err(|e| GitError {
+            args: args.join(" "),
+            message: e.to_string(),
+            refused_locally: false,
+        })
+}
+
 pub fn branch_for(issue: &str) -> String {
     format!("ovenspring/{issue}")
 }

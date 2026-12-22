@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
-use crate::step::Step;
+use crate::step::{Document, Step};
 
 /// Structural Scale; `unresolved` while the Small evidence gate is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -368,38 +368,6 @@ pub struct QualityOutput {
     pub missing_prerequisites: Vec<Value>,
     #[serde(default)]
     pub separate_responsibility_failures: Vec<Value>,
-}
-
-impl QualityOutput {
-    /// Each retained verification limit, as its reason and what it affects.
-    pub fn limitations(&self) -> Vec<(String, String)> {
-        let text = |v: &Value, field: &str| v.get(field).and_then(Value::as_str).map(str::to_owned);
-        let missing = self.missing_prerequisites.iter().map(|m| {
-            let affected = m
-                .get("affectedTests")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default();
-            (
-                text(m, "description").unwrap_or_else(|| "unavailable prerequisite".to_owned()),
-                affected,
-            )
-        });
-        let separate = self.separate_responsibility_failures.iter().map(|f| {
-            let evidence = text(f, "evidence").unwrap_or_else(|| "failure".to_owned());
-            let reason = match text(f, "owningBoundary") {
-                Some(owner) => format!("{evidence} (owned by {owner})"),
-                None => evidence,
-            };
-            (reason, text(f, "command").unwrap_or_default())
-        });
-        missing.chain(separate).collect()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1235,9 +1203,7 @@ fn check_document(step: Step, d: &DocumentOutput) -> Result<(), String> {
                 return Err("path or paths: a completed document names what it wrote".into());
             }
             every("paths", &d.paths)?;
-            if step == Step::Design {
-                design_scope(d.path.as_deref())?;
-            }
+            document_scope(step, d)?;
         }
         DocumentStatus::Completed => {}
     }
@@ -1245,19 +1211,34 @@ fn check_document(step: Step, d: &DocumentOutput) -> Result<(), String> {
     judged(&d.dispositions)
 }
 
-/// The design commit takes only the Design Doc's directory, so the Design Doc is named by `path`,
-/// relative to the repository root and inside it: `./x.md`, `../x.md` or an absolute path would
-/// widen that commit to the worktree or leave it unscoped.
-fn design_scope(path: Option<&str>) -> Result<(), String> {
+/// A document's commit takes only the files its author reports (the design's, the Design Doc's
+/// directory), so each is named relative to the repository root and inside it: `./x.md`, `../x.md`
+/// or an absolute path would widen that commit or leave it unscoped.
+fn document_scope(step: Step, d: &DocumentOutput) -> Result<(), String> {
     use std::path::{Component, Path};
-    let inside = path.is_some_and(|p| {
+    let inside = |p: &str| {
         let mut components = Path::new(p).components().peekable();
         components.peek().is_some() && components.all(|c| matches!(c, Component::Normal(_)))
-    });
-    if inside {
-        Ok(())
-    } else {
-        Err("path: the Design Doc's path, relative to the repository root".into())
+    };
+    match step.document() {
+        Some(Document::Design) if !d.path.as_deref().is_some_and(inside) => {
+            Err("path: the Design Doc's path, relative to the repository root".into())
+        }
+        Some(Document::UiSpec | Document::Adr)
+            if !d.path.iter().chain(&d.paths).all(|p| inside(p)) =>
+        {
+            Err("path or paths: each document's path, relative to the repository root".into())
+        }
+        Some(
+            Document::Design
+            | Document::UiSpec
+            | Document::Adr
+            // The board opens each PRD under `docs/prd/` itself.
+            | Document::Prd
+            // The Work Plan is kept outside the repository.
+            | Document::WorkPlan,
+        )
+        | None => Ok(()),
     }
 }
 

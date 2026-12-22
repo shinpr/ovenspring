@@ -840,7 +840,8 @@ impl Daemon {
 
     /// Before an agent step on a branch with a pull request: what anyone pushed to the branch is
     /// merged into the worktree, so the step works on it. A conflict is undone; the push brings
-    /// the branch in again and the executor resolves it.
+    /// the branch in again and the executor resolves it. A merge still open there waits for its
+    /// check, and nothing is merged over it.
     fn bring_in_pushed(&self, item: &Item, cwd: &Path) -> Result<(), DaemonError> {
         let Some(issue) = &item.front.issue else {
             return Ok(());
@@ -849,6 +850,7 @@ impl Daemon {
             return Ok(());
         };
         if record.flow.pr.is_some()
+            && !worktree::merge_is_open(cwd)?
             && !self.merged_into(issue, || {
                 pulls::merge_from_origin(cwd, self.github()?, &[&record.branch()])
             })?

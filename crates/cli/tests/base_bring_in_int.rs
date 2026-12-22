@@ -341,19 +341,204 @@ fn a_merge_github_refuses_for_an_out_of_date_head_returns_the_issue_to_bring_in_
     );
 }
 
+/// The lead's recovery, which someone carries out by hand.
+fn recover() -> Value {
+    json!({"output": {"action": "recover", "note": "The test database is down.",
+        "procedure": "echo start the test database", "summary": "The test database must run again."}})
+}
+
+fn incomplete() -> Value {
+    json!({"status": "verification_incomplete", "summary": "s", "checksPerformed": {}, "fixesApplied": [],
+        "missingPrerequisites": [{"type": "running_service", "description": "No test database",
+            "affectedTests": ["e2e/orders"]}]})
+}
+
+fn recoveries(d: &ovenspring_daemon::Daemon) -> Vec<DecisionRecord> {
+    d.decisions()
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.kind == DecisionKind::Recovery)
+        .collect()
+}
+
+/// How many launches of ACME-123's `merge-base` started.
+fn merge_base_launches(env: &Env) -> usize {
+    env.records()
+        .iter()
+        .filter(|r| {
+            r["prompt"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("-merge-base-ACME-123")
+        })
+        .count()
+}
+
+/// The commits the factory made for ACME-123 after `point`, oldest first.
+fn commits_at(env: &Env, point: &str) -> Vec<String> {
+    env.events()
+        .iter()
+        .filter(|e| e["event"] == "committed" && e["issue"] == "ACME-123" && e["after"] == point)
+        .map(|e| e["sha"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+const RESOLUTION: &str = "both the export and the base\n";
+
+/// A commit whose `src/ACME-123.ts` is `RESOLUTION`, for a scripted run to stage it from.
+fn prepared_resolution(env: &Env) -> String {
+    env.add_branch("resolution");
+    push_as_person(env, "resolution", "src/ACME-123.ts", RESOLUTION)
+}
+
+/// Opens the merge of the base, stages the prepared resolution and leaves the merge open.
+fn open_merge_resolved_from(resolution: &str) -> Value {
+    json!([
+        [
+            "merge",
+            "-q",
+            "--no-ff",
+            "--no-commit",
+            "-X",
+            "ours",
+            "origin/develop"
+        ],
+        ["checkout", "-q", resolution, "--", "src/ACME-123.ts"]
+    ])
+}
+
+/// The worktree still holds the merge of `incoming` into `head`, with the resolution staged and
+/// on disk.
+fn assert_resolution_waits(env: &Env, head: &str, incoming: &str) {
+    let worktree = env.state().join("worktrees/ACME-123");
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&worktree, &["rev-parse", "MERGE_HEAD"]), incoming);
+    assert_eq!(
+        git(&worktree, &["show", ":src/ACME-123.ts"]),
+        RESOLUTION.trim()
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("src/ACME-123.ts")).unwrap(),
+        RESOLUTION
+    );
+}
+
 #[test]
-fn a_conflict_github_reports_after_the_pull_request_opened_brings_the_base_in_through_merge_base() {
+fn a_conflict_resolution_left_unchecked_survives_recovery_and_is_committed_only_after_a_pass() {
     let env = Env::new();
     env.configure(CONFIG);
     env.add_branch("develop");
+    let resolution = prepared_resolution(&env);
     let mut script = straight("ACME-123");
     script.insert(
         "merge-base@ACME-123".into(),
-        json!([{"git": [["fetch", "-q", "origin"],
-                        ["merge", "-q", "--no-edit", "-X", "ours", "origin/ovenspring/ACME-123"],
-                        ["merge", "-q", "--no-edit", "-X", "ours", "origin/develop"]],
-                "output": {"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}}]),
+        json!([
+            {"wait": true, "git": open_merge_resolved_from(&resolution), "output": incomplete()},
+            {"wait": true, "output": quality_pass()["output"]}
+        ]),
     );
+    script.insert("exception@ACME-123".into(), json!([recover()]));
+    env.script_agents(&Value::Object(script));
+    let mut gh = always_passing(&env, requiring_test());
+    gh.approvals_required = 1;
+    let gh = Arc::new(gh);
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon(
+        &env,
+        services(
+            gh.clone(),
+            channel.clone(),
+            Arc::new(RecordingTracker::default()),
+        ),
+    );
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    run_until(
+        &mut d,
+        |_| {},
+        |d| stage(d, "ACME-123") == Stage::WaitingReview,
+    );
+    let worktree = env.state().join("worktrees/ACME-123");
+    let head = git(&worktree, &["rev-parse", "HEAD"]);
+    let base = push_as_person(&env, "develop", "src/ACME-123.ts", "the base's own\n");
+    run_until(&mut d, |_| {}, |_| merge_base_launches(&env) == 1);
+    // Both later launches have a branch head to bring in.
+    let person = push_as_person(&env, "ovenspring/ACME-123", "docs/NOTE.md", "note\n");
+    let release = env
+        .fake_bin
+        .parent()
+        .unwrap()
+        .join("release-ACME-123-merge-base");
+    std::fs::write(&release, "").unwrap();
+
+    run_until(&mut d, |_| {}, |d| !recoveries(d).is_empty());
+    std::fs::remove_file(&release).unwrap();
+    assert_resolution_waits(&env, &head, &base);
+    channel.push_event(ChannelEvent::Action {
+        decision: recoveries(&d)[0].id.clone(),
+        button: Button::Resolved,
+        user: "U0123456789".into(),
+    });
+    run_until(&mut d, |_| {}, |_| merge_base_launches(&env) == 2);
+    assert_resolution_waits(&env, &head, &base);
+    assert_eq!(commits_at(&env, "merge-base"), Vec::<String>::new());
+    assert_eq!(pushed(&env, "ACME-123").len(), 1);
+
+    std::fs::write(&release, "").unwrap();
+    run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
+    let commits = commits_at(&env, "merge-base");
+    assert_eq!(commits.len(), 1);
+    assert_eq!(
+        git(&worktree, &["show", "-s", "--format=%P", &commits[0]]),
+        format!("{head} {base}")
+    );
+    assert_eq!(
+        git(
+            &worktree,
+            &["show", &format!("{}:src/ACME-123.ts", commits[0])]
+        ),
+        RESOLUTION.trim()
+    );
+    let second = pushed(&env, "ACME-123")[1].clone();
+    assert!(contains(&env, &second, &commits[0]));
+    assert!(contains(&env, &second, &person));
+    assert_eq!(recoveries(&d).len(), 1);
+    let steps = filed_steps(&env, "ACME-123");
+    assert_eq!(steps.iter().filter(|s| *s == "exception").count(), 1);
+    let requests = filed_items(&env, "ACME-123", "merge-base");
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(
+            request.contains("`origin/ovenspring/ACME-123`")
+                && request.contains("`origin/develop`"),
+            "{request}"
+        );
+    }
+
+    gh.review(pr_of(&d, "ACME-123"), "acme-lead", ReviewState::Approved);
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
+    let all = merges(&gh);
+    assert_eq!(all.len(), 1);
+    assert!(contains(&env, all[0].rsplit(' ').next().unwrap(), &base));
+}
+
+#[test]
+fn a_pull_request_closed_during_an_open_merge_is_pushed_again_with_the_resolution_kept() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let resolution = prepared_resolution(&env);
+    let retry = json!({"output": {"action": "retry", "note": "Go on."}});
+    let mut script = straight("ACME-123");
+    script.insert(
+        "merge-base@ACME-123".into(),
+        json!([
+            {"git": open_merge_resolved_from(&resolution), "output": incomplete()},
+            {"wait": true, "output": quality_pass()["output"]},
+            quality_pass()
+        ]),
+    );
+    script.insert("exception@ACME-123".into(), json!([retry, retry]));
     env.script_agents(&Value::Object(script));
     let mut gh = always_passing(&env, requiring_test());
     gh.approvals_required = 1;
@@ -366,22 +551,151 @@ fn a_conflict_github_reports_after_the_pull_request_opened_brings_the_base_in_th
         |_| {},
         |d| stage(d, "ACME-123") == Stage::WaitingReview,
     );
-    let person = push_as_person(&env, "develop", "src/ACME-123.ts", "the base's own\n");
+    let head = pushed(&env, "ACME-123")[0].clone();
+    let base = push_as_person(&env, "develop", "src/ACME-123.ts", "the base's own\n");
+    run_until(&mut d, |_| {}, |_| merge_base_launches(&env) == 2);
+    gh.close_as_owner(pr_of(&d, "ACME-123"));
 
     run_until(&mut d, |_| {}, |_| pushed(&env, "ACME-123").len() == 2);
-    gh.review(pr_of(&d, "ACME-123"), "acme-lead", ReviewState::Approved);
-    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Merged);
-    let requests = filed_items(&env, "ACME-123", "merge-base");
-    assert_eq!(requests.len(), 1);
-    assert!(
-        requests[0].contains("`origin/ovenspring/ACME-123`")
-            && requests[0].contains("`origin/develop`"),
-        "{}",
-        requests[0]
+    let commits = commits_at(&env, "merge-base");
+    assert_eq!(commits.len(), 1);
+    let worktree = env.state().join("worktrees/ACME-123");
+    assert_eq!(
+        git(&worktree, &["show", "-s", "--format=%P", &commits[0]]),
+        format!("{head} {base}")
     );
-    let all = merges(&gh);
-    assert_eq!(all.len(), 1);
-    assert!(contains(&env, all[0].rsplit(' ').next().unwrap(), &person));
+    assert_eq!(
+        git(
+            &worktree,
+            &["show", &format!("{}:src/ACME-123.ts", commits[0])]
+        ),
+        RESOLUTION.trim()
+    );
+}
+
+const PRD: &str = "docs/prd/product-wide-prd.md";
+
+/// A small issue whose conflict resolution, from the commit `resolution`, is left unchecked; the
+/// lead's `rescope` then has it update a PRD before a second implementation.
+fn rescoped_during_a_merge(resolution: &str) -> Value {
+    let mut script = straight("ACME-123");
+    let small = support::scripts::requirements("ACME-123", "small");
+    let mut updating = small.clone();
+    updating["output"]["prdUpdates"] = json!([PRD]);
+    let runs = [
+        ("requirements", json!([small, updating])),
+        (
+            "implement",
+            json!([
+                implement_run("src/ACME-123.ts"),
+                implement_run("src/archive.ts")
+            ]),
+        ),
+        (
+            "merge-base",
+            json!([{"git": open_merge_resolved_from(resolution), "output": incomplete()}]),
+        ),
+        (
+            "exception",
+            json!([{"output": {"action": "rescope", "note": "The PRD must state it."}}]),
+        ),
+        (
+            "prd",
+            json!([support::scripts::document_run(PRD, "Archive")]),
+        ),
+        ("prd-review", json!([support::scripts::document_pass()])),
+    ];
+    for (step, run) in runs {
+        script.insert(format!("{step}@ACME-123"), run);
+    }
+    Value::Object(script)
+}
+
+#[test]
+fn documents_written_during_an_open_merge_wait_and_are_committed_with_it_after_quality() {
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    push_as_person(&env, "develop", PRD, "# Product-wide PRD\n");
+    let resolution = prepared_resolution(&env);
+    env.script_agents(&rescoped_during_a_merge(&resolution));
+    let gh = Arc::new(always_passing(&env, requiring_test()));
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = daemon(
+        &env,
+        services(gh, channel.clone(), Arc::new(RecordingTracker::default())),
+    );
+    d.begin_issue(&support::new_issue("ACME-123", "Export", vec![]))
+        .unwrap();
+    run_until(&mut d, |_| {}, |d| stage(d, "ACME-123") == Stage::Reviewing);
+    let worktree = env.state().join("worktrees/ACME-123");
+    let head = git(&worktree, &["rev-parse", "HEAD"]);
+    let base = push_as_person(&env, "develop", "src/ACME-123.ts", "the base's own\n");
+    let prd_request = |d: &ovenspring_daemon::Daemon| {
+        d.decisions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.kind == DecisionKind::Prd)
+    };
+    run_until(&mut d, |_| {}, |d| prd_request(d).is_some());
+
+    assert_resolution_waits(&env, &head, &base);
+    let updated = "# Product-wide PRD\n# Archive\n";
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(PRD)).unwrap(),
+        updated
+    );
+    assert_eq!(commits_at(&env, "prd-review"), Vec::<String>::new());
+    let quality_runs = |env: &Env| {
+        filed_steps(env, "ACME-123")
+            .iter()
+            .filter(|s| *s == "quality")
+            .count()
+    };
+    assert_eq!(quality_runs(&env), 1);
+
+    channel.push_event(ChannelEvent::Action {
+        decision: prd_request(&d).unwrap().id,
+        button: Button::Approve,
+        user: "U0123456789".into(),
+    });
+    let reviews = |env: &Env| {
+        filed_steps(env, "ACME-123")
+            .iter()
+            .filter(|s| s.ends_with("-review") && *s != "prd-review")
+            .count()
+    };
+    run_until(&mut d, |_| {}, |_| reviews(&env) == 4);
+    assert_eq!(quality_runs(&env), 2);
+    let commits = commits_at(&env, "quality");
+    assert_eq!(commits.len(), 2);
+    let merge = &commits[1];
+    assert_eq!(
+        git(&worktree, &["show", "-s", "--format=%P", merge]),
+        format!("{head} {base}")
+    );
+    for (path, content) in [
+        ("src/ACME-123.ts", RESOLUTION),
+        (PRD, updated),
+        ("src/archive.ts", "export\n"),
+    ] {
+        assert_eq!(
+            git(&worktree, &["show", &format!("{merge}:{path}")]),
+            content.trim(),
+            "{path}"
+        );
+    }
+    let events = env.events();
+    let committed = events
+        .iter()
+        .position(|e| e["event"] == "committed" && e["sha"] == merge.as_str())
+        .unwrap();
+    let reviewed_after = events[committed..]
+        .iter()
+        .filter(|e| e["event"] == "filed")
+        .filter(|e| e["step"] == "code-review" || e["step"] == "security-review")
+        .count();
+    assert_eq!(reviewed_after, 2);
 }
 
 #[test]
@@ -403,7 +717,7 @@ fn a_correction_push_brings_in_only_the_branch_head_and_a_conflict_there_names_o
     script.insert(
         "merge-base@ACME-123".into(),
         json!([{"git": [["fetch", "-q", "origin"],
-                        ["merge", "-q", "--no-edit", "-X", "theirs", "origin/ovenspring/ACME-123"]],
+                        ["merge", "-q", "--no-ff", "--no-commit", "-X", "theirs", "origin/ovenspring/ACME-123"]],
                 "output": {"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}}]),
     );
     env.script_agents(&Value::Object(script));

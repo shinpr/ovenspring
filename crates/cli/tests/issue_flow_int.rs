@@ -4152,28 +4152,260 @@ fn an_already_addressed_comment_is_pushed_and_answered_without_another_quality_r
     assert!(ended.replies.is_empty(), "{:?}", ended.replies);
 }
 
-#[test]
-fn an_incomplete_quality_result_gives_no_coverage_and_the_applied_comment_is_checked() {
-    let env = Env::new();
-    let mut script = serde_json::Map::new();
-    script.insert(
-        "quality@ACME-160".into(),
-        quality_fixing_the_refunds("verification_incomplete"),
-    );
-    script.insert(
-        "review-response@ACME-160".into(),
-        json!([already_addressed_refund_judgment()]),
-    );
-    let gh = Arc::new(github_commenting_on_acme_160(&env));
-    let d = acme_160_to_its_first_push(&env, script, &gh, &mut |_, _| {});
-    assert_eq!(d.issue("ACME-160").unwrap().unwrap().passing_tree, None);
-    restart_until_merged(&env, &gh, d);
+/// The lead's recovery, which someone carries out by hand.
+fn recover() -> Value {
+    json!({"output": {"action": "recover", "note": "The test database is down.",
+        "procedure": "echo start the test database", "summary": "The test database must run again."}})
+}
 
-    assert_eq!(
-        filed_from_acceptance_to_push(&env),
-        ["review-response", "quality"]
+fn recoveries(d: &ovenspring_daemon::Daemon) -> Vec<DecisionRecord> {
+    d.decisions()
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.kind == DecisionKind::Recovery)
+        .collect()
+}
+
+#[test]
+fn an_incomplete_quality_result_waits_uncommitted_and_recovery_reruns_it_before_review() {
+    const KEY: &str = "ACME-160";
+    let env = Env::new();
+    env.configure(CONFIG);
+    env.add_branch("develop");
+    let prerequisite = json!({"type": "running_service", "description": "No test database",
+        "affectedTests": ["e2e/orders"]});
+    let mut quality = quality_fixing_the_refunds("verification_incomplete");
+    quality[0]["output"]["missingPrerequisites"] = json!([prerequisite]);
+    let mut script = straight(KEY);
+    script.insert(format!("quality@{KEY}"), quality);
+    script.insert(format!("exception@{KEY}"), json!([recover()]));
+    env.script_agents(&Value::Object(script));
+    let gh = Arc::new(always_passing(&env, requiring_test()));
+    let channel = Arc::new(RecordingChannel::default());
+    let start = || {
+        daemon(
+            &env,
+            services(
+                gh.clone(),
+                channel.clone(),
+                Arc::new(RecordingTracker::default()),
+            ),
+        )
+    };
+    let worktree = env.state().join("worktrees").join(KEY);
+    let mut d = start();
+    d.begin_issue(&support::new_issue(KEY, "Order totals", vec![]))
+        .unwrap();
+    run_until(
+        &mut d,
+        |_| {},
+        |_| filed_steps(&env, KEY).contains(&"quality".to_owned()),
     );
-    assert_answered_after_the_push_of(&env, &gh, &head_pushed_after_acceptance(&env));
+    let head = git(&worktree, &["rev-parse", "HEAD"]);
+    run_until(&mut d, |_| {}, |d| !recoveries(d).is_empty());
+    drop(d);
+    let mut d = start();
+    d.recover().unwrap();
+
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("src/ACME-160.ts")).unwrap(),
+        "export\nrefunds\n"
+    );
+    assert_eq!(d.issue(KEY).unwrap().unwrap().passing_tree, None);
+    assert_eq!(
+        filed_and_committed(&env, KEY),
+        ["requirements", "implement", "quality", "exception"]
+    );
+    assert!(!env.events().iter().any(|e| e["event"] == "pushed"));
+    let checked = archived_paths(&env, KEY, "quality").remove(0);
+    let refs = field_of(&filed_items(&env, KEY, "exception")[0], "refs").unwrap();
+    assert!(
+        refs.split(", ").any(|r| r == checked.display().to_string()),
+        "{refs}"
+    );
+    let out = field_of(&std::fs::read_to_string(checked).unwrap(), "out").unwrap();
+    let out: Value = serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+    assert_eq!(out["status"], "verification_incomplete");
+    assert_eq!(out["missingPrerequisites"], json!([prerequisite]));
+
+    channel.push_event(ChannelEvent::Action {
+        decision: recoveries(&d)[0].id.clone(),
+        button: Button::Resolved,
+        user: OWNER.into(),
+    });
+    run_until(
+        &mut d,
+        |_| {},
+        |_| filed_steps(&env, KEY).contains(&"security-review".to_owned()),
+    );
+    assert_eq!(
+        filed_and_committed(&env, KEY)[3..],
+        [
+            "exception",
+            "quality",
+            "commit at quality",
+            "code-review",
+            "security-review"
+        ]
+    );
+    assert_eq!(recoveries(&d).len(), 1);
+    let commit = commits(&env, KEY, "quality").remove(0);
+    assert_eq!(
+        git(&worktree, &["show", &format!("{commit}:src/ACME-160.ts")]),
+        "export\nrefunds"
+    );
+    assert_eq!(
+        d.issue(KEY).unwrap().unwrap().passing_tree,
+        Some(git(
+            &worktree,
+            &["rev-parse", &format!("{commit}^{{tree}}")]
+        ))
+    );
+    let message = git(&worktree, &["show", "-s", "--format=%B", &commit]);
+    assert!(!message.contains("Verification-"), "{message}");
+}
+
+/// Approves each pending request as it comes, until `done`.
+fn approve_until(
+    d: &mut ovenspring_daemon::Daemon,
+    channel: &RecordingChannel,
+    done: impl Fn() -> bool,
+) {
+    let mut approved = std::collections::BTreeSet::new();
+    run_until(
+        d,
+        |d| {
+            for x in d.decisions().unwrap() {
+                if x.status == DecisionStatus::Pending && approved.insert(x.id.clone()) {
+                    channel.push_event(ChannelEvent::Action {
+                        decision: x.id,
+                        button: Button::Approve,
+                        user: OWNER.into(),
+                    });
+                }
+            }
+        },
+        |_| done(),
+    );
+}
+
+const RESCOPED: &str = "ACME-179";
+const RESCOPED_PRD: &str = "docs/prd/ACME-179-prd.md";
+const RESCOPED_PAGE: &str = "docs/ui-spec/assets/orders/prototype.html";
+const RESCOPED_SPEC: &str = "docs/ui-spec/orders-ui-spec.md";
+const RESCOPED_ADRS: [&str; 2] = ["docs/adr/ADR-0001-queue.md", "docs/adr/ADR-0002-store.md"];
+
+/// A small issue whose quality run cannot check its two edits, one of them staged; the lead's
+/// `rescope` then takes it through every document of a large one.
+fn rescoped_script() -> Value {
+    let mut script = designed(RESCOPED, &[], &[("T1", "none")]);
+    let adrs = RESCOPED_ADRS.map(|path| json!({"path": path, "content": "# ADR\n"}));
+    let runs = [
+        (
+            "requirements",
+            json!([
+                support::scripts::requirements(RESCOPED, "small"),
+                updating_the_product_wide_prd(RESCOPED, "large")
+            ]),
+        ),
+        (
+            "implement",
+            json!([{"change": {"path": "src/unstaged", "content": "export\n"},
+                    "files": [{"path": "src/staged", "content": "export\n"}],
+                    "git": [["add", "src/staged"]],
+                    "output": implement_run("src/unstaged")["output"]}]),
+        ),
+        (
+            "quality",
+            json!([{"output": {"status": "verification_incomplete"}}]),
+        ),
+        (
+            "exception",
+            json!([{"output": {"action": "rescope", "note": "The archive needs a design."}}]),
+        ),
+        (
+            "prd",
+            json!([prd_run(
+                &[RESCOPED_PRD, PRODUCT_WIDE_PRD],
+                "## Archive\n",
+                &[RESCOPED_PRD, PRODUCT_WIDE_PRD]
+            )]),
+        ),
+        ("prd-review", json!([support::scripts::document_pass()])),
+        (
+            "scope-check",
+            json!([{"output": {"decision": "proceed", "structuralScale": "large", "uiSpec": true,
+                "adrDecisionPoints": [{"question": "Queue or cron", "answer": "queue"}]}}]),
+        ),
+        (
+            "prototype",
+            json!([{"change": {"path": RESCOPED_PAGE, "content": "<!doctype html>\n"}, "output": {"path": RESCOPED_PAGE}}]),
+        ),
+        ("ui-analysis", json!([{"output": {}}])),
+        (
+            "ui-spec",
+            json!([support::scripts::document_run(RESCOPED_SPEC, "UISpec")]),
+        ),
+        ("ui-spec-review", json!([support::scripts::document_pass()])),
+        (
+            "adr",
+            json!([{"files": adrs,
+                    "output": {"status": "completed", "documentType": "ADRBatch", "paths": RESCOPED_ADRS}}]),
+        ),
+        ("adr-review", json!([support::scripts::document_pass()])),
+    ];
+    for (step, run) in runs {
+        script.insert(format!("{step}@{RESCOPED}"), run);
+    }
+    Value::Object(script)
+}
+
+#[test]
+fn documents_written_after_a_rescope_are_committed_without_the_unchecked_implementation() {
+    let env = Env::new();
+    env.script_agents(&rescoped_script());
+    let channel = Arc::new(RecordingChannel::default());
+    let mut d = prd_daemon(&env, channel.clone());
+    d.begin_issue(&support::new_issue(RESCOPED, "Order archive", vec![]))
+        .unwrap();
+    approve_until(&mut d, &channel, || {
+        filed_steps(&env, RESCOPED).contains(&"test-design".to_owned())
+    });
+
+    let worktree = env.state().join("worktrees").join(RESCOPED);
+    let design = format!("docs/design/{RESCOPED}.md");
+    for (point, files) in [
+        ("prd-review", vec![RESCOPED_PRD, PRODUCT_WIDE_PRD]),
+        ("ui-spec-review", vec![RESCOPED_PAGE, RESCOPED_SPEC]),
+        ("adr-review", RESCOPED_ADRS.to_vec()),
+        ("design-sync", vec![design.as_str()]),
+    ] {
+        let made = commits(&env, RESCOPED, point);
+        assert_eq!(made.len(), 1, "{point}");
+        assert_eq!(
+            git(&worktree, &["show", "--name-only", "--format=", &made[0]])
+                .lines()
+                .collect::<Vec<_>>(),
+            files,
+            "{point}"
+        );
+    }
+    assert_eq!(
+        git(
+            &worktree,
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        "A  src/staged\n?? src/unstaged"
+    );
+    for path in ["src/staged", "src/unstaged"] {
+        assert_eq!(
+            std::fs::read_to_string(worktree.join(path)).unwrap(),
+            "export\n"
+        );
+    }
+    let steps = filed_steps(&env, RESCOPED);
+    assert_eq!(steps.iter().filter(|s| *s == "quality").count(), 1);
 }
 
 /// ACME-160's pull request, on which `FIRST_REQUESTER` asks for changes once it is open.

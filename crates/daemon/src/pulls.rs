@@ -21,7 +21,7 @@ use crate::errors::{ErrorKey, Failure, Via, out_of_reach, unanswered_cause};
 use crate::issues::{Dispatch, IssueRecord};
 use crate::owner::{DecisionRecord, DecisionStatus};
 use crate::stops::GitReach;
-use crate::worktree::{git, git_as, git_remote};
+use crate::worktree::{git, git_as, git_remote, merge_is_open};
 use crate::{Daemon, DaemonError};
 
 /// Whether the checks on a commit passed: every check reported on it finished and succeeded, and
@@ -1154,13 +1154,17 @@ fn categories_of_change<'a>(
 }
 
 /// Fetches `refs` from `origin` and merges each one the worktree does not contain yet, the last
-/// first, as the GitHub account. `Ok(false)` when one conflicts: the merge is undone.
+/// first, as the GitHub account. `Ok(false)` when one conflicts: the merge is undone. A merge already
+/// open there counts as a conflict too, and stays as its resolution left it.
 pub(crate) fn merge_from_origin(
     worktree: &std::path::Path,
     github: &dyn GitHub,
     refs: &[&str],
 ) -> Result<bool, DaemonError> {
     fetch_from_origin(worktree, github, refs)?;
+    if merge_is_open(worktree)? {
+        return Ok(false);
+    }
     let mut account = None;
     for name in refs.iter().rev() {
         let target = tracking(name);

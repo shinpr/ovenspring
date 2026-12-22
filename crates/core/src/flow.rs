@@ -140,6 +140,11 @@ impl CommitPoint {
         }
     }
 
+    /// The document whose passed check the commit follows; none for work `quality` checks.
+    pub fn document(self) -> Option<Document> {
+        self.step().and_then(Step::check).and_then(Check::document)
+    }
+
     fn after_quality(step: Step) -> Option<CommitPoint> {
         match step {
             Step::Quality => Some(CommitPoint::Quality),
@@ -730,9 +735,9 @@ pub enum Fact {
     CommitFailed {
         after: CommitPoint,
     },
-    /// The `DesignSync` commit found no Design Doc path to scope it to: the design output it
-    /// rereads is unreadable, or names no path inside the repository. Nothing was staged.
-    DesignUnscoped,
+    /// A document's commit found no files to scope it to: the author's output it rereads is
+    /// unreadable, or names no file inside the repository. Nothing was staged.
+    DocumentUnscoped,
     /// The push reached `origin` and was refused (a hook, or the remote).
     PushRefused,
     /// Bringing the branch's current head, and the base when one was due, into the worktree before
@@ -785,7 +790,7 @@ impl Fact {
             Self::MergedOnGitHub => "MergedOnGitHub",
             Self::Committed { .. } => "Committed",
             Self::CommitFailed { .. } => "CommitFailed",
-            Self::DesignUnscoped => "DesignUnscoped",
+            Self::DocumentUnscoped => "DocumentUnscoped",
             Self::PushRefused => "PushRefused",
             Self::PushConflict { .. } => "PushConflict",
             Self::PullClosed => "PullClosed",
@@ -1150,7 +1155,7 @@ pub fn next_with_comment_coverage(
         Fact::Done { .. } | Fact::Planned { .. } | Fact::Stubs { .. } | Fact::Stuck { .. } => {
             item_ended(&mut s, fact, Given { limits, covered })
         }
-        Fact::Committed { .. } | Fact::CommitFailed { .. } | Fact::DesignUnscoped => {
+        Fact::Committed { .. } | Fact::CommitFailed { .. } | Fact::DocumentUnscoped => {
             commit_ended(&mut s, fact, limits)
         }
         Fact::PushRefused if s.stage == Stage::Pushing => refused(&mut s, CommitPoint::Push),
@@ -1310,7 +1315,7 @@ fn item_ended(s: &mut IssueState, fact: &Fact, given: Given) -> Vec<Action> {
         | Fact::MergedOnGitHub
         | Fact::Committed { .. }
         | Fact::CommitFailed { .. }
-        | Fact::DesignUnscoped
+        | Fact::DocumentUnscoped
         | Fact::PushRefused
         | Fact::PushConflict { .. }
         | Fact::PullClosed
@@ -1352,8 +1357,11 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, given: Given) -> Ve
         StepOutput::Quality(q) => match q.status {
             // Its owning tasks arrive as `Fact::Stubs`.
             QualityStatus::StubDetected if step == Step::Quality => vec![],
-            QualityStatus::Blocked | QualityStatus::StubDetected => step_failed(s, step),
-            QualityStatus::Pass | QualityStatus::VerificationIncomplete => {
+            // Work whose required proof is missing is not committed: the lead has the check run again.
+            QualityStatus::Blocked
+            | QualityStatus::StubDetected
+            | QualityStatus::VerificationIncomplete => step_failed(s, step),
+            QualityStatus::Pass => {
                 // The refusal it corrected: commit again, or push again after committing.
                 match s
                     .refused
@@ -1566,7 +1574,7 @@ fn refused(s: &mut IssueState, after: CommitPoint) -> Vec<Action> {
 }
 
 /// The commit the issue waits on ended: committed, refused by the repository, or not made for
-/// want of the Design Doc path the design commit is scoped to.
+/// want of the files a document's commit is scoped to.
 fn commit_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> {
     let Stage::Committing { after } = s.stage else {
         return vec![];
@@ -1574,12 +1582,13 @@ fn commit_ended(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
     match fact {
         Fact::Committed { after: made } if *made == after => after_commit(s, after, limits),
         Fact::CommitFailed { after: failed } if *failed == after => refused(s, after),
-        // Committing unscoped would take implementation into the design commit before its quality
-        // run: the design step writes the output that names the Design Doc again.
-        Fact::DesignUnscoped if after == CommitPoint::DesignSync => run(s, Step::Design),
+        // Committing unscoped would take implementation into the document's commit before its
+        // quality run: the author writes the output that names the document again.
+        Fact::DocumentUnscoped => after
+            .document()
+            .map_or_else(Vec::new, |document| run(s, document.step())),
         Fact::Committed { .. }
         | Fact::CommitFailed { .. }
-        | Fact::DesignUnscoped
         | Fact::DependenciesMerged
         | Fact::DependencyLost { .. }
         | Fact::Done { .. }
@@ -2402,7 +2411,7 @@ fn pull_request(s: &mut IssueState, fact: &Fact, limits: Limits) -> Vec<Action> 
         | Fact::MergedOnGitHub
         | Fact::Committed { .. }
         | Fact::CommitFailed { .. }
-        | Fact::DesignUnscoped
+        | Fact::DocumentUnscoped
         | Fact::PushRefused
         | Fact::PushConflict { .. }
         | Fact::PullClosed
@@ -2785,7 +2794,7 @@ mod tests {
                 (planned(2, 1), vec!["implement"]),
                 (implemented(false), vec!["implement"]),
                 (implemented(false), vec!["quality"]),
-                (quality("verification_incomplete"), ROUND.to_vec()),
+                (quality("pass"), ROUND.to_vec()),
             ],
             Limits::default(),
         );
@@ -4199,6 +4208,76 @@ mod tests {
             Limits::default(),
         );
         assert_eq!(s.stage, running("implement"));
+    }
+
+    #[test]
+    fn a_check_left_incomplete_commits_nothing_and_runs_again_where_it_stopped_until_it_passes() {
+        let limits = Limits::default();
+        let mut refused_design = at(running("quality"));
+        refused_design.refused = Some((CommitPoint::DesignSync, 2));
+        let mut refused_push = at(running("quality"));
+        refused_push.refused = Some((CommitPoint::Push, 1));
+        let mut round = at(running("quality"));
+        round.correction = Some(Correction::Round);
+        round.round.author_follows = true;
+        let mut comments = at(running("quality"));
+        comments.correction = Some(Correction::PrComments);
+        let mut merging = at(running("merge-base"));
+        merging.base_due = true;
+        let cases = [
+            ("quality", at(running("quality")), ROUND.to_vec()),
+            (
+                "quality",
+                refused_design,
+                vec!["commit after design-sync", "test-design"],
+            ),
+            ("quality", refused_push, vec!["commit after push", "Push"]),
+            ("quality", round, vec!["commit after quality", "design"]),
+            ("quality", comments, vec!["commit after quality", "Push"]),
+            (
+                "merge-base",
+                merging,
+                vec!["commit after merge-base", "Push"],
+            ),
+            (
+                "fix-ci",
+                at(running("fix-ci")),
+                vec!["commit after fix-ci", "Push"],
+            ),
+        ];
+        for (check, start, continuation) in cases {
+            let incomplete = || done(check, json!({"status": "verification_incomplete"}));
+            let retried = drive(
+                start.clone(),
+                vec![
+                    (incomplete(), vec!["exception"]),
+                    (recover(), vec!["RequestRecovery"]),
+                    (Fact::Resume, vec![check]),
+                    (incomplete(), vec!["exception"]),
+                    (recover(), vec!["RequestRecovery"]),
+                    (Fact::Resume, vec![check]),
+                ],
+                limits,
+            );
+            assert_eq!(retried, start);
+            drive(retried, vec![(quality_of(check), continuation)], limits);
+        }
+    }
+
+    #[test]
+    fn a_document_commit_with_no_files_to_take_returns_to_the_documents_author() {
+        for (after, author) in [
+            (CommitPoint::PrdReview, "prd"),
+            (CommitPoint::UiSpecReview, "ui-spec"),
+            (CommitPoint::AdrReview, "adr"),
+            (CommitPoint::DesignSync, "design"),
+        ] {
+            drive(
+                at(Stage::Committing { after }),
+                vec![(Fact::DocumentUnscoped, vec![author])],
+                Limits::default(),
+            );
+        }
     }
 
     #[test]

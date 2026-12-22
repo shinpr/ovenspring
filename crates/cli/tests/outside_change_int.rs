@@ -116,7 +116,7 @@ fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
     let mut script = straight("ACME-123");
     script.insert(
         "merge-base@ACME-123".into(),
-        json!([{"git": [["fetch", "-q", "origin"], ["merge", "-q", "--no-edit", "-X", "ours", "origin/develop"]],
+        json!([{"git": [["fetch", "-q", "origin"], ["merge", "-q", "--no-ff", "--no-commit", "-X", "ours", "origin/develop"]],
                 "output": {"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}}]),
     );
     env.script_agents(&Value::Object(script));
@@ -138,10 +138,31 @@ fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
         .position(|e| e["event"] == "pushed" && e["issue"] == "ACME-123")
         .unwrap();
     assert!(conflict < first_push);
+    // The resolution keeps our side whole, and the merge is still recorded.
+    let resolved: Vec<(usize, &str)> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["event"] == "committed" && e["after"] == "merge-base")
+        .map(|(i, e)| (i, e["sha"].as_str().unwrap()))
+        .collect();
+    assert_eq!(resolved.len(), 1);
+    let (committed, merge) = resolved[0];
+    assert!(conflict < committed && committed < first_push);
+    let of = |rev: &str| git(&env.origin, &["rev-parse", &format!("{merge}{rev}")]);
+    assert_eq!(of("^2"), base);
+    assert_eq!(of("^{tree}"), of("^1^{tree}"));
     // The branch was never pushed, so the request names only the base the push merged.
     let requests = filed_items(&env, "ACME-123", "merge-base");
     assert_eq!(requests.len(), 1);
     assert!(requests[0].contains("`origin/develop`"), "{}", requests[0]);
+    for told in [
+        "If a merge is already open in the worktree (`MERGE_HEAD` exists), resume it",
+        "`git merge --no-ff --no-commit <ref>`",
+        "only the first ref named above that `HEAD` does not contain",
+        "Whatever the result, leave the merge open: the daemon commits it",
+    ] {
+        assert!(requests[0].contains(told), "{told}: {}", requests[0]);
+    }
     assert!(
         !requests[0].contains("origin/ovenspring/ACME-123"),
         "{}",
