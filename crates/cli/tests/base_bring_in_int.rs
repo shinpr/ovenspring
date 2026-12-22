@@ -347,10 +347,8 @@ fn recover() -> Value {
         "procedure": "echo start the test database", "summary": "The test database must run again."}})
 }
 
-fn incomplete() -> Value {
-    json!({"status": "verification_incomplete", "summary": "s", "checksPerformed": {}, "fixesApplied": [],
-        "missingPrerequisites": [{"type": "running_service", "description": "No test database",
-            "affectedTests": ["e2e/orders"]}]})
+fn blocked() -> Value {
+    json!({"status": "blocked", "reason": "The test database is unavailable for e2e/orders."})
 }
 
 fn recoveries(d: &ovenspring_daemon::Daemon) -> Vec<DecisionRecord> {
@@ -433,7 +431,7 @@ fn a_conflict_resolution_left_unchecked_survives_recovery_and_is_committed_only_
     script.insert(
         "merge-base@ACME-123".into(),
         json!([
-            {"wait": true, "git": stage_resolution_from(&resolution), "output": incomplete()},
+            {"wait": true, "git": stage_resolution_from(&resolution), "output": blocked()},
             {"wait": true, "output": quality_pass()["output"]}
         ]),
     );
@@ -525,7 +523,7 @@ fn a_pull_request_closed_during_an_open_merge_is_pushed_again_with_the_resolutio
     script.insert(
         "merge-base@ACME-123".into(),
         json!([
-            {"git": stage_resolution_from(&resolution), "output": incomplete()},
+            {"git": stage_resolution_from(&resolution), "output": blocked()},
             {"wait": true, "output": quality_pass()["output"]},
             quality_pass()
         ]),
@@ -585,7 +583,7 @@ fn rescoped_during_a_merge(resolution: &str) -> Value {
         ),
         (
             "merge-base",
-            json!([{"git": stage_resolution_from(resolution), "output": incomplete()}]),
+            json!([{"git": stage_resolution_from(resolution), "output": blocked()}]),
         ),
         (
             "exception",

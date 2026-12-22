@@ -130,13 +130,15 @@ rewrite = None
 if prepare or os.path.exists(script_path):
     script = json.load(open(script_path)) if os.path.exists(script_path) else {}
     key = f"prepare:{step}" if prepare else step
-    counters = os.path.join(root, "counters")
-    os.makedirs(counters, exist_ok=True)
-    counter = os.path.join(counters, f"{issue}-{key}")
-    n = int(open(counter).read()) if os.path.exists(counter) else 0
-    with open(counter, "w") as f:
-        f.write(str(n + 1))
     runs = script.get(f"{key}@{issue}", script.get(key, [nothing_for_the_owner] if prepare else []))
+    n = 0
+    if len(runs) > 1:
+        counters = os.path.join(root, "counters")
+        os.makedirs(counters, exist_ok=True)
+        counter = os.path.join(counters, f"{issue}-{key}")
+        n = int(open(counter).read()) if os.path.exists(counter) else 0
+        with open(counter, "w") as f:
+            f.write(str(n + 1))
     run = runs[min(n, len(runs) - 1)] if runs else {"status": "blocked", "output": None}
     if run.get("crash"):
         sys.exit(1)

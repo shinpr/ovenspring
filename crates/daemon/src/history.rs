@@ -1566,7 +1566,6 @@ fn detail(
         Some(StepOutput::DocumentReview(r)) => {
             d.found = Some(left_open(r.issues.len(), &r.prior_feedback_reconciliation));
         }
-        Some(StepOutput::Verifier(v)) => d.found = Some(v.discrepancies.len()),
         Some(StepOutput::TestReview(r)) => {
             d.found = Some(left_open(
                 r.quality_issues.len(),

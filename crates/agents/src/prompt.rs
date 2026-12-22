@@ -169,7 +169,6 @@ fn takes_role_prompt(step: Step) -> bool {
         | Step::Adr
         | Step::AdrReview
         | Step::Design
-        | Step::DesignVerify
         | Step::DesignReview
         | Step::DesignSync
         | Step::TestDesign

@@ -1071,9 +1071,6 @@ impl Daemon {
             Step::Adr => format!("Record the technical decisions the owner answered for {key}."),
             Step::AdrReview => format!("Review the ADRs of {key}{round}."),
             Step::Design => format!("Write the Design Doc of {key}."),
-            Step::DesignVerify => {
-                format!("Verify the Design Doc of {key} against the code{round}.")
-            }
             Step::DesignReview => format!("Review the Design Doc of {key}{round}."),
             Step::DesignSync => format!(
                 "Check the Design Doc of {key} against the repository's other Design Docs{round}."
@@ -1842,7 +1839,7 @@ impl Daemon {
         let expected: serde_json::Value =
             serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        // Cross-document sync and legacy verification carry their own conflict report schema.
+        // Cross-document sync carries its own conflict report schema.
         let Some(entries) = expected.as_array() else {
             return Ok(());
         };

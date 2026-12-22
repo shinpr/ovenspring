@@ -162,7 +162,6 @@ impl CommitPoint {
             | Step::Adr
             | Step::AdrReview
             | Step::Design
-            | Step::DesignVerify
             | Step::DesignReview
             | Step::DesignSync
             | Step::TestDesign
@@ -965,7 +964,6 @@ fn work_of(s: &IssueState, step: Step) -> Option<Work> {
         Step::CodebaseAnalysis
         | Step::ScopeCheck
         | Step::Design
-        | Step::DesignVerify
         | Step::DesignReview
         | Step::DesignSync => Work::Document(Document::Design),
         Step::TestDesign | Step::WorkPlan | Step::PlanReview | Step::Decompose => {
@@ -1366,10 +1364,7 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, given: Given) -> Ve
         StepOutput::Quality(q) => match q.status {
             // Its owning tasks arrive as `Fact::Stubs`.
             QualityStatus::StubDetected if step == Step::Quality => vec![],
-            // Work whose required proof is missing is not committed: the lead has the check run again.
-            QualityStatus::Blocked
-            | QualityStatus::StubDetected
-            | QualityStatus::VerificationIncomplete => step_failed(s, step),
+            QualityStatus::Blocked | QualityStatus::StubDetected => step_failed(s, step),
             QualityStatus::Pass => {
                 // The refusal it corrected: commit again, or push again after committing.
                 match s
@@ -1384,7 +1379,6 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, given: Given) -> Ve
         },
         StepOutput::Exception(e) => after_exception(s, e.action, given.limits),
         StepOutput::DocumentReview(_)
-        | StepOutput::Verifier(_)
         | StepOutput::DesignSync(_)
         | StepOutput::TestReview(_)
         | StepOutput::CodeReview(_)
@@ -1725,8 +1719,7 @@ fn check_cleared(s: &mut IssueState, cleared: Check) -> Vec<Action> {
         Check::UiSpecReview => commit_then(s, CommitPoint::UiSpecReview),
         Check::AdrReview => commit_then(s, CommitPoint::AdrReview),
         Check::DesignSync => commit_then(s, CommitPoint::DesignSync),
-        // DesignVerify is retained for issues saved by earlier versions.
-        Check::DesignReview | Check::DesignVerify => check(s, Check::DesignSync),
+        Check::DesignReview => check(s, Check::DesignSync),
         Check::PlanReview => run(s, Step::Decompose),
         Check::TestReview => next_task_or_redo(s),
     }
@@ -4311,14 +4304,13 @@ mod tests {
             ),
         ];
         for (check, start, continuation) in cases {
-            let incomplete = || done(check, json!({"status": "verification_incomplete"}));
             let retried = drive(
                 start.clone(),
                 vec![
-                    (incomplete(), vec!["exception"]),
+                    (done(check, json!({"status": "blocked"})), vec!["exception"]),
                     (recover(), vec!["RequestRecovery"]),
                     (Fact::Resume, vec![check]),
-                    (incomplete(), vec!["exception"]),
+                    (done(check, json!({"status": "blocked"})), vec!["exception"]),
                     (recover(), vec!["RequestRecovery"]),
                     (Fact::Resume, vec![check]),
                 ],

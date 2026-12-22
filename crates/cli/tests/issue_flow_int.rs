@@ -4189,15 +4189,14 @@ fn recoveries(d: &ovenspring_daemon::Daemon) -> Vec<DecisionRecord> {
 }
 
 #[test]
-fn an_incomplete_quality_result_waits_uncommitted_and_recovery_reruns_it_before_review() {
+fn a_blocked_quality_result_waits_uncommitted_and_recovery_reruns_it_before_review() {
     const KEY: &str = "ACME-160";
     let env = Env::new();
     env.configure(CONFIG);
     env.add_branch("develop");
-    let prerequisite = json!({"type": "running_service", "description": "No test database",
-        "affectedTests": ["e2e/orders"]});
-    let mut quality = quality_fixing_the_refunds("verification_incomplete");
-    quality[0]["output"]["missingPrerequisites"] = json!([prerequisite]);
+    let reason = "The test database is unavailable for e2e/orders.";
+    let mut quality = quality_fixing_the_refunds("blocked");
+    quality[0]["output"]["reason"] = json!(reason);
     let mut script = straight(KEY);
     script.insert(format!("quality@{KEY}"), quality);
     script.insert(format!("exception@{KEY}"), json!([recover()]));
@@ -4248,8 +4247,8 @@ fn an_incomplete_quality_result_waits_uncommitted_and_recovery_reruns_it_before_
     );
     let out = field_of(&std::fs::read_to_string(checked).unwrap(), "out").unwrap();
     let out: Value = serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
-    assert_eq!(out["status"], "verification_incomplete");
-    assert_eq!(out["missingPrerequisites"], json!([prerequisite]));
+    assert_eq!(out["status"], "blocked");
+    assert_eq!(out["reason"], reason);
 
     channel.push_event(ChannelEvent::Action {
         decision: recoveries(&d)[0].id.clone(),
@@ -4339,10 +4338,7 @@ fn rescoped_script() -> Value {
                     "git": [["add", "src/staged"]],
                     "output": implement_run("src/unstaged")["output"]}]),
         ),
-        (
-            "quality",
-            json!([{"output": {"status": "verification_incomplete"}}]),
-        ),
+        ("quality", json!([{"output": {"status": "blocked"}}])),
         (
             "exception",
             json!([{"output": {"action": "rescope", "note": "The archive needs a design."}}]),

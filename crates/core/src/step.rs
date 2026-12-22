@@ -25,7 +25,6 @@ pub enum Step {
     Adr,
     AdrReview,
     Design,
-    DesignVerify,
     DesignReview,
     DesignSync,
     TestDesign,
@@ -52,7 +51,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 36] = [
+    pub const ALL: [Step; 35] = [
         Step::Requirements,
         Step::Prd,
         Step::PrdReview,
@@ -65,7 +64,6 @@ impl Step {
         Step::Adr,
         Step::AdrReview,
         Step::Design,
-        Step::DesignVerify,
         Step::DesignReview,
         Step::DesignSync,
         Step::TestDesign,
@@ -110,7 +108,6 @@ impl Step {
             | Step::Adr
             | Step::AdrReview
             | Step::Design
-            | Step::DesignVerify
             | Step::DesignReview
             | Step::DesignSync
             | Step::TestDesign
@@ -150,7 +147,6 @@ impl Step {
             Step::Adr => "adr",
             Step::AdrReview => "adr-review",
             Step::Design => "design",
-            Step::DesignVerify => "design-verify",
             Step::DesignReview => "design-review",
             Step::DesignSync => "design-sync",
             Step::TestDesign => "test-design",
@@ -189,7 +185,6 @@ impl Step {
             Step::PrdReview
             | Step::UiSpecReview
             | Step::AdrReview
-            | Step::DesignVerify
             | Step::DesignReview
             | Step::DesignSync
             | Step::PlanReview
@@ -235,7 +230,6 @@ impl Step {
             | Step::UiAnalysis
             | Step::UiSpecReview
             | Step::AdrReview
-            | Step::DesignVerify
             | Step::DesignReview
             | Step::DesignSync
             | Step::TestDesign
@@ -268,7 +262,6 @@ impl Step {
             Step::PrdReview => Some(Check::PrdReview),
             Step::UiSpecReview => Some(Check::UiSpecReview),
             Step::AdrReview => Some(Check::AdrReview),
-            Step::DesignVerify => Some(Check::DesignVerify),
             Step::DesignReview => Some(Check::DesignReview),
             Step::DesignSync => Some(Check::DesignSync),
             Step::PlanReview => Some(Check::PlanReview),
@@ -366,7 +359,6 @@ pub enum Check {
     PrdReview,
     UiSpecReview,
     AdrReview,
-    DesignVerify,
     DesignReview,
     DesignSync,
     PlanReview,
@@ -379,7 +371,6 @@ impl Check {
             Check::PrdReview => Step::PrdReview,
             Check::UiSpecReview => Step::UiSpecReview,
             Check::AdrReview => Step::AdrReview,
-            Check::DesignVerify => Step::DesignVerify,
             Check::DesignReview => Step::DesignReview,
             Check::DesignSync => Step::DesignSync,
             Check::PlanReview => Step::PlanReview,
@@ -394,7 +385,7 @@ impl Check {
             Check::PrdReview => Some(Document::Prd),
             Check::UiSpecReview => Some(Document::UiSpec),
             Check::AdrReview => Some(Document::Adr),
-            Check::DesignVerify | Check::DesignReview | Check::DesignSync => Some(Document::Design),
+            Check::DesignReview | Check::DesignSync => Some(Document::Design),
             Check::PlanReview => Some(Document::WorkPlan),
             Check::TestReview => None,
         }
