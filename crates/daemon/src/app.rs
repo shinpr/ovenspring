@@ -422,21 +422,28 @@ impl PortClaims<'_> {
     /// claim it has. The claims of a record hold once it is saved with the ports.
     pub fn reserve(&self, owner: &Path, count: u32) -> std::io::Result<Vec<u16>> {
         let count = usize::try_from(count).unwrap_or(usize::MAX);
+        let range = &self.pool.range;
+        let too_few = || {
+            std::io::Error::other(format!(
+                "{count} ports are needed, and fewer are free from {} to {}",
+                range.start(),
+                range.end()
+            ))
+        };
         let claimed = self.claimed_by_others(owner)?;
-        let ports: Vec<u16> = self
-            .pool
-            .range
-            .clone()
-            .filter(|port| !claimed.contains(port) && is_free(*port))
-            .take(count)
-            .collect();
-        if ports.len() < count {
-            return Err(std::io::Error::other(format!(
-                "{count} ports are needed, and only {} from {} to {} are free",
-                ports.len(),
-                self.pool.range.start(),
-                self.pool.range.end()
-            )));
+        // Counted down so that a refusal comes as soon as it is certain: every other start waits
+        // while the ports are probed.
+        let mut spare = range.len().checked_sub(count).ok_or_else(too_few)?;
+        let mut ports = Vec::new();
+        for port in range.clone() {
+            if ports.len() == count {
+                break;
+            }
+            if !claimed.contains(&port) && is_free(port) {
+                ports.push(port);
+            } else {
+                spare = spare.checked_sub(1).ok_or_else(too_few)?;
+            }
         }
         for port in &ports {
             symlink(owner, self.pool.dir.join(port.to_string()))?;
