@@ -45,8 +45,12 @@ All requirements below are `desired-future`.
   - AC-056: The product goal is shown in the same place on every dashboard screen after setup, whose last step sets it first, and the owner rewrites it there; the next sprint proposal uses the goal as it stands, and the running sprint continues.
   - AC-057: Every agent launch receives the product goal and the current sprint's purpose, and every message that proposes or reviews a sprint states the product goal it serves.
   - AC-016: When the owner approves a sprint proposal, in Slack or through MCP (AC-032), then the sprint starts and its independent issues run in parallel, each on its own branch and worktree.
-  - AC-129: When tests for multiple issues run in parallel with `ovenspring app run` and `nothing_to_run = true` (AC-066), each issue gets a distinct port for every server its tests start. No two issues share any of those ports while their tests overlap.
   - AC-017: When the owner answers a sprint proposal with anything other than approval, then the lead revises the proposal from that answer.
+
+- [ ] **Run servers for parallel issues without coordinating port numbers** (GH-241)
+  - AC-129: Oven Spring supplies each issue's execution environment with the configured number of distinct ports. Each port stays exclusive to that issue while in use. The repository's application and tests use the supplied values to start and reach their servers. This applies whether Oven Spring starts the product or runs tests alone with `ovenspring app run` and `nothing_to_run = true` (AC-066 in [Install and set up](install-and-set-up-prd.md#mvp-requirements)).
+  - AC-130: During repository setup, the owner can set how many ports each issue needs, counting all product and test servers that run at the same time. When the repository shows how many are needed, setup suggests that count. Otherwise, setup defaults to one port and can proceed without further input about ports. The owner can change the count later in the dashboard's Settings.
+  - AC-131: Existing projects that use a single `PORT` continue to work without additional configuration.
 
 - [ ] **Review and close a sprint**
   - AC-041: When every issue of the sprint has merged, been held for the owner, or been dropped, then the analyzer collects the facts, the lead judges each key result, and reviews the working agreements; the owner receives it as one review in each way they chose to talk with the factory (AC-029). The owner replies or closes the sprint, in Slack or through MCP (AC-095): a reply about how the factory works revises the review's agreement changes, a reply about what to build next reaches the next sprint's proposal, and closing ends the sprint; the next sprint starts as AC-015 describes.
@@ -66,11 +70,11 @@ All requirements below are `desired-future`.
 
 ### Scalability
 
-- Issues run in parallel up to the limits the owner configures, each with its own worktree, port and local data. Port isolation extends to every server the tests start under AC-129.
+- Issues run in parallel up to the limits the owner configures, each with its own worktree, ports (AC-129) and local data.
 
 ## Success Criteria
 
-- Developers can run tests for multiple issues in parallel under AC-129 without coordinating ports manually. Each issue's tests reach their own servers.
+- Developers can run multiple servers per issue across parallel issues without coordinating port numbers manually. Each issue reliably reaches its own servers, both when Oven Spring starts the product and when tests alone start the servers.
 
 ## Appendix
 
