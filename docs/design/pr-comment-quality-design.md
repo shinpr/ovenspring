@@ -43,7 +43,7 @@ An apply judgment can trigger another quality launch even when the passing work 
 
 ### Current Challenges
 
-A final response without edits can follow a real edit earlier in the batch. A commit can follow incomplete verification. See Evidence of successful coverage and Independent reasons for quality.
+A final response without edits can follow a real edit earlier in the batch. See Evidence of successful coverage and Independent reasons for quality.
 
 ### Requirements
 

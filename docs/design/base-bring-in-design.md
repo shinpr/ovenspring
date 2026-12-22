@@ -79,12 +79,12 @@ Each time another issue merges, every pull request waiting to merge is pushed ag
 
 ### Bringing in the base (AC-082)
 
-- [ ] **When** the factory pushes an issue branch that has no open pull request on GitHub, the system shall bring the branch's head on `origin` and the configured base into the worktree before the push; **if** bringing them in conflicts, **then** it shall file `merge-base` naming both.
+- [ ] **When** the factory pushes an issue branch that has no open pull request on GitHub, the system shall bring the branch's head on `origin` and the configured base into the worktree before the push; **if** bringing them in conflicts, **then** it shall file `merge-base` with the conflicting merge open in the worktree.
 - [ ] **When** the factory pushes an issue branch after an earlier push opened its pull request but stopped before the issue record saved the pull request's number (including the replacement after `PullClosed`), the system shall find that open pull request and bring in only the branch's head on `origin`.
-- [ ] **When** the merge gate finds that GitHub reports the pull request conflicting with its target (`mergeable = false`) or out of date (`mergeStateStatus = BEHIND`), the system shall return the issue to push, and that push shall bring in the branch the pull request targets on GitHub (`base.ref`); **if** bringing it in conflicts, **then** it shall file `merge-base` naming that branch and the issue branch.
+- [ ] **When** the merge gate finds that GitHub reports the pull request conflicting with its target (`mergeable = false`) or out of date (`mergeStateStatus = BEHIND`), the system shall return the issue to push, and that push shall bring in the branch the pull request targets on GitHub (`base.ref`); **if** bringing it in conflicts, **then** it shall file `merge-base` with the conflicting merge open in the worktree.
 - [ ] **When** the pull request's target on GitHub is not the configured base and GitHub reports a conflict or `BEHIND`, the system shall bring in the target GitHub names and not the configured base.
 - [ ] **When** GitHub reports the merge blocked (`mergeStateStatus = BLOCKED`), the system shall not bring the base in, whether or not the head contains it; the issue waits as blocked on GitHub, as it does today.
-- [ ] **When** the factory pushes an issue branch whose pull request is open and the gate has not asked for the base (after a CI fix, a review or comment correction, a conflict resolution, or a refused push), the system shall bring only the branch's head on `origin` into the worktree, so a moved base is not merged and a person's pushed commits are still carried; **if** that conflicts, **then** it shall file `merge-base` naming only `origin/<branch>`.
+- [ ] **When** the factory pushes an issue branch whose pull request is open and the gate has not asked for the base (after a CI fix, a review or comment correction, a conflict resolution, or a refused push), the system shall bring only the branch's head on `origin` into the worktree, so a moved base is not merged and a person's pushed commits are still carried; **if** that conflicts, **then** it shall file `merge-base` with the merge of `origin/<branch>` open in the worktree and no base.
 - [ ] **When** another pull request merges and GitHub still reports a waiting pull request mergeable and allowed, the system shall merge that pull request's existing head without pushing it again, so CI and review are not asked again and an owner approval given on that head is used.
 - [ ] **If** GitHub refuses the merge call, **then** the system shall not merge, and the gate shall decide again from GitHub's next report; a head that moved since the gate looked is judged again at the next poll (AC-026).
 - [ ] **When** the factory opens the working agreements' pull request, the system shall bring the configured base into its branch before pushing; **when** the merge gate returns that pull request to push, it shall bring in the target GitHub names for it; **when** a retry finds the agreements branch's pull request already open, it shall bring in only the branch's head on `origin`.
@@ -99,7 +99,6 @@ Each time another issue merges, every pull request waiting to merge is pushed ag
 | Existing | `crates/core/src/gate.rs` (`View`, `Return::Push` doc, `decide`, tests) | `behind` replaces `contains_base`; row 1 reads only GitHub's answers |
 | Existing | `crates/core/src/flow.rs` (`IssueState`, `SavedIssueState`, `Fact::PushConflict`, `gate`, `Fact::Pushed`) | Owns `base_due` |
 | Existing | `crates/daemon/src/pulls.rs` (`push`, `bring_in`, `gate_view`, `merge`) | The push resolves the open pull request first and chooses the refs from it; `gate_view` stops computing ancestry; `merge` drops the base re-read |
-| Existing | `crates/daemon/src/issues.rs` (`Step::MergeBase` request) | Names the refs the conflicting push merged |
 | Existing | `crates/daemon/src/sprint.rs` (`open_agreements_pr`, `push_agreements`, `poll_agreements_pr`) | Resolves the open agreements pull request before choosing the refs |
 | Existing | `crates/cli/tests/support/fake_github.rs` | Gains an up-to-date mode and a way to change a pull request's target |
 | Existing | `crates/cli/tests/merge_gate_int.rs`, `crates/cli/tests/outside_change_int.rs`, `crates/cli/tests/sprint_int.rs`, `crates/integrations/tests/github_contract.rs` | Tests rewritten or added as listed in Test Boundaries |
@@ -110,7 +109,7 @@ Each time another issue merges, every pull request waiting to merge is pushed ag
 | File/Function | Relevance |
 |---------------|-----------|
 | `crates/daemon/src/pulls.rs:Daemon::push` | Brings the base in before every push. It looks up the existing pull request only after pushing, and when `record.flow.pr` is set it reads only that number |
-| `crates/daemon/src/pulls.rs:bring_in`, `merge_from_origin` | `merge_from_origin` takes an explicit list of refs and returns `false` on any conflict. It is reused with `[branch]` or `[target, branch]` |
+| `crates/daemon/src/pulls.rs:bring_in`, `merge_from_origin` | `merge_from_origin` takes an explicit list of refs and leaves a conflicting merge open, reporting it apart from one Git refuses to start. It is reused with `[branch]` or `[target, branch]` |
 | `crates/daemon/src/lib.rs:bring_in_pushed` | Existing shape for bringing in the head only: `merge_from_origin(cwd, gh, &[branch])` |
 | `crates/daemon/src/pulls.rs:gate_view`, `merge` | Produce `contains_base` and the base re-read. `gate_view` also fetches the base for the held-category diff, which stays |
 | `crates/daemon/src/pulls.rs:poll_pull_request` | Handles new comments before `run_gate` in gate stages. That is why the request for the base must exist only in the transition into `Pushing` (I004) |
@@ -125,7 +124,7 @@ Each time another issue merges, every pull request waiting to merge is pushed ag
 
 | Fact ID | Focus Area | Disposition | Rationale | Evidence |
 |---------|------------|-------------|-----------|----------|
-| crates/daemon/src/pulls.rs:Daemon::push | Base brought in on every push | transform | The push first resolves the branch's open pull request. With none open (an opening), it brings in `[configured base, branch]`. With one open and `flow.base_due` set, it brings in `[pull.base or configured base, branch]`. Otherwise it brings in `[branch]` only, which keeps a person's commits (AC-063) and lets the push fast-forward. A conflict returns `Fact::PushConflict { base }`, where `base` says whether a base was among the refs, and `merge-base`'s request names exactly those refs (I002). | crates/daemon/src/pulls.rs:186-273, :287-310; crates/daemon/src/issues.rs:958-962 |
+| crates/daemon/src/pulls.rs:Daemon::push | Base brought in on every push | transform | The push first resolves the branch's open pull request. With none open (an opening), it brings in `[configured base, branch]`. With one open and `flow.base_due` set, it brings in `[pull.base or configured base, branch]`. Otherwise it brings in `[branch]` only, which keeps a person's commits (AC-063) and lets the push fast-forward. A conflict returns `Fact::PushConflict { base }`, where `base` says whether a base was among the refs, and `merge-base` gets the conflicting merge open in the worktree (I002). | crates/daemon/src/pulls.rs:186-273, :287-310; crates/daemon/src/issues.rs:958-962 |
 | crates/core/src/gate.rs:decide (contains_base) | The gate predicts staleness from git ancestry | transform | Row 1 becomes GitHub's answer alone: `!mergeable \|\| behind`. `View.contains_base` and its ancestry check are removed (I001). | crates/core/src/gate.rs:18, :77; crates/daemon/src/pulls.rs:743-753 |
 | crates/daemon/src/pulls.rs:Daemon::merge (base re-read) | Pre-merge base re-read | remove | The `branch_head` read and the ancestry check go. The head re-read and the `sha` parameter stay (AC-026). A merge GitHub refuses is `Refused` → `Ok(None)`, and the next poll reads GitHub's report. | crates/daemon/src/pulls.rs:808-822 |
 | crates/integrations/src/github.rs:GitHubApi::standing | GitHub's out-of-date answer is not read | transform | `BEHIND` maps to a new `MergeState::Behind`. `BLOCKED` → `Blocked`, `UNKNOWN` → `Computing`, and every other value → `Allowed`, as now. | crates/integrations/src/github.rs:500-504, :104-114; crates/integrations/tests/github_contract.rs:250-262 |
@@ -146,8 +145,8 @@ Direct Impact:
   - crates/integrations/src/github.rs: MergeState::Behind; standing maps "BEHIND"; MergeState::Allowed doc; pull_for_branch -> open_pull_for_branch (state=open)
   - crates/core/src/gate.rs: View.behind added, View.contains_base removed; decide's first condition; Return::Push doc; unit-test rows
   - crates/core/src/flow.rs: IssueState.base_due (+ SavedIssueState default); Fact::PushConflict { base: bool }; gate() sets base_due on Return::Push; PushConflict sets base_due = base; Pushed clears it
-  - crates/daemon/src/pulls.rs: push (resolves the open pull request before bring-in; chooses refs from it and base_due; PushConflict carries base); a helper naming the target to bring in (open pull request's base, else the configured base), shared by push and the MergeBase request; bring_in takes the target or none; gate_view (behind from standing; ancestry check removed); merge (no base re-read)
-  - crates/daemon/src/issues.rs: Step::MergeBase request names origin/<branch>, plus origin/<target> only when flow.base_due
+  - crates/daemon/src/pulls.rs: push (resolves the open pull request before bring-in; chooses refs from it and base_due; PushConflict carries base); a helper naming the target to bring in (open pull request's base, else the configured base), used by push; bring_in takes the target or none; gate_view (behind from standing; ancestry check removed); merge (no base re-read)
+  - crates/daemon/src/issues.rs: Step::MergeBase request asks only to resolve the merge the push left open
   - crates/daemon/src/sprint.rs: open_agreements_pr resolves the open pull request before push_agreements; push_agreements takes the target or none (gate return: pull.base or the configured base)
 Indirect Impact:
   - Gate event text: "Return(Push)" appears only for GitHub's conflict or out-of-date answer
@@ -190,7 +189,7 @@ Every other push brings in `[branch]` only (the `bring_in_pushed` shape). That k
 
 The base brought in is GitHub's `base.ref` because GitHub computes `mergeable` and `BEHIND` against that branch (Assumed Behaviors). If someone changes the target on GitHub, merging the configured base would leave GitHub's answer unchanged and send the issue back to push again. Merging the target GitHub names resolves the answer the gate acted on. The pull request has already been read at that point, and `issues.rs:1722` already prefers `pull.base` this way, so this adds no read and no state. One helper names the target: the open pull request's `base`, else the configured base. The push and the `merge-base` request both use it.
 
-**Conflicts.** A push whose bring-in conflicts returns `Fact::PushConflict { base }`, where `base` says whether a target was among the refs. Flow sets `base_due = base` with the transition to `Step::MergeBase`. `merge-base`'s request names `origin/<branch>` when the branch exists on `origin` (an opening's branch was never pushed), and names `origin/<target>` from the same helper only when `base_due` is set. The helper reads the open pull request as `fix_ci_request` reads checks. When none is open (an opening that conflicted), it names the configured base, the same branch the push merged. So a correction that conflicts with a person's pushed commit is resolved without the base. The next push after `merge-base` brings in the same refs (merging the base again is then a no-op) and clears `base_due` (I002).
+**Conflicts.** A push whose bring-in conflicts returns `Fact::PushConflict { base }`, where `base` says whether a target was among the refs. Flow sets `base_due = base` with the transition to `Step::MergeBase`. The push leaves the conflicting merge open in the worktree, so the executor resolves the merge the push selected and chooses no ref. So a correction that conflicts with a person's pushed commit is resolved without the base. The next push checks the refs again, including any remaining due base, and clears `base_due` on success. See [Required quality checks](required-quality-checks-design.md), Conflict resolutions, for handling one pending merge at a time.
 
 **Gate.** `View.behind` is `standing.merge == MergeState::Behind`. `View.contains_base` and its `merge-base --is-ancestor` check are removed, because no row reads them. `gate_view` fetches the pull request's target (`target_of`) and takes the held-category diff from it; the merge call proceeds only while the pull request still names that target and head. Fetches name each branch as `refs/heads/<name>` into `refs/remotes/origin/<name>`, and merges and diffs use that full ref, so no same-named tag or local branch is taken for it. Order:
 
@@ -213,7 +212,7 @@ A head that GitHub reports `Allowed` merges as it stands, whether or not it cont
 **Added design surface**
 
 - **Addition**: `IssueState.base_due: bool` (owned by the flow, persisted with the issue record)
-- **Current evidence**: AC-082 brings in the base on the gate's return that GitHub's answer caused, and not on other pushes. `Action::Push` and `Stage::Pushing` carry no reason (`flow.rs`). Restart reconciliation re-runs `push` from the record in `Stage::Pushing` (`issues.rs`). `merge-base`'s request must know whether the conflicting push merged a base (I002).
+- **Current evidence**: AC-082 brings in the base on the gate's return that GitHub's answer caused, and not on other pushes. `Action::Push` and `Stage::Pushing` carry no reason (`flow.rs`). Restart reconciliation re-runs `push` from the record in `Stage::Pushing` (`issues.rs`). The push after `merge-base` must know whether the conflicting push merged a base (I002).
 - **Lower-surface insufficiency**: (a) Asking GitHub again inside `push` (no state) fails while GitHub is recomputing (`mergeable = null` / `UNKNOWN`, which happens right after a base moves). The push would then push the unchanged head, ask reviewers again, and loop through `Ci` back to the gate until GitHub answers. (b) Bringing the base in inside `run_gate` before emitting the fact needs a new flow path for a conflict found outside `Stage::Pushing`, because `Fact::PushConflict` is accepted only there. (c) A reason carried on `Action::Push` does not survive a restart in `pushing`. (d) A daemon-side record field written apart from the flow transition can be orphaned by a stop between the two writes (I004).
 - **Subtraction result**: without it, one of three things happens. The gate's `Return::Push` produces a push that does not bring the base in, and the gate returns it again (AC-082's second moment unmet). Or every push brings the base in (AC-082 violated). Or `merge-base` merges the base during a correction (AC-082 violated).
 
@@ -235,7 +234,7 @@ Output:
     - otherwise brings in no base
     - always brings in origin/<branch> when the branch exists on origin
     - on success records pushed_sha, pushed_at, and pr (the resolved or newly opened one); returns Fact::Pushed (flow clears base_due)
-  On Error: conflict -> merge aborted, event push-conflict, Fact::PushConflict { base: <whether a base was among the refs> }; refused push -> Fact::PushRefused (base_due kept); other errors propagate as today
+  On Error: conflict -> merge left open for merge-base, event push-conflict, Fact::PushConflict { base: <whether a base was among the refs> }; refused push -> Fact::PushRefused (base_due kept); other errors propagate as today
 Invariants:
   - a push never brings in a base for an open pull request unless flow.base_due is set
   - a base brought in for an open pull request is the branch GitHub names as its target
@@ -255,23 +254,14 @@ Invariants:
   - no row reads git ancestry; staleness is GitHub's BEHIND alone
 ```
 
-#### Step::MergeBase request
-
-```yaml
-Contract: request text for Step::MergeBase
-Input: record.flow.base_due, record.branch(), the target helper (open pull request's base, else config.repo.base_branch)
-Output: asks the executor to merge origin/<branch> when the branch exists on origin, plus origin/<target> when base_due, and to resolve each conflict within the issue's outcome
-On Error: a GitHub read error while naming the target propagates, as fix_ci_request's does
-```
-
 ### Field Propagation Map
 
 | Field | Boundary | Status | Serialized Format | Consumer Parse Rule | Detail |
 |-------|----------|--------|-------------------|---------------------|--------|
 | `mergeStateStatus` | GitHub GraphQL → `Standing.merge` | transformed | JSON string, e.g. `"BEHIND"` | `"BLOCKED"`→Blocked, `"UNKNOWN"`→Computing, `"BEHIND"`→Behind, any other value→Allowed | Only the mapping of `BEHIND` changes |
 | `Standing.merge` | `gate_view` → `View` | transformed | — | — | Behind → `behind = true`, `github_blocks = false`; Blocked → `github_blocks = true`; Computing → skip the poll |
-| `base.ref` | GitHub REST → `Pull.base` → the target helper → `bring_in` refs and the `merge-base` request | preserved | JSON string; empty or absent → `None` | `None` → `config.repo.base_branch` | Already parsed by `RawPull::into_pull` |
-| `base_due` | flow transition → issue record file (`flow.base_due`) → `push`, `MergeBase` request | preserved | JSON boolean inside `flow`; omitted when `false` | missing → `false` (serde default) | Set by `Fact::Gate(Return::Push)` and `Fact::PushConflict { base: true }`; cleared by `Fact::Pushed` |
+| `base.ref` | GitHub REST → `Pull.base` → the target helper → `bring_in` refs | preserved | JSON string; empty or absent → `None` | `None` → `config.repo.base_branch` | Already parsed by `RawPull::into_pull` |
+| `base_due` | flow transition → issue record file (`flow.base_due`) → `push` | preserved | JSON boolean inside `flow`; omitted when `false` | missing → `false` (serde default) | Set by `Fact::Gate(Return::Push)` and `Fact::PushConflict { base: true }`; cleared by `Fact::Pushed` |
 
 ### State Transitions and Invariants
 
@@ -297,8 +287,8 @@ Flow stages are unchanged; the push after the gate's return still goes `Pushing 
 | External | GitHub still computing (`mergeable = null`, `UNKNOWN`) | `gate_view` | Skip the poll (unchanged) | None |
 | External | Merge refused (405, or 409 because the head moved) | `MergeOutcome::Refused` | `merge-refused` event; the gate decides again at the next poll | None; the issue returns to push if GitHub then reports `BEHIND` or a conflict |
 | External | GitHub reports `BLOCKED` | `gate_view` | Wait as blocked on GitHub (unchanged); nothing is brought in | Unchanged |
-| Business logic | Refs conflict when brought in | `merge_from_origin` → `false` | `merge-base` for the executor, naming the refs that conflicted | None |
-| External | GitHub read fails while naming the target for `merge-base` | `?` in the request builder | Propagates as `fix_ci_request`'s does; filing is retried | None |
+| Business logic | Refs conflict when brought in | `merge_from_origin` → a merge left open | `merge-base` for the executor, on that merge | None |
+| Business logic | Git refuses to start a merge | `merge_from_origin` → not started | The push fails, and a second failure in a row goes to the lead | None |
 | External | Agreements bring-in conflicts | `push_agreements` → `false` | Sprint stopped for the lead (unchanged) | Unchanged |
 
 ## Security Considerations
@@ -328,9 +318,9 @@ N/A — no database. A unit test in `flow.rs` covers the saved field's default b
 1. (rewrite `merge_gate_int.rs` `second_issue_returns_to_push_and_ci_…`) Mode off: two issues gate on one base. The second carries a held category, and the owner approves its head. The first merges. The second merges with the same head it pushed: one `pushed` event for it, one approval request, and a merge call with that head.
 2. (rewrite `a_base_that_moves_after_the_gate_looked_…`) Mode on: a commit lands on the base between the gate's look and the merge call. The merge call is refused. The next poll reads `Behind`, the push brings the base in, and the merged head contains the base commit.
 3. (new, `merge_gate_int.rs`) Mode on: after the first issue merges, the second returns to push while checks are still running on its head, and the merged head contains the base commit.
-4. (new, `outside_change_int.rs`) After the pull request opened, a conflicting commit lands on the base. The gate sees `mergeable = false`, the push conflicts, `merge-base` runs once with a request naming the base, and the merged head contains the base commit. The existing `a_conflict_with_the_base_at_the_push_…` keeps proving the conflict at the opening.
+4. (new, `outside_change_int.rs`) After the pull request opened, a conflicting commit lands on the base. The gate sees `mergeable = false`, the push conflicts, `merge-base` runs once on the open merge of the base, and the merged head contains the base commit. The existing `a_conflict_with_the_base_at_the_push_…` keeps proving the conflict at the opening.
 5. (new, or extend `a_commit_pushed_during_an_agent_step_…`) While a correction runs, the base moves without a conflict and a person pushes to the branch. The next pushed head contains the person's commit and not the base commit.
-6. (new, `outside_change_int.rs`, I002) While a correction runs, the base moves without a conflict and a person pushes a commit that edits the same lines. The push conflicts, `merge-base` is filed with a request naming only `origin/<branch>`, the fake agent resolves it, and the pushed head contains the person's commit and not the base commit.
+6. (new, `outside_change_int.rs`, I002) While a correction runs, the base moves without a conflict and a person pushes a commit that edits the same lines. The push conflicts, `merge-base` is filed on the open merge of `origin/<branch>`, the fake agent resolves it, and the pushed head contains the person's commit and not the base commit.
 7. (new, `outside_change_int.rs`, I003 issue) The base has moved, and a pull request for the branch is open on `FakeGitHub` while the issue's record names none, or names a newer closed one after `PullClosed` while the older one for the same branch was reopened. The push brings in only the branch head, records the open pull request's number, and opens none.
 8. (new, `merge_gate_int.rs`, I001) Mode off, `standing` reports `Blocked` for a head lacking the base, with checks passed and reviews settled: the issue waits as blocked on GitHub, and no push follows. Then `standing` reports `Behind` for the same head: the issue returns to push, and the pushed head contains the base commit.
 9. (new, `merge_gate_int.rs`, I001 target) The pull request's target on `FakeGitHub` is changed to a `release` branch, and mode on reports `Behind` against `release`. The push brings in `origin/release` and not the configured base, and the pushed head contains the `release` commit and not a newer configured-base commit.
@@ -356,7 +346,7 @@ N/A — no database. A unit test in `flow.rs` covers the saved field's default b
 ### Output Comparison
 
 - **Comparison input**: the existing integration scenarios in `outside_change_int.rs` (a person's commit while waiting and during an agent step; a conflict at the opening; a held approval asked again on a new head) and in `sprint_int.rs` (agreements opening and merge).
-- **Expected output fields**: merge calls (`merge <pr> <sha>`), filed steps and their request text, `pushed` and `push-conflict` events.
+- **Expected output fields**: merge calls (`merge <pr> <sha>`), filed steps, the merge open at `merge-base`, `pushed` and `push-conflict` events.
 - **Diff method**: the existing assertions pass unchanged, except those listed in Test Boundaries.
 - **Transformation pipeline coverage**: `mergeStateStatus` → `MergeState` (contract test) → `View` (gate tests, integration tests 1–3 and 8); `base.ref` → `Pull.base` (existing contract assertion) → bring-in refs (integration test 9).
 

@@ -24,7 +24,7 @@ use serde_json::json;
 
 use crate::issues::{IssueRecord, LocalBranch};
 use crate::owner::{AnswerKind, DecisionRecord, DecisionStatus, Proposal};
-use crate::pulls::{Gated, OwnerApprovals, Subject};
+use crate::pulls::{BroughtIn, Gated, OwnerApprovals, Subject};
 use crate::worktree::{git, git_as, git_remote};
 use crate::{Daemon, DaemonError, records};
 
@@ -1028,12 +1028,17 @@ impl Daemon {
         branch: &str,
         target: Option<&str>,
     ) -> Result<bool, DaemonError> {
-        if !self.bring_in(worktree, branch, target)? {
-            self.sprint_fact(&SprintFact::Stopped {
-                operation: "bringing the base into the agreements".into(),
-                error: "the merge conflicted".into(),
-            })?;
-            return Ok(false);
+        match self.bring_in(worktree, branch, target)? {
+            BroughtIn::Merged => {}
+            BroughtIn::LeftOpen => {
+                git(worktree, &["merge", "--abort"])?;
+                self.sprint_fact(&SprintFact::Stopped {
+                    operation: "bringing the base into the agreements".into(),
+                    error: "the merge conflicted".into(),
+                })?;
+                return Ok(false);
+            }
+            BroughtIn::NotStarted(e) => return Err(e.into()),
         }
         git_remote(
             worktree,

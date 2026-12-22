@@ -127,13 +127,7 @@ fn output(record: &IssueRecord, step: Step) -> Option<Entry> {
 
 /// The documents a step's output reports, comma-separated.
 fn document(record: &IssueRecord, step: Step) -> Option<String> {
-    let documents = if step == Step::Prd {
-        record.prd_paths(step)
-    } else if let Some(StepOutput::Document(d)) = record.output(step) {
-        d.path.map_or(d.paths, |path| vec![path])
-    } else {
-        return None;
-    };
+    let documents = record.document_paths(step);
     (!documents.is_empty()).then(|| documents.join(", "))
 }
 

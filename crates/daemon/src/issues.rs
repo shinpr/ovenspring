@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::handoff::{CommentCorrectionPurpose, comment_correction_purpose};
-use crate::worktree::{git, git_as_with_reflog_action};
+use crate::history::prototype_path;
+use crate::worktree::{git, git_as_with_reflog_action, merge_is_open};
 use crate::{Daemon, DaemonError};
 
 /// An ended run of the issue's build or review, as the board archive keeps it.
@@ -339,6 +340,17 @@ impl IssueRecord {
             let paths = output.prd_paths(step).into_iter();
             paths.map(str::to_owned).collect()
         })
+    }
+
+    /// The paths of the documents the latest output of the author `step` reports.
+    pub(crate) fn document_paths(&self, step: Step) -> Vec<String> {
+        if step == Step::Prd {
+            return self.prd_paths(step);
+        }
+        match self.output(step) {
+            Some(StepOutput::Document(d)) => d.path.map_or(d.paths, |path| vec![path]),
+            _ => vec![],
+        }
     }
 
     /// Owes a reply to each accepted comment the latest `review-response` judged. A disposition
@@ -1058,17 +1070,9 @@ impl Daemon {
                 format!("Judge the findings on {key} and complete each correction you apply.")
             }
             Step::FixCi => self.fix_ci_request(record)?,
-            Step::MergeBase => {
-                let refs = self.merge_base_refs(record)?;
-                let them = if refs.len() == 1 { "it" } else { "them" };
-                format!(
-                    "First bring {} into {key}'s branch with `git merge` and resolve each conflict within the issue's outcome: merging {them} before the push conflicted.",
-                    refs.iter()
-                        .map(|r| format!("`{r}`"))
-                        .collect::<Vec<_>>()
-                        .join(" and ")
-                )
-            }
+            // The push that conflicted left its merge open in the worktree, and the daemon commits it
+            // once the checks pass.
+            Step::MergeBase => "Resolve the merge conflicts, preserving existing fixes. Stage the resolution and leave the merge open.".to_owned(),
             Step::Exception => {
                 let failed = if held_step(record) == Some(Step::FixCi) {
                     self.failed_on_pushed_head(record)?
@@ -1085,22 +1089,6 @@ impl Daemon {
             | Step::Conversation
             | Step::RunCommands => format!("Run {} for {key}.", filing.step),
         })
-    }
-
-    /// What the conflicting push merged, for `merge-base` to bring in: the branch's head on
-    /// `origin` once the branch is there, and the pull request's target only when the push
-    /// brought a base in.
-    fn merge_base_refs(&self, record: &IssueRecord) -> Result<Vec<String>, DaemonError> {
-        let branch = record.branch();
-        let mut refs = Vec::new();
-        if self.on_origin(&self.worktree_of(record.key()), &branch)? {
-            refs.push(format!("origin/{branch}"));
-        }
-        if record.flow.base_due {
-            let open = self.open_pull_of(record)?;
-            refs.push(format!("origin/{}", self.target_of(open.as_ref())));
-        }
-        Ok(refs)
     }
 
     /// The checks that failed on the pushed head.
@@ -1566,11 +1554,11 @@ impl Daemon {
     /// what the merge brought in is moved into the change's start, so it is not listed as the
     /// change's own. When the trees around the merge or the moved start cannot be recorded, the
     /// change loses its start: the old one would list what the merge brought in.
-    pub(crate) fn merged_into(
+    pub(crate) fn merged_into<T>(
         &self,
         key: &str,
-        merge: impl FnOnce() -> Result<bool, DaemonError>,
-    ) -> Result<bool, DaemonError> {
+        merge: impl FnOnce() -> Result<T, DaemonError>,
+    ) -> Result<T, DaemonError> {
         let Some(Change::Open {
             before: Some(start),
         }) = self.issue(key)?.and_then(|r| r.change)
@@ -1592,9 +1580,10 @@ impl Daemon {
     }
 
     /// Commits the worktree at one of the flow's fixed points, with a message composed from the
-    /// outputs that led to it: `Committed`, also when there is nothing to commit, `DesignUnscoped`
-    /// when the design commit has no Design Doc path to scope it to, or `CommitFailed`
-    /// with what the repository said kept for the quality run that corrects it.
+    /// outputs that led to it: `Committed`, also when there is nothing to commit or a
+    /// document waits for an open merge, `DocumentUnscoped` when a document's commit has no files
+    /// to scope it to, or `CommitFailed` with what the repository said kept for the quality run
+    /// that corrects it.
     fn commit(&self, key: &str, after: CommitPoint) -> Result<Fact, DaemonError> {
         let committed = Fact::Committed { after };
         let Some(record) = self.issue(key)? else {
@@ -1610,21 +1599,28 @@ impl Daemon {
         {
             return self.finish_commit(&record, pending.after, &sha);
         }
+        let merging = merge_is_open(&worktree)?;
         // Unrelated edits, including staged ones, wait for quality. A retry after quality
         // may commit the whole worktree because quality checked all of it.
-        let design_dir = if after == CommitPoint::DesignSync && record.flow.refused.is_none() {
-            let Some(p) = record.design_path() else {
-                self.event(&json!({"event": "design-unscoped", "issue": key}))?;
-                return Ok(Fact::DesignUnscoped);
-            };
-            Some(match Path::new(&p).parent() {
-                Some(dir) if !dir.as_os_str().is_empty() => format!(":(literal){}", dir.display()),
-                _ => format!(":(literal){p}"),
-            })
-        } else {
-            None
+        let document = after.document().filter(|_| record.flow.refused.is_none());
+        let files = match document {
+            None => vec![],
+            // Git commits an open merge only whole, and its resolution waits for quality: the
+            // document waits with it.
+            Some(_) if merging => return Ok(committed),
+            Some(document) => {
+                let Some(files) = document_scope(&record, document, &worktree) else {
+                    self.event(&json!({"event": "design-unscoped", "issue": key}))?;
+                    return Ok(Fact::DocumentUnscoped);
+                };
+                files
+            }
         };
-        let scope: Vec<&str> = design_dir.iter().flat_map(|d| ["--", d.as_str()]).collect();
+        let scope: Vec<&str> = (!files.is_empty())
+            .then_some("--")
+            .into_iter()
+            .chain(files.iter().map(String::as_str))
+            .collect();
         let staged = git(&worktree, &[&["add", "-A"][..], &scope].concat()).and_then(|_| {
             git(
                 &worktree,
@@ -1639,7 +1635,9 @@ impl Daemon {
                 return Ok(Fact::CommitFailed { after });
             }
         };
-        if staged.is_empty() {
+        // An open merge is committed even when its resolution keeps our side whole: the commit
+        // records the other parent.
+        if staged.is_empty() && !merging {
             // The branch head, which a merge brought in before a push may have moved past
             // the factory's last commit.
             let head = git(&worktree, &["rev-parse", "HEAD"]).ok();
@@ -2258,7 +2256,7 @@ pub(crate) fn prepared(item: &Item) -> Option<PrepareOutput> {
 }
 
 /// A commit message for one of the flow's fixed points: what passed, and for an implementation
-/// the summaries of its changes and the verification limits it carries.
+/// the summaries of its changes.
 fn commit_message(record: &IssueRecord, after: CommitPoint) -> String {
     let key = record.key();
     let subject = match after {
@@ -2282,32 +2280,36 @@ fn commit_message(record: &IssueRecord, after: CommitPoint) -> String {
                 .join("\n"),
         );
     }
-    let step = match after {
-        CommitPoint::FixCi => Step::FixCi,
-        CommitPoint::MergeBase => Step::MergeBase,
-        CommitPoint::PrdReview
-        | CommitPoint::UiSpecReview
-        | CommitPoint::AdrReview
-        | CommitPoint::DesignSync
-        | CommitPoint::Quality
-        | CommitPoint::Push => Step::Quality,
-    };
-    if let Some(StepOutput::Quality(q)) = record.output(step)
-        && q.status == QualityStatus::VerificationIncomplete
-    {
-        let mut trailers = String::new();
-        for (reason, affected) in q.limitations() {
-            let _ = write!(
-                trailers,
-                "\nVerification-Limitation: {reason}\nVerification-Affected: {affected}"
-            );
-        }
-        if !trailers.is_empty() {
-            message.push('\n');
-            message.push_str(&trailers);
-        }
-    }
     message
+}
+
+/// The literal pathspecs a document's commit takes: the files its author reported, with the
+/// prototype beside the UI Spec, or the Design Doc's directory, where a sync correction can edit
+/// the other Design Docs. `None` when the output names no file the worktree holds.
+fn document_scope(
+    record: &IssueRecord,
+    document: Document,
+    worktree: &Path,
+) -> Option<Vec<String>> {
+    let is_file = |path: &String| worktree.join(path).is_file();
+    let mut paths = record.document_paths(document.step());
+    if paths.is_empty() || !paths.iter().all(is_file) {
+        return None;
+    }
+    match document {
+        Document::Design => {
+            for path in &mut paths {
+                if let Some(dir) = Path::new(path.as_str()).parent()
+                    && !dir.as_os_str().is_empty()
+                {
+                    *path = dir.display().to_string();
+                }
+            }
+        }
+        Document::UiSpec => paths.extend(prototype_path(record).filter(is_file)),
+        Document::Prd | Document::Adr | Document::WorkPlan => {}
+    }
+    Some(paths.iter().map(|p| format!(":(literal){p}")).collect())
 }
 
 /// The part of a request that says why its item runs again: the owner's message as they wrote
@@ -2633,7 +2635,7 @@ mod tests {
 
     use super::{
         IssueRecord, TreeIndex, answers_each_filed_finding, comment_correction_request,
-        exception_request, prd_request, refs_of, remove_in_own_folder,
+        document_scope, exception_request, prd_request, refs_of, remove_in_own_folder,
     };
 
     /// An issue the lead has for `cause`, with two send-backs of the Design Doc, three of its
@@ -2653,6 +2655,60 @@ mod tests {
         .unwrap();
         record.flow.owners_word = owners_word;
         record
+    }
+
+    #[test]
+    fn a_documents_commit_takes_only_the_files_its_author_reports_that_the_worktree_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in ["docs/a[1].md", "docs/b.md", "docs/page.html", "root.md"] {
+            fs::create_dir_all(dir.path().join("docs")).unwrap();
+            fs::write(dir.path().join(path), "x").unwrap();
+        }
+        let scope = |document: Document, output: serde_json::Value| {
+            let mut record = IssueRecord::new("ACME-1", "Export orders", vec![], "20261121-090500");
+            for (step, output) in [
+                (document.step(), output),
+                (Step::Prototype, json!({"path": "docs/page.html"})),
+            ] {
+                let out = dir.path().join(format!("{step}.json"));
+                fs::write(&out, output.to_string()).unwrap();
+                record
+                    .outputs
+                    .insert(step.to_string(), out.display().to_string());
+            }
+            document_scope(&record, document, dir.path())
+        };
+        let paths = |paths: &[&str]| json!({"status": "completed", "paths": paths});
+        let path = |path: &str| json!({"status": "completed", "path": path});
+        for (document, output, expected) in [
+            (
+                Document::Prd,
+                paths(&["docs/a[1].md", "docs/b.md"]),
+                Some(vec![":(literal)docs/a[1].md", ":(literal)docs/b.md"]),
+            ),
+            (
+                Document::UiSpec,
+                path("docs/b.md"),
+                Some(vec![":(literal)docs/b.md", ":(literal)docs/page.html"]),
+            ),
+            (
+                Document::Design,
+                path("docs/b.md"),
+                Some(vec![":(literal)docs"]),
+            ),
+            (
+                Document::Design,
+                path("root.md"),
+                Some(vec![":(literal)root.md"]),
+            ),
+            (Document::Adr, paths(&["docs/b.md", "docs/gone.md"]), None),
+            (Document::Adr, paths(&["docs"]), None),
+            (Document::Adr, paths(&["../b.md"]), None),
+        ] {
+            let taken = scope(document, output.clone());
+            let expected = expected.map(|e| e.into_iter().map(str::to_owned).collect::<Vec<_>>());
+            assert_eq!(taken, expected, "{document:?} {output}");
+        }
     }
 
     #[test]

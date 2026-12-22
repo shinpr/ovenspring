@@ -62,6 +62,7 @@ use ovenspring_store::{Store, StoreError, item_name};
 use serde_json::{Map, Value, json};
 
 use crate::errors::ErrorKey;
+use crate::pulls::BroughtIn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
@@ -840,7 +841,8 @@ impl Daemon {
 
     /// Before an agent step on a branch with a pull request: what anyone pushed to the branch is
     /// merged into the worktree, so the step works on it. A conflict is undone; the push brings
-    /// the branch in again and the executor resolves it.
+    /// the branch in again and the executor resolves it. A merge still open there waits for its
+    /// check, and nothing is merged over it.
     fn bring_in_pushed(&self, item: &Item, cwd: &Path) -> Result<(), DaemonError> {
         let Some(issue) = &item.front.issue else {
             return Ok(());
@@ -848,14 +850,22 @@ impl Daemon {
         let Some(record) = self.issue(issue)? else {
             return Ok(());
         };
-        if record.flow.pr.is_some()
-            && !self.merged_into(issue, || {
-                pulls::merge_from_origin(cwd, self.github()?, &[&record.branch()])
-            })?
-        {
-            self.event(&json!({"event": "head-conflict", "issue": issue}))?;
+        if record.flow.pr.is_none() || worktree::merge_is_open(cwd)? {
+            return Ok(());
         }
-        Ok(())
+        let brought = self.merged_into(issue, || {
+            let brought = pulls::merge_from_origin(cwd, self.github()?, &[&record.branch()])?;
+            if matches!(brought, BroughtIn::LeftOpen) {
+                worktree::git(cwd, &["merge", "--abort"])?;
+            }
+            Ok(brought)
+        })?;
+        match brought {
+            BroughtIn::Merged => Ok(()),
+            BroughtIn::LeftOpen | BroughtIn::NotStarted(_) => {
+                self.event(&json!({"event": "head-conflict", "issue": issue}))
+            }
+        }
     }
 
     /// Where the item's launch runs, ready for it: the issue's worktree with what was pushed to

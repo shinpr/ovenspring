@@ -220,7 +220,11 @@ fn spec_samples() -> Samples {
             vec![json!({})],
         ),
         ("ui-analysis", vec![json!({})], vec![json!("text")]),
-        ("ui-spec", document("UISpec").0, document("UISpec").1),
+        (
+            "ui-spec",
+            document("UISpec").0,
+            [document("UISpec").1, outside_the_repository()].concat(),
+        ),
         (
             "ui-spec-review",
             document_review.0.clone(),
@@ -236,8 +240,16 @@ fn spec_samples() -> Samples {
             vec![
                 json!({"status": "completed", "documentType": "ADRBatch", "paths": ["docs/adr/ADR-0008-x.md"]}),
             ],
-            document("ADRBatch").1,
+            [document("ADRBatch").1, outside_the_repository()].concat(),
         ),
+    ]
+}
+
+/// Documents a commit scoped to them could not take.
+fn outside_the_repository() -> Vec<Value> {
+    vec![
+        json!({"status": "completed", "path": "/repo/docs/a.md"}),
+        json!({"status": "completed", "paths": ["docs/a.md", "../b.md"]}),
     ]
 }
 
@@ -417,7 +429,7 @@ fn code_samples() -> Samples {
     ]
 }
 
-/// Both kinds of verification limit quality's prompt reports reach the commit.
+/// Both kinds of missing proof quality's prompt reports stay as reported.
 #[test]
 fn a_quality_result_keeps_each_verification_limit_its_prompt_reports() {
     let output = StepOutput::parse(
@@ -435,14 +447,16 @@ fn a_quality_result_keeps_each_verification_limit_its_prompt_reports() {
         panic!("{output:?}");
     };
     assert_eq!(
-        q.limitations(),
+        q.missing_prerequisites,
         [
-            ("No test database".to_owned(), "e2e/orders".to_owned()),
-            (
-                "lint fails on src/legacy.ts:4 (owned by the legacy module)".to_owned(),
-                "pnpm lint".to_owned()
-            ),
+            json!({"type": "running_service", "description": "No test database",
+                "affectedTests": ["e2e/orders"]})
         ]
+    );
+    assert_eq!(
+        q.separate_responsibility_failures,
+        [json!({"command": "pnpm lint", "file": "src/legacy.ts",
+                "evidence": "lint fails on src/legacy.ts:4", "owningBoundary": "the legacy module"})]
     );
 }
 

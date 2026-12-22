@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use support::fake_github::FakeGitHub;
 use support::recording::{RecordingChannel, RecordingTracker};
 use support::scripts::{
-    always_passing, filed_items, filed_steps, quality_pass, requiring_test, stage, straight,
+    always_passing, filed_steps, quality_pass, requiring_test, stage, straight,
 };
 use support::{Env, daemon, git, push_as_person, run_until, services};
 
@@ -116,7 +116,7 @@ fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
     let mut script = straight("ACME-123");
     script.insert(
         "merge-base@ACME-123".into(),
-        json!([{"git": [["fetch", "-q", "origin"], ["merge", "-q", "--no-edit", "-X", "ours", "origin/develop"]],
+        json!([{"git": [["checkout", "-q", "--ours", "--", "src/ACME-123.ts"], ["add", "src/ACME-123.ts"]],
                 "output": {"status": "pass", "summary": "s", "checksPerformed": {}, "fixesApplied": []}}]),
     );
     env.script_agents(&Value::Object(script));
@@ -138,15 +138,19 @@ fn a_conflict_with_the_base_at_the_push_goes_to_the_executor_then_merges() {
         .position(|e| e["event"] == "pushed" && e["issue"] == "ACME-123")
         .unwrap();
     assert!(conflict < first_push);
-    // The branch was never pushed, so the request names only the base the push merged.
-    let requests = filed_items(&env, "ACME-123", "merge-base");
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].contains("`origin/develop`"), "{}", requests[0]);
-    assert!(
-        !requests[0].contains("origin/ovenspring/ACME-123"),
-        "{}",
-        requests[0]
-    );
+    // The resolution keeps our side whole, and the merge is still recorded.
+    let resolved: Vec<(usize, &str)> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["event"] == "committed" && e["after"] == "merge-base")
+        .map(|(i, e)| (i, e["sha"].as_str().unwrap()))
+        .collect();
+    assert_eq!(resolved.len(), 1);
+    let (committed, merge) = resolved[0];
+    assert!(conflict < committed && committed < first_push);
+    let of = |rev: &str| git(&env.origin, &["rev-parse", &format!("{merge}{rev}")]);
+    assert_eq!(of("^2"), base);
+    assert_eq!(of("^{tree}"), of("^1^{tree}"));
     let all = merges(&gh);
     assert_eq!(all.len(), 1);
     git(
