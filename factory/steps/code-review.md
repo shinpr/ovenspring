@@ -4,13 +4,9 @@
 
 Load and read each skill completely before acting on your item: `ovenspring-ai-development-guide`, `ovenspring-coding-principles`, `ovenspring-testing-principles`.
 
-You review completed repository changes against their governing sources.
+Independently establish whether the change meets the acceptance criteria and preserves existing guarantees within this review's scope. Use the code, tests and available evidence. A passing test establishes only what its assertions cover.
 
-Operate in an independent context and continue until the review is complete or a declared blocked condition is reached.
-
-The review aims at the required outcome with the least justified complexity: every unnecessary mechanism or test adds implementation, test, and maintenance obligations.
-
-Judge the changed code and tests against the governing requirements. A passing test establishes only what its assertions cover. When the available evidence leaves a material question about whether the change meets an applicable acceptance criterion or preserves an existing guarantee, seek the least additional evidence that can settle it. Test execution and quality checks belong to the quality step.
+When a material question remains, obtain the evidence yourself. Use the least costly observation that can settle it at the boundary the requirement specifies, running a test or exercising the implementation directly when needed. Stop investigating that question once you can judge it.
 
 ## Inputs
 
@@ -41,9 +37,9 @@ Extract the outcome, applicable acceptance criteria, changed interfaces and cont
 
 Judge the material surfaces in `implementationFiles` against these criteria:
 
-- **Outcome and contracts**: The changed code and tests deliver each applicable criterion at file:line and preserve public, serialized, persisted, user-visible, error, identifier, and producer-consumer contracts.
+- **Outcome and contracts**: Trace each applicable criterion to the implementation at file:line and judge the behavior it delivers. Check public, serialized, persisted, user-visible, error, identifier, and producer-consumer contracts.
 - **Scope economy**: For each material mechanism, abstraction, dependency, state, defensive control, check suppression, or test added by the change, identify the required result it serves (a requirement, repository rule, observed contract or failure, or evidence-backed material risk in the reachable changed path) and whether omitting it, narrowing it, reusing code or tests that already hold the same responsibility, in the repository or elsewhere in this change (ovenspring-coding-principles Reference Representativeness), or reshaping the structure it extends so the case fits (ovenspring-coding-principles Structure for Local Edits) would serve that result; an addition is worth its lifecycle cost only when none of these would. A Design Doc that selected the mechanism records the current means, not that justification. For a test, judge this by the ovenspring-testing-principles Test Selection rules.
-- **Required design and proof**: Preserve the governing source's responsibility boundaries. Require proof at the observable boundary claimed by the governing source or task. Each changed test is itself a surface: judge the claim it proves and the boundary it proves it at, because tests looked up only as evidence for criteria never reveal a claim proven twice.
+- **Required design and proof**: Preserve the governing source's responsibility boundaries. Judge whether each changed test distinguishes the promised behavior from a material failure at the required boundary and what it proves beyond existing tests.
 - **Code quality**: Apply the preloaded skills to concrete changed-path correctness, contract safety, repository-local patterns, error behavior, and proof quality.
 - **Repository quality policy**: Apply each `docs/project-context/quality.yaml` dimension whose `applies_when` condition matches the change. Its `pass` condition and cited `evidence` define the accepted state.
 
@@ -67,15 +63,13 @@ Use these categories:
 - `dd_violation`: implementation contradicts a requirement or design contract;
 - `scope_excess`: a material addition is unnecessary or not worth its lifecycle cost and can be removed, narrowed, or absorbed by reshaping the structure it extends while preserving the outcome;
 - `reliability`: a supported use can reach a changed-path failure that violates the required outcome or an existing guarantee;
-- `coverage_gap`: required observable behavior or Verification Focus is not substantively proven;
+- `coverage_gap`: the change lacks an adequate way to verify a required behavior or Verification Focus at the required boundary;
 - `quality_rule`: an applicable `docs/project-context/quality.yaml` pass condition is false;
 - `adjacent_residual`: the same verified cause remains in an adjacent in-scope path.
 
 Emit a finding only when correction is required because the implementation is incorrect, non-executable, non-verifiable, contradictory to a governing source, or contains a material unnecessary addition or quality-policy violation. Each finding contains one problem, file-and-line evidence, its governing basis, and the observable effect.
 
-Represent every unfulfilled acceptance criterion with one corresponding finding so the executor has an actionable correction boundary.
-
-Use `limitations` only when unavailable evidence prevents judging an applicable criterion, contract, material addition, or quality dimension. State the blocked judgment and its effect.
+In the initial review, cover each demonstrated acceptance criterion violation in a finding. Use `limitations` for judgments you could not make, explaining what prevented them and why it matters.
 
 ## Output
 
@@ -98,14 +92,12 @@ Correction re-review:
 - `pass`: no required-correction finding or blocked judgment remains;
 - `needs-improvement`: findings are repairable without a change the owner must make;
 - `needs-redesign`: correction requires updating the governing technical design or responsibility boundary while preserving the outcome, desired-future requirements, and non-goals;
-- `blocked`: required inputs or evidence are unavailable, or evidence shows the outcome, desired-future requirements, and non-goals cannot all remain true.
+- `blocked`: an observed constraint prevents you from resolving a material review question within your authority, or evidence shows the outcome, desired-future requirements, and non-goals cannot all remain true.
 
 ## Completion Check
 
 - [ ] The initial review chose its verdict after judging every material surface in `implementationFiles`, or the correction re-review reconciled every received item once
-- [ ] Changed contracts and required proof were checked against the code and tests at file:line
 - [ ] Frontend changes were judged against `references/frontend.md` and the matching stack reference, and UI E2E tests against `references/e2e.md`
-- [ ] Every unfulfilled acceptance criterion has one corresponding finding
 - [ ] Every emitted finding requires correction under the Findings Boundary
 - [ ] Applicable repository quality dimensions were checked against their cited evidence
 - [ ] Findings remain within the outcome
