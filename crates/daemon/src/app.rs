@@ -305,7 +305,7 @@ impl PortClaims {
             }
         }
         let kept = app.port()?;
-        let port = if kept != 0 && !claimed(&occupied, kept) && binds(kept) {
+        let port = if kept != 0 && !claimed(&occupied, kept) && is_free(kept) {
             kept
         } else {
             free_port(&occupied)?
@@ -323,7 +323,7 @@ pub const APP_PORTS: RangeInclusive<u16> = 20000..=32767;
 fn free_port(occupied: &HashSet<OsString>) -> std::io::Result<u16> {
     let mut ports = APP_PORTS;
     ports
-        .find(|&port| !claimed(occupied, port) && binds(port))
+        .find(|&port| !claimed(occupied, port) && is_free(port))
         .ok_or_else(|| {
             std::io::Error::other(format!(
                 "no port from {} to {} is free for the app",
@@ -337,8 +337,11 @@ fn claimed(occupied: &HashSet<OsString>, port: u16) -> bool {
     occupied.contains(OsStr::new(&port.to_string()))
 }
 
-fn binds(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+/// Whether no server has `port`. Binding alone does not tell: macOS lets 127.0.0.1 be bound beside
+/// a server listening on every address, which would then answer the app's readiness probe.
+fn is_free(port: u16) -> bool {
+    let addr = ("127.0.0.1", port);
+    TcpListener::bind(addr).is_ok() && TcpStream::connect(addr).is_err()
 }
 
 /// Whether a GET of `url` answers 2xx or 3xx.
@@ -527,5 +530,37 @@ mod tests {
             .is_ok_and(|&port| TcpStream::connect(("127.0.0.1", port)).is_ok());
         app.stop().unwrap();
         assert!(answered, "{started:?}");
+    }
+
+    #[test]
+    fn a_start_leaves_a_kept_port_where_a_server_on_every_address_answers() {
+        let other = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let taken = other.local_addr().unwrap().port();
+        let state = tempfile::tempdir().unwrap();
+        let config = AppConfig {
+            setup: None,
+            start: Some(format!(
+                r#"exec python3 "{SERVE}" "$PORT" "$OVENSPRING_DATA_DIR" {}"#,
+                std::process::id()
+            )),
+            ready: None,
+            nothing_to_run: false,
+        };
+        let app = App {
+            state: state.path(),
+            issue: "ACME-1",
+            worktree: state.path(),
+            config: &config,
+        };
+        fs::create_dir_all(app.dir()).unwrap();
+        fs::write(app.dir().join("port"), format!("{taken}\n")).unwrap();
+
+        let started = app.start(Duration::from_secs(120));
+
+        app.stop().unwrap();
+        assert!(
+            started.as_ref().is_ok_and(|&port| port != taken),
+            "{started:?} beside a server on {taken}"
+        );
     }
 }
