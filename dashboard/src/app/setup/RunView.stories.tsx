@@ -88,6 +88,19 @@ export const PortCountAlone: Story = {
   },
 }
 
+/** Commands edited back to the ones that started need no start, so none is announced. */
+export const EditUndone: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const start = canvas.getByRole('textbox', { name: 'Start' })
+    await userEvent.type(start, 'x')
+    await expect(canvas.getByText(/^Changed\. The factory starts it once/)).toBeVisible()
+    await userEvent.type(start, '{Backspace} ')
+    await expect(canvas.queryByText(/^Changed\./)).toBeNull()
+    await expect(canvas.getByText(/^Started on port 4101/)).toBeVisible()
+  },
+}
+
 /** A port count the server refuses is said at its field, which keeps what was entered. */
 export const PortCountRefused: Story = {
   args: {

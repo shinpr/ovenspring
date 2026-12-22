@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, symlink};
 use std::os::unix::process::CommandExt as _;
@@ -54,6 +54,10 @@ const APP_LOCK: &str = "app.lock";
 /// How long a port may still look taken after it was let go of. Assumed: far longer than a fork
 /// takes to exec.
 const LET_GO: Duration = Duration::from_secs(1);
+
+/// How long a server on loopback may take to accept a connection before its port counts as taken.
+/// Assumed: far longer than loopback takes to accept or refuse one.
+const PROBE_WAIT: Duration = Duration::from_millis(250);
 
 /// How long a start waits before it looks again.
 const POLL: Duration = Duration::from_millis(200);
@@ -548,10 +552,13 @@ fn recorded_ports(path: &Path) -> Option<Vec<u16>> {
 /// Whether no server has `port`. Binding alone does not tell: macOS lets 127.0.0.1 be bound beside
 /// a server listening on every address, which would then answer the app's readiness probe. It comes
 /// second, since a child forked meanwhile keeps what is bound here for a moment, and a connection
-/// that meets it as it closes fails as if there were no server.
+/// that meets it as it closes fails as if there were no server. A server too busy to accept leaves
+/// a connection unanswered, so one that times out means the port is taken.
 fn is_free(port: u16) -> bool {
-    let addr = ("127.0.0.1", port);
-    TcpStream::connect(addr).is_err() && TcpListener::bind(addr).is_ok()
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let unserved = TcpStream::connect_timeout(&addr, PROBE_WAIT)
+        .is_err_and(|e| e.kind() != std::io::ErrorKind::TimedOut);
+    unserved && TcpListener::bind(addr).is_ok()
 }
 
 /// Fails when a server has `port` and keeps it. A port just let go of can still look taken: a child
@@ -922,6 +929,34 @@ mod tests {
         let after = soon(|| pool().lock().unwrap().reserve(&unsaved, 5));
         assert!(overlap(&after, &of_a) >= 1, "{after:?} {of_a:?}");
         assert_eq!(overlap(&after, &recorded(&b)), 0);
+    }
+
+    #[test]
+    fn a_port_whose_server_has_stopped_accepting_is_passed_over_without_a_long_wait() {
+        const MOST_QUEUED: usize = 1000;
+        let dirs = tempfile::tempdir().unwrap();
+        // On every address, where macOS lets 127.0.0.1 be bound beside it.
+        let stalled = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = stalled.local_addr().unwrap().port();
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let mut queued = Vec::new();
+        while let Ok(waiting) = TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
+            queued.push(waiting);
+            assert!(queued.len() < MOST_QUEUED, "the accept queue never filled");
+        }
+        let pool = PortPool {
+            range: port..=port,
+            ..PortPool::under(dirs.path())
+        };
+        let claims = pool.lock().unwrap();
+
+        let began = Instant::now();
+        let refused = claims.reserve(&dirs.path().join("ACME-1.json"), 1);
+        let took = began.elapsed();
+
+        assert!(refused.is_err(), "{refused:?}");
+        // The system's own limit on an unanswered connection is longer.
+        assert!(took < Duration::from_secs(5), "{took:?}");
     }
 
     #[test]

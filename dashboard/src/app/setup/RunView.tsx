@@ -243,7 +243,7 @@ function Decide({
         </p>
       )
     }
-    if (edited) {
+    if (edited && checks) {
       return (
         <p className={`${styles['small']} ${styles['muted']}`}>
           Changed. The factory starts it once when you continue.

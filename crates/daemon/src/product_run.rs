@@ -32,7 +32,7 @@ This adds to your step's environment variables and output:
   - Count a server that several suites share once.
   - For suites that run one after another, take the largest count rather than the sum.
 
-Give `port_count` when the repository shows which servers run at the same time, and name in `reason` the files that show it. When it does not, omit `port_count`: the issue then gets one port, and the owner can change the count.
+Give `port_count` when the repository shows which servers run at the same time, and name in `reason` the files that show it. When it does not, or when no server listens on a port, omit `port_count`: the issue then gets one port, and the owner can change the count.
 
 ## Result
 ";
