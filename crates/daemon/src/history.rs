@@ -2698,7 +2698,7 @@ mod tests {
         );
     }
 
-    /// An issue's one reviewer item, launched once per entry of `ends`.
+    /// An issue's one reviewer item, launched once.
     struct Filed<'a> {
         step: Step,
         status: Status,
@@ -2706,7 +2706,7 @@ mod tests {
         output: Value,
         /// What it wrote under `## Result`.
         notes: &'a str,
-        ends: &'a [End],
+        end: End,
     }
 
     /// A first-round review that finished its item with `output` and whose CLI ended cleanly.
@@ -2717,12 +2717,12 @@ mod tests {
             round: 1,
             output,
             notes: "",
-            ends: &[End::Clean],
+            end: End::Clean,
         }
     }
 
-    /// The item's runs, newest first, as the list and each run's own page both read them.
-    fn review_rows(filed: &Filed<'_>) -> Vec<LaunchDetail> {
+    /// The item's one run, as the list and the run's own page both read it.
+    fn review_row(filed: &Filed<'_>) -> LaunchRow {
         use ovenspring_core::item::Front;
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("state")).unwrap();
@@ -2750,63 +2750,22 @@ mod tests {
             ),
         };
         store.file_item(name, &item).unwrap();
-        record_attempts(&store, name, &item, filed.ends);
-        launch_rows(&store, None, Some("ACME-1"))
-            .unwrap()
-            .into_iter()
-            .map(|row| {
-                let detail = launch_detail(&store, &row.id).unwrap().unwrap();
-                assert_eq!(detail.row, row);
-                detail
-            })
-            .collect()
+        record_attempts(&store, name, &item, &[filed.end]);
+        let mut rows = launch_rows(&store, None, Some("ACME-1")).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = rows.remove(0);
+        assert_eq!(launch_detail(&store, &row.id).unwrap().unwrap().row, row);
+        row
     }
 
     /// The one run of a review: its result, what it found and why it was blocked.
     fn reviewed(filed: &Filed<'_>) -> (RunResult, Option<usize>, Option<String>) {
-        let rows = review_rows(filed);
-        let [run] = rows.as_slice() else {
-            panic!("expected one launch")
-        };
-        let detail = &run.row.detail;
-        (run.row.result, detail.found, detail.blocked_reason.clone())
+        let LaunchRow { result, detail, .. } = review_row(filed);
+        (result, detail.found, detail.blocked_reason)
     }
 
     fn blocked(found: Option<usize>, reason: &str) -> (RunResult, Option<usize>, Option<String>) {
         (RunResult::Blocked, found, Some(reason.to_owned()))
-    }
-
-    #[test]
-    fn a_blocked_review_whose_cli_failed_is_blocked_on_its_latest_attempt_alone() {
-        let rows = review_rows(&Filed {
-            ends: &[End::CliFailed, End::CliFailed],
-            ..finished_review(
-                Step::CodeReview,
-                serde_json::json!({"verdict": "blocked", "findings": [],
-                    "limitations": ["Diff unavailable"]}),
-            )
-        });
-
-        let read: Vec<_> = rows
-            .iter()
-            .map(|r| {
-                let d = &r.row.detail;
-                (r.row.result, d.found, d.blocked_reason.as_deref())
-            })
-            .collect();
-        assert_eq!(
-            read,
-            [
-                (RunResult::Blocked, Some(0), Some("Diff unavailable")),
-                (RunResult::Retried, None, None),
-            ]
-        );
-        for run in &rows {
-            assert_eq!(
-                run.failure.as_deref(),
-                Some("fatal: the session recorded an error")
-            );
-        }
     }
 
     #[test]
@@ -2867,7 +2826,7 @@ mod tests {
                 reviewed(&Filed {
                     status,
                     notes: "Notes.",
-                    ends: &[end],
+                    end,
                     ..finished_review(Step::CodeReview, output.clone())
                 }),
                 (expected.0, expected.1, None),
@@ -2972,7 +2931,7 @@ mod tests {
                 reviewed(&Filed {
                     status: Status::Blocked,
                     notes: "The design is missing.",
-                    ends: &[End::CliFailed],
+                    end: End::CliFailed,
                     ..finished_review(Step::CodeReview, output.clone())
                 }),
                 expected,
@@ -2983,14 +2942,11 @@ mod tests {
 
     /// The result, round and count of a second review round.
     fn rerun(step: Step, output: Value) -> (RunResult, Option<u32>, Option<usize>) {
-        let rows = review_rows(&Filed {
+        let LaunchRow { result, detail, .. } = review_row(&Filed {
             round: 2,
             ..finished_review(step, output)
         });
-        let [run] = rows.as_slice() else {
-            panic!("expected one launch")
-        };
-        (run.row.result, run.row.detail.round, run.row.detail.found)
+        (result, detail.round, detail.found)
     }
 
     #[test]

@@ -193,6 +193,7 @@ Use temporary launch lines (`crates/daemon/src/records.rs`), active or archived 
 ### Integration Verification Points
 
 - History tests exercise launch_rows and launch_detail. Cover scope limitations, test Result only, a blocked reviewer item without output, blank report, and the comparison cases below. Keep a blocked non-review step as a control.
+- Prove the combined block and CLI failure of the Early Verification Point once, over HTTP, where both endpoints call the history readers.
 - Extend the HTTP masking coverage beside free_text_newly_served_with_launches_is_masked. Use synthetic held and token-shaped values in review text. Both endpoints must retain surrounding text with [masked], then return null text and blocked when the credentials file is unreadable.
 - In vocabulary.test.ts cover unavailable wording, tone and count handling. Use one fixture journey with the same repeated blocked code review, zero findings and a long path in its limitation on the issue, in Records and on run detail. Include a distinct CLI failure in run detail. Verify all three summaries show the limitation and the run page labels the error separately as “CLI error”. Read the result beside both links, follow to the same run and verify the capitalized result, readable wrapping, session, time and cost.
 
