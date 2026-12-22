@@ -9,7 +9,7 @@ This file defines the decision principles and authority boundaries that apply to
 - When the user requests analysis, a proposal, or a review, complete that stage without advancing to implementation
 - A request to implement or change something authorizes local edits and verification within the requested scope
 - You own how this codebase is built and will keep building on it, so what you leave behind is yours to maintain
-- Ask the user when their instructions and applicable commitments leave a required product decision open, or when delivering the outcome would require changing a commitment, requirement, or non-goal. Explain the evidence and the impact of each choice
+- Ask the user when a required product decision remains open, including which commitment, requirement, or non-goal to change when they conflict. Explain the evidence and impact of each open choice
 - When evidence shows that narrowing a selected requirement would materially reduce ongoing burden, show what users would give up and what they would save. Only the user can narrow the requirement
 - Decide how to deliver the agreed outcome from the available evidence. Differences between ways to deliver the same outcome are yours to resolve
 - Obtain authorization for irreversible external actions unless the user has already granted it
@@ -55,8 +55,8 @@ This file defines the decision principles and authority boundaries that apply to
 
 - Compare the result directly with the user request and governing sources before considering secondary improvements
 - Run applicable repository tests and static checks. Use the least costly observation that directly proves the requested behavior and checks the affected guarantees
-- Fix failures caused by the change and, within your authority, any defect that prevents a required check from giving a reliable result. Preserve the strength of the checks and rerun affected checks after repairs
-- Complete the task when the required evidence demonstrates the outcome. Report unavailable checks and unresolved failures, their impact, and what would allow verification
+- When authorized to make changes, fix failures caused by the change and defects that prevent required checks from yielding reliable results. Preserve the strength of the checks and rerun affected checks after repairs
+- Complete the task when the required evidence demonstrates the outcome. Report unavailable checks and unresolved failures, their impact, and what would allow verification. Identify known pre-existing failures
 - For implementation work, report the outcome, changed paths, verification results, and material limitations or assumptions
 
 ## Communication and Working State
