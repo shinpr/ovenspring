@@ -191,6 +191,7 @@ impl Daemon {
             }),
             DaemonError::Store(_)
             | DaemonError::Launch(_)
+            | DaemonError::Ports(_)
             | DaemonError::NoRecord(_)
             | DaemonError::Invalid(_) => None,
         }

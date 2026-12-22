@@ -362,6 +362,7 @@ export const ProductAndPreviews: Story = {
       setup: 'pnpm install',
       start: 'pnpm start',
       ready: null,
+      port_count: 1,
     })
     await waitFor(() =>
       expect(canvas.getByText(/Did not start\. The saved commands are unchanged\./)).toHaveFocus()
@@ -369,7 +370,7 @@ export const ProductAndPreviews: Story = {
     await expect(canvas.getByText(/missing script: dev/)).toBeVisible()
     await userEvent.click(canvas.getByRole('radio', { name: /There is nothing to run/ }))
     await userEvent.click(canvas.getByRole('button', { name: 'Save changes' }))
-    await expect(args.save).toHaveBeenLastCalledWith('app', { runs: 'nothing' })
+    await expect(args.save).toHaveBeenLastCalledWith('app', { runs: 'nothing', port_count: 1 })
   },
 }
 

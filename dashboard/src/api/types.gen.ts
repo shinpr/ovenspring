@@ -78,7 +78,12 @@ export type AppConfig = { setup?: string | null, start?: string | null, ready?: 
  * The product has nothing to start (a library, a CLI): agents check with tests only and no
  * preview is offered.
  */
-nothing_to_run?: boolean, };
+nothing_to_run?: boolean, 
+/**
+ * How many ports each issue gets when it starts: one for each server its product and its
+ * tests run at the same time.
+ */
+port_count?: number, };
 
 /**
  * Kinds of change the owner approves before the factory goes on.
@@ -855,6 +860,11 @@ export type RunCheck = { "started": { port: number, seconds: number, } } | { "fa
  */
 export type RunCommandsOutput = { runs: Runs, setup: string | null, start: string | null, ready: string | null, 
 /**
+ * The most ports the product and its tests need at the same time, whichever `runs` is; one when
+ * the repository does not show it.
+ */
+port_count: number, 
+/**
  * What in the repository says so, as the owner reads it.
  */
 reason: string, };
@@ -900,7 +910,7 @@ task: TaskRef | null,
  */
 documents: Array<DocumentKind> | null, };
 
-export type RunRequest = { "runs": "commands", setup: string | null, start: string, ready: string | null, } | { "runs": "nothing" };
+export type RunRequest = { "runs": "commands", setup: string | null, start: string, ready: string | null, port_count: number, } | { "runs": "nothing", port_count: number, };
 
 export type RunResult = "running" | "done" | "pass" | "findings" | "failed" | "retried";
 

@@ -7,7 +7,8 @@ use std::path::Path;
 
 use ovenspring_core::config::{
     AppConfig, CONFIG_FILE, Cli, Config, ConfigError, MergeBy, MergeConfig, OwnerConfig,
-    RepoConfig, Roles, SlackConfig, SlackPlace, TrackerConfig, TrackerKind, Way,
+    PORT_COUNT_KEY, RepoConfig, Roles, SlackConfig, SlackPlace, TrackerConfig, TrackerKind, Way,
+    check_port_count, default_port_count,
 };
 use ovenspring_core::output::RunCommandsOutput;
 use ovenspring_daemon::product_run::{self, RunCheck};
@@ -181,8 +182,13 @@ pub enum RunRequest {
         setup: Option<String>,
         start: String,
         ready: Option<String>,
+        #[serde(default = "default_port_count")]
+        port_count: u32,
     },
-    Nothing,
+    Nothing {
+        #[serde(default = "default_port_count")]
+        port_count: u32,
+    },
 }
 
 /// The connections setup checks; each answers what it found, in one sentence the dashboard
@@ -557,28 +563,31 @@ pub(crate) fn save_run(context: &Context, request: RunRequest) -> Result<SetupSt
 }
 
 /// `[app]` from the owner's answer. Commands are started once in the base branch's worktree,
-/// unless they are `started` already; they are refused under `check` when the product did not
-/// answer, and under `request` when the base could not be fetched, which the owner fixes (a
-/// changed `origin`, a missing token or connection, an unreachable GitHub).
+/// unless `started` holds the same ones, whatever its port count; they are refused under `check`
+/// when the product did not answer, and under `request` when the base could not be fetched, which
+/// the owner fixes (a changed `origin`, a missing token or connection, an unreachable GitHub).
 pub(crate) fn settle_app(
     context: &Context,
     config: &Config,
     request: RunRequest,
     started: Option<&AppConfig>,
 ) -> Result<AppConfig, AppRefused> {
+    let (RunRequest::Commands { port_count, .. } | RunRequest::Nothing { port_count }) = request;
+    check_port_count(port_count)
+        .map_err(|why| AppRefused::Invalid(BTreeMap::from([(PORT_COUNT_KEY.to_owned(), why)])))?;
     let (setup, start, ready) = match request {
-        RunRequest::Nothing => {
+        RunRequest::Nothing { .. } => {
             return Ok(AppConfig {
-                setup: None,
-                start: None,
-                ready: None,
                 nothing_to_run: true,
+                port_count,
+                ..AppConfig::default()
             });
         }
         RunRequest::Commands {
             setup,
             start,
             ready,
+            ..
         } => (setup, start, ready),
     };
     let Some(start) = entered(Some(&start)).map(str::to_owned) else {
@@ -592,8 +601,9 @@ pub(crate) fn settle_app(
         start: Some(start),
         ready: entered(ready.as_deref()).map(str::to_owned),
         nothing_to_run: false,
+        port_count,
     };
-    if started == Some(&app) {
+    if started.is_some_and(|started| commands(started) == commands(&app)) {
         return Ok(app);
     }
     fetch_base(context, &config.repo.base_branch)
@@ -635,6 +645,11 @@ fn fetch_base(context: &Context, base: &str) -> Result<(), String> {
     worktree::git_remote(&context.repo, &remote, &["fetch", "-q", "origin", base])
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// What starts the product, without the blanks a save drops.
+fn commands(app: &AppConfig) -> [Option<&str>; 3] {
+    [&app.setup, &app.start, &app.ready].map(|command| entered(command.as_deref()))
 }
 
 /// A value the owner typed, or `None` when the field was left empty.

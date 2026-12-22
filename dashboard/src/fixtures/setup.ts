@@ -6,7 +6,9 @@ const COMMANDS = {
   setup: 'pnpm install --frozen-lockfile',
   start: 'pnpm dev --port $PORT',
   ready: 'http://localhost:$PORT/health',
-  reason: 'README.md starts the shop with pnpm dev, and GET /health answers once it is up.',
+  port_count: 2,
+  reason:
+    'README.md starts the shop with pnpm dev, and GET /health answers once it is up. playwright.config.ts starts a payment stub beside it.',
 } as const
 
 const run: SetupRun = {
@@ -52,8 +54,9 @@ export const nothing: SetupRun = {
     setup: null,
     start: null,
     ready: null,
+    port_count: 2,
     reason:
-      'package.json has no start or dev script, and README.md describes the package as a library other projects install.',
+      'package.json has no start or dev script, and README.md describes the package as a library other projects install. vitest.config.ts keeps two stub servers up during its tests.',
   },
 }
 
@@ -64,6 +67,7 @@ export const unknown: SetupRun = {
     setup: null,
     start: null,
     ready: null,
+    port_count: 1,
     reason: 'The README says to ask the team for the staging credentials before starting it.',
   },
 }

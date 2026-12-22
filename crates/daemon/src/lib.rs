@@ -72,6 +72,8 @@ pub enum DaemonError {
     Git(#[from] worktree::GitError),
     #[error("{0}")]
     Launch(String),
+    #[error("reserving its ports: {0}")]
+    Ports(#[source] std::io::Error),
     #[error("no record for {0}")]
     NoRecord(String),
     /// Input from the owner that breaks a rule; the dashboard shows the message.

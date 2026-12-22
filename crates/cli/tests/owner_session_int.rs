@@ -1088,11 +1088,7 @@ fn a_preview_through_mcp_returns_the_local_address_once_the_app_answers_however_
     await_refused_probe(&mut session, call);
     std::fs::write(apps.join("data/ready"), "ready").unwrap();
     let outcome = tool_outcome(&session.response(call));
-    let port: u16 = std::fs::read_to_string(apps.join("port"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let port = env.ports(KEY)[0];
     let page = support::http::request(([127, 0, 0, 1], port).into(), "GET /", None);
     let pid = std::fs::read_to_string(apps.join("app.pid")).unwrap();
     let serving = running_with(&marker);
@@ -1247,6 +1243,12 @@ fn waiting_on(
             Some(key) => {
                 let mut r = support::new_issue(key, "Add an index", vec![]);
                 r.flow.stage = waiting_stage(kind);
+                let root = d.store().root().canonicalize().unwrap();
+                let pool = ovenspring_daemon::app::PortPool::account().unwrap();
+                let claims = pool.lock().unwrap();
+                r.ports = claims
+                    .reserve(&root.join(format!("issues/{key}.json")), 1)
+                    .unwrap();
                 d.store()
                     .write_record(&format!("issues/{key}.json"), &r)
                     .unwrap();

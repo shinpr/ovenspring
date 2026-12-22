@@ -109,7 +109,7 @@ Choose Claude Code, Codex, OpenCode or Antigravity. Every role starts on that CL
 
 If the repository is a library or a command-line tool, or the product can't run on this machine (it needs credentials for a shared staging service, for example), choose **There is nothing to run**. Agents then check their work with tests only, and merge requests offer no preview.
 
-Otherwise each issue gets a separate copy of the product in its worktree. Agents check their work against it, and you open it with **Preview** before approving a held merge. In this step the lead reads the repository (its README, package manifests, compose files, CI workflows) and proposes three commands, and the factory starts the product once with them to make sure they work. This takes a few minutes, and closing the page doesn't stop it.
+Otherwise each issue gets a separate copy of the product in its worktree. Agents check their work against it, and you open it with **Preview** before approving a held merge. In this step the lead reads the repository (its README, package manifests, compose files, CI workflows) and proposes three commands and the [number of ports](#ports-per-issue) each issue needs, and the factory starts the product once with them to make sure they work. This takes a few minutes, and closing the page doesn't stop it.
 
 | Command | What it does |
 |---|---|
@@ -117,7 +117,33 @@ Otherwise each issue gets a separate copy of the product in its worktree. Agents
 | Start | Starts the product, listening on the port in `$PORT` |
 | Ready | A URL that responds once the product is ready, such as `http://localhost:$PORT/health` |
 
-Each copy gets its own `PORT` and data folder (`OVENSPRING_DATA_DIR`), so several issues can run their copies side by side. A product that keeps its local database or files in a fixed place will collide with itself. Point that place at `OVENSPRING_DATA_DIR`.
+Each issue gets its own ports and data folder (`OVENSPRING_DATA_DIR`), so several issues can run their copies side by side. A product that keeps its local database or files in a fixed place will collide with itself. Point that place at `OVENSPRING_DATA_DIR`.
+
+#### Ports per issue
+
+Whether the product runs or there is nothing to run, each issue gets its own ports, so tests of several issues can start servers at the same time without meeting each other's. **Ports per issue** is how many each one gets. Count every port that the product and its tests listen on at the same time. The lead suggests a number when the repository shows it; otherwise it is 1, which is all a product with a single `PORT` needs.
+
+Setup, Start and the agents' test commands all receive the issue's ports:
+
+| Variable | Holds |
+|---|---|
+| `PORT` | The first port. The product listens here, and Ready and Preview use it |
+| `OVENSPRING_PORTS` | All of the issue's ports, separated by commas, such as `20001,20004,20007` |
+
+The factory reserves the ports; your scripts and tests decide which server uses which. Split the list and give each server that runs at the same time its own position. With three ports, a product, an API stub and a mail stub that run together can be started like this:
+
+```sh
+IFS=, read -r web api mail <<EOF
+$OVENSPRING_PORTS
+EOF
+pnpm dev --port "$web"                      # the product: Start, where $web is $PORT
+node test/api-stub.js --port "$api" &       # started by the tests
+node test/mail-stub.js --port "$mail" &     # started by the tests
+```
+
+In JavaScript, `process.env.OVENSPRING_PORTS.split(',').map(Number)` gives the same list. When there is nothing to run, the tests can use every position, the first included.
+
+An issue keeps the ports it got when it started until it ends, also when the product restarts. You can change the number later in **Settings › Product and previews**; it applies to issues that start after you save it. The factory keeps its own issues apart. It can't stop another program on this machine from taking one of the ports.
 
 If the check fails, the page shows which command failed and its last output. Edit the commands and try again. You can change them later in **Settings › Product and previews**.
 
@@ -463,6 +489,7 @@ setup = "pnpm install --frozen-lockfile"
 start = "pnpm dev --port $PORT"
 ready = "http://localhost:$PORT/health"
 # nothing_to_run = true            # instead of the three above
+port_count = 3                     # ports each issue gets, from when it starts; 1 when unset
 
 [guard]
 deny = ["terraform apply *"]
