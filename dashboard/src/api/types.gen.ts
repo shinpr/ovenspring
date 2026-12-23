@@ -882,6 +882,11 @@ round: number | null,
  */
 found: number | null, 
 /**
+ * What a blocked review recorded about why; `None` for any other result, and when it recorded
+ * nothing or its text is withheld.
+ */
+blockedReason: string | null, 
+/**
  * What the step a check's findings were handed to applied and declined.
  */
 applied: number | null, declined: number | null, 
@@ -912,7 +917,7 @@ documents: Array<DocumentKind> | null, };
 
 export type RunRequest = { "runs": "commands", setup: string | null, start: string, ready: string | null, port_count: number, } | { "runs": "nothing", port_count: number, };
 
-export type RunResult = "running" | "done" | "pass" | "findings" | "failed" | "retried";
+export type RunResult = "running" | "done" | "pass" | "findings" | "blocked" | "failed" | "retried";
 
 /**
  * How the lead found the product runs.

@@ -19,6 +19,10 @@
   white-space: nowrap;
 }
 
+.text {
+  overflow-wrap: anywhere;
+}
+
 .text a {
   color: inherit;
   text-decoration: underline;

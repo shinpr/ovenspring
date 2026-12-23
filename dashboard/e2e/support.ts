@@ -33,8 +33,6 @@ export interface Fixtures {
   /** The kept prototype pages of the issue, by the sprint of the run that made them. */
   prototypes: Record<string, string>
   launches: LaunchRow[]
-  /** The sprint of each launch, by id; a launch left out is the running sprint's. */
-  launchSprints: Record<string, string>
   ended: EndedSprint[]
   /** What `/sprints?current=true` answers: the current sprint first, then the ended ones. */
   records: EndedSprint[]
@@ -164,7 +162,6 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     issueRuns: {},
     prototypes: {},
     launches: runs,
-    launchSprints: {},
     ended,
     records: given.ended ?? ended,
     launch: running,
@@ -208,9 +205,8 @@ export async function serve(page: Page, given: Partial<Fixtures> = {}): Promise<
     '/launches': (query) => {
       const issue = query.get('issue')
       const sprint = query.get('sprint')
-      const sprintOf = (r: LaunchRow) => f.launchSprints[r.id] ?? f.overview?.sprint?.id
       return f.launches.filter(
-        (r) => (issue === null || r.issue === issue) && (sprint === null || sprintOf(r) === sprint)
+        (r) => (issue === null || r.issue === issue) && (sprint === null || r.sprint === sprint)
       )
     },
     [`/launches/${f.launch.id}`]: () => f.launch,

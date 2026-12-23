@@ -111,6 +111,7 @@ const run = (
 export const NO_DETAIL: LaunchRow['detail'] = {
   round: null,
   found: null,
+  blockedReason: null,
   applied: null,
   declined: null,
   judging: null,

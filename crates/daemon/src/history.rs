@@ -301,7 +301,19 @@ fn in_launch_order(
 }
 
 pub(crate) fn output_of(item: &Item) -> Option<StepOutput> {
-    StepOutput::parse(item.front.step, raw_of(item)?).ok()
+    report_of(item).map(|r| r.output)
+}
+
+/// An item's validated output, with the text its typed form leaves out.
+struct Report {
+    raw: Value,
+    output: StepOutput,
+}
+
+fn report_of(item: &Item) -> Option<Report> {
+    let raw = raw_of(item)?;
+    let output = StepOutput::parse(item.front.step, raw.clone()).ok()?;
+    Some(Report { raw, output })
 }
 
 pub(crate) fn raw_of(item: &Item) -> Option<Value> {
@@ -1150,6 +1162,9 @@ pub struct RunDetail {
     pub round: Option<u32>,
     /// What a check found.
     pub found: Option<usize>,
+    /// What a blocked review recorded about why; `None` for any other result, and when it recorded
+    /// nothing or its text is withheld.
+    pub blocked_reason: Option<String>,
     /// What the step a check's findings were handed to applied and declined.
     pub applied: Option<usize>,
     pub declined: Option<usize>,
@@ -1210,6 +1225,8 @@ pub enum RunResult {
     Pass,
     /// A check that found something to answer.
     Findings,
+    /// A review that could not be completed, whatever it found.
+    Blocked,
     Failed,
     /// Failed on an overloaded provider and ran again.
     Retried,
@@ -1237,7 +1254,19 @@ fn item_named(store: &Store, name: &str) -> Option<Item> {
     store.find_item(name).and_then(|p| store.read_item(&p).ok())
 }
 
-fn result_of(l: &Launch, retried: bool, item: Option<&Item>) -> RunResult {
+/// Whether a reviewer ended its item with a block: by stopping the item, or by its verdict.
+fn review_blocked(item: &Item, report: Option<&Report>) -> bool {
+    item.front.step.role() == Role::Reviewer
+        && match item.front.status {
+            Status::Blocked => true,
+            Status::Done => {
+                report.and_then(|r| r.output.check_result()) == Some(CheckResult::Blocked)
+            }
+            Status::Open | Status::Doing | Status::Failed => false,
+        }
+}
+
+fn result_of(l: &Launch, retried: bool, item: Option<&Item>, report: Option<&Report>) -> RunResult {
     if l.ended_at.is_none() {
         return RunResult::Running;
     }
@@ -1252,6 +1281,10 @@ fn result_of(l: &Launch, retried: bool, item: Option<&Item>) -> RunResult {
             RunResult::Failed
         };
     }
+    // A reviewer can finish its item before its CLI fails, and the factory acts on that verdict.
+    if item.is_some_and(|i| review_blocked(i, report)) {
+        return RunResult::Blocked;
+    }
     if l.failure.is_some() {
         return if retried {
             RunResult::Retried
@@ -1264,18 +1297,82 @@ fn result_of(l: &Launch, retried: bool, item: Option<&Item>) -> RunResult {
         return RunResult::Failed;
     }
     // A check's launch shows what it found, read from its output.
-    let found = item.and_then(|i| {
-        let output = output_of(i)?;
-        if let StepOutput::AgreementsCheck(c) = &output {
-            return Some(c.findings.is_empty());
-        }
-        output.check_result().map(|r| r == CheckResult::Clear)
-    });
-    match found {
-        Some(true) => RunResult::Pass,
-        Some(false) => RunResult::Findings,
-        None => RunResult::Done,
+    match report.map(|r| &r.output) {
+        Some(StepOutput::AgreementsCheck(c)) if c.findings.is_empty() => RunResult::Pass,
+        Some(StepOutput::AgreementsCheck(_)) => RunResult::Findings,
+        output => match output.and_then(StepOutput::check_result) {
+            Some(CheckResult::Clear) => RunResult::Pass,
+            Some(CheckResult::Findings | CheckResult::MaintainedApply) => RunResult::Findings,
+            Some(CheckResult::Blocked) => RunResult::Blocked,
+            None => RunResult::Done,
+        },
     }
+}
+
+/// `text` without its surrounding whitespace, unless nothing is left.
+fn nonblank(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|t| !t.is_empty())
+}
+
+/// What the agent wrote under its item's standalone `## Result` heading.
+fn result_notes(item: &Item) -> Option<String> {
+    let mut lines = item.body.lines();
+    lines.find(|line| *line == "## Result")?;
+    nonblank(&lines.collect::<Vec<_>>().join("\n")).map(str::to_owned)
+}
+
+/// The nonblank strings of `raw`'s array `key`, each read from its entry by `text`.
+fn texts<'a>(raw: &'a Value, key: &str, text: fn(&'a Value) -> Option<&'a str>) -> Vec<&'a str> {
+    raw.get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(text)
+        .filter_map(nonblank)
+        .collect()
+}
+
+/// What a blocked review recorded about why. Only a field its step defines for the reason is shown
+/// unlabeled; notes and findings keep their labels, since they need not name the cause.
+fn blocked_reason(item: &Item, report: Option<&Report>) -> Option<String> {
+    let blocked = report.filter(|r| r.output.check_result() == Some(CheckResult::Blocked));
+    let (reasons, findings) = match blocked.map(|r| (&r.output, &r.raw)) {
+        Some((StepOutput::CodeReview(_) | StepOutput::ScopeReview(_), raw)) => {
+            (texts(raw, "limitations", Value::as_str), Vec::new())
+        }
+        Some((StepOutput::SecurityReview(_), raw)) => (
+            raw.get("summary")
+                .and_then(Value::as_str)
+                .and_then(nonblank)
+                .into_iter()
+                .collect(),
+            texts(raw, "findings", |f| f.get("description")?.as_str()),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let stopped = item.front.status == Status::Blocked;
+    let notes = result_notes(item).filter(|_| stopped || reasons.is_empty());
+
+    let mut said: BTreeSet<&str> = BTreeSet::new();
+    let mut parts = Vec::new();
+    if reasons.is_empty() && (notes.is_some() || !findings.is_empty()) {
+        parts.push("no separate reason recorded".to_owned());
+    }
+    if let Some(notes) = &notes {
+        said.insert(notes);
+        parts.push(format!("Review notes — {notes}"));
+    }
+    for reason in reasons {
+        if said.insert(reason) {
+            parts.push(reason.to_owned());
+        }
+    }
+    for finding in findings {
+        if said.insert(finding) {
+            parts.push(format!("Finding: {finding}"));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// The findings handed to the step under way: a check's, the round's reviews', or the pull
@@ -1520,11 +1617,19 @@ struct IssueContext<'a> {
     working: bool,
 }
 
+/// What an item's latest launch came to; its earlier ones read none of it, since the item's status
+/// and output describe the latest alone.
+#[derive(Clone, Copy)]
+struct Current<'a> {
+    result: RunResult,
+    report: Option<&'a Report>,
+}
+
 fn detail(
     item: Option<&Item>,
     record: Option<&IssueRecord>,
     view: TaskView,
-    current_result: Option<RunResult>,
+    current: Option<Current<'_>>,
 ) -> RunDetail {
     let Some(item) = item else {
         return RunDetail::default();
@@ -1535,7 +1640,7 @@ fn detail(
     };
     let receiving = item.front.step == Step::ReviewResponse
         || (item.front.step.document().is_some() && record.is_some_and(|r| r.flow.correcting()));
-    if current_result == Some(RunResult::Running)
+    if current.is_some_and(|c| c.result == RunResult::Running)
         && receiving
         && matches!(item.front.status, Status::Open | Status::Doing)
     {
@@ -1553,16 +1658,18 @@ fn detail(
                 name: view.named.then(|| heading_of(&t.path)).flatten(),
             });
     }
-    if !matches!(
-        current_result,
-        Some(RunResult::Done | RunResult::Pass | RunResult::Findings)
-    ) {
+    let Some(Current { result, report }) = current else {
         return d;
+    };
+    match result {
+        RunResult::Running | RunResult::Failed | RunResult::Retried => return d,
+        RunResult::Blocked => d.blocked_reason = blocked_reason(item, report),
+        RunResult::Done | RunResult::Pass | RunResult::Findings => {}
     }
     if item.front.step == Step::Decompose && view.installed && !tasks.is_empty() {
         d.tasks = Some(tasks.len());
     }
-    match output_of(item) {
+    match report.map(|r| &r.output) {
         Some(StepOutput::DocumentReview(r)) => {
             d.found = Some(left_open(r.issues.len(), &r.prior_feedback_reconciliation));
         }
@@ -1602,7 +1709,7 @@ fn detail(
             d.scale = Some(r.structural_scale);
         }
         Some(StepOutput::ScopeCheck(c)) if c.decision != Decision::Ask => {
-            d.documents = Some(chosen(&c));
+            d.documents = Some(chosen(c));
         }
         _ => {}
     }
@@ -1631,7 +1738,8 @@ fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> La
         .any(|o| o.item == l.item && o.attempt > l.attempt);
     // An item's current output and status can only describe its latest launch.
     let current_item = item.as_ref().filter(|_| !retried);
-    let result = result_of(l, retried, current_item);
+    let report = current_item.and_then(report_of);
+    let result = result_of(l, retried, current_item, report.as_ref());
     LaunchRow {
         id: id_of(l),
         started_at: l.started_at.clone(),
@@ -1653,7 +1761,10 @@ fn row(store: &Store, l: &Launch, all: &[Launch], issue: IssueContext<'_>) -> La
             item.as_ref(),
             issue.record,
             view,
-            (!retried).then_some(result),
+            (!retried).then_some(Current {
+                result,
+                report: report.as_ref(),
+            }),
         ),
     }
 }
@@ -2587,34 +2698,255 @@ mod tests {
         );
     }
 
-    fn rerun_count(step: Step, output: &Value) -> Option<usize> {
-        use ovenspring_core::item::{Front, Status};
+    /// An issue's one reviewer item, launched once.
+    struct Filed<'a> {
+        step: Step,
+        status: Status,
+        round: u32,
+        output: Value,
+        /// What it wrote under `## Result`.
+        notes: &'a str,
+        end: End,
+    }
+
+    /// A first-round review that finished its item with `output` and whose CLI ended cleanly.
+    fn finished_review(step: Step, output: Value) -> Filed<'static> {
+        Filed {
+            step,
+            status: Status::Done,
+            round: 1,
+            output,
+            notes: "",
+            end: End::Clean,
+        }
+    }
+
+    /// The item's one run, as the list and the run's own page both read it.
+    fn review_row(filed: &Filed<'_>) -> LaunchRow {
+        use ovenspring_core::item::Front;
         let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out.json");
-        fs::write(&out, output.to_string()).unwrap();
+        let store = Store::open(dir.path().join("state")).unwrap();
+        let name = "review-ACME-1";
+        let out = store.output_path(name);
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        fs::write(&out, filed.output.to_string()).unwrap();
         let item = Item {
             front: Front {
-                step,
-                to: step.role(),
-                status: Status::Done,
+                step: filed.step,
+                to: filed.step.role(),
+                status: filed.status,
                 issue: Some("ACME-1".to_owned()),
                 sprint: None,
-                round: Some(2),
+                round: Some(filed.round),
                 unit: None,
                 refs: vec![],
                 out: out.display().to_string(),
                 prepare: false,
                 resume: None,
             },
-            body: String::new(),
+            body: format!(
+                "The request, whose ## Result is asked for.\n\n## Result\n{}",
+                filed.notes
+            ),
         };
-        detail(
-            Some(&item),
-            None,
-            TaskView::UNRECORDED,
-            Some(RunResult::Findings),
-        )
-        .found
+        store.file_item(name, &item).unwrap();
+        record_attempts(&store, name, &item, &[filed.end]);
+        let mut rows = launch_rows(&store, None, Some("ACME-1")).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = rows.remove(0);
+        assert_eq!(launch_detail(&store, &row.id).unwrap().unwrap().row, row);
+        row
+    }
+
+    /// The one run of a review: its result, what it found and why it was blocked.
+    fn reviewed(filed: &Filed<'_>) -> (RunResult, Option<usize>, Option<String>) {
+        let LaunchRow { result, detail, .. } = review_row(filed);
+        (result, detail.found, detail.blocked_reason)
+    }
+
+    fn blocked(found: Option<usize>, reason: &str) -> (RunResult, Option<usize>, Option<String>) {
+        (RunResult::Blocked, found, Some(reason.to_owned()))
+    }
+
+    #[test]
+    fn a_review_that_reported_no_block_keeps_its_result() {
+        let json = |v: &str| serde_json::json!({"verdict": v, "findings": []});
+        for (status, output, end, expected) in [
+            (
+                Status::Done,
+                json("needs-improvement"),
+                End::Clean,
+                (RunResult::Findings, Some(0)),
+            ),
+            (
+                Status::Done,
+                json("pass"),
+                End::Clean,
+                (RunResult::Pass, Some(0)),
+            ),
+            (
+                Status::Done,
+                json("pass"),
+                End::CliFailed,
+                (RunResult::Failed, None),
+            ),
+            (
+                Status::Done,
+                serde_json::json!({}),
+                End::Clean,
+                (RunResult::Done, None),
+            ),
+            // A verdict left behind by an item that did not finish is not its result.
+            (
+                Status::Failed,
+                json("blocked"),
+                End::CliFailed,
+                (RunResult::Failed, None),
+            ),
+            (
+                Status::Failed,
+                json("blocked"),
+                End::Clean,
+                (RunResult::Failed, None),
+            ),
+            (
+                Status::Doing,
+                json("blocked"),
+                End::CliFailed,
+                (RunResult::Failed, None),
+            ),
+            (
+                Status::Done,
+                json("blocked"),
+                End::Running,
+                (RunResult::Running, None),
+            ),
+        ] {
+            assert_eq!(
+                reviewed(&Filed {
+                    status,
+                    notes: "Notes.",
+                    end,
+                    ..finished_review(Step::CodeReview, output.clone())
+                }),
+                (expected.0, expected.1, None),
+                "{status:?} with {output}, {end:?}"
+            );
+        }
+        // Another role's stopped item is no blocked review.
+        assert_eq!(
+            launch_rows_of(false, Status::Blocked, "", &[End::Clean]),
+            [(RunResult::Done, None)]
+        );
+    }
+
+    #[test]
+    fn a_blocked_review_gives_the_reason_its_step_records() {
+        let done = |step, output: Value, notes| {
+            reviewed(&Filed {
+                notes,
+                ..finished_review(step, output)
+            })
+        };
+        assert_eq!(
+            done(
+                Step::ScopeReview,
+                serde_json::json!({"verdict": "blocked", "findings": [{"id": "F001"}],
+                    "limitations": [" Plan missing ", "", 7, "Diff unavailable"]}),
+                "Unused notes.",
+            ),
+            blocked(Some(1), "Plan missing · Diff unavailable")
+        );
+        assert_eq!(
+            done(
+                Step::SecurityReview,
+                serde_json::json!({"status": "blocked", "summary": "Stopped at once",
+                    "findings": [{"description": "A key is committed"},
+                        {"description": "Stopped at once"}, {"description": 3}]}),
+                "Unused notes.",
+            ),
+            blocked(Some(3), "Stopped at once · Finding: A key is committed")
+        );
+        assert_eq!(
+            done(
+                Step::SecurityReview,
+                serde_json::json!({"status": "blocked",
+                    "findings": [{"description": "A key is committed"}]}),
+                "Revoke it first.",
+            ),
+            blocked(
+                Some(1),
+                "no separate reason recorded · Review notes — Revoke it first. · \
+                 Finding: A key is committed"
+            )
+        );
+    }
+
+    #[test]
+    fn a_blocked_review_without_a_recorded_reason_shows_its_whole_notes_as_notes() {
+        let noted = |notes| {
+            reviewed(&Filed {
+                notes,
+                ..finished_review(Step::TestReview, serde_json::json!({"status": "blocked"}))
+            })
+        };
+        assert_eq!(
+            noted("\nRead both suites.\n\nGit input was unavailable.\n"),
+            blocked(
+                Some(0),
+                "no separate reason recorded · Review notes — Read both suites.\n\n\
+                 Git input was unavailable."
+            )
+        );
+        assert_eq!(noted(" \n"), (RunResult::Blocked, Some(0), None));
+    }
+
+    #[test]
+    fn a_reviewer_that_stopped_its_item_is_blocked_whatever_its_output_says() {
+        for (output, expected) in [
+            (
+                serde_json::json!(null),
+                blocked(
+                    None,
+                    "no separate reason recorded · Review notes — The design is missing.",
+                ),
+            ),
+            (
+                serde_json::json!({"verdict": "pass", "findings": [], "limitations": ["Minor"]}),
+                blocked(
+                    Some(0),
+                    "no separate reason recorded · Review notes — The design is missing.",
+                ),
+            ),
+            (
+                serde_json::json!({"verdict": "blocked", "findings": [],
+                    "limitations": ["The design is missing.", "Diff unavailable"]}),
+                blocked(
+                    Some(0),
+                    "Review notes — The design is missing. · Diff unavailable",
+                ),
+            ),
+        ] {
+            assert_eq!(
+                reviewed(&Filed {
+                    status: Status::Blocked,
+                    notes: "The design is missing.",
+                    end: End::CliFailed,
+                    ..finished_review(Step::CodeReview, output.clone())
+                }),
+                expected,
+                "{output}"
+            );
+        }
+    }
+
+    /// The result, round and count of a second review round.
+    fn rerun(step: Step, output: Value) -> (RunResult, Option<u32>, Option<usize>) {
+        let LaunchRow { result, detail, .. } = review_row(&Filed {
+            round: 2,
+            ..finished_review(step, output)
+        });
+        (result, detail.round, detail.found)
     }
 
     #[test]
@@ -2627,7 +2959,10 @@ mod tests {
                 {"id": "I003", "prior_disposition": "decline", "status": "maintained"},
             ],
         });
-        assert_eq!(rerun_count(Step::PrdReview, &prd), Some(1));
+        assert_eq!(
+            rerun(Step::PrdReview, prd),
+            (RunResult::Findings, Some(2), Some(1))
+        );
 
         let code = serde_json::json!({
             "verdict": "needs-improvement",
@@ -2635,7 +2970,10 @@ mod tests {
                 {"id": "F1", "prior_disposition": "apply", "status": "maintained"},
             ],
         });
-        assert_eq!(rerun_count(Step::CodeReview, &code), Some(1));
+        assert_eq!(
+            rerun(Step::CodeReview, code),
+            (RunResult::Findings, Some(2), Some(1))
+        );
 
         let test = serde_json::json!({
             "status": "needs_revision",
@@ -2643,7 +2981,10 @@ mod tests {
                 {"id": "T1", "prior_disposition": "apply", "status": "maintained"},
             ],
         });
-        assert_eq!(rerun_count(Step::TestReview, &test), Some(1));
+        assert_eq!(
+            rerun(Step::TestReview, test),
+            (RunResult::Findings, Some(2), Some(1))
+        );
 
         let security = serde_json::json!({
             "status": "blocked",
@@ -2652,7 +2993,10 @@ mod tests {
                 {"id": "S001", "prior_disposition": "apply", "status": "maintained"},
             ],
         });
-        assert_eq!(rerun_count(Step::SecurityReview, &security), Some(2));
+        assert_eq!(
+            rerun(Step::SecurityReview, security),
+            (RunResult::Blocked, Some(2), Some(2))
+        );
     }
 
     #[test]
@@ -2664,7 +3008,10 @@ mod tests {
                 {"id": "I002", "prior_disposition": "decline", "status": "withdrawn"},
             ],
         });
-        assert_eq!(rerun_count(Step::PrdReview, &prd), Some(0));
+        assert_eq!(
+            rerun(Step::PrdReview, prd),
+            (RunResult::Pass, Some(2), Some(0))
+        );
     }
 
     /// An issue with two task files and its runs, read back through `launch_rows`.

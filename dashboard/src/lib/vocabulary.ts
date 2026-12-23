@@ -369,7 +369,7 @@ function prepared(run: LaunchRow, preparation: Preparation, running: boolean): s
 
 /**
  * What the run's step did, is doing, or was doing when the attempt stopped: an attempt that
- * failed or ran again did not finish its step, so it does not say it did.
+ * was blocked, failed or ran again did not finish its step, so it does not say it did.
  */
 function stepWords(
   run: LaunchRow,
@@ -379,6 +379,7 @@ function stepWords(
   switch (run.result) {
     case 'running':
       return `is ${doing}`
+    case 'blocked':
     case 'failed':
     case 'retried':
       return `was ${doing}`
@@ -409,6 +410,19 @@ const DONE: Partial<Record<Step, (d: Detail) => string | undefined>> = {
   'scope-check': (d) => (d.documents === null ? undefined : documents(d.documents)),
 }
 
+/**
+ * How a blocked review came out: that it was blocked, why, then any findings. No findings goes
+ * unsaid, since beside a block it could read as a pass.
+ */
+function blocked({ blockedReason, found }: Detail): string {
+  const reason = blockedReason?.trim() ? blockedReason : 'reason unavailable'
+  const parts = ['blocked', reason]
+  if (found !== null && found > 0) {
+    parts.push(plural(found, 'finding'))
+  }
+  return parts.join(' · ')
+}
+
 /** How a run came out, as its line ends: "3 findings", "pass", "1 applied · 1 declined". */
 function outcome(run: LaunchRow): string | undefined {
   switch (run.result) {
@@ -416,6 +430,8 @@ function outcome(run: LaunchRow): string | undefined {
       return undefined
     case 'findings':
       return run.detail.found === null ? 'findings' : plural(run.detail.found, 'finding')
+    case 'blocked':
+      return blocked(run.detail)
     case 'pass':
       return PASSED[run.step] ?? 'pass'
     case 'failed':
@@ -457,6 +473,7 @@ export function resultTone(result: RunResult): 'ok' | 'fail' | 'muted' {
   switch (result) {
     case 'pass':
       return 'ok'
+    case 'blocked':
     case 'failed':
       return 'fail'
     case 'running':
