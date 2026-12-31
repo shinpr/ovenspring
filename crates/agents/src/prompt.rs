@@ -402,7 +402,6 @@ mod tests {
             at("# Factory Rules"),
             at("# Step: implement"),
             at("`ovenspring-coding-principles`"),
-            at("payments-domain"),
             at("Name the precedent."),
             at(
                 "- Product goal: Shop customers manage their own orders without contacting support.",
@@ -415,11 +414,10 @@ mod tests {
             order.windows(2).all(|w| w[0] < w[1]),
             "out of order: {order:?}"
         );
-        let selected = text
-            .lines()
-            .find(|line| line.contains("payments-domain"))
-            .unwrap();
-        assert!(selected.contains("tax-rules"), "{selected}");
+        let selected = &text[at("`ovenspring-coding-principles`")..at("Name the precedent.")];
+        for skill in &skills {
+            assert!(selected.contains(skill), "missing {skill} in {selected}");
+        }
         assert!(text.trim_end().ends_with("Run the app with make dev."));
         assert!(!text.contains("SKILL.md"), "no paths to skill files");
         assert!(
