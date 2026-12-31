@@ -45,14 +45,14 @@ Without `prior_feedback`, continue to Step 2 within the Review scope of your ite
 
 When `prior_feedback` is present, complete the correction re-review here:
 1. Reconcile every received item against the required behavior and current tests.
-2. Mark an applied finding `resolved` when the evidence distinguishes the corrected test behavior from the failure described in the finding and the correction preserves valid proof at the changed boundary. Otherwise, mark it `maintained` and state what the evidence leaves open.
+2. Mark an applied finding `resolved` when the tests distinguish the reported failure from permitted behavior and the correction preserves valid proof at the changed boundary. Otherwise, mark it `maintained` and state what the evidence leaves open.
 3. Mark a declined item `withdrawn` only when current evidence no longer supports it; otherwise mark that item `maintained` with current evidence.
 4. Emit one `{ id, prior_disposition, status, evidence }` entry in `prior_feedback_reconciliation` per received ID.
 5. Derive status only from these reconciliation entries and write the output.
 
 ### 2. Proof Sufficiency
 
-What plausible implementation could violate the required behavior on the exercised path and still pass? Report material gaps the available tests leave open, including omissions in the plan. Account for planned observations, any Verification Focus primary failure and coverage remaining after deletions.
+What material violation would pass, or what concrete result allowed by the contract would the changed tests reject? Report material gaps the available tests leave open, including omissions in the plan. Account for planned observations, any Verification Focus primary failure and coverage remaining after deletions.
 
 ### 3. Proof Integrity
 
@@ -78,5 +78,5 @@ Write to the path in your item's `out` field one JSON object matching the schema
 ## Status Determination
 
 - `pass`: No material proof gap remains.
-- `needs_revision`: A material proof gap can be repaired within the exercised behavior and test lane.
+- `needs_revision`: Required proof is missing or unreliable, or an assertion rejects a permitted result (`basis_mismatch`).
 - `blocked`: Either Git input is unavailable, no integration or E2E test changed, or the required behavior cannot be established.
