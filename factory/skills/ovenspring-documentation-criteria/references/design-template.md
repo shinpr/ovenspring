@@ -76,15 +76,15 @@ Record how applicable checks constrain the design or its proof. Cite shared chec
 
 ## Acceptance Criteria (AC) - EARS Format
 
-Write each AC in EARS (Easy Approach to Requirements Syntax) format. The keyword determines the test type.
+Write each AC in EARS (Easy Approach to Requirements Syntax) format.
 
 **EARS Keywords**:
-| Keyword | Usage | Test Type |
-|---------|-------|-----------|
-| **When** | Event-triggered behavior | Event-driven test |
-| **While** | State-dependent behavior | State condition test |
-| **If-then** | Conditional behavior | Branch coverage test |
-| (none) | Ubiquitous behavior | Basic functionality test |
+| Keyword | Usage |
+|---------|-------|
+| **When** | Event-triggered behavior |
+| **While** | State-dependent behavior |
+| **If-then** | Conditional behavior |
+| (none) | Ubiquitous behavior |
 
 **Format**: `[Keyword] <trigger/condition>, the system shall <expected behavior>`
 

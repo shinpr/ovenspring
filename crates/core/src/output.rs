@@ -258,26 +258,34 @@ pub struct DesignSyncOutput {
     pub sync_status: SyncStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GeneratedFiles {
-    #[serde(default)]
-    pub integration: Option<String>,
-    #[serde(default)]
-    pub fixture_e2e: Option<String>,
-    #[serde(default)]
-    pub service_e2e: Option<String>,
+/// A lane can have cases in several files. Issues already in flight may still name one per lane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GeneratedFiles {
+    Paths(Vec<String>),
+    #[serde(rename_all = "camelCase")]
+    ByLane {
+        integration: Option<String>,
+        fixture_e2e: Option<String>,
+        service_e2e: Option<String>,
+    },
 }
 
 /// acceptance-test-generator's result: `test-design`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TestDesignOutput {
-    pub status: DocumentStatus,
-    #[serde(default)]
-    pub generated_files: GeneratedFiles,
-    #[serde(default)]
-    pub reason: Option<String>,
+#[serde(
+    tag = "status",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TestDesignOutput {
+    Completed {
+        generated_files: GeneratedFiles,
+        reason: Option<String>,
+    },
+    Blocked {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

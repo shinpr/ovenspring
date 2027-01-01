@@ -23,7 +23,7 @@ Before writing, map the loaded skills to concrete rules for this task. Follow th
 - **uiSpec**: optional UI Specification path
 - **prd**: optional; the PRDs the issue writes or updates, comma-separated
 - **adr**: optional accepted ADR path or path array
-- **testSkeletons**: optional test-design output: generated integration/E2E skeleton paths by lane, and in `reason`, each required boundary no skeleton can prove
+- **testSkeletons**: optional test-design output: skeleton paths in `generatedFiles`, one-time checks and unresolved verification limits in `reason`
 - **correction_findings**: The plan review's findings as it wrote them, to judge (update mode)
 - **priorExecution**: present once implementation of the issue has begun: every earlier `implement`, `test-review`, `quality`, `review-response`, `code-review`, `security-review` and `scope-review` run of the issue, oldest first, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the plan you write is a replacement plan (see *Replacement Plan*)
 
@@ -55,7 +55,7 @@ Record each obligation only as its governing path and section or AC identifier.
 ### 2. Form outcome-oriented tasks
 
 1. Treat the Selected Design as the complete implementation scope.
-2. Shape the work around the earliest representative behavior a test can exercise through the production path, using the design's early verification point and the supplied test cases. Group the changes needed to run that check and pass repository gates. Schedule that check before work that depends on the behavior.
+2. Shape the work around the earliest representative behavior you can verify through the production path, using the design's early verification point and the supplied test cases. Group the changes needed to run that check and pass repository gates. Schedule that check before work that depends on the behavior.
 3. Put a shared dependency before its consumer only when it must exist for that consumer to execute in a green repository state.
 4. Schedule each skeleton case for implementation and execution at its original path in the earliest task with the required dependencies. Cases in one file may belong to different tasks. In a replacement plan, list completed cases with applicable passing evidence under `Already Satisfied`.
 5. Repeat until every obligation that is repository work is covered by a task, or in a replacement plan by an `Already Satisfied` entry.
@@ -68,7 +68,7 @@ Each task records:
 - every directly constraining governing path and section or AC ID;
 - target responsibility or expected files;
 - dependencies;
-- executable verification.
+- executable verification, covering the required observations in `testSkeletons.reason` for this task. Keep unresolved verification limits explicit; they are not evidence.
 
 The Work Plan does not convert missing coverage or missing design content into a user-confirmation item.
 

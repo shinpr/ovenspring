@@ -1075,7 +1075,7 @@ impl Daemon {
             Step::DesignSync => format!(
                 "Check the Design Doc of {key} against the repository's other Design Docs{round}."
             ),
-            Step::TestDesign => format!("Generate the test skeletons of {key}."),
+            Step::TestDesign => format!("Select the regression checks for {key} and write any needed test skeletons."),
             Step::WorkPlan => format!("Write the Work Plan of {key} in {plans}/{key}.md."),
             Step::PlanReview => format!("Review the Work Plan of {key}{round}."),
             Step::Decompose => {

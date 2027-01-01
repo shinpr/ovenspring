@@ -311,10 +311,15 @@ fn design_samples() -> Samples {
         (
             "test-design",
             vec![
+                // A saved result from before a lane could span files.
                 json!({"status": "completed", "feature": "f", "generatedFiles": {"integration": "a.int.test.ts", "fixtureE2e": null, "serviceE2e": null}}),
                 json!({"status": "blocked", "reason": "r"}),
             ],
-            vec![json!({"generatedFiles": {}})],
+            vec![
+                json!({"generatedFiles": []}),
+                json!({"status": "completed"}),
+                json!({"status": "completed", "generatedFiles": [42]}),
+            ],
         ),
         ("work-plan", work_plan.0, work_plan.1),
         ("plan-review", document_review.0, document_review.1),

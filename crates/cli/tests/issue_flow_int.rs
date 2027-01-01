@@ -4840,6 +4840,13 @@ fn large_redesign_script() -> Value {
         ),
         ("prd-review", json!([support::scripts::document_pass()])),
         (
+            "test-design",
+            json!([
+                {"output": {"status": "completed", "generatedFiles": [], "reason": "Check the temporary archive notice in --help."}},
+                {"output": {"status": "completed", "generatedFiles": ["orders.int.test.ts", "payments.int.test.ts"]}}
+            ]),
+        ),
+        (
             "implement",
             json!([
                 tested_run("src/before_a"),
@@ -4947,6 +4954,13 @@ fn assert_only_the_replacement_plan_runs(env: &Env) {
 fn assert_the_replacement_plan_is_written_from_the_earlier_runs(env: &Env) {
     let plans = filed_items(env, LARGE_REDESIGN, "work-plan");
     let reviews = filed_items(env, LARGE_REDESIGN, "plan-review");
+    let designs = filed_items(env, LARGE_REDESIGN, "test-design");
+    // Both readers get the same selection, even when only a one-time check is due.
+    for (i, plan) in plans.iter().enumerate() {
+        let selection = entry_of(&designs[i], "out");
+        assert_eq!(entry_of(plan, "testSkeletons"), selection);
+        assert_eq!(entry_of(&reviews[i], "testSkeletons"), selection);
+    }
     assert!(!plans[0].contains("priorExecution"));
     assert!(!reviews[0].contains("priorExecution"));
     assert_eq!(

@@ -125,7 +125,7 @@ pub fn designed(
         ),
         (
             "test-design",
-            json!([{"output": {"status": "completed", "feature": key, "generatedFiles": {"integration": null, "fixtureE2e": null, "serviceE2e": null}}}]),
+            json!([{"output": {"status": "completed", "generatedFiles": []}}]),
         ),
         (
             "work-plan",

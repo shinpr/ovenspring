@@ -25,12 +25,7 @@ Weigh what future changes and tests would have to maintain. The reviewer's sugge
 
 ## Verification Safety
 
-Select proof at the test that owns each affected claim:
-
-- a unit test for a changed rule whose cases one boundary test cannot prove;
-- the integration or contract test at the boundary where changed consumer or provider behavior is observable;
-- migration checks for persisted or serialized state;
-- repository-required static, build, and regression checks.
+Verify the affected claims at the boundaries their consumers rely on. Account for existing coverage, migration safety for persisted or serialized state, and repository-required static, build and regression checks.
 
 When current tests cannot protect a preferred structural change, identify the exact unprotected behavior and the proof needed. Keep the preferred response visible, compare the cost of adding that proof, and state what an interim patch leaves harder to maintain. Missing tests constrain safe execution; they do not convert a patch into the best design.
 

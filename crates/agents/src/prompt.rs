@@ -385,7 +385,7 @@ mod tests {
             common: Some("# Working agreements\n- Name the precedent.".into()),
             role: None,
         };
-        let skills = vec!["payments-domain".to_string()];
+        let skills = vec!["payments-domain".to_string(), "tax-rules".to_string()];
         let text = assemble(&context(
             Path::new("/w/ACME-142"),
             agreements,
@@ -402,9 +402,6 @@ mod tests {
             at("# Factory Rules"),
             at("# Step: implement"),
             at("`ovenspring-coding-principles`"),
-            at(
-                "Also load and read each of the repository's skills your role selects completely before acting on your item: `payments-domain`.",
-            ),
             at("Name the precedent."),
             at(
                 "- Product goal: Shop customers manage their own orders without contacting support.",
@@ -417,6 +414,10 @@ mod tests {
             order.windows(2).all(|w| w[0] < w[1]),
             "out of order: {order:?}"
         );
+        let selected = &text[at("`ovenspring-coding-principles`")..at("Name the precedent.")];
+        for skill in &skills {
+            assert!(selected.contains(skill), "missing {skill} in {selected}");
+        }
         assert!(text.trim_end().ends_with("Run the app with make dev."));
         assert!(!text.contains("SKILL.md"), "no paths to skill files");
         assert!(
