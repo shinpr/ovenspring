@@ -23,7 +23,7 @@ Before writing, map the loaded skills to concrete rules for this task. Follow th
 - **uiSpec**: optional UI Specification path
 - **prd**: optional; the PRDs the issue writes or updates, comma-separated
 - **adr**: optional accepted ADR path or path array
-- **testSkeletons**: optional test-design output: generated integration/E2E skeleton paths by lane, and in `reason`, one-time checks and unresolved verification limits
+- **testSkeletons**: optional test-design output: skeleton paths in `generatedFiles`, one-time checks and unresolved verification limits in `reason`
 - **correction_findings**: The plan review's findings as it wrote them, to judge (update mode)
 - **priorExecution**: present once implementation of the issue has begun: every earlier `implement`, `test-review`, `quality`, `review-response`, `code-review`, `security-review` and `scope-review` run of the issue, oldest first, one per line as `<step> <status>: item <archived item path>, output <output path>`. When present, the plan you write is a replacement plan (see *Replacement Plan*)
 
@@ -68,7 +68,7 @@ Each task records:
 - every directly constraining governing path and section or AC ID;
 - target responsibility or expected files;
 - dependencies;
-- executable verification, including any one-time observation from `testSkeletons.reason` that applies to this task. Keep unresolved verification limits explicit; they are not evidence.
+- executable verification, covering the required observations in `testSkeletons.reason` for this task. Keep unresolved verification limits explicit; they are not evidence.
 
 The Work Plan does not convert missing coverage or missing design content into a user-confirmation item.
 

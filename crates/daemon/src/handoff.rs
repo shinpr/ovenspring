@@ -846,7 +846,11 @@ impl Ctx<'_> {
             Step::PrdReview => self.review("PRD", Step::Prd),
             Step::UiSpecReview => self.review("UISpec", Step::UiSpec),
             Step::AdrReview => self.review("ADRBatch", Step::Adr),
-            Step::PlanReview => self.review("WorkPlan", Step::WorkPlan),
+            Step::PlanReview => {
+                let mut inputs = self.review("WorkPlan", Step::WorkPlan);
+                inputs.push(("testSkeletons", output(r, Step::TestDesign)));
+                inputs
+            }
             Step::DesignReview => self.review("DesignDoc", Step::Design),
             Step::CodebaseAnalysis | Step::UiAnalysis => vec![
                 (

@@ -22,11 +22,9 @@ Accept equivalent labels and concise prose with the same meaning. Follow linked 
 
 ## Skeleton Contract
 
-Use the repository's language, directory and naming conventions. Each lane has a separate file; preserve existing content and add only non-duplicated obligations. Follow Design Doc patterns where they determine the actual consumer contract.
+Place each skeleton where the test will run, following repository conventions. For an adaptation, name the case in its existing file so implementation updates it rather than adding a duplicate. Preserve executable tests and add only comments that pass static checks.
 
-Keep skeletons comment-only and valid under static checks. For an adaptation, name the case to update so implementation replaces rather than duplicates it.
-
-For each selected test, identify the criterion and the observation that distinguishes the expected behavior from failure. Specify the production entry point, real dependencies and allowed substitutes where they determine what the test proves or when it can run.
+For each selected test, identify the lane, criterion and the observation that distinguishes the expected behavior from failure. Specify the production entry point, real dependencies and allowed substitutes where they determine what the test proves or when it can run.
 
 ## Output
 
@@ -35,22 +33,16 @@ Write to the path in your item's `out` field:
 ```json
 {
   "status": "completed",
-  "feature": "feature name",
-  "generatedFiles": {
-    "integration": "path or null",
-    "fixtureE2e": "path or null",
-    "serviceE2e": "path or null"
-  },
+  "generatedFiles": ["path"],
   "reason": "one-time checks and unresolved verification limits; omit when none"
 }
 ```
 
-Each lane value is an existing file path when generated, otherwise JSON `null`. When blocked, write `{"status":"blocked","reason":"exact missing prerequisite and affected claim"}` instead of an invented completed output.
+List every file with new planning comments once, including existing files. Use `[]` when no cases need work. When blocked, write `{"status":"blocked","reason":"exact missing prerequisite and affected claim"}` instead of an invented completed output.
 
 ## Completion Check
 
 - Every required integration/E2E boundary has sufficient existing proof, a selected skeleton, or a one-time check or limitation in `reason`.
 - Each planned check supplies necessary proof at its earliest executable boundary.
 - Required real dependencies remain real in the proof contract.
-- Skeletons contain only comments and identify the required proof and exact paths for planning.
-- Output includes all three lane keys when completed.
+- Every selected case is in a file listed in `generatedFiles`.

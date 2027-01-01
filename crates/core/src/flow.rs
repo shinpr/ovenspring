@@ -1354,8 +1354,10 @@ fn done(s: &mut IssueState, step: Step, output: &StepOutput, given: Given) -> Ve
         }
         StepOutput::Analysis(_) => run(s, Step::UiSpec),
         StepOutput::Prototype(_) => await_approval(s, Approve::Prototype),
-        StepOutput::TestDesign(t) if t.status == DocumentStatus::Blocked => step_failed(s, step),
-        StepOutput::TestDesign(_) => run(s, Step::WorkPlan),
+        StepOutput::TestDesign(output::TestDesignOutput::Blocked { .. }) => step_failed(s, step),
+        StepOutput::TestDesign(output::TestDesignOutput::Completed { .. }) => {
+            run(s, Step::WorkPlan)
+        }
         StepOutput::Executor(e) => executed(s, step, e, given),
         StepOutput::RetryCiJob(_) => {
             s.stage = Stage::Ci;

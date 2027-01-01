@@ -25,7 +25,7 @@ Before reviewing, read these files; they hold review criteria beyond the preload
 
 - **diffBase**: Git tree or revision the reviewed change started from
 - **diffHead**: Git tree of the worktree when the change ended
-- **skeletonFiles** (optional): Generated test paths grouped by lane
+- **skeletonFiles** (optional): Test-design output listing the files with planned cases
 - **taskFile** (optional): Task file containing governing sources, Operation Verification Methods, and optional Verification Focus for the changed tests
 - **prior_feedback** (optional): Array of `{ id, disposition, reason?, evidence }` with the executor's judgment of each finding
 
